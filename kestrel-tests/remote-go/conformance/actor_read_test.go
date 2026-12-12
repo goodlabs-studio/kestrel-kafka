@@ -50,6 +50,13 @@ func readWindow(t *testing.T, bootstrap string, d time.Duration) ([]*remotev1.Ac
 	return seen, uint64(time.Since(started).Milliseconds())
 }
 
+// outwait lets d of the real clock pass. The host measures the elapsed-time obligations of a plan on its own clock (slice S16, row C256) and no test
+// controls a real host's clock, so a test whose subject is not time but whose plan declares an interval waits it out from the point at which it saw the
+// workload activated: the intrinsic real-time behaviour under test, never a guess about another goroutine.
+func outwait(d time.Duration) {
+	time.Sleep(d)
+}
+
 // #455: the reads a typed plan declares are judged from what the client reports it read, and a read that is not reported is never a pass.
 func TestC220_aTypedPlansDeclaredReadsAreJudgedFromTheClientsReportAndAnOmittedReadIsNeverAPass(t *testing.T) {
 	f := newFixture(t)
@@ -83,6 +90,8 @@ func TestC220_aTypedPlansDeclaredReadsAreJudgedFromTheClientsReportAndAnOmittedR
 		id := runIDOf(t, op)
 		bootstrap := f.awaitPublished(t, id).GetBootstrapServers()[0]
 		produce(t, bootstrap)
+		// the plan's 100 ms window has passed on the host's clock, so a report is judged for what it says and not refused for being early
+		outwait(110 * time.Millisecond)
 		return id, bootstrap
 	}
 	signal := func(id string, reads ...*remotev1.ActorReadObservation) error {

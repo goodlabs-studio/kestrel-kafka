@@ -52,13 +52,6 @@ public final class Draft {
         public ExecutionRequest.Hosted<WorkloadObservations> operations(OperationBinding binding, ActorBinding.Intervention... interventions) {
             return hosted(new HostedBinding.Operations(binding, List.of(interventions)));
         }
-        /**
-         * A retained legacy phase recipe (a catalogue entry whose workload is a list of phases) runs through the caller's
-         * {@link PhaseExecutor}. A Java-only bridge; see {@link PhaseExecutor}.
-         */
-        public ExecutionRequest.Hosted<WorkloadObservations> phases(PhaseExecutor executor) {
-            return hosted(new HostedBinding.Phases(executor));
-        }
         /** The caller drives the control lane: start it with {@link Kestrel.ScenarioAccess#startExternal}. */
         public ExecutionRequest.External external(ExternalWorkloadBinding binding) {
             return new ExecutionRequest.External(definition, target(), binding, policy);

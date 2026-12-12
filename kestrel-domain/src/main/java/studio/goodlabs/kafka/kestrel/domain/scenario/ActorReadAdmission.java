@@ -10,7 +10,6 @@ import studio.goodlabs.kafka.kestrel.domain.identity.ActionRef;
 import java.util.*;
 import studio.goodlabs.kafka.kestrel.domain.assertion.ActorReadOracle;
 import studio.goodlabs.kafka.kestrel.domain.assertion.ActorReadReport;
-import studio.goodlabs.kafka.kestrel.domain.assertion.ReadbackOracle;
 import static studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload.*;
 
 /**
@@ -38,8 +37,8 @@ public final class ActorReadAdmission {
         return null;
     }
 
-    private static ReadbackOracle.ExpectedRecord record(Catalogue.ExpectedRecord r) {
-        return new ReadbackOracle.ExpectedRecord(r.partition(), r.offset(), r.key(), r.value());
+    private static ActorReadOracle.ExpectedRecord record(Catalogue.ExpectedRecord r) {
+        return new ActorReadOracle.ExpectedRecord(r.partition(), r.offset(), r.key(), r.value());
     }
 
     private static ActorReadOracle.Expected expected(String topic, ActionId id, Action a) {
@@ -53,7 +52,7 @@ public final class ActorReadAdmission {
         }
         if (a instanceof NoCommittedRecords r) {
             return new ActorReadOracle.Window(new ActionRef(id), ActorReadReport.Kind.NO_COMMITTED_RECORDS,
-                    studio.goodlabs.kafka.kestrel.domain.state.ReadIsolation.READ_COMMITTED, topic, r.partition(), List.of());
+                    studio.goodlabs.kafka.kestrel.domain.state.ReadIsolation.READ_COMMITTED, r.topic().resolve(topic), r.partition(), List.of());
         }
         var w = (ReadValuesWindow) a;
         return new ActorReadOracle.Window(new ActionRef(id), ActorReadReport.Kind.READ_WINDOW, w.isolation(), w.topic().isEmpty() ? topic : w.topic(), w.partition(), w.values());

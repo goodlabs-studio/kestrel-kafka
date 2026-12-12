@@ -22,10 +22,11 @@ import studio.goodlabs.kafka.kestrel.application.service.ExternalWorkloadControl
 import studio.goodlabs.kafka.kestrel.domain.outcome.StepResult;
 import studio.goodlabs.kafka.kestrel.application.port.out.BackendError;
 import studio.goodlabs.kafka.kestrel.bootstrap.BackendRegistry;
-import studio.goodlabs.kafka.kestrel.bootstrap.KestrelBootstrap;
+import studio.goodlabs.kafka.kestrel.api.spi.KestrelBootstrap;
 import studio.goodlabs.kafka.kestrel.domain.assertion.WorkloadObservations;
 import studio.goodlabs.kafka.kestrel.domain.outcome.EvidenceExport;
 import studio.goodlabs.kafka.kestrel.domain.outcome.ScenarioOutcome;
+import studio.goodlabs.kafka.kestrel.domain.scenario.ElapsedIntervals;
 import studio.goodlabs.kafka.kestrel.domain.outcome.ScenarioResult;
 import studio.goodlabs.kafka.kestrel.host.RunLimits;
 import studio.goodlabs.kafka.kestrel.host.wire.RemoteProto;
@@ -522,7 +523,7 @@ final class HostRuns {
             this.id = id;
             this.launch = launch;
             this.plan = launch.plan();
-            control = new ExternalWorkloadControl<>(this, plan.scenario().compatibility().client(), plan.barriers(), change -> {
+            control = new ExternalWorkloadControl<>(this, plan.scenario().compatibility().client(), plan.barriers(), ElapsedIntervals.totalMillis(plan.actorWorkload()), change -> {
                 if (change instanceof ExternalWorkloadControl.EndpointsPublished published) {
                     append(RemoteProto.RunEvent.newBuilder().setEndpointsPublished(
                             RemoteProto.EndpointsPublished.newBuilder().addAllBootstrapServers(published.addresses())));
@@ -536,7 +537,7 @@ final class HostRuns {
                 }
             });
             this.bound = launch.bound().isEmpty() ? null : new BoundSession(id, plan.actorWorkload().orElse(null), launch.actorWorkload(), launch.bound().get(),
-                    limits.binding(), plan.scenario().deadline().toMillis(), this::bindingEvent, this::snapshot, this::isTerminal);
+                    limits.binding(), plan.scenario().deadline().toMillis(), this::bindingEvent, this::snapshot);
             progress.onChange(step -> publishStepChanges());
             if (launch.retainEvidence()) progress.onJudgedEvidence(e -> capture(e));
             append(RemoteProto.RunEvent.newBuilder()
@@ -829,6 +830,7 @@ final class HostRuns {
                 TransactionResolutionReports.domain(actorReport).ifPresent(claims::add);
                 NamedLogReadReports.domain(launch.actorWorkload(),actorReport).ifPresent(claims::add);
                 ActorReadReports.domain(launch.actorWorkload(),actorReport).ifPresent(claims::add);
+                ClientOperationReports.decode(actorReport).ifPresent(claims::add);
                 ActorWireReports.domain(launch.actorWorkload(),actorReport).ifPresent(claims::add);
                 ControlLaneReports.domain(actorReport).ifPresent(claims::add);
                 BatchProduceReports.domain(actorReport).ifPresent(claims::add);
@@ -842,6 +844,7 @@ final class HostRuns {
                 OverlappingInitReports.domain(actorReport).ifPresent(claims::add);
                 OffsetDepartureReports.domain(actorReport).ifPresent(claims::add);
                 BatchOffsetReports.domain(actorReport).ifPresent(claims::add);
+                PartitionedOffsetReports.domain(actorReport).ifPresent(claims::add);
                 if(claims.size()==1)return claims.get(0);
                 if(!claims.isEmpty())return new studio.goodlabs.kafka.kestrel.domain.assertion.WorkloadObservationBundle(claims);
             }

@@ -42,7 +42,7 @@ import studio.goodlabs.kafka.kestrel.domain.state.StateRequest;
  */
 @Timeout(600)
 class InterveneWorkflowTest {
-    private static final Catalogue.Reference LOST_RESPONSE = new Catalogue.Reference("produce.before-apply-disconnect-idempotent", "2");
+    private static final Catalogue.Reference LOST_RESPONSE = new Catalogue.Reference("produce.before-apply-disconnect-idempotent", "3");
     private static final Duration BOUND = Duration.ofMinutes(5);
     private static final String APPLICATION_CHECK = "the application recorded its progress when it flushed, before the pause";
 

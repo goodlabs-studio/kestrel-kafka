@@ -35,7 +35,7 @@ final class CoordinatorDirectoryCatalogue {
         actions.add(new Close("probe"));steps.add(new Step.AwaitWorkload());
         var scenario=new Scenario(id,new ClusterSpecification(2,List.of(new TopicSpec(topic,1)),KafkaTarget.of(3,7)),Set.of(),steps,assertions,Duration.ofMinutes(3));
         String desc="Two unsplit FindCoordinator v4 requests on a retained bootstrap connection name four alternating group and four alternating transaction keys. Each key returns its actual independently witnessed coordinator and validated advertised endpoint in request order.";
-        return new Catalogue.Entry(id,"1",desc,scenario,List.of(TOPIC),Map.of("topic",topic),topic,"",List.of(),List.of(desc),false,Optional.empty(),Optional.of(PlanBuilder.legacy(topic,List.of(Actor.wire("probe")),actions)));
+        return new Catalogue.Entry(id,"1",desc,scenario,List.of(TOPIC),Map.of("topic",topic),topic,"",List.of(desc),Optional.of(PlanBuilder.legacy(topic,List.of(Actor.wire("probe")),actions)));
     }
     private static void at(List<Action> a,List<Step> s,String name,List<String> groups,List<String> txns){a.add(new Checkpoint(name));s.add(new Step.AwaitWorkloadCheckpoint(name));s.add(new Step.Witness(name,new StateRequest(new StateQuery.Topology(Set.of(),Set.copyOf(groups),Set.copyOf(txns)),ConsistencyGuarantee.AT_LEAST_FRONTIER),Step.WitnessTiming.WHEN_REACHED));s.add(new Step.ResumeWorkload(name));}
 }

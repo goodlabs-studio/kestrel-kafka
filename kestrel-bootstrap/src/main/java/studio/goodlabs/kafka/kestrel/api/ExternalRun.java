@@ -44,21 +44,12 @@ public final class ExternalRun implements Run<WorkloadObservations> {
     public sealed interface Completion permits Bare, Legacy, Actors {}
     public record Bare() implements Completion {}
     /**
-     * What a workload without a typed actor plan reports: the records it sent ({@code report}), what it read back through the
-     * system under test ({@code readback}), or both. At least one is present. A definition that declares a readback judges it,
-     * so a run that completes without a matching {@code readback} is not a pass.
+     * What a workload without a typed actor plan reports: the records it sent ({@code report}). A definition whose assertions read it
+     * judges it; one with no such assertion refuses it.
      */
-    public record Legacy(KafkaWorkloadReport report, ReadbackReport readback) implements Completion {
-        public Legacy {
-            if (report == null && readback == null) throw new IllegalArgumentException("a legacy completion reports something");
-        }
-        public Legacy(KafkaWorkloadReport report) { this(Objects.requireNonNull(report), null); }
-        public static Legacy readback(ReadbackReport readback) { return new Legacy(null, Objects.requireNonNull(readback)); }
-        WorkloadObservations observations() {
-            if (report == null) return readback;
-            if (readback == null) return report;
-            return new WorkloadObservationBundle(List.of(report, readback));
-        }
+    public record Legacy(KafkaWorkloadReport report) implements Completion {
+        public Legacy { Objects.requireNonNull(report); }
+        WorkloadObservations observations() { return report; }
     }
     public record Actors(ActorReportContract.Completion report) implements Completion { public Actors { Objects.requireNonNull(report); } }
     public record State(List<String> bootstrapServers, List<String> checkpoints, List<String> arrived,

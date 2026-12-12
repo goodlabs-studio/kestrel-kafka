@@ -55,15 +55,35 @@ class OperationBindingTest {
 
     /** open, send, pause at "cut", read back, close: the operations of a recipe the binding below knows nothing about. */
     private static PortableScenario definition(Duration deadline, List<String> interventions) {
+        return definition(deadline, interventions, studio.goodlabs.kafka.kestrel.domain.assertion.ClientOperationOracle.Outcome.ACKNOWLEDGED);
+    }
+
+    /** The same experiment, stating what the send is required to have done: acknowledged, or failed. */
+    private static PortableScenario definition(Duration deadline, List<String> interventions, studio.goodlabs.kafka.kestrel.domain.assertion.ClientOperationOracle.Outcome sendOutcome) {
+        return definition(deadline, interventions, sendOutcome, List.of());
+    }
+
+    /** The same recipe with {@code between} performed after the send and before the checkpoint. */
+    private static PortableScenario definition(Duration deadline, List<String> interventions, List<ActorWorkload.Action> between) {
+        return definition(deadline, interventions, studio.goodlabs.kafka.kestrel.domain.assertion.ClientOperationOracle.Outcome.ACKNOWLEDGED, between);
+    }
+
+    private static PortableScenario definition(Duration deadline, List<String> interventions, studio.goodlabs.kafka.kestrel.domain.assertion.ClientOperationOracle.Outcome sendOutcome,
+            List<ActorWorkload.Action> between) {
         var spec = new ClusterSpecification(1, List.of(new TopicSpec("plain", 1)), KafkaTarget.of(4, 1));
-        var plan = PlanBuilder.legacy("plain", List.of(ActorWorkload.Actor.producer("writer", 1)), List.of(
+        var actions = new java.util.ArrayList<ActorWorkload.Action>(List.of(
                 new ActorWorkload.Open("writer"),
-                new ActorWorkload.Produce("writer", List.of(new ActorWorkload.Record(new ActorWorkload.Fixed(0), "v"))),
+                new ActorWorkload.Produce("writer", List.of(new ActorWorkload.Record(new ActorWorkload.Fixed(0), "v")))));
+        actions.addAll(between);
+        actions.addAll(List.of(
                 new ActorWorkload.Checkpoint("cut"),
                 new ActorWorkload.Readback(ReadIsolation.READ_UNCOMMITTED, List.of(new Catalogue.ExpectedRecord(0, 0, null, "v"))),
-                new ActorWorkload.Close("writer")), interventions);
+                new ActorWorkload.Close("writer")));
+        var plan = PlanBuilder.legacy("plain", List.of(ActorWorkload.Actor.producer("writer", 1)), actions, interventions);
         var steps = List.<Step>of(new Step.StartWorkload(), new Step.AwaitWorkloadCheckpoint("cut"), new Step.ResumeWorkload("cut"), new Step.AwaitWorkload());
-        var scenario = new Scenario("operation-binding", spec, Set.of(), steps, List.of(ActorReadAdmission.oracle(plan).orElseThrow()), deadline);
+        var scenario = new Scenario("operation-binding", spec, Set.of(), steps, List.of(ActorReadAdmission.oracle(plan).orElseThrow(),
+                new studio.goodlabs.kafka.kestrel.domain.assertion.ClientOperationOracle(List.of(new studio.goodlabs.kafka.kestrel.domain.assertion.ClientOperationOracle.Expected(
+                        studio.goodlabs.kafka.kestrel.domain.identity.ActionRef.legacy(2), sendOutcome)))), deadline);
         return new PortableScenario(scenario, new WorkloadContract.ActorPlan(plan));
     }
 
@@ -87,6 +107,10 @@ class OperationBindingTest {
         /** What it returns from an intervention: its own choice, nothing, or another choice. */
         ActorBinding.Intervention receipt = FLUSH;
         boolean nullReceipt;
+        /** Performs sends but reports none: the operation was, as far as KESTREL can tell, skipped. */
+        boolean skipSends;
+        /** Reports every send as failed with the error the product saw: an honest observation the definition judges. */
+        boolean failSends;
 
         @Override public ClientProfile clientProfile() { return ExternalRunCases.CLIENT; }
         @Override public Capabilities capabilities() { return capabilities; }
@@ -95,6 +119,7 @@ class OperationBindingTest {
             assertNotEquals("", context.runId());
             return new Session() {
                 ActionId readId;
+                final List<studio.goodlabs.kafka.kestrel.domain.assertion.ClientOperationReport.Receipt> sent = new java.util.ArrayList<>();
                 @Override public void execute(ActionId id, ActorWorkload.Action inputs) throws Exception {
                     calls.add(id.value() + ":" + inputs.getClass().getSimpleName());
                     handed.add(inputs);
@@ -102,6 +127,10 @@ class OperationBindingTest {
                     if (inputs instanceof ActorWorkload.Readback) readId = id;
                     if (operation == Behaviour.THROW && inputs instanceof ActorWorkload.Produce) throw new IllegalStateException("the product failed to send");
                     if (operation == Behaviour.HANG && inputs instanceof ActorWorkload.Produce) new CountDownLatch(1).await();
+                    // The receipt of a send: what the product saw, record by record. A claim; the log is the evidence.
+                    if (!skipSends && inputs instanceof ActorWorkload.Produce produce) sent.add(new studio.goodlabs.kafka.kestrel.domain.assertion.ClientOperationReport.Produced(id, produce.actor(),
+                            produce.records().stream().map(r -> new studio.goodlabs.kafka.kestrel.domain.assertion.ClientOperationReport.Ack(plan.topic(), 0, failSends ? -1 : 0, r.key(), r.value(),
+                                    failSends ? "the broker did not answer" : "")).toList()));
                 }
                 @Override public InterventionReceipt intervene(InterventionContext context) throws Exception {
                     interventions.add(context);
@@ -109,9 +138,11 @@ class OperationBindingTest {
                     return nullReceipt ? null : new InterventionReceipt(receipt);
                 }
                 @Override public List<WorkloadObservations> reports() {
-                    if (read == null) return List.of();
-                    return List.of(new ActorReadReport(List.of(new ActorReadReport.Read(readAs != null ? readAs : readId, ActorReadReport.Kind.READBACK,
+                    var reports = new java.util.ArrayList<WorkloadObservations>();
+                    if (!sent.isEmpty()) reports.add(new studio.goodlabs.kafka.kestrel.domain.assertion.ClientOperationReport(sent));
+                    if (read != null) reports.add(new ActorReadReport(List.of(new ActorReadReport.Read(readAs != null ? readAs : readId, ActorReadReport.Kind.READBACK,
                             ReadIsolation.READ_UNCOMMITTED, 0, read))));
+                    return reports;
                 }
                 @Override public void close() { closed.incrementAndGet(); }
             };
@@ -153,6 +184,24 @@ class OperationBindingTest {
         });
     }
 
+    /** A bare wait is the engine's: it is admitted without any capability of the binding, never invoked on it, and its measured time is in the evidence. */
+    @Test void aBareWaitIsPerformedByTheEngineSoTheBindingNeedsNoCapabilityForItAndIsNeverInvokedForIt() throws Exception {
+        withKestrel((kestrel, backend, target) -> {
+            var binding = new Script();
+            var definition = definition(Duration.ofSeconds(20), List.of(), List.of(new ActorWorkload.WaitInterval(200)));
+            assertTrue(binding.unsupported(definition, target).isEmpty(), "a binding is asked to perform operations, and a wait is not one");
+            var result = kestrel.scenarios().run(ExecutionRequest.of(definition).on(target).operations(binding), BOUND);
+            assertInstanceOf(ScenarioOutcome.Passed.class, result.scenario().outcome());
+            assertEquals(4, binding.calls.size(), "open, send, read back, close: the wait is not among them: " + binding.calls);
+            assertTrue(binding.calls.stream().noneMatch(call -> call.contains("WaitInterval")), binding.calls.toString());
+            var report = (studio.goodlabs.kafka.kestrel.domain.assertion.WorkloadObservationBundle) result.report().orElseThrow();
+            var intervals = report.find(studio.goodlabs.kafka.kestrel.domain.assertion.IntervalReport.class).orElseThrow().intervals();
+            assertEquals(1, intervals.size());
+            assertEquals(200, intervals.get(0).requestedMillis());
+            assertTrue(intervals.get(0).elapsedMillis() >= 200, "the engine measured the wait on the run's own (here real) clock: " + intervals);
+        });
+    }
+
     @Test void aContradictoryObservationIsFailedOnKestrelsOwnJudgmentNeverPassed() throws Exception {
         withKestrel((kestrel, backend, target) -> {
             var binding = new Script();
@@ -169,6 +218,34 @@ class OperationBindingTest {
             binding.read = null;
             assertInstanceOf(ScenarioOutcome.Invalid.class, run(kestrel, target, definition(), binding));
             assertEquals(1, binding.closed.get());
+        });
+    }
+
+    @Test void aBindingThatSkipsASendIsInvalidNotPassedEvenWhenItsReadbackIsExactlyWhatWasDeclared() throws Exception {
+        withKestrel((kestrel, backend, target) -> {
+            var binding = new Script();
+            binding.skipSends = true;
+            var invalid = assertInstanceOf(ScenarioOutcome.Invalid.class, run(kestrel, target, definition(), binding));
+            assertTrue(invalid.toString().contains("Produce"), "the refusal names the operation that was skipped: " + invalid);
+            assertEquals(1, binding.closed.get());
+        });
+    }
+
+    @Test void aFailedAcknowledgementIsAdmittedAsTheProductsObservationAndJudgedAgainstWhatTheDefinitionRequires() throws Exception {
+        var required = studio.goodlabs.kafka.kestrel.domain.assertion.ClientOperationOracle.Outcome.ACKNOWLEDGED;
+        var expectedToFail = studio.goodlabs.kafka.kestrel.domain.assertion.ClientOperationOracle.Outcome.FAILED;
+        withKestrel((kestrel, backend, target) -> {
+            var binding = new Script();
+            binding.failSends = true;
+            // required to be acknowledged: the failure is admitted (the run is not Invalid) and is the experiment's Failed
+            var failed = assertInstanceOf(ScenarioOutcome.Failed.class, run(kestrel, target, definition(Duration.ofSeconds(20), List.of(), required), binding));
+            assertTrue(failed.toString().contains("required client operation outcomes") && failed.toString().contains("the broker did not answer"), failed.toString());
+            // expected to fail: the same observation satisfies a definition that says a failed send is the point
+            var failing = new Script();
+            failing.failSends = true;
+            assertInstanceOf(ScenarioOutcome.Passed.class, run(kestrel, target, definition(Duration.ofSeconds(20), List.of(), expectedToFail), failing));
+            // and an acknowledged send violates it
+            assertInstanceOf(ScenarioOutcome.Failed.class, run(kestrel, target, definition(Duration.ofSeconds(20), List.of(), expectedToFail), new Script()));
         });
     }
 

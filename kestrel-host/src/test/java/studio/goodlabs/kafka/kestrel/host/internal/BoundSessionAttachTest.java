@@ -42,8 +42,7 @@ class BoundSessionAttachTest {
         var ended = new AtomicBoolean();
         var session = new BoundSession("run-1", null, null, new BindingDeclarations.Decoded(null, DIGEST, Set.of(), List.of(), null),
                 BindingLimits.defaults().withTimers(timers), 600_000, event -> {},
-                () -> RemoteProto.Run.newBuilder().setState(ended.get() ? RemoteProto.RunState.RUN_STATE_TERMINAL : RemoteProto.RunState.RUN_STATE_RUNNING).build(),
-                ended::get);
+                () -> RemoteProto.Run.newBuilder().setState(ended.get() ? RemoteProto.RunState.RUN_STATE_TERMINAL : RemoteProto.RunState.RUN_STATE_RUNNING).build());
         session.lane().command(new BindingMachine.In.AwaitAttach());
         var first = new Recorder();
         var firstObserver = session.observer("s1", first);

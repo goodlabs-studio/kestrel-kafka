@@ -75,11 +75,11 @@ class ComposeScenarioTest {
 
     /** The catalogue's lost-response experiment as the host instantiates it: its definition carries the revision and arguments. */
     private RemoteProto.ScenarioDefinition baseWire() {
-        return RemoteCatalogue.instantiate(core, "produce.before-apply-disconnect-idempotent", "2", Map.of("topic", "orders"), core.features()).getDefinition();
+        return RemoteCatalogue.instantiate(core, "produce.before-apply-disconnect-idempotent", "3", Map.of("topic", "orders"), core.features()).getDefinition();
     }
 
     private static PortableScenario catalogue() {
-        return Catalogue.instantiate("produce.before-apply-disconnect-idempotent", "2", Map.of("topic", "orders")).definition();
+        return Catalogue.instantiate("produce.before-apply-disconnect-idempotent", "3", Map.of("topic", "orders")).definition();
     }
 
     /** The same experiment revised by its author to declare where an independent witness and an independent read may be added. */

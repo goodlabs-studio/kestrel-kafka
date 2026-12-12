@@ -16,7 +16,7 @@ The engine still owns the independent backend witnesses and correctness verdict.
 | Execute a declared actor plan with the Java client adapter KESTREL ships | `ExecutionRequest.of(...).on(target).managed(ref)` with a registered provider, started with `kestrel.scenarios().start` or `run` |
 | Test your own client or application, with its product interventions | `.operations(binding, interventions...)` with your own `OperationBinding`: KESTREL invokes the operations you declare in the experiment's sequence and judges the Kafka obligations ([consumer workflows](consumer-workflows.md#test-your-own-implementation)) |
 | Own the control lane yourself (advanced) | `.external(binding)` with `startExternal` and `ExternalWorkloadBinding`, or the remote run and workload-signal API |
-| Execute a Java-authored scenario with application code | A native workload binding or the lower-level `WorkloadDriver` |
+| Execute a Java-authored scenario with application code | A native `Workload<R>` binding (`ExecutionRequest.of(nativeDefinition).on(target).workload(...)`) |
 | Own the cluster and all sequencing yourself | [Imperative control](imperative.md) |
 
 All runner-owned modes use the canonical scenario semantics. Managed execution does not automatically support
@@ -80,7 +80,7 @@ fails the gate unless a justification names that revision and says why, so reduc
 passes is reported as an improvement. How to run it, and how to supply a baseline and justifications, is in
 [pinned consumption](../../development/pinned-consumption.md#managed-qualification-report-and-regression-gate).
 
-To see what a given provider admits, ask it: `preflight` a `managed` request for each revision of `kestrel.catalogue().listDescriptors()`.
+To see what a given provider admits, ask it: `preflight` a `managed` request for each revision of `kestrel.catalogue().descriptors()`.
 
 The [native acceptance fixture](../../../kestrel-tests/kfake-backend/src/test/java/studio/goodlabs/kafka/kestrel/tests/kfake/KafkaActorExecutorTest.java)
 shows the managed execution API with real Kafka Java clients against the kfake sidecar, including held Produce

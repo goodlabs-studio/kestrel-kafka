@@ -31,6 +31,11 @@ const FlushCache = "flush-application-cache"
 // uses the client's idempotent producer and retries; a defective one does not and swallows the failure it cannot report.
 type OrderPublisher struct {
 	resilient bool
+	// cachesMetadata is a defect: a topic asked about before is answered from the product's own cache and nothing is reported of it.
+	cachesMetadata bool
+	askedMetadata  map[string]bool
+	// impatient is a defect: an observation interval is not observed. The publisher returns at once and reports the whole interval as the time it took.
+	impatient bool
 
 	mu         sync.Mutex
 	publishers map[string]*publisher
@@ -58,6 +63,20 @@ func NewOrderPublisher(resilient bool) *OrderPublisher {
 	return &OrderPublisher{resilient: resilient, publishers: map[string]*publisher{}, flushed: map[string]bool{}}
 }
 
+// CacheMetadata makes the publisher answer a topic it has asked about before from its own cache and report nothing of that answer: a defect
+// KESTREL cannot tell from a skipped request, so it must never pass.
+func (p *OrderPublisher) CacheMetadata() *OrderPublisher {
+	p.cachesMetadata = true
+	return p
+}
+
+// Impatient makes the publisher skip the quiet interval it is asked to observe and report the whole of it as the time it took: a claim is not the
+// obligation, because the engine measures the interval around the invocation, so the run must never pass.
+func (p *OrderPublisher) Impatient() *OrderPublisher {
+	p.impatient = true
+	return p
+}
+
 // Binding registers what the publisher can perform: the operations it knows how to do, and the product action it can perform at a pause.
 func (p *OrderPublisher) Binding() *Binding {
 	// --8<-- [start:binding-registration]
@@ -65,7 +84,7 @@ func (p *OrderPublisher) Binding() *Binding {
 		Product: p,
 		Operations: map[string]Operation{
 			"open": p.openPublisher, "close": p.closePublisher, "metadata": p.metadata, "produce": p.produce, "queue_produce": p.queueProduce,
-			"await_acks": p.awaitAcks, "no_acks": p.noAcks, "readback": p.readback,
+			"await_acks": p.awaitAcks, "no_acks": p.noAcks, "readback": p.readback, "seed_record": p.seedRecord, "wire_metadata": p.wireMetadata,
 		},
 		Interventions: map[string]Intervention{FlushCache: p.flushCache},
 	}
@@ -158,8 +177,8 @@ func (p *OrderPublisher) metadata(ctx context.Context, call *Call) (*remotev1.Ac
 	return nil, err
 }
 
-func (p *OrderPublisher) recordOf(call *Call, input *remotev1.ActorRecordInput) *kgo.Record {
-	record := &kgo.Record{Topic: call.Opened.Topic, Value: []byte(input.GetValue()), Partition: int32(input.GetPartition().GetFixed())}
+func (p *OrderPublisher) recordOf(call *Call, topic string, input *remotev1.ActorRecordInput) *kgo.Record {
+	record := &kgo.Record{Topic: topic, Value: []byte(input.GetValue()), Partition: int32(input.GetPartition().GetFixed())}
 	if input.Key != nil {
 		record.Key = []byte(input.GetKey())
 	}
@@ -169,22 +188,125 @@ func (p *OrderPublisher) recordOf(call *Call, input *remotev1.ActorRecordInput) 
 	return record
 }
 
-// produce publishes and waits for the broker's answer. A defective publisher swallows a failure it cannot report.
+// topicOf is the topic a send addresses: the one the action names, or the plan's primary topic when it names none (feature scenario.topic-addressing.v1).
+func topicOf(call *Call, named string) string {
+	if named != "" {
+		return named
+	}
+	return call.Opened.Topic
+}
+
+// sentRecord is what became of one record: where the broker acknowledged it, or the error the client saw. It is the consumer's claim, never
+// the plan's expectation.
+func sentRecord(topic string, input *remotev1.ActorRecordInput, results kgo.ProduceResults) *remotev1.ActorSentRecord {
+	sent := &remotev1.ActorSentRecord{Topic: topic, Partition: uint32(input.GetPartition().GetFixed()), Key: input.Key, Value: input.GetValue()}
+	if err := results.FirstErr(); err != nil {
+		sent.Error = err.Error()
+		return sent
+	}
+	offset := results[0].Record.Offset
+	sent.Offset = &offset
+	return sent
+}
+
+// produce publishes and waits for the broker's answer, and reports what the client saw for each record. A defective publisher swallows a
+// failure it cannot report: it carries on, and the receipt says what it saw.
 func (p *OrderPublisher) produce(ctx context.Context, call *Call) (*remotev1.ActorCompletionReport, error) {
 	action := call.Action.GetProduce()
 	pub, err := p.publisherOf(action.GetActor())
 	if err != nil {
 		return nil, err
 	}
+	receipt := &remotev1.ActorProduceReceipt{Actor: action.GetActor()}
+	topic := topicOf(call, action.GetTopic())
 	for _, input := range action.GetRecords() {
 		wait, cancel := context.WithTimeout(ctx, 60*time.Second)
-		err := pub.client.ProduceSync(wait, p.recordOf(call, input)).FirstErr()
+		results := pub.client.ProduceSync(wait, p.recordOf(call, topic, input))
 		cancel()
-		if err != nil && p.resilient {
-			return nil, err
+		if results.FirstErr() != nil && p.resilient {
+			return nil, results.FirstErr()
+		}
+		receipt.Records = append(receipt.Records, sentRecord(topic, input, results))
+	}
+	return &remotev1.ActorCompletionReport{OperationReceipts: []*remotev1.ActorClientOperationReceipt{{Action: call.Ref,
+		Operation: &remotev1.ActorClientOperationReceipt_Produce{Produce: receipt}}}}, nil
+}
+
+// seedRecord places one record where the plan says with a producer of its own (the product's setup helper), and reports its acknowledgement.
+func (p *OrderPublisher) seedRecord(ctx context.Context, call *Call) (*remotev1.ActorCompletionReport, error) {
+	action := call.Action.GetSeedRecord()
+	client, err := kgo.NewClient(kgo.SeedBrokers(call.Opened.BootstrapServers...), kgo.ClientID(call.Opened.ClientIDPrefix+".seed"),
+		kgo.RecordPartitioner(kgo.ManualPartitioner()))
+	if err != nil {
+		return nil, err
+	}
+	defer client.Close()
+	wait, cancel := context.WithTimeout(ctx, time.Duration(action.GetTimeoutMillis())*time.Millisecond)
+	defer cancel()
+	input := &remotev1.ActorRecordInput{Value: action.GetValue(), Partition: &remotev1.WorkloadPartition{Selector: &remotev1.WorkloadPartition_Fixed{Fixed: action.GetPartition()}}}
+	results := client.ProduceSync(wait, &kgo.Record{Topic: action.GetTopic(), Partition: int32(action.GetPartition()), Value: []byte(action.GetValue())})
+	if results.FirstErr() != nil {
+		return nil, results.FirstErr()
+	}
+	return &remotev1.ActorCompletionReport{OperationReceipts: []*remotev1.ActorClientOperationReceipt{{Action: call.Ref,
+		Operation: &remotev1.ActorClientOperationReceipt_Seed{Seed: &remotev1.ActorSeedReceipt{Record: sentRecord(action.GetTopic(), input, results)}}}}}, nil
+}
+
+// wireMetadata asks the cluster for the named topic with the exact Metadata request it was handed and reports the answer as it received it: the
+// topic's error, each partition's error, leader and replicas, the brokers, and the topic's id. It is told what to ask and never what to expect.
+func (p *OrderPublisher) wireMetadata(ctx context.Context, call *Call) (*remotev1.ActorCompletionReport, error) {
+	action := call.Action.GetWireMetadata()
+	pub, err := p.publisherOf(action.GetActor())
+	if err != nil {
+		return nil, err
+	}
+	request := kmsg.NewPtrMetadataRequest()
+	request.Version = int16(action.GetVersion())
+	request.AllowAutoTopicCreation = action.GetAllowAutoCreation()
+	topic := kmsg.NewMetadataRequestTopic()
+	name := action.GetTopic()
+	topic.Topic = &name
+	request.Topics = []kmsg.MetadataRequestTopic{topic}
+	wait, cancel := context.WithTimeout(ctx, time.Duration(action.GetTimeoutMillis())*time.Millisecond)
+	defer cancel()
+	response, err := request.RequestWith(wait, pub.client)
+	if err != nil {
+		return nil, err
+	}
+	p.mu.Lock()
+	cached := p.cachesMetadata && p.askedMetadata[name]
+	if p.askedMetadata == nil {
+		p.askedMetadata = map[string]bool{}
+	}
+	p.askedMetadata[name] = true
+	p.mu.Unlock()
+	if cached {
+		return nil, nil
+	}
+	observation := &remotev1.ActorWireMetadataObservation{Action: call.Ref, Topic: name}
+	for _, t := range response.Topics {
+		if t.Topic == nil || *t.Topic != name {
+			continue
+		}
+		code := int32(t.ErrorCode)
+		observation.TopicError = &code
+		if action.GetVersion() >= 10 && t.ErrorCode == 0 {
+			observation.TopicId = fmt.Sprintf("%x", t.TopicID[:])
+		}
+		for _, partition := range t.Partitions {
+			partitionCode, leader := int32(partition.ErrorCode), partition.Leader
+			observation.Partitions = append(observation.Partitions, &remotev1.MetadataPartitionObservation{Partition: uint32(partition.Partition),
+				ErrorCode: &partitionCode, Leader: &leader, Replicas: partition.Replicas, OfflineReplicas: partition.OfflineReplicas})
 		}
 	}
-	return nil, nil
+	if observation.TopicError == nil {
+		return nil, fmt.Errorf("the Metadata response does not name %q", name)
+	}
+	for _, broker := range response.Brokers {
+		observation.Brokers = append(observation.Brokers, broker.NodeID)
+	}
+	sort.Slice(observation.Brokers, func(i, j int) bool { return observation.Brokers[i] < observation.Brokers[j] })
+	return &remotev1.ActorCompletionReport{Actors: []*remotev1.ActorObservation{{Actor: action.GetActor(), WireMetadata: []*remotev1.ActorWireMetadataObservation{observation}}}}, nil
 }
 
 // queueProduce hands the records to the client and returns at once; their acknowledgements are awaited by a later action.
@@ -196,7 +318,7 @@ func (p *OrderPublisher) queueProduce(ctx context.Context, call *Call) (*remotev
 	}
 	for _, input := range action.GetRecords() {
 		send := &queued{partition: int32(input.GetPartition().GetFixed()), value: input.GetValue(), done: make(chan struct{})}
-		pub.client.Produce(ctx, p.recordOf(call, input), func(record *kgo.Record, err error) {
+		pub.client.Produce(ctx, p.recordOf(call, call.Opened.Topic, input), func(record *kgo.Record, err error) {
 			send.offset, send.err = record.Offset, err
 			close(send.done)
 		})
@@ -244,10 +366,12 @@ func (p *OrderPublisher) noAcks(ctx context.Context, call *Call) (*remotev1.Acto
 		return nil, err
 	}
 	started := time.Now()
-	select {
-	case <-time.After(time.Duration(action.GetTimeoutMillis()) * time.Millisecond):
-	case <-ctx.Done():
-		return nil, ctx.Err()
+	if !p.impatient {
+		select {
+		case <-time.After(time.Duration(action.GetTimeoutMillis()) * time.Millisecond):
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
 	}
 	p.mu.Lock()
 	completed := uint32(0)
@@ -260,6 +384,9 @@ func (p *OrderPublisher) noAcks(ctx context.Context, call *Call) (*remotev1.Acto
 	}
 	p.mu.Unlock()
 	elapsed := uint64(time.Since(started).Nanoseconds())
+	if p.impatient {
+		elapsed = uint64(time.Duration(action.GetTimeoutMillis()) * time.Millisecond)
+	}
 	return controlReceipt(call, &remotev1.ActorControlReceipt_Quiet{Quiet: &remotev1.ActorQuietCallbacks{Actor: action.GetActor(), ElapsedNanos: &elapsed, Completions: &completed}}), nil
 }
 
@@ -277,6 +404,11 @@ func controlReceipt(call *Call, observation any) *remotev1.ActorCompletionReport
 // readback reads what the application's own consumer receives from the start of every partition of the topic, up to where the log ended when it
 // looked, under the isolation it was asked to read at; it is told what to read and never what to expect to find.
 func (p *OrderPublisher) readback(ctx context.Context, call *Call) (*remotev1.ActorCompletionReport, error) {
+	return readTopic(ctx, call)
+}
+
+// readTopic reads what the product's own consumer receives from the start of every partition, under the isolation the action names, for any product that registers a readback.
+func readTopic(ctx context.Context, call *Call) (*remotev1.ActorCompletionReport, error) {
 	committed := call.Action.GetReadback().GetIsolation() == remotev1.ReadIsolation_READ_ISOLATION_READ_COMMITTED
 	isolation := kgo.ReadUncommitted()
 	level := int8(0)
@@ -340,8 +472,10 @@ func (p *OrderPublisher) readback(ctx context.Context, call *Call) (*remotev1.Ac
 		assignments[topic][partition] = kgo.NewOffset().AtStart()
 		remaining[partition] = end[partition] > 0
 	}
+	// A transaction leaves control records (its commit or abort marker) at the end of what it wrote, and a consumer that never sees them cannot tell that
+	// it has reached the end of the log it was asked to read: it keeps them, for that purpose only, and does not report them as records.
 	consumer, err := kgo.NewClient(kgo.SeedBrokers(call.Opened.BootstrapServers...), kgo.ClientID(call.Opened.ClientIDPrefix+".readback"), kgo.FetchIsolationLevel(isolation),
-		kgo.ConsumePartitions(assignments))
+		kgo.KeepControlRecords(), kgo.ConsumePartitions(assignments))
 	if err != nil {
 		return nil, err
 	}
@@ -352,7 +486,13 @@ func (p *OrderPublisher) readback(ctx context.Context, call *Call) (*remotev1.Ac
 			if r.Offset >= end[r.Partition] {
 				return
 			}
-			observed := &remotev1.ActorObservedRecord{Topic: r.Topic, Partition: uint32(r.Partition), Offset: uint64(r.Offset)}
+			if r.Attrs.IsControl() {
+				if r.Offset+1 >= end[r.Partition] {
+					remaining[r.Partition] = false
+				}
+				return
+			}
+			observed :=&remotev1.ActorObservedRecord{Topic: r.Topic, Partition: uint32(r.Partition), Offset: uint64(r.Offset)}
 			if r.Key != nil {
 				key := string(r.Key)
 				observed.Key = &key

@@ -291,20 +291,6 @@ public final class RemoteServices {
             core.checkInstance(instance);
             core.checkFeatures(features);
         }
-        @Override public void listScenarios(RemoteProto.ListScenariosRequest request,
-                StreamObserver<RemoteProto.ListScenariosResponse> out) {
-            unary(out, () -> {
-                admit(request.getHostInstanceId(), request.getRequiredFeaturesList());
-                return RemoteProto.ListScenariosResponse.newBuilder().addAllScenarios(RemoteCatalogue.list(core, request.getRequiredFeaturesList())).build();
-            });
-        }
-        @Override public void describeScenario(RemoteProto.DescribeScenarioRequest request,
-                StreamObserver<RemoteProto.CatalogueScenario> out) {
-            unary(out, () -> {
-                admit(request.getHostInstanceId(), request.getRequiredFeaturesList());
-                return RemoteCatalogue.describe(core, request.getId(), request.getRevision(), request.getRequiredFeaturesList());
-            });
-        }
         @Override public void listScenarioDescriptors(RemoteProto.ListScenarioDescriptorsRequest request,
                 StreamObserver<RemoteProto.ListScenarioDescriptorsResponse> out) {
             unary(out, () -> {

@@ -56,7 +56,8 @@ class InputsOnlyInvocationTest {
         for (var name : bindable) {
             var kind = RemoteProto.ActorAction.KindCase.valueOf(name.toUpperCase(Locale.ROOT));
             // Readback is the one handed kind whose action holds the records the engine expects: the projection clears them, which the next test shows
-            if (kind == RemoteProto.ActorAction.KindCase.READBACK) continue;
+            // The exact Metadata request (S13) is the other: its expectation of the answer is cleared too
+            if (kind == RemoteProto.ActorAction.KindCase.READBACK || kind == RemoteProto.ActorAction.KindCase.WIRE_METADATA) continue;
             assertThat(expectationsOf(kind)).as("%s is handed to a consumer as it is, so it states no expectation", name).isEmpty();
         }
     }
@@ -69,9 +70,25 @@ class InputsOnlyInvocationTest {
         }
         assertThat(carriers).as("the kinds that embed an expectation are many, so a guard that finds none is broken").hasSizeGreaterThan(10);
         assertThat(BindingDeclarations.bindableKinds()).as("no kind that embeds an expectation can be registered as an operation a consumer is handed")
-                .doesNotContainAnyElementsOf(carriers);
+                .doesNotContainAnyElementsOf(carriers.stream().filter(k -> !k.equals("wire_metadata")).toList());
+        assertThat(carriers).as("the exact Metadata request embeds an expectation and has a projection that clears it").contains("wire_metadata");
         // and the domain projection agrees: none of them has an inputs-only form, so the engine's admission refuses the plan
         assertThat(ActionInputs.projectable(new ActorWorkload.WireProduce("wire", 0, 7, "v", 0, 1000))).isFalse();
+    }
+
+    @Test void theExactMetadataRequestHasWhatItExpectsOfTheAnswerClearedBeforeItIsSent() {
+        var expected = new ActorWorkload.WireMetadata("probe", "t", 12, 3, List.of(new ActorWorkload.MetadataPartition(0, 0, java.util.OptionalInt.of(1), List.of(1), List.of())),
+                List.of(2), 20000);
+        var id = new ActionId("meta");
+        var held = ActorWorkloadCodec.action(new PlannedAction(id, expected), ActionRefs.Form.ID).getWireMetadata();
+        assertThat(held.getExpectedTopicError()).as("what the engine holds").isEqualTo(3);
+        assertThat(held.getPartitionsCount()).isEqualTo(1);
+        var sent = RemoteOperationBinding.request(id, ActionInputs.of(expected), ActionRefs.Form.ID).getWireMetadata();
+        assertThat(sent.hasExpectedTopicError()).as("what the consumer is told: not even that no error is expected").isFalse();
+        assertThat(sent.getPartitionsCount()).isZero();
+        assertThat(sent.getAbsentBrokersCount()).isZero();
+        assertThat(sent.getTopic()).isEqualTo("t");
+        assertThat(sent.getVersion()).isEqualTo(12);
     }
 
     @Test void theOneHandedKindThatHoldsAnExpectationHasItClearedBeforeItIsSent() {

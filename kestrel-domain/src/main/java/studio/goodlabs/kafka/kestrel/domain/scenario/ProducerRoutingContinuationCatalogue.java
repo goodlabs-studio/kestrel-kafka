@@ -76,7 +76,7 @@ final class ProducerRoutingContinuationCatalogue {
         assertions.add(new LogValuesOracle("durable",p,values,Set.of()));
         assertions.add(new StateInvariantOracle("exact durable end",List.of(new StateInvariant.EndOffset("final-offset",p,Comparison.EXACTLY,values.size()))));
         var scenario=new Scenario(id,new ClusterSpecification(2,List.of(new TopicSpec(topic,1)),KafkaTarget.of(3,7)),Set.of(),steps,assertions,Duration.ofMinutes(5));
-        return new Catalogue.Entry(id,"1",description,scenario,List.of(TOPIC),Map.of("topic",topic),topic,"",List.of(),List.of(description),false,Optional.empty(),Optional.of(PlanBuilder.legacy(topic,actors,actions,slots)));
+        return new Catalogue.Entry(id,"1",description,scenario,List.of(TOPIC),Map.of("topic",topic),topic,"",List.of(description),Optional.of(PlanBuilder.legacy(topic,actors,actions,slots)));
     }
     private WireMetadata metadata(OptionalInt leader){return new WireMetadata("probe",topic,12,0,List.of(new MetadataPartition(0,0,leader,List.of(),List.of())),List.of(99),15000);}
     private void write(String value,int bound){actions.add(new Produce("writer",List.of(new ActorWorkload.Record(new Fixed(0),value)),bound));}

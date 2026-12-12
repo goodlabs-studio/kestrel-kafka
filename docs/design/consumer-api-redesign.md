@@ -42,7 +42,7 @@ try (Kestrel k = Kestrel.builder().defaultTarget(target).build()) {
 }
 ```
 
-Entry points: `clusters().open(spec, target)` throws a typed opening error; `tryOpen` returns explicit opening outcome; `scenarios().validate`, `validateBinding`, `start`, `run` (start + wait), `catalogue().list/get/bind`, `backends().describe`. All convenience calls use same lifecycle. `start` returns run handle with status, event cursor/stream, await condition, cancel, outcome/evidence; close cancels active owned run and joins bounded cleanup, does not rewrite terminal verdict. `await` timeout does not cancel by itself. Environment close closes only owned resources; shared registry ownership explicit. Imperative cluster handle exposes endpoints, topology/mutations, state/witness, observations, faults, finish and close. `finish` is evidence freeze, not a magical witness capture. No imperative control of a run-owned cluster by the consuming test.
+Entry points: `clusters().open(spec, target)` throws a typed opening error; `tryOpen` returns explicit opening outcome; `scenarios().validate`, `validateBinding`, `start`, `run` (start + wait), `catalogue().descriptors/describe/instantiate`, `backends().describe`. All convenience calls use same lifecycle. `start` returns run handle with status, event cursor/stream, await condition, cancel, outcome/evidence; close cancels active owned run and joins bounded cleanup, does not rewrite terminal verdict. `await` timeout does not cancel by itself. Environment close closes only owned resources; shared registry ownership explicit. Imperative cluster handle exposes endpoints, topology/mutations, state/witness, observations, faults, finish and close. `finish` is evidence freeze, not a magical witness capture. No imperative control of a run-owned cluster by the consuming test.
 
 Authoring: immutable `Scenario.named(...).cluster(...).workload(...).steps(...).assertions(...).deadline(...).build()`, typed `RuleRef`, `HoldRef`, `ObservationRef`, `WitnessRef<T>`, `ActorRef`, `CheckpointRef`, `InterventionRef`; factories for inject, prepare, await, capture, mutate, sequence, parallel, conditional, repeat, fragment, start/await workload and checkpoint. Builder cannot bypass canonical validator. Portable names serialize with same scope; duplicate name, stale ref, wrong witness type and invalid branch/barrier ordering are refused. General selector factories preserve API/version, topic, partition, broker, group/transaction, connection and occurrence scope. Fault phase explicit, no default conflating before-apply and after-apply; cardinality separate from occurrence scope.
 
@@ -56,7 +56,7 @@ Retain Host, Operations, Sessions, Events, State, Faults, Cluster, Catalogue, Sc
 
 | Java operation | Remote counterpart |
 |---|---|
-| catalogue get/bind | Catalogue DescribeScenario/InstantiateScenario |
+| catalogue describe/instantiate | Catalogue DescribeScenarioDescriptor/InstantiateScenario |
 | validate | ValidateScenario; no target allocation |
 | validateBinding | local consumer verifies supported operations/actor capabilities; host validates declaration and rejects mismatches at CreateRun |
 | start | CreateRun, resolve Operation using idempotency and host instance |

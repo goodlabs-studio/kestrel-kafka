@@ -21,7 +21,7 @@ class AdmittedPlansTest {
 
     private static Catalogue.Entry atRevision(Catalogue.Entry from, String revision) {
         return new Catalogue.Entry(from.id(), revision, from.description(), from.definition(), from.parameters(), from.arguments(), from.topic(),
-                from.group(), from.phases(), from.instructions(), from.nonIdempotentProducer(), from.maxClientTarget());
+                from.group(), from.instructions());
     }
 
     @Test void everyAdmittedRevisionOfOneIdIsSelectedWithItsOwnDefinition() {

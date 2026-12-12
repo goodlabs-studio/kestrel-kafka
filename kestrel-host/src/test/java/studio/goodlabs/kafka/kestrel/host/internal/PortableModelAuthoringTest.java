@@ -110,7 +110,9 @@ class PortableModelAuthoringTest {
         var assertions = List.<Assertion>of(history,
                 new StateInvariantOracle("end offsets across epoch advance", List.of(
                         new StateInvariant.EndOffset("old-end", P, Comparison.EXACTLY, 3), new StateInvariant.EndOffset("new-end", P, Comparison.EXACTLY, 5))),
-                new LogValuesOracle("log", P, List.of("a", "b", "c", "d", "e"), Set.of()));
+                new LogValuesOracle("log", P, List.of("a", "b", "c", "d", "e"), Set.of()),
+                // every send is required to be acknowledged: the definition states it, the contract refuses a definition that does not
+                studio.goodlabs.kafka.kestrel.domain.scenario.ClientOperationAdmission.oracle(workload).orElseThrow());
         var scenario = new Scenario("authored.leader-epoch-history", new ClusterSpecification(2, List.of(new TopicSpec(TOPIC, 1)), KafkaTarget.of(3, 7)),
                 Set.of(), steps, assertions, Duration.ofMinutes(5));
         return new Authored(new PortableScenario(scenario, new WorkloadContract.ActorPlan(workload)), captureOld, captureNew, history);

@@ -15,7 +15,7 @@
 
 | Capability | Java | Remote v1 | Canonical owner |
 | --- | --- | --- | --- |
-| Discover unbound definitions | `CatalogueAccess.listDescriptors`, `describe(Reference)` | `Catalogue.ListScenarioDescriptors`, `DescribeScenarioDescriptor` | `Catalogue.descriptors/describe` |
+| Discover unbound definitions | `CatalogueAccess.descriptors`, `describe(Reference)` | `Catalogue.ListScenarioDescriptors`, `DescribeScenarioDescriptor` | `Catalogue.descriptors/describe` |
 | Bind parameters | `CatalogueAccess.instantiate(Reference, Map)` | existing `InstantiateScenario` | `Catalogue.instantiate` |
 | Inspect portable structure | `ScenarioAccess.validate`, `inspect` | existing `ValidateScenario` | `ScenarioValidation` and existing derived requirements |
 | Additive composition | `ScenarioAccess.compose`, `ScenarioExtension` | `ComposeScenario` | `ScenarioValidation.compose` |
@@ -71,7 +71,7 @@ These examples are signature-driven design tests, not claims of executable suppo
 ### Reuse — #344
 
 ```java
-var ref = new Catalogue.Reference("produce.before-apply-disconnect-idempotent", "2");
+var ref = new Catalogue.Reference("produce.before-apply-disconnect-idempotent", "3");
 var options = new RunOptions(ExecutionTarget.of("kfake"),
     RunOptions.EvidenceRetention.RETAIN_JUDGED_EVIDENCE);
 try (var kestrel = Kestrel.builder().actorExecutor(provider).build()) {

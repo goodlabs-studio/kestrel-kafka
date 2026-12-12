@@ -33,7 +33,7 @@ class ActorObligationsTest {
             if (ActorObligations.mixed(kinds)) mixed++;
             kinds.forEach(kind -> counts.merge(kind, 1, Integer::sum));
         }
-        assertEquals(162, plans);
+        assertEquals(Catalogue.descriptors().stream().filter(d -> d.workloadForm() == Catalogue.WorkloadForm.ACTOR_PLAN).count(), plans, "every typed plan of the registry is classified");
         assertTrue(plans >= mixed);
         final int total = plans;
         assertTrue(counts.values().stream().allMatch(c -> c > 0 && c <= total), counts.toString());
@@ -42,7 +42,7 @@ class ActorObligationsTest {
     @Test void thePlansTheOptionalNativeAdapterExecutesAreNativeOnly() {
         for (var id : List.of("produce.held-head-pipeline", "produce.before-apply-disconnect-idempotent",
                 "produce.before-apply-disconnect-plain", "fetch.compaction-offset-gaps")) {
-            var plan = Catalogue.instantiate(id, id.equals("fetch.compaction-offset-gaps") ? "1" : "2", Map.of()).actorWorkload().orElseThrow();
+            var plan = Catalogue.instantiate(id, id.equals("fetch.compaction-offset-gaps") ? "2" : "3", Map.of()).actorWorkload().orElseThrow();
             assertEquals(EnumSet.of(ActorObligations.Kind.NATIVE_CLIENT), ActorObligations.of(plan), id);
         }
     }

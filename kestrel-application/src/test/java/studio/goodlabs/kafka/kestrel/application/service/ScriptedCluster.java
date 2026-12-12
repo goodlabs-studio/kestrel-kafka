@@ -90,6 +90,7 @@ final class ScriptedCluster implements ClusterBackend {
         all.add(ObservationCapabilities.RESPONSE_WITHHELD);
         all.add(ObservationCapabilities.RESPONSE_RELEASED);
         all.add(ObservationCapabilities.REQUEST_CONNECTION);
+        all.add(ObservationCapabilities.CONNECTION_CLOSED);
         WITH_HOLDS = Set.copyOf(all);
     }
 
@@ -267,6 +268,8 @@ final class ScriptedCluster implements ClusterBackend {
         private final Object lock = new Object();
         private final List<ScenarioEvent> log = new ArrayList<>();
         private final List<FaultRule> rules = new ArrayList<>();
+        /** The connection rules armed now, with the RuleArmed event of each (what a refusal is caused by). */
+        private final Map<RuleId, EventId> connectionRules = new java.util.LinkedHashMap<>();
         private final Map<RuleId, Integer> counts = new HashMap<>();
         /** The latest arming of each rule id: a hold belongs to the arming that made it. */
         private final Map<RuleId, Integer> armings = new HashMap<>();
@@ -389,6 +392,26 @@ final class ScriptedCluster implements ClusterBackend {
                         eventId(seq), seq, clock.instant(), match.rule, match.request, match.phase, "hold-request",
                         Optional.of(match.matched), stamp(match.arming)));
                 held.add(new Held(match.rule, match.request, new HoldId("hold-" + (++holdsMade)), false, faultApplied, match.arming));
+            }
+        }
+
+        /** The connection rules the cluster still has armed. */
+        List<RuleId> armedConnectionRules() {
+            synchronized (lock) {
+                return List.copyOf(connectionRules.keySet());
+            }
+        }
+
+        /** A connection was refused by the connection rule: a ConnectionClosed(REFUSED) caused by the rule's arming. */
+        void refuseConnection(RuleId rule) {
+            synchronized (lock) {
+                EventId armed = connectionRules.get(rule);
+                if (armed == null) {
+                    throw new AssertionError("no connection rule " + rule + " is armed");
+                }
+                record(seq -> new ScenarioEvent.ConnectionClosed(
+                        eventId(seq), seq, clock.instant(), studio.goodlabs.kafka.kestrel.domain.event.ConnectionCloseReason.REFUSED,
+                        Optional.empty(), Optional.of(armed)));
             }
         }
 
@@ -638,6 +661,28 @@ final class ScriptedCluster implements ClusterBackend {
                 }
 
                 @Override
+                public ArmedRule armConnection(studio.goodlabs.kafka.kestrel.domain.fault.ConnectionRule rule) {
+                    if (failArmOf != null && failArmOf.equals(rule.id().value())) {
+                        throw failArmWith != null
+                                ? failArmWith
+                                : new BackendError.TransportFailure("arming " + rule.id() + " failed", null);
+                    }
+                    synchronized (lock) {
+                        noteOperation("arm-connection:" + rule.id());
+                        if (installThenFailArmOf != null && installThenFailArmOf.equals(rule.id().value())) {
+                            connectionRules.put(rule.id(), new EventId("none"));
+                            throw new BackendError.TransportFailure("arming " + rule.id() + " timed out after install", null);
+                        }
+                        armings.merge(rule.id(), 1, Integer::sum);
+                        EventId armed = record(seq -> new ScenarioEvent.RuleArmed(
+                                eventId(seq), seq, clock.instant(), rule.id(), Optional.empty(), stamp(armings.get(rule.id()))));
+                        connectionRules.put(rule.id(), armed);
+                        long cursor = log.stream().filter(e -> e.eventId().equals(armed)).findFirst().orElseThrow().sequence();
+                        return noCursor ? ArmedRule.acknowledged(rule.id()) : new ArmedRule(rule.id(), OptionalLong.of(cursor));
+                    }
+                }
+
+                @Override
                 public List<HoldOutcome> release(RuleId rule) {
                     java.util.concurrent.CountDownLatch gate = releaseGate;
                     if (gate != null) {
@@ -687,7 +732,7 @@ final class ScriptedCluster implements ClusterBackend {
                         throw new BackendError.TransportFailure("disarming " + rule + " failed", null);
                     }
                     synchronized (lock) {
-                        if (!rules.removeIf(r -> r.id().equals(rule))) {
+                        if (!rules.removeIf(r -> r.id().equals(rule)) && connectionRules.remove(rule) == null) {
                             // The backend contract (#160): a rule that is not armed is not found.
                             throw new BackendError.NotFound("no rule " + rule + " is armed");
                         }

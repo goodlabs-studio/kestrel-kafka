@@ -11,12 +11,13 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 import studio.goodlabs.kafka.kestrel.definition.internal.ActionRefs;
 import studio.goodlabs.kafka.kestrel.domain.assertion.ActorReadReport;
 import studio.goodlabs.kafka.kestrel.domain.assertion.ControlLaneReport;
+import studio.goodlabs.kafka.kestrel.domain.assertion.ClientOperationReport;
+import studio.goodlabs.kafka.kestrel.domain.assertion.ProtocolExchangeReport;
 import studio.goodlabs.kafka.kestrel.domain.assertion.WorkloadObservations;
 import studio.goodlabs.kafka.kestrel.domain.identity.ActionId;
 import studio.goodlabs.kafka.kestrel.domain.scenario.ActorReportContract;
@@ -42,17 +43,17 @@ final class BoundSession {
     private final Streams streams;
     private final BindingLane lane;
     private final Supplier<RemoteProto.Run> snapshot;
-    /** Whether the run's outcome is already recorded, read when an Attach arrives: see {@link #attach}. */
-    private final BooleanSupplier runEnded;
     /** Receipts admitted so far, in the order the plan's actions were performed. Written on the lane, read after the last action. */
     private final Object receiptsLock = new Object();
     private final List<ControlLaneReport.Receipt> control = new ArrayList<>();
     private final List<ActorReadReport.Read> reads = new ArrayList<>();
+    private final List<ClientOperationReport.Receipt> operations = new ArrayList<>();
+    private final List<ProtocolExchangeReport.Receipt> exchanges = new ArrayList<>();
     private volatile boolean cancelRequested;
     private volatile long startedMillis;
 
     BoundSession(String runId, ActorWorkload plan, RemoteProto.ActorWorkload wirePlan, BindingDeclarations.Decoded declaration, BindingLimits limits,
-            long deadlineMillis, Consumer<BindingMachine.Ev> events, Supplier<RemoteProto.Run> snapshot, BooleanSupplier runEnded) {
+            long deadlineMillis, Consumer<BindingMachine.Ev> events, Supplier<RemoteProto.Run> snapshot) {
         this.runId = runId;
         this.plan = plan;
         this.wirePlan = wirePlan;
@@ -60,7 +61,6 @@ final class BoundSession {
         this.limits = limits;
         this.deadlineMillis = deadlineMillis;
         this.snapshot = snapshot;
-        this.runEnded = runEnded;
         this.streams = new Streams();
         var bounds = new BindingMachine.Bounds(limits.attachMillis(), limits.reattachMillis(), limits.heartbeatMillis(), limits.missBudget(),
                 limits.openMillis(), limits.cleanupMillis());
@@ -109,12 +109,16 @@ final class BoundSession {
                     return "the receipt is over its bound or carries fields this host does not know";
                 ActionRefs.requireForm(fragment, ActionRefs.formOf(wirePlan));
                 // A receipt answers its own action and nothing else: the families that can be admitted one action at a time are the acknowledgments and quiet
-                // intervals of the control lane and the reads.
-                if (fragment.getCompletedCount() > 0 || fragment.getActorsCount() > 0 || fragment.getCoordinatorsCount() > 0 || fragment.getLogsCount() > 0
-                        || fragment.getWireResponsesCount() > 0)
+                // intervals of the control lane, the reads, the receipts of the operations that send records and the answer of an exact Metadata request.
+                if (fragment.getCompletedCount() > 0 || fragment.getCoordinatorsCount() > 0 || fragment.getLogsCount() > 0
+                        || fragment.getWireResponsesCount() > 0 || !onlyExactMetadata(fragment))
                     return "a receipt carries only the typed receipt of its own action; a completion is the host's to assemble";
                 var newControl = ControlLaneReports.domain(fragment).map(ControlLaneReport::receipts).orElse(List.of());
                 var newReads = ActorReadReports.domain(wirePlan, fragment).map(ActorReadReport::reads).orElse(List.of());
+                var newOperations = ClientOperationReports.decode(fragment).map(ClientOperationReport::receipts).orElse(List.of());
+                var newExchanges = ProtocolExchangeReports.domain(wirePlan, fragment).map(ProtocolExchangeReport::receipts).orElse(List.of());
+                for (var r : newOperations) if (!r.action().equals(id)) return "an operation receipt for '" + r.action() + "' was reported as the receipt of '" + id + "'";
+                for (var r : newExchanges) if (!r.action().equals(id)) return "a protocol receipt for '" + r.action() + "' was reported as the receipt of '" + id + "'";
                 for (var r : newControl) if (!r.action().equals(id)) return "a control receipt for '" + r.action() + "' was reported as the receipt of '" + id + "'";
                 for (var r : newReads) if (!r.action().equals(id)) return "a read receipt for '" + r.action() + "' was reported as the receipt of '" + id + "'";
                 var all = new ArrayList<WorkloadObservations>();
@@ -124,14 +128,29 @@ final class BoundSession {
                 allReads.addAll(newReads);
                 if (!allControl.isEmpty()) all.add(new ControlLaneReport(allControl));
                 if (!allReads.isEmpty()) all.add(new ActorReadReport(allReads));
+                var allOperations = new ArrayList<>(operations);
+                allOperations.addAll(newOperations);
+                if (!allOperations.isEmpty()) all.add(new ClientOperationReport(allOperations));
+                var allExchanges = new ArrayList<>(exchanges);
+                allExchanges.addAll(newExchanges);
+                if (!allExchanges.isEmpty()) all.add(new ProtocolExchangeReport(allExchanges));
                 ActorReportContract.admit(plan, id, all);
                 control.addAll(newControl);
                 reads.addAll(newReads);
+                operations.addAll(newOperations);
+                exchanges.addAll(newExchanges);
                 return null;
             } catch (IllegalArgumentException | NullPointerException | StatusRuntimeException bad) {
                 return "the receipt of '" + id + "' is not admitted: " + bad.getMessage();
             }
         }
+    }
+
+    /** Whether the only actor observations a receipt carries are exact Metadata answers: the one protocol family a binding can be handed. */
+    private static boolean onlyExactMetadata(RemoteProto.ActorCompletionReport fragment) {
+        for (var observation : fragment.getActorsList())
+            if (!observation.toBuilder().clearActor().clearWireMetadata().build().equals(RemoteProto.ActorObservation.getDefaultInstance())) return false;
+        return true;
     }
 
     /** What the consumer reported, as the typed claims of the plan; called once, after the last action, by the engine's thread. */
@@ -140,6 +159,8 @@ final class BoundSession {
             var all = new ArrayList<WorkloadObservations>();
             if (!control.isEmpty()) all.add(new ControlLaneReport(control));
             if (!reads.isEmpty()) all.add(new ActorReadReport(reads));
+            if (!operations.isEmpty()) all.add(new ClientOperationReport(operations));
+            if (!exchanges.isEmpty()) all.add(new ProtocolExchangeReport(exchanges));
             return List.copyOf(all);
         }
     }
@@ -171,14 +192,12 @@ final class BoundSession {
         };
     }
 
-    /**
-     * Hands the lane the first message of a stream, which is its Attach. A run's outcome becomes visible (to {@code GetRun}, {@code CancelRun}, the
-     * event stream) before the engine's thread has handed {@code RunEnded} to the lane, so an Attach by a consumer that has already seen the run end
-     * could otherwise be decided by a session that does not yet know it. The end is therefore handed over first, here, whenever the outcome is recorded:
-     * an attach made after the run was seen to end is always answered with the terminal run (the lane ignores a second {@code RunEnded}).
-     */
+    /** Hands the lane the first message of a stream, which is its Attach. */
     void attach(String stream, long epoch, RemoteProto.BindingAttach attach) {
-        if (runEnded.getAsBoolean()) lane.submit(new BindingMachine.In.RunEnded());
+        // A run is terminal for every reader before the run tells its session (the session is told after the run's monitors are released), so an
+        // attach that follows what a caller already saw, the run ended, must find the session ended too: told first, on the same ordered lane, never answered
+        // as a stale epoch of a session that had merely released.
+        if (snapshot.get().getState() == RemoteProto.RunState.RUN_STATE_TERMINAL) lane.submit(new BindingMachine.In.RunEnded());
         lane.submit(new BindingMachine.In.Attach(stream, epoch, attach.getConsumerInstanceId(), attach.getDeclarationDigest()));
     }
 

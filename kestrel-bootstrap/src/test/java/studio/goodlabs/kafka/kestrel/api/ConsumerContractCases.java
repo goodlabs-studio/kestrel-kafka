@@ -52,7 +52,7 @@ final class ConsumerContractCases {
             check(ScenarioValidation.validate(definition).isEmpty(), "invalid catalogue entry: " + entry.id() + ": " + ScenarioValidation.validate(definition));
             if (definition.actorPlan().isPresent()) actors++;
         }
-        check(entries.size() == 178 && actors == 162, "unexpected catalogue counts");
+        check(actors == entries.size(), "every catalogue revision is a typed actor plan");
     }
     static void typedContractsAndTarget() {
         var scoped = Catalogue.instantiate("authorization.scoped-topic-batch", "1", Map.of());

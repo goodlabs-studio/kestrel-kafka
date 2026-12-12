@@ -50,10 +50,16 @@ class CancelReleasesClusterTest {
         try (var sidecar = new SidecarProcess(0);
                 var registry = BackendRegistry.of(List.of(new KfakeBackendProvider()));
                 var kestrel = Kestrel.builder().sharedRegistry(registry).build()) {
-            var entry = kestrel.catalogue().instantiate(new Catalogue.Reference(Catalogue.PRODUCE, "8"), Arguments.of("topic", "orders"));
+            // The consumer's own untyped definition: the run waits for a workload that never starts, so the cancel comes while the cluster is active.
+            var definition = studio.goodlabs.kafka.kestrel.api.ScenarioBuilder.named("cancelled-external")
+                    .cluster(new studio.goodlabs.kafka.kestrel.domain.cluster.ClusterSpecification(2,
+                            List.of(new studio.goodlabs.kafka.kestrel.domain.cluster.TopicSpec("orders", 1)), studio.goodlabs.kafka.kestrel.domain.compatibility.KafkaTarget.of(3, 7)))
+                    .steps(new studio.goodlabs.kafka.kestrel.domain.scenario.Step.StartWorkload(), new studio.goodlabs.kafka.kestrel.domain.scenario.Step.AwaitWorkload())
+                    .assertions(new studio.goodlabs.kafka.kestrel.domain.assertion.RequestObservedAssertion(java.util.Optional.empty(), 1))
+                    .deadline(java.time.Duration.ofMinutes(3)).buildExternalPortable();
             var binding = ExternalWorkloadBinding.untyped(ClientProfile.declared("apache-kafka-java", Set.of()));
             var target = new ExecutionTarget("kfake", Map.of("address", sidecar.address()));
-            try (var run = kestrel.scenarios().startExternal(ExecutionRequest.of(entry).on(target).external(binding))) {
+            try (var run = kestrel.scenarios().startExternal(ExecutionRequest.of(definition).on(target).external(binding))) {
                 String opened = run.awaitEndpoints(BOUND).get(0);
                 assertThat(answers(opened)).as("the cluster answers while the run is active").isTrue();
                 run.cancel();

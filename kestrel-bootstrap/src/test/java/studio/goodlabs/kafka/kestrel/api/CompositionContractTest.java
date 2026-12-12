@@ -52,7 +52,7 @@ class CompositionContractTest {
     }
 
     private static Catalogue.Entry entry() {
-        return Catalogue.instantiate("produce.before-apply-disconnect-idempotent", "2", Map.of("topic", "orders"));
+        return Catalogue.instantiate("produce.before-apply-disconnect-idempotent", "3", Map.of("topic", "orders"));
     }
 
     private static PortableScenario base() { return entry().definition(); }
@@ -131,7 +131,7 @@ class CompositionContractTest {
             var steps = new ArrayList<>(base.scenario().steps());
             steps.addAll(List.of(new Step.AwaitWorkloadCheckpoint("baseline"), new Step.ResumeWorkload("baseline")));
             var duplicated = new PortableScenario(new studio.goodlabs.kafka.kestrel.domain.scenario.Scenario("dup", base.scenario().cluster(),
-                    base.scenario().requirements(), steps, base.scenario().assertions().stream().filter(x -> !(x instanceof studio.goodlabs.kafka.kestrel.domain.assertion.ActorReadOracle)).toList(), base.scenario().deadline(), base.scenario().compatibility(),
+                    base.scenario().requirements(), steps, base.scenario().assertions().stream().filter(x -> !(x instanceof studio.goodlabs.kafka.kestrel.domain.assertion.ActorReadOracle) && !(x instanceof studio.goodlabs.kafka.kestrel.domain.assertion.ClientOperationOracle)).toList(), base.scenario().deadline(), base.scenario().compatibility(),
                     List.of()), new studio.goodlabs.kafka.kestrel.domain.scenario.WorkloadContract.Untyped());
             var slottedDuplicate = new PortableScenario(duplicated.scenario(), duplicated.workload(), base.slots(), Optional.empty());
             assertThrows(IllegalArgumentException.class, () -> k.scenarios().compose(slottedDuplicate, extension("baseline", false)));
@@ -176,9 +176,12 @@ class CompositionContractTest {
             assertEquals(Lineage.Kind.DERIVATION, derived.lineage().orElseThrow().kind());
             assertEquals(DefinitionDigest.of(base).orElseThrow(), derived.lineage().orElseThrow().baseDigest());
             assertTrue(derived.slots().isEmpty(), "a slot is a contract about the experiment it was declared for");
-            // A legacy (untyped) workload has no intervention vocabulary to extend.
-            var legacy = Catalogue.instantiate(Catalogue.PRODUCE, "7", Map.of("topic", "orders")).definition();
-            var onLegacy = Derivation.from(legacy).renamed("legacy-derived").restateAll()
+            // An untyped workload has no intervention vocabulary to extend.
+            var untyped = ScenarioBuilder.named("untyped").cluster(new ClusterSpecification(1, List.of(new TopicSpec("orders", 1)), KafkaTarget.of(3, 7)))
+                    .assertions(new RequestObservedAssertion(Optional.empty(), 1)).deadline(Duration.ofSeconds(30))
+                    .steps(new Step.StartWorkload(), new Step.AwaitWorkloadCheckpoint("baseline"), new Step.ResumeWorkload("baseline"), new Step.AwaitWorkload())
+                    .buildExternalPortable();
+            var onLegacy = Derivation.from(untyped).renamed("legacy-derived").restateAll()
                     .atCheckpoint("baseline", true, extraWitness("consumer-check")).build();
             assertThrows(IllegalArgumentException.class, () -> k.scenarios().derive(onLegacy));
         }

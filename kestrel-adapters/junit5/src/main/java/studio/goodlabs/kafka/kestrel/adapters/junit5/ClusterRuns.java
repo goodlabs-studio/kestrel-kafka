@@ -7,12 +7,10 @@ package studio.goodlabs.kafka.kestrel.adapters.junit5;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Map;
 import java.util.Objects;
+import studio.goodlabs.kafka.kestrel.api.Kestrel;
 import studio.goodlabs.kafka.kestrel.application.port.in.ClusterHandle;
 import studio.goodlabs.kafka.kestrel.application.port.in.ClusterOpening;
-import studio.goodlabs.kafka.kestrel.bootstrap.BackendRegistry;
-import studio.goodlabs.kafka.kestrel.bootstrap.KestrelBootstrap;
 import studio.goodlabs.kafka.kestrel.domain.capability.CapabilityId;
 import studio.goodlabs.kafka.kestrel.domain.cluster.ClusterRequest;
 import studio.goodlabs.kafka.kestrel.domain.cluster.ClusterSpecification;
@@ -22,21 +20,17 @@ import studio.goodlabs.kafka.kestrel.domain.outcome.ScenarioOutcome;
 import studio.goodlabs.kafka.kestrel.domain.outcome.ScenarioResult;
 
 /**
- * Opens the cluster a test asked for by declaring a {@code ClusterHandle} parameter (ADR-0014). The cluster is
- * negotiated by {@code openCluster}, exactly as the scenario path negotiates, and a cluster that is not opened is
- * reported by {@link OutcomeMapping} as the scenario path reports it: it never becomes a handle and never passes.
+ * Opens the cluster a test asked for by declaring a {@code ClusterHandle} parameter (ADR-0014), through the test's facade, which
+ * negotiates exactly as it does for a run and owns the handle. A cluster that is not opened is reported by {@link OutcomeMapping} as
+ * the scenario path reports it: it never becomes a handle and never passes.
  */
 final class ClusterRuns {
 
-    private final BackendRegistry registry;
-    private final String backend;
-    private final Map<String, String> options;
-    private final Kestrel configuration;
+    private final Kestrel kestrel;
+    private final KestrelTest configuration;
 
-    ClusterRuns(BackendRegistry registry, String backend, Map<String, String> options, Kestrel configuration) {
-        this.registry = Objects.requireNonNull(registry, "registry");
-        this.backend = Objects.requireNonNull(backend, "backend");
-        this.options = Map.copyOf(options);
+    ClusterRuns(Kestrel kestrel, KestrelTest configuration) {
+        this.kestrel = Objects.requireNonNull(kestrel, "kestrel");
         this.configuration = Objects.requireNonNull(configuration, "configuration");
     }
 
@@ -51,7 +45,7 @@ final class ClusterRuns {
             required.add(new CapabilityId(id));
         }
         request = request.requiring(required.toArray(new CapabilityId[0]));
-        ClusterOpening opening = KestrelBootstrap.openCluster(registry, backend, options).open(request);
+        ClusterOpening opening = kestrel.clusters().tryOpen(request);
         if (opening instanceof ClusterOpening.Opened opened) {
             return opened.handle();
         }
@@ -69,14 +63,14 @@ final class ClusterRuns {
                 try {
                     partitions = Integer.parseInt(topic.substring(colon + 1));
                 } catch (NumberFormatException e) {
-                    throw new IllegalArgumentException("@Kestrel topic '" + topic + "' is not name or name:partitions");
+                    throw new IllegalArgumentException("@KestrelTest topic '" + topic + "' is not name or name:partitions");
                 }
             }
             topics.add(new TopicSpec(name, partitions));
         }
         String[] release = configuration.kafka().split("[.]");
         if (release.length != 2) {
-            throw new IllegalArgumentException("@Kestrel kafka '" + configuration.kafka() + "' is not major.minor");
+            throw new IllegalArgumentException("@KestrelTest kafka '" + configuration.kafka() + "' is not major.minor");
         }
         return new ClusterSpecification(
                 configuration.brokers(),

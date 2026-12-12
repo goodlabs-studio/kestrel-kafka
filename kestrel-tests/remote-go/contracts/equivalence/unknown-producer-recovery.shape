@@ -1,10 +1,16 @@
-experiment produce.unknown-producer-recovery 1
-digest sha-256:4abe0a68462f3d7ea4a6f2cc5a8a887e5b2fabbc164db5ef0207a63dd0bd4795
+experiment produce.unknown-producer-recovery 2
+digest sha-256:4cfa38368bc5d60ab74306758b5e2e3080e794ae49eed55aed7e862622a5f3a0
 outcome PASSED
 assertion complete log values at complete-log true
 assertion no missing or extra appends true
 assertion producer identity recovery orders-0 true
+assertion required client operation outcomes true
 lane arrived:before
 lane resumed:before
 lane arrived:recovered
 lane resumed:recovered
+sent #3 [0@0=r0]
+sent #4 [0@1=r1]
+sent #5 [0@2=r2]
+sent #7 [0@3=post-fault]
+sent #9 [0@4=after]

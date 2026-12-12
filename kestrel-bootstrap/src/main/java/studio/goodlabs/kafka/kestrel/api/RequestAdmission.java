@@ -19,6 +19,7 @@ import studio.goodlabs.kafka.kestrel.definition.DefinitionDigest;
 import studio.goodlabs.kafka.kestrel.domain.assertion.WorkloadObservations;
 import studio.goodlabs.kafka.kestrel.domain.outcome.ScenarioOutcome;
 import studio.goodlabs.kafka.kestrel.domain.outcome.UnsupportedStage;
+import studio.goodlabs.kafka.kestrel.domain.scenario.ElapsedIntervals;
 import studio.goodlabs.kafka.kestrel.domain.scenario.ActorReportContract;
 import studio.goodlabs.kafka.kestrel.domain.scenario.PortableScenario;
 import studio.goodlabs.kafka.kestrel.domain.scenario.Scenario;
@@ -213,7 +214,6 @@ final class RequestAdmission {
         var portable = source.definition();
         var binding = hosted.binding();
         if (binding instanceof HostedBinding.None) return unbound(hosted, portable);
-        if (binding instanceof HostedBinding.Phases phases) return phases(hosted, source, phases);
         if (binding instanceof HostedBinding.NativeWorkload<?>)
             return Optional.of(new Refusal(Preflight.Part.BINDING, "binding.native-workload",
                     new ScenarioOutcome.Invalid("a native workload requires a native definition, not a portable one"), Set.of(Preflight.Part.DEFINITION)));
@@ -227,17 +227,12 @@ final class RequestAdmission {
                 .map(found -> new Refusal(found.part(), found.code(), found.outcome(), found.passed()));
     }
 
-    private static Optional<Refusal> phases(ExecutionRequest.Hosted<?> hosted, DefinitionSource.Portable source, HostedBinding.Phases binding) {
-        return PhaseExecution.refusal(source, hosted.target(), binding.executor())
-                .map(found -> new Refusal(found.part(), found.code(), found.outcome(), found.passed()));
-    }
-
     private static Optional<Refusal> unbound(ExecutionRequest.Hosted<?> hosted, PortableScenario definition) {
         var invalid = ScenarioValidation.validate(definition);
         if (invalid.isPresent()) return Optional.of(new Refusal(Preflight.Part.DEFINITION, "definition.invalid", invalid.orElseThrow(), Set.of()));
         if (definition.hasWorkload())
             return Optional.of(new Refusal(Preflight.Part.BINDING, "binding.workload-required",
-                    new ScenarioOutcome.Invalid("the definition declares a workload, so it needs a managed executor, an operations binding, a phase executor or the external lane"),
+                    new ScenarioOutcome.Invalid("the definition declares a workload, so it needs a managed executor, an operations binding or the external lane"),
                     Set.of(Preflight.Part.DEFINITION)));
         var whole = ScenarioValidation.validate(definition.scenario(), StepScenarioRunner.withoutWorkload());
         if (whole.isPresent()) return Optional.of(new Refusal(Preflight.Part.DEFINITION, "definition.invalid", whole.orElseThrow(), Set.of()));
@@ -301,7 +296,7 @@ final class RequestAdmission {
                         new ScenarioOutcome.Unsupported(Set.of(), UnsupportedStage.PREFLIGHT, "Java typed receipt vocabulary does not cover this actor plan"),
                         Set.of(Preflight.Part.DEFINITION)));
         }
-        var control = new ExternalWorkloadControl<ExternalRun.Completion>(new Object(), binding.client(), definition.externalBarriers(), change -> {});
+        var control = new ExternalWorkloadControl<ExternalRun.Completion>(new Object(), binding.client(), definition.externalBarriers(), ElapsedIntervals.totalMillis(definition.actorPlan()), change -> {});
         var whole = ScenarioValidation.validate(definition.scenario(), StepScenarioRunner.withWorkload(control).withSignals(control));
         if (whole.isPresent()) return Optional.of(new Refusal(Preflight.Part.DEFINITION, "definition.invalid", whole.orElseThrow(),
                 Set.of(Preflight.Part.BINDING, Preflight.Part.EXECUTOR)));

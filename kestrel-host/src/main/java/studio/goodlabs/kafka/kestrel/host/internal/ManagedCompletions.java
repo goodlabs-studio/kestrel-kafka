@@ -66,11 +66,11 @@ final class ManagedCompletions {
                 || action instanceof ActorWorkload.WireConnect
                 // opening a client yields no receipt
                 || action instanceof ActorWorkload.OpenDirectConsumer || action instanceof ActorWorkload.OpenDiscovery
+                // the operations that send records or move a transaction carry the receipt of what the client did and what became of it
+                || studio.goodlabs.kafka.kestrel.domain.scenario.ClientOperationAdmission.supports(action)
                 // ordinal-only in the canonical contract: no receipt is required of them beyond the completed ordinal
-                || action instanceof ActorWorkload.Produce || action instanceof ActorWorkload.Metadata || action instanceof ActorWorkload.SeedRecord
-                || action instanceof ActorWorkload.BeginTransaction || action instanceof ActorWorkload.EndTransaction
+                || action instanceof ActorWorkload.Metadata
                 || action instanceof ActorWorkload.WaitInterval
-                || action instanceof ActorWorkload.AbandonTransaction
                 // data reads carry a receipt of what the client read
                 || studio.goodlabs.kafka.kestrel.domain.scenario.ActorReadAdmission.supports(action)
                 // exact-wire requests carry a receipt of the response the client received
@@ -79,7 +79,7 @@ final class ManagedCompletions {
                 || action instanceof ActorWorkload.QueueProduce || action instanceof ActorWorkload.AwaitAcks || action instanceof ActorWorkload.NoAcks
                 || action instanceof ActorWorkload.ProduceAttempt
                 || action instanceof ActorWorkload.PollRecords || action instanceof ActorWorkload.NativeListOffset
-                || action instanceof ActorWorkload.LookupCoordinator || action instanceof ActorWorkload.StartTransactionInit || action instanceof ActorWorkload.AwaitTransactionInit || action instanceof ActorWorkload.ProbeSupersededTransaction || action instanceof ActorWorkload.ObserveProducerIdentity || action instanceof ActorWorkload.ResolveTransaction || action instanceof ActorWorkload.SettleTransaction || action instanceof ActorWorkload.RecoverTransaction || action instanceof ActorWorkload.StageTransactionalOffset || action instanceof ActorWorkload.StableOffsetFetch || action instanceof ActorWorkload.BatchOffsetFetch || action instanceof ActorWorkload.InitAtCoordinator || action instanceof ActorWorkload.BindGroupCoordinator
+                || action instanceof ActorWorkload.LookupCoordinator || action instanceof ActorWorkload.StartTransactionInit || action instanceof ActorWorkload.AwaitTransactionInit || action instanceof ActorWorkload.ProbeSupersededTransaction || action instanceof ActorWorkload.ObserveProducerIdentity || action instanceof ActorWorkload.ResolveTransaction || action instanceof ActorWorkload.SettleTransaction || action instanceof ActorWorkload.RecoverTransaction || action instanceof ActorWorkload.StageTransactionalOffset || action instanceof ActorWorkload.StableOffsetFetch || action instanceof ActorWorkload.BatchOffsetFetch || action instanceof ActorWorkload.PartitionedOffsetCommit || action instanceof ActorWorkload.PartitionedOffsetFetch || action instanceof ActorWorkload.InitAtCoordinator || action instanceof ActorWorkload.BindGroupCoordinator
                 // group-member control-lane snapshots, a refused commit, exact Metadata and native administration
                 || action instanceof ActorWorkload.AwaitAssignment || action instanceof ActorWorkload.AwaitValues
                 || action instanceof ActorWorkload.BindPartition || action instanceof ActorWorkload.CheckRevocations
@@ -240,6 +240,12 @@ final class ManagedCompletions {
                         .setCommitted(r.committed()).setCommitError(r.commitError()).setAbortAttempted(r.abortAttempted()).setAbortError(r.abortError()), r.settlement(), form));
                 for (var r : resolution.recoveries()) actor(actors, r.actor()).addTransactionRecoveries(ActorTransactionRecoveryObservation.newBuilder()
                         .setAction(ActionRefs.encode(r.action(), form)).setPrior(ActionRefs.encode(r.prior(), form)).setSkipped(r.skipped()).setCommitted(r.committed()));
+            } else if (claim instanceof studio.goodlabs.kafka.kestrel.domain.assertion.PartitionedOffsetReport partitioned) {
+                for (var receipt : partitioned.receipts()) {
+                    var wire = ActorPartitionedOffsetObservation.newBuilder().setAction(ActionRefs.encode(receipt.action(), form));
+                    for (var r : receipt.results()) wire.addResults(studio.goodlabs.kafka.kestrel.definition.internal.ActorWorkloadCodec.partitionOffset(r));
+                    actor(actors, receipt.actor()).addPartitionedOffsets(wire);
+                }
             } else if (claim instanceof studio.goodlabs.kafka.kestrel.domain.assertion.BatchOffsetFetchReport batchOffsets) {
                 for (var receipt : batchOffsets.receipts()) {
                     var wire = ActorBatchOffsetObservation.newBuilder().setAction(ActionRefs.encode(receipt.action(), form));
@@ -261,6 +267,8 @@ final class ManagedCompletions {
                 for (var read : reads.reads()) report.addLogs(ActorLogObservation.newBuilder().setWitness(read.witness()).addAllValues(read.values()));
             } else if (claim instanceof studio.goodlabs.kafka.kestrel.domain.assertion.ActorReadReport reads) {
                 for (var read : reads.reads()) report.addReads(ActorReadReports.encode(read, form));
+            } else if (claim instanceof studio.goodlabs.kafka.kestrel.domain.assertion.ClientOperationReport operations) {
+                for (var receipt : operations.receipts()) report.addOperationReceipts(ClientOperationReports.encode(receipt, form));
             } else if (claim instanceof studio.goodlabs.kafka.kestrel.domain.assertion.ActorWireReport wires) {
                 for (var response : wires.responses()) report.addWireResponses(ActorWireReports.encode(response, form));
             } else if (claim instanceof CoordinatorDiscoveryReport coordinators) {
@@ -285,6 +293,8 @@ final class ManagedCompletions {
                         .setShare(coordinatorKey(r.share())).setGroup(coordinatorKey(r.group())));
             } else if (claim instanceof studio.goodlabs.kafka.kestrel.domain.assertion.ProtocolProbeReport probes) {
                 for (var r : probes.receipts()) actor(actors, r.actor()).addProtocolProbeReceipts(ProtocolProbeReports.encodeReceipt(r, form));
+            } else if (claim instanceof studio.goodlabs.kafka.kestrel.domain.assertion.IntervalReport) {
+                // The engine's own measurement of the plan's intervals: it is evidence the engine holds, not a receipt a consumer reports, so it has no wire form.
             } else throw unsupported(claim);
         }
         actors.values().forEach(report::addActors);

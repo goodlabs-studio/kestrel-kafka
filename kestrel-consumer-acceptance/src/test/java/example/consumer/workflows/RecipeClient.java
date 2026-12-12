@@ -28,19 +28,31 @@ import studio.goodlabs.kafka.kestrel.api.ExecutionTarget;
 import studio.goodlabs.kafka.kestrel.api.ExternalRun;
 import studio.goodlabs.kafka.kestrel.api.ExternalWorkloadBinding;
 import studio.goodlabs.kafka.kestrel.api.Kestrel;
-import studio.goodlabs.kafka.kestrel.domain.assertion.ReadbackReport;
 import studio.goodlabs.kafka.kestrel.domain.compatibility.ClientProfile;
-import studio.goodlabs.kafka.kestrel.domain.scenario.Catalogue;
-import studio.goodlabs.kafka.kestrel.domain.state.ReadIsolation;
+import studio.goodlabs.kafka.kestrel.api.ScenarioBuilder;
+import studio.goodlabs.kafka.kestrel.domain.assertion.RequestObservedAssertion;
+import studio.goodlabs.kafka.kestrel.domain.cluster.ClusterSpecification;
+import studio.goodlabs.kafka.kestrel.domain.cluster.TopicSpec;
+import studio.goodlabs.kafka.kestrel.domain.compatibility.KafkaTarget;
+import studio.goodlabs.kafka.kestrel.domain.kafka.KnownKafkaIds;
+import studio.goodlabs.kafka.kestrel.domain.scenario.PortableScenario;
+import studio.goodlabs.kafka.kestrel.domain.scenario.Step;
 
 /**
  * The external-lane harness of the run-synchronization workflows (W6, W7), which test the lane itself: a consumer that owns the control loop
- * waits for the run's endpoints and for each resume with the run's own bounded waits, never a loop of its own. It is recipe-aware on purpose, since the lane
- * is where a consumer owns the sequence. A consumer that wants KESTREL to own the sequence binds its implementation instead
- * ({@code OrderPublisherBinding}, {@code OrderPublisherPhases}), and no workflow that judges an implementation uses this class.
+ * waits for the run's endpoints and for each resume with the run's own bounded waits, never a loop of its own. It declares its own experiment (three acknowledged sends with a pause
+ * between them), since the lane is where a consumer owns the sequence and the definition has no typed plan. A consumer that wants KESTREL to own the sequence binds its implementation instead
+ * ({@code OrderPublisherBinding}), and no workflow that judges an implementation uses this class.
  */
 final class RecipeClient {
-    static final Catalogue.Reference RECIPE = new Catalogue.Reference("produce.after-apply-response-loss-retry", "8");
+    /** The consumer's own untyped definition: it drives the sends, and KESTREL judges the Produce traffic it observed. */
+    static final PortableScenario DEFINITION = ScenarioBuilder.named("external-lane-produce")
+            .cluster(new ClusterSpecification(1, List.of(new TopicSpec("orders", 1)), KafkaTarget.of(3, 7)))
+            .steps(new Step.StartWorkload(), new Step.AwaitWorkloadCheckpoint("ready"), new Step.ResumeWorkload("ready"),
+                    new Step.AwaitWorkloadCheckpoint("baseline"), new Step.ResumeWorkload("baseline"),
+                    new Step.AwaitWorkloadCheckpoint("retried"), new Step.ResumeWorkload("retried"), new Step.AwaitWorkload())
+            .assertions(new RequestObservedAssertion(java.util.Optional.of(KnownKafkaIds.PRODUCE), 3))
+            .deadline(Duration.ofMinutes(3)).buildExternalPortable();
     static final Duration BOUND = Duration.ofSeconds(60);
 
     private RecipeClient() {}
@@ -54,28 +66,21 @@ final class RecipeClient {
     }
 
     static ExternalRun start(Kestrel kestrel, Path sidecarCache) {
-        var entry = kestrel.catalogue().instantiate(RECIPE, Arguments.of("topic", "orders", "prefix", "example-"));
         var binding = ExternalWorkloadBinding.untyped(ClientProfile.declared("apache-kafka-java:3.9.2", Set.of()));
-        return kestrel.scenarios().startExternal(ExecutionRequest.of(entry).on(target(sidecarCache)).external(binding));
+        return kestrel.scenarios().startExternal(ExecutionRequest.of(DEFINITION).on(target(sidecarCache)).external(binding));
     }
 
-    /** Drives the recipe's declared operations to the end, with the waits the run offers, and completes with what the client read back. */
+    /** Drives the experiment's sends to the end, with the waits the run offers, and completes with nothing to report. */
     static void driveToCompletion(ExternalRun run, String bootstrap) throws Exception {
-        List<ReadbackReport.ObservedRecord> readAtRetried;
-        List<ReadbackReport.ObservedRecord> readAtEnd;
         try (KafkaProducer<byte[], byte[]> producer = new KafkaProducer<>(idempotentProducer(bootstrap))) {
             run.arriveAndAwaitResume("ready", BOUND);
             send(producer, "example-before");
             run.arriveAndAwaitResume("baseline", BOUND);
             send(producer, "example-ambiguous");
-            readAtRetried = readBack(bootstrap, 2);
             run.arriveAndAwaitResume("retried", BOUND);
             send(producer, "example-after");
-            readAtEnd = readBack(bootstrap, 3);
         }
-        run.complete(ExternalRun.Legacy.readback(new ReadbackReport(List.of(
-                new ReadbackReport.Observation(2, ReadIsolation.READ_UNCOMMITTED, readAtRetried),
-                new ReadbackReport.Observation(3, ReadIsolation.READ_UNCOMMITTED, readAtEnd)))));
+        run.complete(new ExternalRun.Bare());
     }
 
     private static Properties idempotentProducer(String bootstrap) {
@@ -91,27 +96,5 @@ final class RecipeClient {
 
     private static void send(KafkaProducer<byte[], byte[]> producer, String value) throws Exception {
         producer.send(new ProducerRecord<>("orders", 0, null, value.getBytes(StandardCharsets.UTF_8))).get(30, TimeUnit.SECONDS);
-    }
-
-    private static List<ReadbackReport.ObservedRecord> readBack(String bootstrap, int expected) {
-        Properties config = new Properties();
-        config.put(ConsumerConfig.BOOTSTRAP_SERVERS_CONFIG, bootstrap);
-        config.put(ConsumerConfig.ISOLATION_LEVEL_CONFIG, "read_uncommitted");
-        config.put(ConsumerConfig.KEY_DESERIALIZER_CLASS_CONFIG, ByteArrayDeserializer.class.getName());
-        config.put(ConsumerConfig.VALUE_DESERIALIZER_CLASS_CONFIG, ByteArrayDeserializer.class.getName());
-        List<ReadbackReport.ObservedRecord> observed = new ArrayList<>();
-        TopicPartition partition = new TopicPartition("orders", 0);
-        try (KafkaConsumer<byte[], byte[]> consumer = new KafkaConsumer<>(config)) {
-            consumer.assign(List.of(partition));
-            consumer.seekToBeginning(List.of(partition));
-            long deadline = System.nanoTime() + Duration.ofSeconds(30).toNanos();
-            while (observed.size() < expected && System.nanoTime() < deadline) {
-                consumer.poll(Duration.ofMillis(200)).forEach(record -> observed.add(new ReadbackReport.ObservedRecord(
-                        record.partition(), record.offset(),
-                        record.key() == null ? null : new String(record.key(), StandardCharsets.UTF_8),
-                        record.value() == null ? null : new String(record.value(), StandardCharsets.UTF_8))));
-            }
-        }
-        return observed;
     }
 }

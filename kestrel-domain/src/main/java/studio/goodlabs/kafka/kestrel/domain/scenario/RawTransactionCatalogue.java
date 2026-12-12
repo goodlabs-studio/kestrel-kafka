@@ -77,7 +77,7 @@ final class RawTransactionCatalogue {
         }
         actions.add(new Close("first")); steps.add(new Step.AwaitWorkload());
         var scenario=new Scenario(id,new ClusterSpecification(2,List.of(new TopicSpec(topic,1)),KafkaTarget.of(3,7)),Set.of(),steps,assertions,Duration.ofMinutes(4));
-        return new Catalogue.Entry(id,"1",description,scenario,List.of(TOPIC),Map.of("topic",topic),topic,"",List.of(),List.of(description),false,Optional.empty(),Optional.of(PlanBuilder.legacy(topic,actors,actions)));
+        return new Catalogue.Entry(id,"1",description,scenario,List.of(TOPIC),Map.of("topic",topic),topic,"",List.of(description),Optional.of(PlanBuilder.legacy(topic,actors,actions)));
     }
     private void open(String a) { actors.add(Actor.classicTransactionWire(a,txn)); actions.add(new Open(a)); exchange(a,DISCOVER,EXACT,0,"",Optional.empty(),0,false); }
     private void init(String a,boolean changed) { exchange(a,INIT,EXACT,0,"",Optional.empty(),0,changed); }

@@ -963,18 +963,10 @@ final class RemoteScenarios {
                             partitionOf(exact.hasPartition(), exact.getPartition(), binding), exact.getExpectedStart(),
                             exact.getExpectedEnd(), records);
                 }
-                case READBACK: {
-                    var phases = new ArrayList<studio.goodlabs.kafka.kestrel.domain.assertion.ReadbackOracle.Expected>();
-                    for (var phase : wire.getReadback().getPhasesList()) {
-                        var records = phase.getRecordsList().stream().map(r ->
-                                new studio.goodlabs.kafka.kestrel.domain.assertion.ReadbackOracle.ExpectedRecord(r.getPartition(), r.getOffset(),
-                                        r.hasKey() ? r.getKey() : null, r.getValue())).toList();
-                        phases.add(new studio.goodlabs.kafka.kestrel.domain.assertion.ReadbackOracle.Expected(phase.getPhase(), readIsolation(phase.getIsolation()), records));
-                    }
-                    return new studio.goodlabs.kafka.kestrel.domain.assertion.ReadbackOracle(phases);
-                }
                 case ACTOR_READ:
                     return ActorReadReports.oracle(wire.getActorRead());
+                case CLIENT_OPERATION:
+                    return studio.goodlabs.kafka.kestrel.definition.internal.AssertionWireCodec.clientOperationOracle(wire.getClientOperation());
                 case ACTOR_WIRE:
                     return ActorWireReports.oracle(wire.getActorWire());
                 case NO_LOSS:
@@ -1025,6 +1017,7 @@ final class RemoteScenarios {
                     var x=wire.getCompressionRetry(); if(!x.hasOldBroker()) throw new IllegalArgumentException("missing old broker");
                     return new studio.goodlabs.kafka.kestrel.domain.assertion.CompressionRetryOracle(partitionOf(x.hasPartition(),x.getPartition(),binding),binding.apply(x.getBefore()),binding.apply(x.getAfter()),x.getCodec(),x.getOldBroker());
                 }
+                case PARTITIONED_OFFSET: {var x=wire.getPartitionedOffset();return new studio.goodlabs.kafka.kestrel.domain.assertion.PartitionedOffsetOracle(binding.apply(x.getActor()),ref(x.getAction()),x.getExpectedList().stream().map(ActorWorkloadCodec::partitionOffset).toList());}
                 case BATCH_OFFSET_FETCH: {var x=wire.getBatchOffsetFetch();if(!x.hasBroker())throw new IllegalArgumentException("missing batch broker");return new studio.goodlabs.kafka.kestrel.domain.assertion.BatchOffsetFetchOracle(binding.apply(x.getActor()),ref(x.getAction()),partitionOf(x.hasPartition(),x.getPartition(),binding),x.getBroker(),binding.apply(x.getBefore()),binding.apply(x.getAfter()),x.getGroupsList().stream().map(ActorWorkloadCodec::groupOffset).map(g->new studio.goodlabs.kafka.kestrel.domain.kafka.GroupOffsetResult(binding.apply(g.group()),g.error(),g.offset())).toList(),x.hasFaultRuleId()?Optional.of(new RuleId(binding.apply(x.getFaultRuleId()))):Optional.empty(),x.hasPreviousWindow()?Optional.of(binding.apply(x.getPreviousWindow())):Optional.empty());}
                 case TRANSACTION_PLACEMENT: {var x=wire.getTransactionPlacement();if(!x.hasBroker())throw new IllegalArgumentException("missing transaction placement broker");return new studio.goodlabs.kafka.kestrel.domain.assertion.TransactionPlacementOracle(binding.apply(x.getTransactionalId()),x.getBroker(),binding.apply(x.getBefore()),binding.apply(x.getAfter()));}
                 case GROUP_PLACEMENT: {var x=wire.getGroupPlacement();if(!x.hasBroker())throw new IllegalArgumentException("missing group placement broker");return new CoordinatorPlacementOracle(binding.apply(x.getGroup()),x.getBroker(),binding.apply(x.getBefore()),binding.apply(x.getAfter()));}
@@ -1208,6 +1201,28 @@ final class RemoteScenarios {
                 return new StateInvariant.OffsetsNeverRegressed(binding.apply(regressed.getBefore()), binding.apply(regressed.getAfter()),
                         partitionOf(regressed.hasPartition(), regressed.getPartition(), binding));
             }
+            case COORDINATOR_IS: {
+                var x = spec.getCoordinatorIs();
+                if (!x.hasBroker()) throw new IllegalArgumentException("a coordinator invariant states its broker (0 is a real claim, so not set is not 0)");
+                return new StateInvariant.CoordinatorIs(studio.goodlabs.kafka.kestrel.definition.internal.ActorWorkloadCodec.coordinatorKind(x.getKind()), binding.apply(x.getKey()), x.getBroker(),
+                        x.getWitnessesList().stream().map(binding).toList());
+            }
+            case COORDINATOR_CHANGED: {
+                var x = spec.getCoordinatorChanged();
+                return new StateInvariant.CoordinatorChanged(studio.goodlabs.kafka.kestrel.definition.internal.ActorWorkloadCodec.coordinatorKind(x.getKind()), binding.apply(x.getKey()),
+                        binding.apply(x.getBefore()), binding.apply(x.getAfter()));
+            }
+            case TRANSACTION_CLOSED: {
+                var x = spec.getTransactionClosed();
+                return new StateInvariant.TransactionClosed(binding.apply(x.getWitness()), binding.apply(x.getTransactionalId()));
+            }
+            case GROUP_MEMBERS: {
+                var x = spec.getGroupMembers();
+                if (!x.hasCount() || x.getRelation() == RemoteProto.MembershipRelation.MEMBERSHIP_RELATION_UNSPECIFIED || x.getRelation() == RemoteProto.MembershipRelation.UNRECOGNIZED)
+                    throw new IllegalArgumentException("missing membership expectation");
+                return new StateInvariant.GroupMembers(binding.apply(x.getGroup()), binding.apply(x.getWitness()), x.getCount(), binding.apply(x.getPrevious()),
+                        StateInvariant.MembershipRelation.valueOf(x.getRelation().name().substring("MEMBERSHIP_RELATION_".length())), binding.apply(x.getHeartbeatAfter()));
+            }
             default:
                 throw new IllegalArgumentException("an invariant states no kind");
         }
@@ -1328,40 +1343,10 @@ final class RemoteScenarios {
 
     /**
      * The domain's observations of the workload, or {@code INVALID_ARGUMENT} for a report that does not state a complete claim.
-     * The sent records and the readbacks are independent claims; a report may carry either or both, and at least one.
+     * It is the sent records the workload reports (a typed plan's reads are reported through its actor completion).
      */
     static WorkloadObservations report(RemoteProto.WorkloadReport wire) {
-        try {
-            var claims = new ArrayList<WorkloadObservations>();
-            if (wire.getSemantics() != RemoteProto.DeliverySemantics.DELIVERY_SEMANTICS_UNSPECIFIED || wire.getRecordsCount() > 0
-                    || wire.getReadbacksCount() == 0) {
-                claims.add(sentRecords(wire));
-            }
-            if (wire.getReadbacksCount() > 0) claims.add(readbacks(wire));
-            return claims.size() == 1 ? claims.get(0) : new studio.goodlabs.kafka.kestrel.domain.assertion.WorkloadObservationBundle(claims);
-        } catch (IllegalArgumentException | NullPointerException bad) {
-            throw invalid("the workload report is not valid: " + bad.getMessage());
-        }
-    }
-
-    private static studio.goodlabs.kafka.kestrel.domain.state.ReadIsolation readIsolation(RemoteProto.ReadIsolation wire) {
-        return switch (wire) {
-            case READ_ISOLATION_READ_UNCOMMITTED -> studio.goodlabs.kafka.kestrel.domain.state.ReadIsolation.READ_UNCOMMITTED;
-            case READ_ISOLATION_READ_COMMITTED -> studio.goodlabs.kafka.kestrel.domain.state.ReadIsolation.READ_COMMITTED;
-            default -> throw new IllegalArgumentException("the read isolation is not stated");
-        };
-    }
-
-    private static studio.goodlabs.kafka.kestrel.domain.assertion.ReadbackReport readbacks(RemoteProto.WorkloadReport wire) {
-        var observations = new ArrayList<studio.goodlabs.kafka.kestrel.domain.assertion.ReadbackReport.Observation>();
-        for (var observation : wire.getReadbacksList()) {
-            var records = observation.getRecordsList().stream().map(r ->
-                    new studio.goodlabs.kafka.kestrel.domain.assertion.ReadbackReport.ObservedRecord(r.getPartition(), r.getOffset(),
-                            r.hasKey() ? r.getKey() : null, r.hasValue() ? r.getValue() : null)).toList();
-            observations.add(new studio.goodlabs.kafka.kestrel.domain.assertion.ReadbackReport.Observation(observation.getPhase(),
-                    readIsolation(observation.getIsolation()), records));
-        }
-        return new studio.goodlabs.kafka.kestrel.domain.assertion.ReadbackReport(observations);
+        return sentRecords(wire);
     }
 
     private static KafkaWorkloadReport sentRecords(RemoteProto.WorkloadReport wire) {

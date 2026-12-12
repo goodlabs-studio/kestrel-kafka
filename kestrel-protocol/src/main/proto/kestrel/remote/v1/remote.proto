@@ -1368,10 +1368,11 @@ service Faults {
   rpc ArmFault(ArmFaultRequest) returns (Operation);
   // Removes one rule the host armed. A mutation. Idempotent once it has succeeded.
   rpc DisarmFault(DisarmFaultRequest) returns (Operation);
-  // Removes every REQUEST rule armed through this service, continuing past failures. A mutation; its result is the report.
-  // It covers request rules only: a connection rule (ArmConnectionRule) is in a ledger of its own, is NOT disarmed by this
-  // call and stays armed until DisarmConnectionRule or the end of the session, so a clean report speaks for request rules
-  // and never for connection rules (owner decision of 2026-11-22: the separate ledger is retained provisionally).
+  // Removes every rule of the family `scope` names that was armed through this service, continuing past failures. A mutation;
+  // its result is the report. Without a scope it covers request rules only: a connection rule (ArmConnectionRule) is in a ledger
+  // of its own and is NOT disarmed by an unscoped call (owner decision of 2026-11-22: the separate ledger is retained
+  // provisionally), so a clean report speaks for the family it covered and never for another. Naming FAULT_SCOPE_CONNECTION_RULES
+  // or FAULT_SCOPE_ALL needs `fault.disarm-scope.v1`.
   rpc DisarmAllFaults(DisarmAllFaultsRequest) returns (Operation);
   // A bounded wait on one rule, replayed from the cursor arming returned, so an event that preceded the call is found. A read.
   rpc WaitFault(WaitFaultRequest) returns (WaitFaultResponse);
@@ -1793,10 +1794,30 @@ message DisarmAllFaultsRequest {
   string idempotency_key = 2;
   repeated string required_features = 3;
   string host_instance_id = 4;
+  // Which family of rules this call covers (#525 S8, the Java `FaultLifecycle.disarmAll(Scope)`). Not set is
+  // FAULT_SCOPE_UNSPECIFIED, which is request rules only, exactly as before the field existed, so a retry identity and every
+  // existing caller are unchanged. A caller that sets a scope must list `fault.disarm-scope.v1` in `required_features`: a host
+  // that does not know the field would silently read it as request rules only, and a caller that asked for CONNECTION_RULES or ALL
+  // must be refused rather than told that nothing is armed. An unknown scope value is INVALID_ARGUMENT, never read as another one.
+  FaultScope scope = 5;
 }
 
-// The report of DisarmAllFaults, which covers REQUEST rules only; a connection rule is neither listed in `disarmed` nor in
-// `residual` and stays armed (it is disarmed with DisarmConnectionRule or by the end of the session).
+// The family of rules a DisarmAllFaults covers (feature `fault.disarm-scope.v1`). The two families share one rule-id namespace
+// and have ledgers of their own, so a report speaks only for the family it covered: a clean report of REQUEST_RULES says nothing
+// about a connection rule, and only ALL says that nothing armed through the service is left.
+enum FaultScope {
+  // Request rules only: the behaviour of the call before it had a scope (owner decision of 2026-11-22). Not an error.
+  FAULT_SCOPE_UNSPECIFIED = 0;
+  FAULT_SCOPE_REQUEST_RULES = 1;
+  // Connection rules only (feature `fault.connection.v1` also applies).
+  FAULT_SCOPE_CONNECTION_RULES = 2;
+  // Both families, disarmed in one report.
+  FAULT_SCOPE_ALL = 3;
+}
+
+// The report of DisarmAllFaults, which covers the family its `scope` names (REQUEST rules when none is named); a connection rule
+// is neither listed in `disarmed` nor in `residual` unless the scope covers it, and otherwise stays armed (it is disarmed with
+// DisarmConnectionRule, with a scope that covers it, or by the end of the session).
 // The report: it is the answer, so the operation SUCCEEDED even when some rule could not be disarmed. A reader that wants
 // "nothing armed" checks that `residual` is empty, and never reads the operation state alone (TIER 2: a non-empty residual
 // is never a clean disarm). Requests a rule had already matched are unaffected by a disarm.
@@ -2109,34 +2130,29 @@ message ConnectionWaitTimedOut {}
 
 // ---- Scenario runs (D9) ---------------------------------------------------------------------------------
 
-// Read-only, host-owned portable recipes. No resource is allocated by these calls.
-// Feature scenario.catalogue.v1. Exact revisions only; definitions use the ordinary run API.
-// The built-in scenario catalogue (docs/design/remote-catalogue.md; feature scenario.catalogue.v1, advertised only when the
-// Scenarios service is served). Every call is an authenticated read by the principal: it takes no idempotency key, keeps no
-// record, provisions nothing and is safe to repeat. An entry is an exact, immutable (id, revision); the set is bounded and static,
-// with no runtime registration, and a revision is a label, never an order or a range (`latest` and an empty revision are not
-// revisions). Unknown id or revision is NOT_FOUND. Normal host-instance, feature and credential refusals apply.
+// Read-only, host-owned portable recipes, in one vocabulary: unbound descriptors, and instantiation of an exact revision. No resource
+// is allocated by these calls (docs/design/remote-catalogue.md). Every call is an authenticated read by the principal: it takes no
+// idempotency key, keeps no record, provisions nothing and is safe to repeat. An entry is an exact, immutable (id, revision); the
+// set is bounded and static, with no runtime registration, and a revision is a label, never an order or a range (`latest` and an
+// empty revision are not revisions). Unknown id or revision is NOT_FOUND. Normal host-instance, feature and credential refusals
+// apply. ListScenarios and DescribeScenario, which bound every entry with its defaults (unbounded) and left out, rather than
+// refused, an entry whose features the request did not list, were removed with their feature scenario.catalogue.v1 (#525, S10).
 service Catalogue {
-  // The entries this request declares features for: an entry whose `required_feature_ids` are not all listed in this request's
-  // `required_features` is left out, not refused, so a client that lists none sees only the entries that need none. Listing
-  // the host's `supported_features` (GetCapabilities) shows every entry the host serves.
-  rpc ListScenarios(ListScenariosRequest) returns (ListScenariosResponse);
-  // PROPOSED, feature scenario.catalogue.descriptors.v1. Metadata for exact revisions, not bound defaults or support claims.
+  // Feature scenario.catalogue.descriptors.v1. Metadata for exact revisions, not bound defaults or support claims.
   // A complete, deterministic snapshot of every registered revision, sorted by id then revision, with no filtering by
   // capability, hold or feature. A snapshot over 2 MiB is RESOURCE_EXHAUSTED, never truncated.
   rpc ListScenarioDescriptors(ListScenarioDescriptorsRequest) returns (ListScenarioDescriptorsResponse);
-  // PROPOSED, feature scenario.catalogue.descriptors.v1. One exact reference; a blank id or revision is NOT_FOUND.
+  // Feature scenario.catalogue.descriptors.v1. One exact reference; a blank id or revision is NOT_FOUND.
   rpc DescribeScenarioDescriptor(DescribeScenarioRequest) returns (CatalogueDescriptor);
-  // The entry with its parameters bound to their defaults. The same declaration of required features as ValidateScenario:
-  // the request must list every one of the entry's `required_feature_ids`, or it is refused UNSUPPORTED naming the missing ones.
-  rpc DescribeScenario(DescribeScenarioRequest) returns (CatalogueScenario);
-  // Validate recipe arguments and return a concrete definition and matching workload, without provisioning.
+  // Validate recipe arguments and return a concrete definition and matching workload, without provisioning. With no arguments every
+  // parameter takes its declared default.
   // An argument that is missing and has no default, one that is not a declared parameter and one that breaks its constraint are
-  // INVALID_ARGUMENT. The same declaration of required features as DescribeScenario applies. Nothing is created: the result is a
+  // INVALID_ARGUMENT. The same declaration of required features as ValidateScenario applies: the request must list every one of the
+  // entry's `required_feature_ids`, or it is refused UNSUPPORTED naming the missing ones. Nothing is created: the result is a
   // value to keep or to pass unchanged to Scenarios.CreateRun with an execution target.
   rpc InstantiateScenario(InstantiateScenarioRequest) returns (CatalogueScenario);
 }
-// PROPOSED. A complete bounded snapshot or a typed refusal, never a silently truncated/filtered list.
+// A complete bounded snapshot or a typed refusal, never a silently truncated/filtered list.
 message ListScenarioDescriptorsRequest {
   repeated string required_features = 1;
   string host_instance_id = 2;
@@ -2153,14 +2169,11 @@ enum CatalogueWorkloadForm {
   CATALOGUE_WORKLOAD_FORM_UNSPECIFIED = 0;
   CATALOGUE_WORKLOAD_FORM_NONE = 1;
   CATALOGUE_WORKLOAD_FORM_EXTERNAL = 2;
-  CATALOGUE_WORKLOAD_FORM_LEGACY_PHASES = 3;
+  reserved 3; // CATALOGUE_WORKLOAD_FORM_LEGACY_PHASES: the phase recipes were retired (#525, S7c)
+  reserved "CATALOGUE_WORKLOAD_FORM_LEGACY_PHASES";
   CATALOGUE_WORKLOAD_FORM_ACTOR_PLAN = 4;
 }
-message ListScenariosRequest {
-  repeated string required_features = 1;
-  string host_instance_id = 2;
-}
-message ListScenariosResponse { repeated CatalogueScenario scenarios = 1; }
+// The exact reference of DescribeScenarioDescriptor.
 message DescribeScenarioRequest {
   // The exact entry. Both are required and neither is a pattern: an unknown pair, an empty revision and `latest` are NOT_FOUND.
   string id = 1;
@@ -2176,37 +2189,6 @@ message InstantiateScenarioRequest {
   repeated string required_features = 4;
   string host_instance_id = 5;
 }
-// Consumer obligations, not evidence. Execute in order, signal each named checkpoint and await resume.
-// Signal completion only after every phase (including consumer checks) succeeds.
-message CatalogueWorkload {
-  string topic = 1;
-  string group = 2; // empty for workloads that do not commit group offsets
-  repeated CataloguePhase phases = 3;
-  bool transactional_producer = 4; // otherwise one idempotent producer unless non_idempotent_producer
-  bool non_idempotent_producer = 5; // workload v3; incompatible with transactional_producer
-  KafkaRelease max_client_release = 6; // optional client ceiling, e.g. name-addressed offsets
-}
-enum CatalogueOperation {
-  CATALOGUE_OPERATION_UNSPECIFIED = 0;
-  CATALOGUE_OPERATION_READY = 1;
-  CATALOGUE_OPERATION_PRODUCE = 2;
-  CATALOGUE_OPERATION_COMMIT_TRANSACTION = 3;
-  CATALOGUE_OPERATION_ABORT_TRANSACTION = 4;
-  CATALOGUE_OPERATION_COMMIT_OFFSET = 5;
-  CATALOGUE_OPERATION_COMMIT_OFFSET_RETRY = 6;
-  CATALOGUE_OPERATION_COMMIT_OFFSET_EXPECT_TIMEOUT = 7;
-  CATALOGUE_OPERATION_METADATA = 8; // explicit named-topic Metadata exchange
-  CATALOGUE_OPERATION_METADATA_EXPECT_TOPIC = 9; // also require named topic and no topic error
-  CATALOGUE_OPERATION_FIND_GROUP_COORDINATOR = 10; // retry COORDINATOR_LOAD_IN_PROGRESS only
-  CATALOGUE_OPERATION_PRODUCE_RECOVER = 11; // bounded retry with Metadata refresh after a failed send
-  CATALOGUE_OPERATION_COMMIT_PARTITIONS = 12; // single batched OffsetCommit
-  CATALOGUE_OPERATION_FETCH_COMMITTED_OFFSETS = 13; // single batched OffsetFetch
-}
-message CatalogueRecordInput {
-  uint32 partition = 1;
-  optional string key = 2; // UTF-8; absent is a null Kafka key, present empty is an empty key
-  string value = 3; // UTF-8
-}
 message CatalogueExpectedRecord {
   uint32 partition = 1;
   uint64 offset = 2;
@@ -2218,25 +2200,8 @@ message CatalogueExpectedRecord {
 message CatalogueReadback {
   ReadIsolation isolation = 1;
   repeated CatalogueExpectedRecord records = 2;
-  bool use_workload_client = 3; // workload v3: same native client, read-uncommitted, topic subscription
-}
-// A requested next offset and expected partition error for a commit, or the
-// expected committed offset for a fetch. For fetch, absent means missing or -1.
-message CatalogueOffsetCheck {
-  uint32 partition = 1;
-  int64 offset = 2;
-  int32 error_code = 3;
-  bool absent = 4;
-}
-message CataloguePhase {
-  CatalogueOperation operation = 1;
-  repeated CatalogueRecordInput records = 2;
-  string checkpoint = 3; // empty means continue, not implicit completion
-  reserved 4; // pre-release workload v1 boolean readback
-  optional uint64 offset = 5; // next offset for group commit operations only
-  CatalogueReadback readback = 6; // absent means no readback required
-  string topic = 7; // workload v3: optional topic override, only for Metadata operations
-  repeated CatalogueOffsetCheck offsets = 8; // workload v3: batched commit/fetch only
+  reserved 3; // use_workload_client: a phase-recipe hint, retired with the phase recipes (#525, S7c)
+  reserved "use_workload_client";
 }
 message CatalogueScenario {
   string id = 1;
@@ -2254,9 +2219,10 @@ message CatalogueScenario {
   repeated string workload_instructions = 7;
   // Declarations and canonical bound values also appear in the concrete definition's provenance. Not set when the definition
   // carries an `actor_workload`: that plan is then the workload.
-  CatalogueWorkload workload = 8;
+  reserved 8; // workload: the phase-recipe description, retired with the phase recipes (#525, S7c)
+  reserved "workload";
   // Sorted unique remote extensions required by the concrete definition, not backend capability IDs. A request that uses this
-  // definition (ListScenarios, DescribeScenario, InstantiateScenario, ValidateScenario, CreateRun) must list every one in its
+  // definition (InstantiateScenario, ValidateScenario, CreateRun) must list every one in its
   // `required_features`; a missing one is refused UNSUPPORTED before any change.
   repeated string required_feature_ids = 9;
 }
@@ -2791,7 +2757,10 @@ message ActorRecordInput {
   string value = 2; // UTF-8 value
   optional string key = 3; // absent is Kafka null; present empty is empty bytes
 }
-message ActorProduce { string actor = 1; repeated ActorRecordInput records = 2; uint32 timeout_millis = 3; }
+// `topic` (feature scenario.topic-addressing.v1, #525 S17): the topic the records are sent to; empty is the workload's primary topic. A named topic
+// must be declared by the definition's cluster and must not be the primary topic's own name. Only `produce` may name a topic: `queue_produce` stays
+// on the primary topic and a non-empty topic there is refused.
+message ActorProduce { string actor = 1; repeated ActorRecordInput records = 2; uint32 timeout_millis = 3; string topic = 4; }
 message ActorWait { string actor = 1; uint32 timeout_millis = 2; }
 message ActorAssignment { string actor = 1; uint32 count = 2; }
 message ActorAssignments {
@@ -2809,7 +2778,7 @@ message ActorEndTransaction {
   uint32 timeout_millis = 3;
   uint32 retry_millis = 4;
 }
-message ActorNoCommittedRecords { uint32 partition = 1; uint32 duration_millis = 2; }
+message ActorNoCommittedRecords { uint32 partition = 1; uint32 duration_millis = 2; string topic = 3; /* scenario.topic-addressing.v1; empty is the primary topic */ }
 message ActorWireConnect { string actor = 1; uint32 partition = 2; uint32 timeout_millis = 3; string route_topic = 4; }
 message ProduceEntityExpectation { TopicPartitionRef partition = 1; string value = 2; repeated int32 errors = 3; }
 enum ThrottleApi { THROTTLE_API_UNSPECIFIED = 0; THROTTLE_API_PRODUCE = 1; THROTTLE_API_FETCH = 2; THROTTLE_API_METADATA = 3; }
@@ -2829,6 +2798,7 @@ message ActorWireProduce {
   string value = 4;
   optional int32 expected_error = 5;
   uint32 timeout_millis = 6;
+  string topic = 7; // scenario.topic-addressing.v1; empty is the primary topic
 }
 // Classic group operations use explicit wire versions: FindCoordinator 3,
 // JoinGroup 5, SyncGroup 3, Heartbeat 3, LeaveGroup 2, OffsetCommit/Fetch 7.
@@ -2954,6 +2924,7 @@ message ActorWirePartitionRead {
   optional int64 expected_high_watermark = 10;
   bool require_records = 11;
   string required_token = 12;
+  string topic = 13; // scenario.topic-addressing.v1; empty is the primary topic
   reserved 8; reserved "metadata_ordinal";
 }
 enum DirectResetPolicy {
@@ -3011,6 +2982,7 @@ message ActorWireListOffset {
   optional int64 timestamp = 4;
   optional int64 expected_offset = 5;
   uint32 timeout_millis = 6;
+  string topic = 7; // scenario.topic-addressing.v1; empty is the primary topic
 }
 enum ActorPollMode { ACTOR_POLL_MODE_UNSPECIFIED = 0; ACTOR_POLL_MODE_ONE_CALL = 1; ACTOR_POLL_MODE_NONEMPTY = 2; ACTOR_POLL_MODE_CONTAINS_VALUE = 3; ACTOR_POLL_MODE_EMPTY_CALL = 4; }
 message ActorPollNative { string actor = 1; ActorPollMode mode = 2; string value = 3; bool tolerate_errors = 4; uint32 timeout_millis = 5; }
@@ -3093,8 +3065,17 @@ message ActorInitAtCoordinator {
 message GroupOffsetResult { string group = 1; optional int32 error_code = 2; optional int64 offset = 3; }
 message ActorBatchOffsetFetch { string actor = 1; uint32 partition = 2; repeated GroupOffsetResult groups = 3; uint32 timeout_millis = 4; }
 message ActorBatchOffsetObservation { ActionRef action = 101 [(legacy_ordinal) = {name: "action_ordinal" number: 1}]; repeated GroupOffsetResult groups = 2;  reserved 1; reserved "action_ordinal"; }
+// What one partition of a multi-partition group offset request answers: its own Kafka error code and the committed offset. `offset` is unset for a
+// partition that has no commit (a fetch answering no offset, with no error) and for a partition whose answer was an error.
+message ActorPartitionOffset { uint32 partition = 1; optional int64 offset = 2; int32 error = 3; bool absent = 4; }
+// Feature scenario.partitioned-offsets.v1. One memberless OffsetCommit naming several partitions of the plan topic on the bound group coordinator connection.
+message ActorPartitionedOffsetCommit { string actor = 1; repeated ActorPartitionOffset checks = 2; uint32 timeout_millis = 3; }
+// Feature scenario.partitioned-offsets.v1. One OffsetFetch naming several partitions of the plan topic on the bound group coordinator connection.
+message ActorPartitionedOffsetFetch { string actor = 1; repeated ActorPartitionOffset checks = 2; uint32 timeout_millis = 3; }
+// What the client received for the action `action`: each partition's error and offset, in the request's partition order.
+message ActorPartitionedOffsetObservation { ActionRef action = 101 [(legacy_ordinal) = {name: "action_ordinal" number: 1}]; repeated ActorPartitionOffset results = 2;  reserved 1; reserved "action_ordinal"; }
 enum AcksMode { ACKS_MODE_UNSPECIFIED = 0; ACKS_MODE_ACKED = 1; ACKS_MODE_SEND_ONLY = 2; ACKS_MODE_UNAVAILABLE = 3; ACKS_MODE_RECOVERED = 4; }
-message ActorWireAcksProduce { string actor = 1; uint32 partition = 2; uint32 version = 3; optional int32 acks = 4; string value = 5; AcksMode mode = 6; uint32 timeout_millis = 7; }
+message ActorWireAcksProduce { string actor = 1; uint32 partition = 2; uint32 version = 3; optional int32 acks = 4; string value = 5; AcksMode mode = 6; uint32 timeout_millis = 7; string topic = 8; /* scenario.topic-addressing.v1; empty is the primary topic */ }
 message ActorWireAcksObservation { ActionRef action = 101 [(legacy_ordinal) = {name: "action_ordinal" number: 1}]; optional bool sent = 2; optional int32 error_code = 3; string transport = 4;  reserved 1; reserved "action_ordinal"; }
 message ActorResolveTransaction { string actor = 1; ActorRecordInput last_record = 2; uint32 produce_millis = 3; uint32 produce_retry_millis = 4; uint32 commit_millis = 5; optional bool retry_commit = 6; uint32 abort_millis = 7; optional bool require_abort = 8; }
 message ActorSettleTransaction { string actor = 1; ActionRef prior = 102 [(legacy_ordinal) = {name: "prior_ordinal" number: 2}];  reserved 2; reserved "prior_ordinal"; }
@@ -3217,6 +3198,8 @@ message ActorAction {
     ActorOpenDiscovery open_discovery = 53; // scenario.topic-lifecycle.v1
     ActorAwaitDiscovery await_discovery = 54; // scenario.topic-lifecycle.v1
     ActorBatchOffsetFetch batch_offset_fetch = 52; // scenario.batch-offset-fetch.v1
+    ActorPartitionedOffsetCommit partitioned_offset_commit = 109; // scenario.partitioned-offsets.v1
+    ActorPartitionedOffsetFetch partitioned_offset_fetch = 110; // scenario.partitioned-offsets.v1
     ActorBindGroupCoordinator bind_group_coordinator = 51; // scenario.group-coordinator-binding.v1
     ActorInitAtCoordinator init_at_coordinator = 50; // scenario.coordinator-discovery.v1
     ActorReadTopics read_topics = 48; // scenario.multi-topic-readback.v1
@@ -3728,6 +3711,12 @@ message BatchOffsetFetchAssertion {
   optional string fault_rule_id = 8; optional string previous_window = 9;
   reserved 2; reserved "ordinal";
 }
+// Feature scenario.partitioned-offsets.v1. The per-partition answers the client must report for the multi-partition offset request `action`: each partition's
+// own error and offset. A request the client does not report is INVALID; a differing answer FAILS.
+message PartitionedOffsetAssertion {
+  string actor = 1; ActionRef action = 102 [(legacy_ordinal) = {name: "ordinal" number: 2}]; repeated ActorPartitionOffset expected = 3;
+  reserved 2; reserved "ordinal";
+}
 message TransactionPlacementAssertion { string transactional_id = 1; optional int32 broker = 2; string before = 3; string after = 4; }
 message GroupPlacementAssertion { string group = 1; optional int32 broker = 2; string before = 3; string after = 4; }
 message GroupBindingAssertion { string actor = 1; ActionRef action = 102 [(legacy_ordinal) = {name: "ordinal" number: 2}]; string lookup_actor = 3; ActionRef lookup = 104 [(legacy_ordinal) = {name: "lookup_ordinal" number: 4}]; string group = 5; optional int32 broker = 6; string before = 7; string after = 8;  reserved 2, 4; reserved "ordinal", "lookup_ordinal"; }
@@ -3901,9 +3890,10 @@ message ScenarioAssertion {
     MetadataTopologyAssertion metadata_topology = 42; // scenario.topic-lifecycle.v1
     FaultApplicationWindowAssertion fault_application_window = 41; // scenario.assert.fault-window.v1
     TransactionCoordinatorRecoveryAssertion transaction_coordinator_recovery = 33; // scenario.transaction-coordinator.v1
-    ReadbackAssertion readback = 102; // scenario.assert.readback.v1
     ActorReadAssertion actor_read = 103; // scenario.actor-read.v1
     ActorWireAssertion actor_wire = 104; // scenario.actor-wire-response.v1
+    PartitionedOffsetAssertion partitioned_offset = 105; // scenario.partitioned-offsets.v1
+    ClientOperationAssertion client_operation = 106; // scenario.client-operation-receipts.v1
     NativeProducerIdentityAssertion native_producer_identity = 32; // scenario.native-producer-identity.v1
     FetchSessionWindowsAssertion fetch_session_windows = 31; // scenario.fetch-session-windows.v1
     FetchLeaderTransitionAssertion fetch_leader_transition = 30; // scenario.fetch-leader-transition.v1
@@ -4212,7 +4202,31 @@ message StateInvariantSpec {
     OpenConnectionsInvariant open_connections = 9; // scenario.assert.connection-count.v1
     TopicIdentityUnchangedInvariant topic_identity_unchanged = 7; // scenario.native-producer.v1
     TopicLayoutInvariant topic_layout = 6; // scenario.native-admin.v1
+    // The four kinds below carry the facts of the coordinator, transaction-state and group-state oracles as generic invariants (#525, S18); a
+    // definition that uses one requires scenario.state-invariants.v1.
+    CoordinatorIsInvariant coordinator_is = 10;
+    CoordinatorChangedInvariant coordinator_changed = 11;
+    TransactionClosedInvariant transaction_closed = 12;
+    GroupMembersInvariant group_members = 13;
   }
+}
+
+// The coordinator of key (a group or a transactional id, by kind) is broker at every named topology witness. With more than one witness they are
+// placed against each other by their frontiers, in the order named, so "at both frontiers" names both.
+message CoordinatorIsInvariant { CoordinatorKind kind = 1; string key = 2; optional int32 broker = 3; repeated string witnesses = 4; }
+// The coordinator of key is not the same broker at before as at after (read later, by frontier).
+message CoordinatorChangedInvariant { CoordinatorKind kind = 1; string key = 2; string before = 3; string after = 4; }
+// The transactional id has no open transaction at the witness: empty or a completed abort, with no start time and no partition.
+message TransactionClosedInvariant { string witness = 1; string transactional_id = 2; }
+// The group has exactly count members at witness (stable when it has any), related as stated to the members at previous (empty exactly for ANY),
+// and, when heartbeat_after names a witness, its sole member is the member identity of the group's last SyncGroup or Heartbeat after that witness.
+message GroupMembersInvariant {
+  string group = 1;
+  string witness = 2;
+  optional uint32 count = 3;
+  string previous = 4;
+  MembershipRelation relation = 5;
+  string heartbeat_after = 6;
 }
 
 message LeaderIsInvariant { string witness = 1; TopicPartitionRef partition = 2; optional int32 broker = 3; }
@@ -4276,43 +4290,11 @@ enum DeliverySemantics {
 // What the caller's producing workload says it did (client reported application evidence, never a broker witness): the records it
 // sent under a deterministic identity (the record's key as UTF-8).
 //
-// `readbacks` is what the workload actually read back through the system under test (feature scenario.assert.readback.v1), one
-// observation per declared readback phase. A report may carry the sent records, the readbacks, or both; `semantics` is required
-// exactly when `records` is not empty or when no readback is reported.
 message WorkloadReport {
   DeliverySemantics semantics = 1;
   repeated ReportedRecord records = 2;
-  repeated ReadbackObservation readbacks = 3;
-}
-
-// The records the client observed for the declared phase `phase` (its zero-based position in the definition's phase list), under
-// `isolation`. The client reports what it read, never a belief that an expectation held.
-message ReadbackObservation {
-  uint32 phase = 1;
-  ReadIsolation isolation = 2;
-  repeated ObservedRecord records = 3;
-}
-
-// One record as the client saw it, at its actual offset. An unset key is a null key, which is distinct from an empty key.
-message ObservedRecord {
-  uint32 partition = 1;
-  uint64 offset = 2;
-  optional string key = 3;
-  optional string value = 4;
-}
-
-// Feature scenario.assert.readback.v1: each declared phase must be reported as read back, and its observed records must begin with
-// the expected ones: a positional prefix per topic-partition at the actual offsets, with the exact key (unset is not empty), value and
-// isolation. Records after the prefix do not fail it and nothing here proves absence. A phase that is not reported is never judged:
-// the run is INVALID, naming the missing readback.
-message ReadbackAssertion {
-  repeated ReadbackExpectation phases = 1;
-}
-
-message ReadbackExpectation {
-  uint32 phase = 1;
-  ReadIsolation isolation = 2;
-  repeated CatalogueExpectedRecord records = 3;
+  reserved 3; // readbacks: a typed plan's Readback action reports its read in ActorCompletionReport (#525, S7c)
+  reserved "readbacks";
 }
 
 message ReportedRecord {
@@ -4956,6 +4938,7 @@ message ActorObservation {
   repeated ActorCoordinatorInitObservation coordinator_inits = 23;
   repeated ActorGroupBindingObservation group_bindings = 24;
   repeated ActorBatchOffsetObservation batch_offsets = 25;
+  repeated ActorPartitionedOffsetObservation partitioned_offsets = 111; // scenario.partitioned-offsets.v1
   repeated ActorThrottleObservation throttle_probes = 32;
   repeated ActorExternalObservation external_actions = 91;
   repeated ActorApiVersionsObservation api_versions = 92;
@@ -5018,7 +5001,72 @@ message ActorCompletionReport {
   // (Produce, ListOffsets, a partition read below Fetch v13 and other than v16, a classic group or transaction request, the routing
   // lookups). Omitting one is never a pass: the run is INVALID.
   repeated ActorWireObservation wire_responses = 7;
+  // Features scenario.client-operation-receipts.v1 and scenario.transaction-receipts.v1: what the client actually did for each Produce, SeedRecord (the record
+  // it sent and the offset it was acknowledged at, or the error it saw), BeginTransaction, EndTransaction and AbandonTransaction (the transition it made and the
+  // error it saw) action the plan declares. Omitting one is never a pass: the run is INVALID (a skipped operation).
+  repeated ActorClientOperationReceipt operation_receipts = 8;
   reserved 1; reserved "completed_actions";
+}
+
+// Feature scenario.client-operation-receipts.v1. The receipt of the Produce or SeedRecord action `action`. The client reports what it did, never a
+// belief that an expectation held: a Produce reports one record per record of the action, in order; a SeedRecord reports its one record.
+message ActorClientOperationReceipt {
+  ActionRef action = 101 [(legacy_ordinal) = {name: "action_ordinal" number: 1}];
+  oneof operation {
+    ActorProduceReceipt produce = 2;
+    ActorSeedReceipt seed = 3;
+    ActorBeginReceipt begin = 4;                 // scenario.transaction-receipts.v1
+    ActorEndReceipt end = 5;                     // scenario.transaction-receipts.v1
+    ActorAbandonReceipt abandon = 6;             // scenario.transaction-receipts.v1
+  }
+  reserved 1; reserved "action_ordinal";
+}
+
+message ActorProduceReceipt { string actor = 1; repeated ActorSentRecord records = 2; }
+
+message ActorSeedReceipt { ActorSentRecord record = 1; }
+
+// Feature scenario.transaction-receipts.v1. The producer identity the client held when a transition completed: the client's own claim, read from the client, which
+// a client that does not expose it leaves unset (an unset identity is not a producer id of zero).
+message ActorHeldIdentity {
+  int64 producer_id = 1;
+  uint32 epoch = 2;
+}
+
+// Feature scenario.transaction-receipts.v1. The transaction a BeginTransaction action began (initializing the client's transactional identity on first use): `identity`
+// is set only when it completed and the client exposes it, and `error` is empty exactly when it completed.
+message ActorBeginReceipt {
+  string actor = 1;
+  ActorHeldIdentity identity = 2;
+  string error = 3;
+}
+
+// Feature scenario.transaction-receipts.v1. How an EndTransaction action ended the transaction: `commit` is the resolution the client performed, which must be the
+// action's own; `error` is what the client saw when the end did not complete (the transaction is then unresolved), empty exactly when it completed.
+message ActorEndReceipt {
+  string actor = 1;
+  bool commit = 2;
+  ActorHeldIdentity identity = 3;
+  string error = 4;
+}
+
+// Feature scenario.transaction-receipts.v1. An AbandonTransaction action disposed of the client. `abort_attempted` is whether it tried to abort first (it must be the
+// action's own policy) and `abort_error` what it saw: the abort is an attempt and never proof, so a refused attempt is observed and is not a failure of the disposal.
+message ActorAbandonReceipt {
+  string actor = 1;
+  bool abort_attempted = 2;
+  string abort_error = 3;
+}
+
+// One record as the client sent it and what became of it: `offset` is set exactly when it was acknowledged, and `error` is empty exactly then. An unset
+// key is a null key, which is distinct from an empty key.
+message ActorSentRecord {
+  string topic = 1;
+  uint32 partition = 2;
+  optional int64 offset = 3;
+  optional string key = 4;
+  string value = 5;
+  string error = 6;
 }
 
 enum ActorWireKind {
@@ -5118,6 +5166,28 @@ message ActorReadExpectation {
   reserved 1; reserved "action_ordinal";
 }
 
+// Features scenario.client-operation-receipts.v1 and scenario.transaction-receipts.v1: the outcome the definition requires of each Produce, SeedRecord, BeginTransaction, EndTransaction and AbandonTransaction action of the plan, judged from the
+// receipt the client reported for it (ActorCompletionReport.operation_receipts). Admission of the receipt (a record that is the one the action sent, from the
+// action's actor) is distinct from this judgment: a failed acknowledgement is an honest observation that is admitted, and whether it satisfies the experiment is
+// decided here. The assertion names every such action of the plan exactly once and no other action (a definition that does not is refused INVALID_ARGUMENT); for a transaction
+// operation ACKNOWLEDGED means it completed as the action says (begun, committed or aborted as requested, disposed of) and FAILED means the client saw an error; an abandonment is a
+// disposal that is always performed (its abort attempt is observed, never judged), so it is only ever ACKNOWLEDGED.
+// An outcome that differs from the expectation is FAILED; a receipt that was not reported is never judged: the run is INVALID, naming the operation.
+message ClientOperationAssertion {
+  repeated ClientOperationExpectation operations = 1;
+}
+
+message ClientOperationExpectation {
+  ActionRef action = 1;
+  ClientOperationOutcome outcome = 2;
+}
+
+enum ClientOperationOutcome {
+  CLIENT_OPERATION_OUTCOME_UNSPECIFIED = 0;  // never valid
+  CLIENT_OPERATION_OUTCOME_ACKNOWLEDGED = 1; // every record was acknowledged by the broker, or the transaction operation completed as the action says
+  CLIENT_OPERATION_OUTCOME_FAILED = 2;       // every record failed, or the transaction operation did not complete, with an error the client saw
+}
+
 message ActorTopicPrefix {
   string topic = 1;
   repeated CatalogueExpectedRecord records = 2;
@@ -5155,7 +5225,7 @@ message CheckpointArrival {
 }
 
 // The workload is done, for a definition with NO typed actor plan and an assertion that reads the workload report: what it reports
-// (records and/or readbacks, at least one present) is a claim, recorded once. A report no assertion reads is INVALID_ARGUMENT, an
+// (records, at least one present) is a claim, recorded once. A report no assertion reads is INVALID_ARGUMENT, an
 // identical one later is REPLAYED, a different one ALREADY_EXISTS.
 message LegacyCompletion { WorkloadReport report = 1; }
 

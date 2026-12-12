@@ -8,8 +8,15 @@ package studio.goodlabs.kafka.kestrel.domain.assertion;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
+import studio.goodlabs.kafka.kestrel.domain.capability.CapabilityId;
+import studio.goodlabs.kafka.kestrel.domain.capability.CapabilityRequirement;
+import studio.goodlabs.kafka.kestrel.domain.capability.ObservationCapabilities;
+import studio.goodlabs.kafka.kestrel.domain.event.ScenarioEvent;
+import studio.goodlabs.kafka.kestrel.domain.kafka.CoordinatorKind;
 import studio.goodlabs.kafka.kestrel.domain.kafka.TopicPartition;
 import studio.goodlabs.kafka.kestrel.domain.state.ConsistencyGuarantee;
+import studio.goodlabs.kafka.kestrel.domain.state.StateAnswer;
 import studio.goodlabs.kafka.kestrel.domain.state.StateQuery;
 import studio.goodlabs.kafka.kestrel.domain.state.StateSnapshot;
 import studio.goodlabs.kafka.kestrel.domain.state.StateValue;
@@ -25,6 +32,11 @@ public sealed interface StateInvariant {
 
     /** The witnesses this invariant reads, with the weakest ordering it needs of each. */
     List<EvidenceAssertion.WitnessRequirement> requirements();
+
+    /** What the invariant needs of the backend beyond reading its witnesses; the oracle adds these to the capabilities of its witnesses. */
+    default Set<CapabilityRequirement> capabilities() {
+        return Set.of();
+    }
 
     /** Why the evidence violates the invariant, or empty if it holds. Throws {@link AssertionEvidenceException} if it cannot decide. */
     Optional<String> violation(Evidence evidence);
@@ -200,6 +212,208 @@ public sealed interface StateInvariant {
                 return Optional.of("the log start of " + partition + " went back from " + then.logStart() + " to " + now.logStart());
             }
             return Optional.empty();
+        }
+    }
+
+    private static Set<CapabilityRequirement> coordinatorCapabilities(CoordinatorKind kind) {
+        return kind == CoordinatorKind.TRANSACTION
+                ? Set.of(new CapabilityRequirement(new CapabilityId("state.field.topology.transaction-coordinator")))
+                : Set.of();
+    }
+
+    private static String named(CoordinatorKind kind) {
+        return kind.name().toLowerCase(java.util.Locale.ROOT);
+    }
+
+    /**
+     * The coordinator of {@code key} (a group or a transactional id, by {@code kind}) is {@code broker} at every named topology witness. A
+     * placement "at both frontiers" names both witnesses, and then they must be placed against each other by their frontiers: a placement shown
+     * at a later witness and never at an earlier one is not a placement held across a window.
+     */
+    record CoordinatorIs(CoordinatorKind kind, String key, int broker, List<String> witnesses) implements StateInvariant {
+        public CoordinatorIs {
+            Objects.requireNonNull(kind, "kind");
+            Objects.requireNonNull(key, "key");
+            witnesses = List.copyOf(witnesses);
+            if (key.isBlank() || broker < 0 || witnesses.isEmpty() || witnesses.stream().anyMatch(String::isBlank) || witnesses.size() != Set.copyOf(witnesses).size()) {
+                throw new IllegalArgumentException("invalid coordinator placement");
+            }
+        }
+
+        @Override
+        public List<EvidenceAssertion.WitnessRequirement> requirements() {
+            return witnesses.stream().map(w -> new EvidenceAssertion.WitnessRequirement(w, "topology", ConsistencyGuarantee.AT_LEAST_FRONTIER)).toList();
+        }
+
+        @Override
+        public Set<CapabilityRequirement> capabilities() {
+            return coordinatorCapabilities(kind);
+        }
+
+        @Override
+        public Optional<String> violation(Evidence evidence) {
+            for (int i = 1; i < witnesses.size(); i++) {
+                requireOrder(evidence, witnesses.get(i - 1), witnesses.get(i));
+            }
+            for (String witness : witnesses) {
+                int shown = CoordinatorLookupOracle.coordinator(evidence, witness, kind, key);
+                if (shown != broker) {
+                    return Optional.of(named(kind) + " " + key + " is placed on broker " + shown + " at " + witness + ", not " + broker);
+                }
+            }
+            return Optional.empty();
+        }
+    }
+
+    /** The coordinator of {@code key} is not the same broker at {@code before} as at {@code after} (read later, by frontier): it moved. */
+    record CoordinatorChanged(CoordinatorKind kind, String key, String before, String after) implements StateInvariant {
+        public CoordinatorChanged {
+            Objects.requireNonNull(kind, "kind");
+            Objects.requireNonNull(key, "key");
+            Objects.requireNonNull(before, "before");
+            Objects.requireNonNull(after, "after");
+            if (key.isBlank() || before.isBlank() || after.isBlank() || before.equals(after)) {
+                throw new IllegalArgumentException("invalid coordinator movement window");
+            }
+        }
+
+        @Override
+        public List<EvidenceAssertion.WitnessRequirement> requirements() {
+            return List.of(before, after).stream().map(w -> new EvidenceAssertion.WitnessRequirement(w, "topology", ConsistencyGuarantee.AT_LEAST_FRONTIER)).toList();
+        }
+
+        @Override
+        public Set<CapabilityRequirement> capabilities() {
+            return coordinatorCapabilities(kind);
+        }
+
+        @Override
+        public Optional<String> violation(Evidence evidence) {
+            requireOrder(evidence, before, after);
+            int then = CoordinatorLookupOracle.coordinator(evidence, before, kind, key);
+            int now = CoordinatorLookupOracle.coordinator(evidence, after, kind, key);
+            return then != now ? Optional.empty() : Optional.of(named(kind) + " " + key + " is still on broker " + now + ": its coordinator did not move");
+        }
+    }
+
+    /** The transactional id has no open transaction at the witness: its state is empty or a completed abort, with no start time and no partition. */
+    record TransactionClosed(String witness, String transactionalId) implements StateInvariant {
+        public TransactionClosed {
+            Objects.requireNonNull(witness, "witness");
+            Objects.requireNonNull(transactionalId, "transactionalId");
+            if (witness.isBlank() || transactionalId.isBlank()) {
+                throw new IllegalArgumentException("missing transaction state scope");
+            }
+        }
+
+        @Override
+        public List<EvidenceAssertion.WitnessRequirement> requirements() {
+            return List.of(EvidenceAssertion.WitnessRequirement.unordered(witness, "transaction-state"));
+        }
+
+        @Override
+        public Optional<String> violation(Evidence evidence) {
+            StateSnapshot snapshot = evidence.witness(witness);
+            if (!(snapshot.query() instanceof StateQuery.TransactionState query) || !query.transactionalId().equals(transactionalId)
+                    || !(snapshot.answer() instanceof StateAnswer.Present present) || !(present.value() instanceof StateValue.TransactionStateValue shown)
+                    || !shown.transactionalId().equals(transactionalId) || !shown.exists()) {
+                throw new AssertionEvidenceException("missing transaction state");
+            }
+            return Set.of("Empty", "CompleteAbort").contains(shown.state()) && shown.startMs().isEmpty() && shown.partitions().isEmpty()
+                    ? Optional.empty()
+                    : Optional.of("transaction " + transactionalId + " still active or in the wrong terminal state: " + shown.state());
+        }
+    }
+
+    /** How the members of a group at a witness relate to the members at an earlier one. */
+    enum MembershipRelation { ANY, SAME, DISJOINT }
+
+    /**
+     * The group has exactly {@code count} members at {@code witness}, and is stable when it has any; related as stated to the members at
+     * {@code previous} (empty exactly when the relation is {@code ANY}); and, when {@code heartbeatAfter} names a witness, its sole member is the
+     * member identity of the last SyncGroup or Heartbeat of the group observed after that witness and through this one.
+     */
+    record GroupMembers(String group, String witness, int count, String previous, MembershipRelation relation, String heartbeatAfter) implements StateInvariant {
+        public GroupMembers {
+            Objects.requireNonNull(group, "group");
+            Objects.requireNonNull(witness, "witness");
+            Objects.requireNonNull(previous, "previous");
+            Objects.requireNonNull(relation, "relation");
+            Objects.requireNonNull(heartbeatAfter, "heartbeatAfter");
+            if (group.isBlank() || witness.isBlank() || count < 0 || (relation == MembershipRelation.ANY) != previous.isEmpty() || !heartbeatAfter.isEmpty() && count != 1) {
+                throw new IllegalArgumentException("invalid membership expectation");
+            }
+        }
+
+        @Override
+        public List<EvidenceAssertion.WitnessRequirement> requirements() {
+            var needs = new java.util.ArrayList<EvidenceAssertion.WitnessRequirement>();
+            needs.add(new EvidenceAssertion.WitnessRequirement(witness, "group-state", ConsistencyGuarantee.AT_LEAST_FRONTIER));
+            if (!previous.isEmpty()) {
+                needs.add(new EvidenceAssertion.WitnessRequirement(previous, "group-state", ConsistencyGuarantee.AT_LEAST_FRONTIER));
+            }
+            if (!heartbeatAfter.isEmpty()) {
+                needs.add(new EvidenceAssertion.WitnessRequirement(heartbeatAfter, "topology", ConsistencyGuarantee.AT_LEAST_FRONTIER));
+            }
+            return List.copyOf(needs);
+        }
+
+        @Override
+        public Set<CapabilityRequirement> capabilities() {
+            return heartbeatAfter.isEmpty() ? Set.of() : Set.of(new CapabilityRequirement(ObservationCapabilities.GROUP_MEMBER));
+        }
+
+        @Override
+        public Optional<String> violation(Evidence evidence) {
+            StateValue.GroupStateValue shown = groupState(evidence, witness);
+            Set<String> members = memberIds(shown);
+            if (members.size() != count || count > 0 && (!shown.exists() || !shown.state().equalsIgnoreCase("stable"))) {
+                return Optional.of("unexpected group state " + shown.state() + " members " + members);
+            }
+            long end = GroupTrafficOracle.frontier(evidence, witness);
+            if (!previous.isEmpty()) {
+                if (GroupTrafficOracle.frontier(evidence, previous) > end) {
+                    throw new AssertionEvidenceException("membership witness order");
+                }
+                Set<String> earlier = memberIds(groupState(evidence, previous));
+                if (relation == MembershipRelation.SAME && !earlier.equals(members) || relation == MembershipRelation.DISJOINT && !java.util.Collections.disjoint(earlier, members)) {
+                    return Optional.of("unexpected membership transition");
+                }
+            }
+            if (!heartbeatAfter.isEmpty()) {
+                long start = GroupTrafficOracle.frontier(evidence, heartbeatAfter);
+                if (start > end) {
+                    throw new AssertionEvidenceException("invalid heartbeat window");
+                }
+                String last = null;
+                for (var event : evidence.trace()) {
+                    if (event instanceof ScenarioEvent.RequestObserved r && r.sequence() > start && r.sequence() <= end && (r.api().value() == 12 || r.api().value() == 14)
+                            && GroupTrafficOracle.names(r, group)) {
+                        last = r.groupMember().orElseThrow().memberId().orElseThrow(() -> new AssertionEvidenceException("member identity missing"));
+                    }
+                }
+                if (last == null || !members.equals(Set.of(last))) {
+                    return Optional.of("sole member is not the observed member");
+                }
+            }
+            return Optional.empty();
+        }
+
+        private StateValue.GroupStateValue groupState(Evidence evidence, String name) {
+            if (!(evidence.witness(name).answer() instanceof StateAnswer.Present present) || !(present.value() instanceof StateValue.GroupStateValue shown) || !shown.group().equals(group)) {
+                throw new AssertionEvidenceException("wrong group witness " + name);
+            }
+            return shown;
+        }
+
+        private static Set<String> memberIds(StateValue.GroupStateValue shown) {
+            Set<String> ids = new java.util.HashSet<>();
+            for (var member : shown.members()) {
+                if (member.memberId().isBlank() || !ids.add(member.memberId())) {
+                    throw new AssertionEvidenceException("invalid member identity");
+                }
+            }
+            return ids;
         }
     }
 

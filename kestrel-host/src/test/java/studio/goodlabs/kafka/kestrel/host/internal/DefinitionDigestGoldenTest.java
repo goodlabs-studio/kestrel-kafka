@@ -24,12 +24,12 @@ import studio.goodlabs.kafka.kestrel.host.wire.RemoteProto;
  * definition of every registered catalogue revision and of a set of fixed hand-built definitions, as the encoder that existed
  * on the base commit serialised and hashed it, checked in as {@code golden/definition-digests.golden}.
  *
- * <p>A digest is a published identity (a run's provenance names it), so it must never change under a revision that already
- * exists. This test compares what the code computes now with that file and fails on ANY difference: a changed digest, a
- * registered revision with no line, or a line with no registration. It never writes the file, and no code path of the build
- * regenerates it. The only allowed way to extend it is to APPEND the line this test prints for a newly registered revision or
- * a new fixture; an existing line never changes without an owner-approved justification, and a legitimately different
- * experiment is a new revision with its own digest. See docs/development/runbook.md, "Definition digest baseline".
+ * <p>A digest is a published identity (a run's provenance names it). This test compares what the code computes now with that file and fails
+ * on ANY difference: a changed digest, a registered revision with no line, or a line with no registration. It never writes the file, and no code
+ * path of the build regenerates it. It is a regression control: an unexpected difference is a defect. A difference that is an intentional,
+ * documented change of a definition within the approved API redesign (owner approval of 2026-12-12) is recorded by a targeted edit of exactly the
+ * affected lines, with a deterministic canonical encoding, the intended obligations preserved and the Java and remote forms verified to agree;
+ * a new revision or fixture APPENDS the line this test prints. See docs/development/runbook.md, "Definition digest baseline".
  */
 class DefinitionDigestGoldenTest {
 

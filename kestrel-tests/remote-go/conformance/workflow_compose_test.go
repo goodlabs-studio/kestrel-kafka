@@ -59,7 +59,7 @@ func insertBefore(anchor string, actions ...*remotev1.ActorAction) *remotev1.Act
 func (f *fixture) workflowBase(t *testing.T, features []string) *remotev1.CatalogueScenario {
 	t.Helper()
 	base, err := remotev1.NewCatalogueClient(f.h.conn).InstantiateScenario(f.h.principal(), &remotev1.InstantiateScenarioRequest{
-		Id: lostResponseDefinition, Revision: "2", Arguments: map[string]string{"topic": "orders"}, RequiredFeatures: features})
+		Id: lostResponseDefinition, Revision: "3", Arguments: map[string]string{"topic": "orders"}, RequiredFeatures: features})
 	if err != nil {
 		t.Fatalf("instantiating the base: %v", err)
 	}

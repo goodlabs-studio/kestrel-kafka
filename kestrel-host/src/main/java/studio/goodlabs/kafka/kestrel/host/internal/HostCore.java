@@ -33,7 +33,7 @@ import studio.goodlabs.kafka.kestrel.application.port.in.FinishedTrace;
 import studio.goodlabs.kafka.kestrel.application.port.out.BackendError;
 import studio.goodlabs.kafka.kestrel.application.port.out.ReplayPosition;
 import studio.goodlabs.kafka.kestrel.bootstrap.BackendRegistry;
-import studio.goodlabs.kafka.kestrel.bootstrap.KestrelBootstrap;
+import studio.goodlabs.kafka.kestrel.api.spi.KestrelBootstrap;
 import studio.goodlabs.kafka.kestrel.domain.capability.CapabilityId;
 import studio.goodlabs.kafka.kestrel.domain.cluster.BrokerEndpoints;
 import studio.goodlabs.kafka.kestrel.domain.cluster.ClusterRequest;
@@ -111,9 +111,11 @@ public final class HostCore {
             "fault.selector.pending.v1", "fault.patch.keep-bytes.v1");
     /** What a host that serves the fault API adds for connection rules (ADR-0017): the family and each action kind. */
     static final List<String> CONNECTION_FEATURES = java.util.stream.Stream.concat(
-            java.util.stream.Stream.of("fault.connection.v1"), RemoteConnectionRules.ACTION_FEATURES.stream()).toList();
+            java.util.stream.Stream.of("fault.connection.v1", "fault.disarm-scope.v1"), RemoteConnectionRules.ACTION_FEATURES.stream()).toList();
     /** Security options on session creation (ADR-0017): TLS, SASL and ACLs, with write-only secrets. */
     static final String FEATURE_SESSION_SECURITY = "session.security.v1";
+    /** The scope of a disarm-all (#525 S8): the family of rules a call covers. */
+    static final String FEATURE_DISARM_SCOPE = "fault.disarm-scope.v1";
     static final String FEATURE_HOLD = "fault.hold.v1";
     static final String FEATURE_HOLD_REQUEST = "fault.action.hold-request.v1";
     static final String FEATURE_WITHHOLD_RESPONSE = "fault.action.withhold-response.v1";
@@ -268,7 +270,6 @@ public final class HostCore {
             all.add(FEATURE_ASSERT_GROUP_RECOVERY);
             all.add(FEATURE_ASSERT_TRANSACTION_VISIBILITY);
             all.add(FEATURE_REPORT);
-            all.add("scenario.catalogue.v1");
             all.add("scenario.catalogue.workload.v2");
             all.add("scenario.catalogue.workload.v3");
             all.add("scenario.actor-workload.v1");
@@ -320,6 +321,7 @@ public final class HostCore {
             all.add("scenario.coordinator-discovery.v1");
             all.add("scenario.group-coordinator-binding.v1");
             all.add("scenario.batch-offset-fetch.v1");
+            all.add("scenario.partitioned-offsets.v1");
             all.add("scenario.transaction-coordinator-placement.v1");
             all.add("scenario.transaction-coordinator.v1");
             all.add("scenario.multi-topic-readback.v1");
@@ -356,18 +358,16 @@ public final class HostCore {
             all.add("scenario.assert.retry-identity.v1");
             all.add("scenario.assert.retry-identity.v2");
             all.add("scenario.assert.exact-log.v1");
-            all.add("scenario.assert.readback.v1");
             all.add(ActorReadReports.FEATURE);
+            all.add(ClientOperationReports.FEATURE);
+            all.add(ClientOperationReports.TRANSACTION_FEATURE);
+            all.add(studio.goodlabs.kafka.kestrel.definition.ScenarioFeatureRequirements.TOPIC_ADDRESSING);
+            all.add(studio.goodlabs.kafka.kestrel.definition.ScenarioFeatureRequirements.STATE_INVARIANTS);
             all.add(ActorWireReports.FEATURE);
             all.add("scenario.assert.offset-commit-retry.v1");
             all.add("scenario.assert.topology-recovery.v1");
         }
         return List.copyOf(all);
-    }
-
-    /** Whether this host serves holds (C2b). A host that does not is the fault surface before them. */
-    public boolean holds() {
-        return holds;
     }
 
     private static io.grpc.StatusRuntimeException noHolds() {
@@ -1048,7 +1048,7 @@ public final class HostCore {
                     requireCapabilities(session, rule);
                     List<RuleId> armed;
                     try {
-                        armed = session.handle().faultLifecycle().armed();
+                        armed = session.handle().faults().armed();
                     } catch (BackendError.Closed closed) {
                         throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_SESSION_ENDED, "the session has ended");
                     }
@@ -1058,7 +1058,7 @@ public final class HostCore {
                     }
                 },
                 () -> {
-                    FaultHandle handle = session.handle().faultLifecycle().arm(rule);
+                    FaultHandle handle = session.handle().faults().arm(rule);
                     synchronized (session) {
                         session.faults().put(id, handle);
                         if (rule.action() instanceof RuleAction.HoldRequest || rule.action() instanceof RuleAction.WithholdResponse) {
@@ -1089,8 +1089,27 @@ public final class HostCore {
 
     public RemoteProto.Operation disarmAll(HostSession session, RemoteProto.DisarmAllFaultsRequest request) {
         String key = request.getIdempotencyKey();
-        return mutate(session, key, Fingerprint.ofDisarmAll(session.id()), null, false, () -> {}, () -> {
-            FaultLifecycle.DisarmReport report = session.handle().faultLifecycle().disarmAll();
+        FaultLifecycle.Scope scope = scopeOf(request.getScope());
+        if (scope != FaultLifecycle.Scope.REQUEST_RULES) {
+            // A scope beyond the request rules is a feature of its own: a caller that names one must have required it, so an older
+            // host never reads the field as "request rules only" and reports that nothing is armed.
+            if (!request.getRequiredFeaturesList().contains(FEATURE_DISARM_SCOPE)) {
+                throw RemoteErrors.unsupportedFeatures(List.of(FEATURE_DISARM_SCOPE));
+            }
+            if (!faults) {
+                throw RemoteErrors.unsupportedFeatures(List.of("fault.connection.v1"));
+            }
+        }
+        return mutate(session, key, Fingerprint.ofDisarmAll(session.id(), scope), null, false, () -> {}, () -> {
+            FaultLifecycle.DisarmReport report = session.handle().faults().disarmAll(scope);
+            synchronized (session) {
+                for (RuleId disarmed : report.disarmed()) {
+                    HostSession.ConnectionEntry entry = session.connectionRules().get(disarmed.value());
+                    if (entry != null) {
+                        entry.disarmed(true);
+                    }
+                }
+            }
             RemoteProto.DisarmAllFaultsResult.Builder result = RemoteProto.DisarmAllFaultsResult.newBuilder();
             report.disarmed().forEach(id -> result.addDisarmed(id.value()));
             new TreeMap<>(report.residual().entrySet().stream()
@@ -1099,6 +1118,22 @@ public final class HostCore {
             return RemoteProto.Operation.newBuilder().setIdempotencyKey(key)
                     .setState(RemoteProto.OperationState.SUCCEEDED).setDisarmAllFaults(result);
         });
+    }
+
+    /** The scope a disarm-all names: not set is the request rules, as the call was before it had one; an unknown value is refused. */
+    private static FaultLifecycle.Scope scopeOf(RemoteProto.FaultScope wire) {
+        switch (wire) {
+            case FAULT_SCOPE_UNSPECIFIED:
+            case FAULT_SCOPE_REQUEST_RULES:
+                return FaultLifecycle.Scope.REQUEST_RULES;
+            case FAULT_SCOPE_CONNECTION_RULES:
+                return FaultLifecycle.Scope.CONNECTION_RULES;
+            case FAULT_SCOPE_ALL:
+                return FaultLifecycle.Scope.ALL;
+            default:
+                throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT,
+                        "a disarm-all names the family it covers (request rules, connection rules or all), got " + wire);
+        }
     }
 
     /**
@@ -1248,7 +1283,7 @@ public final class HostCore {
         requireOpen(session);
         RemoteProto.ListFaultsResponse.Builder list = RemoteProto.ListFaultsResponse.newBuilder();
         try {
-            session.handle().faultLifecycle().armed().forEach(id -> list.addArmedRuleIds(id.value()));
+            session.handle().faults().armed(FaultLifecycle.Scope.REQUEST_RULES).forEach(id -> list.addArmedRuleIds(id.value()));
         } catch (BackendError e) {
             throw RemoteErrors.refusal(RemoteErrors.detail(e));
         }
@@ -1313,7 +1348,7 @@ public final class HostCore {
                     requireCapabilities(session, rule);
                     List<RuleId> armed;
                     try {
-                        armed = session.handle().faultLifecycle().armed();
+                        armed = session.handle().faults().armed();
                     } catch (BackendError.Closed closed) {
                         throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_SESSION_ENDED, "the session has ended");
                     }
@@ -1323,9 +1358,9 @@ public final class HostCore {
                     }
                 },
                 () -> {
-                    studio.goodlabs.kafka.kestrel.application.port.out.ArmedRule armed = session.handle().faults().armConnection(rule);
+                    studio.goodlabs.kafka.kestrel.application.port.in.ConnectionRuleHandle armed = session.handle().faults().arm(rule);
                     synchronized (session) {
-                        session.connectionRules().put(id, new HostSession.ConnectionEntry(rule, armed.replayCursor()));
+                        session.connectionRules().put(id, new HostSession.ConnectionEntry(rule, armed.replayCursor(), armed));
                     }
                     RemoteProto.ArmConnectionRuleResult.Builder result = RemoteProto.ArmConnectionRuleResult.newBuilder().setRuleId(id);
                     if (armed.replayCursor().isPresent()) {
@@ -1418,9 +1453,13 @@ public final class HostCore {
         return mutate(session, key, Fingerprint.ofDisarmConnection(session.id(), ruleId), ruleId, true,
                 () -> connectionEntry(session, ruleId, true),
                 () -> {
-                    session.handle().faults().disarm(new RuleId(ruleId));
+                    HostSession.ConnectionEntry entry;
                     synchronized (session) {
-                        session.connectionRules().get(ruleId).disarmed(true);
+                        entry = session.connectionRules().get(ruleId);
+                    }
+                    entry.handle().disarm();
+                    synchronized (session) {
+                        entry.disarmed(true);
                     }
                     return RemoteProto.Operation.newBuilder().setIdempotencyKey(key)
                             .setState(RemoteProto.OperationState.SUCCEEDED)
@@ -1824,10 +1863,10 @@ public final class HostCore {
             case REMOTE_BINDING -> {
                 // The consumer's registered operations are judged by the one admission of an in-process binding: nothing here is a second judgement.
                 declaration = BindingDeclarations.decode(request.getRemoteBinding());
-                var legacy = BindingDeclarations.legacyRefusal(definition);
+                var legacy = BindingDeclarations.untypedRefusal(definition);
                 if (legacy.isPresent()) {
-                    // A recipe with no typed actor plan has no remote binding: Unsupported at PREFLIGHT, whatever the consumer declared.
-                    return RemotePreflight.toWire(RemotePreflight.legacyBinding(depth, admitted.plan().provenance().getDigest(),
+                    // A definition with no typed actor plan has no remote binding: Unsupported at PREFLIGHT, whatever the consumer declared.
+                    return RemotePreflight.toWire(RemotePreflight.untypedBinding(depth, admitted.plan().provenance().getDigest(),
                             (studio.goodlabs.kafka.kestrel.domain.outcome.ScenarioOutcome.Unsupported) legacy.get()), inspectionOf(admitted), FEATURE_BINDING_SESSION);
                 }
                 judged = draft.operations(declaration.declared(), declaration.interventions().toArray(new studio.goodlabs.kafka.kestrel.domain.scenario.ActorBinding.Intervention[0]));
@@ -2024,8 +2063,8 @@ public final class HostCore {
                 var legacy = request.getLegacyCompletion();
                 report = legacy.getReport();
                 if (!legacy.hasReport() || report.getSemantics() == RemoteProto.DeliverySemantics.DELIVERY_SEMANTICS_UNSPECIFIED
-                        && report.getRecordsCount() == 0 && report.getReadbacksCount() == 0) {
-                    throw invalidSignal("a legacy completion reports at least one record or readback; a workload that reports nothing signals bare_completion");
+                        && report.getRecordsCount() == 0) {
+                    throw invalidSignal("a legacy completion reports at least one record; a workload that reports nothing signals bare_completion");
                 }
             }
             case ACTOR_COMPLETION -> {

@@ -12,6 +12,8 @@ import studio.goodlabs.kafka.kestrel.domain.assertion.ActorReadOracle;
 import studio.goodlabs.kafka.kestrel.domain.assertion.ActorReadReport;
 import studio.goodlabs.kafka.kestrel.domain.assertion.ActorWireOracle;
 import studio.goodlabs.kafka.kestrel.domain.assertion.ActorWireReport;
+import studio.goodlabs.kafka.kestrel.domain.assertion.ClientOperationOracle;
+import studio.goodlabs.kafka.kestrel.domain.identity.ActionRef;
 import studio.goodlabs.kafka.kestrel.domain.cluster.SaslMechanism;
 import studio.goodlabs.kafka.kestrel.domain.state.ReadIsolation;
 import studio.goodlabs.kafka.kestrel.host.wire.RemoteProto;
@@ -54,6 +56,31 @@ public final class AssertionWireCodec {
             wire.addReads(e);
         }
         return wire.build();
+    }
+
+    public static RemoteProto.ClientOperationAssertion clientOperationAssertion(ClientOperationOracle oracle, ActionRefs.Form form) {
+        var wire = RemoteProto.ClientOperationAssertion.newBuilder();
+        for (var expected : oracle.operations()) {
+            wire.addOperations(RemoteProto.ClientOperationExpectation.newBuilder().setAction(ActionRefs.encode(expected.action().id(), form))
+                    .setOutcome(expected.outcome() == ClientOperationOracle.Outcome.ACKNOWLEDGED
+                            ? RemoteProto.ClientOperationOutcome.CLIENT_OPERATION_OUTCOME_ACKNOWLEDGED
+                            : RemoteProto.ClientOperationOutcome.CLIENT_OPERATION_OUTCOME_FAILED));
+        }
+        return wire.build();
+    }
+
+    /** The oracle a wire assertion states; an unspecified or unknown outcome is malformed, never a default. */
+    public static ClientOperationOracle clientOperationOracle(RemoteProto.ClientOperationAssertion wire) {
+        var operations = new java.util.ArrayList<ClientOperationOracle.Expected>();
+        for (var e : wire.getOperationsList()) {
+            var outcome = switch (e.getOutcome()) {
+                case CLIENT_OPERATION_OUTCOME_ACKNOWLEDGED -> ClientOperationOracle.Outcome.ACKNOWLEDGED;
+                case CLIENT_OPERATION_OUTCOME_FAILED -> ClientOperationOracle.Outcome.FAILED;
+                default -> throw new IllegalArgumentException("a client operation assertion must state the outcome it requires");
+            };
+            operations.add(new ClientOperationOracle.Expected(new ActionRef(ActionRefs.idOf(e.getAction())), outcome));
+        }
+        return new ClientOperationOracle(operations);
     }
 
     public static RemoteProto.ActorWireKind actorWireKind(ActorWireReport.Kind kind) {

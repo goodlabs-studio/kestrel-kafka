@@ -83,7 +83,7 @@ final class NativeProducerCatalogue {
         else if(id.equals(AUTH)) {log("secondary-log",secondary); contents("primary-log",primary,"before","restored"); contents("secondary-log",secondary,"ok-before","ok-during");}
         else contents("primary-log",primary,"before","after");
         var scenario=new Scenario(id,new ClusterSpecification(2,topics,KafkaTarget.of(3,7)),Set.of(),steps,assertions,Duration.ofMinutes(8));
-        return new Catalogue.Entry(id,"1",description,scenario,List.of(TOPIC),Map.of("topic",topic),topic,"",List.of(),List.of(description),false,Optional.empty(),Optional.of(PlanBuilder.legacy(topic,List.of(writer),actions)));
+        return new Catalogue.Entry(id,"1",description,scenario,List.of(TOPIC),Map.of("topic",topic),topic,"",List.of(description),Optional.of(PlanBuilder.legacy(topic,List.of(writer),actions)));
     }
     private static ActorWorkload.Record record(String value) {return new ActorWorkload.Record(new Fixed(0),value);}
     private void write(String target,String value,int timeout,int retry) {actions.add(new ProduceAttempt("writer",record(value),AttemptOutcome.SUCCESS,Set.of(),timeout,retry,target));}

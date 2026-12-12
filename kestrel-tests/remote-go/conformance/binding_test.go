@@ -66,7 +66,8 @@ func boundDefinition(name string, intervene bool) *remotev1.ScenarioDefinition {
 		Workload: &remotev1.WorkloadContract{Kind: &remotev1.WorkloadContract_ActorPlan{ActorPlan: plan}},
 		Assertions: []*remotev1.ScenarioAssertion{
 			{Kind: &remotev1.ScenarioAssertion_RequestObserved{RequestObserved: &remotev1.RequestObservedAssertion{ApiKey: &api, AtLeast: &atLeast}}},
-			{Kind: &remotev1.ScenarioAssertion_ActorRead{ActorRead: judged}}}}
+			{Kind: &remotev1.ScenarioAssertion_ActorRead{ActorRead: judged}},
+			sendOutcomes(mustAcknowledge, named("produce-a"))}}
 }
 
 func flushChoice() *remotev1.InterventionBinding {
@@ -288,6 +289,14 @@ func readReceipt(action, value string) *remotev1.ActorCompletionReport {
 		Isolation: remotev1.ReadIsolation_READ_ISOLATION_READ_UNCOMMITTED, Records: []*remotev1.ActorObservedRecord{{Topic: "t", Partition: 0, Offset: 0, Value: &v}}}}}
 }
 
+// produceReceipt is what the product observed when it produced: the record the plan sends, acknowledged at the first offset of its partition.
+func produceReceipt(action string) *remotev1.ActorCompletionReport {
+	offset := int64(0)
+	return &remotev1.ActorCompletionReport{OperationReceipts: []*remotev1.ActorClientOperationReceipt{{Action: named(action),
+		Operation: &remotev1.ActorClientOperationReceipt_Produce{Produce: &remotev1.ActorProduceReceipt{Actor: "writer",
+			Records: []*remotev1.ActorSentRecord{{Topic: "t", Partition: 0, Offset: &offset, Value: "a"}}}}}}}
+}
+
 // produceTo is the consumer's own Kafka client producing to the cluster the host provisioned for it.
 func produceTo(t *testing.T, bootstrap, value string) {
 	t.Helper()
@@ -355,6 +364,9 @@ func (b *boundStream) serve(t *testing.T, product map[string]int, observe func(*
 }
 
 func honestly(invoke *remotev1.BindingInvoke) *remotev1.ActorCompletionReport {
+	if invoke.GetRequest().GetProduce() != nil {
+		return produceReceipt(invoke.GetAction().GetId())
+	}
 	if invoke.GetRequest().GetReadback() != nil {
 		return readReceipt(invoke.GetAction().GetId(), "a")
 	}
@@ -560,9 +572,9 @@ func TestC245_aDeclaredRemoteBindingIsJudgedBeforeARunExistsByTheAdmissionOfAnIn
 	legacy := preflight(untyped, boundDeclaration(false))
 	if legacy.GetStatus() != remotev1.PreflightStatus_PREFLIGHT_STATUS_REFUSED || legacy.GetRefusalKind() != remotev1.RunOutcomeKind_RUN_OUTCOME_KIND_UNSUPPORTED ||
 		legacy.GetRefusal().GetStage() != remotev1.UnsupportedStage_UNSUPPORTED_STAGE_PREFLIGHT {
-		t.Fatalf("a recipe with no typed plan has no remote binding: %v", legacy)
+		t.Fatalf("a definition with no typed plan has no remote binding: %v", legacy)
 	}
-	if got := checkOf(t, legacy, remotev1.PreflightPart_PREFLIGHT_PART_EXECUTOR).GetDiagnostics(); len(got) != 1 || got[0].GetCode() != "executor.legacy-phase-recipe" {
+	if got := checkOf(t, legacy, remotev1.PreflightPart_PREFLIGHT_PART_EXECUTOR).GetDiagnostics(); len(got) != 1 || got[0].GetCode() != "executor.no-typed-plan" {
 		t.Fatalf("the executor part says why: %v", got)
 	}
 	if checkOf(t, legacy, remotev1.PreflightPart_PREFLIGHT_PART_TARGET).GetStatus() != remotev1.PreflightStatus_PREFLIGHT_STATUS_UNDETERMINABLE {
@@ -571,7 +583,7 @@ func TestC245_aDeclaredRemoteBindingIsJudgedBeforeARunExistsByTheAdmissionOfAnIn
 	// and creating one ends the same way, with nothing provisioned
 	created := f.awaitTerminal(t, f.createBound(t, "legacy-1", untyped, boundDeclaration(false)))
 	hasOutcome(t, created, remotev1.RunOutcomeKind_RUN_OUTCOME_KIND_UNSUPPORTED)
-	if !strings.Contains(created.GetOutcome().GetDetail(), "legacy phase recipe") || len(created.GetBootstrapServers()) != 0 {
+	if !strings.Contains(created.GetOutcome().GetDetail(), "no typed actor plan") || len(created.GetBootstrapServers()) != 0 {
 		t.Fatalf("a refused run says why and provisioned nothing: %v", created)
 	}
 	_, err := f.scenarios().PreflightRun(f.h.principal(), &remotev1.PreflightRunRequest{Definition: d, RequiredFeatures: withContract(features),
@@ -657,6 +669,9 @@ func TestC247_aReceiptIsAClaimTheEngineAdmitsByTheOneReceiptContractAMissingOrMi
 	hasOutcome(t, run("rcpt-1", func(*remotev1.BindingInvoke) *remotev1.ActorCompletionReport { return nil }), remotev1.RunOutcomeKind_RUN_OUTCOME_KIND_INVALID)
 	// a receipt for another action's read is misattributed: refused by admission, Invalid
 	hasOutcome(t, run("rcpt-2", func(i *remotev1.BindingInvoke) *remotev1.ActorCompletionReport {
+		if i.GetRequest().GetProduce() != nil {
+			return produceReceipt("produce-a")
+		}
 		if i.GetRequest().GetReadback() != nil {
 			return readReceipt("close-writer", "a")
 		}
@@ -664,6 +679,9 @@ func TestC247_aReceiptIsAClaimTheEngineAdmitsByTheOneReceiptContractAMissingOrMi
 	}), remotev1.RunOutcomeKind_RUN_OUTCOME_KIND_INVALID)
 	// what the product reports it read contradicts what the experiment wrote: the engine's own obligation fails on the backend's evidence
 	contradicted := run("rcpt-3", func(i *remotev1.BindingInvoke) *remotev1.ActorCompletionReport {
+		if i.GetRequest().GetProduce() != nil {
+			return produceReceipt("produce-a")
+		}
 		if i.GetRequest().GetReadback() != nil {
 			return readReceipt("readback", "something-else")
 		}
@@ -720,7 +738,7 @@ func TestC248_aLostSessionResumesWithoutASecondEffectOrEndsAsAnUnknownOutcomeAnd
 		t.Fatalf("a reattach is told it must say where it stands: %v", m)
 	}
 	second.resume(id+"/produce-a", remotev1.BindingResumeState_BINDING_RESUME_STATE_STARTED)
-	second.done(id + "/produce-a")
+	second.receipt(id+"/produce-a", produceReceipt("produce-a"))
 	// the session before it is fenced: it is told so, and nothing it says is admitted
 	stale := f.attachBound(t, id, 1, "process-1")
 	if m := stale.next(); m.GetFence() == nil || m.GetFence().GetCurrentEpoch() != 2 {
@@ -868,8 +886,15 @@ func TestC250_aBindingSessionStartsWithAnAttachThatNamesThisHostAndARunOfTheCall
 		t.Fatalf("an attached consumer is asked to open: %v", m)
 	}
 	// after the run ended an attach is answered with the run itself, nothing is redelivered and the stream ends
-	result := make(chan *remotev1.Run, 1)
-	go func() { result <- f.cancelRunAsync(id) }()
+	type cancelled struct {
+		run *remotev1.Run
+		err error
+	}
+	result := make(chan cancelled, 1)
+	go func() {
+		run, err := f.scenarios().CancelRun(f.h.principal(), &remotev1.CancelRunRequest{RunId: id})
+		result <- cancelled{run, err}
+	}()
 	for {
 		m := live.nextExceptPing()
 		if m.GetCancel() != nil {
@@ -877,11 +902,16 @@ func TestC250_aBindingSessionStartsWithAnAttachThatNamesThisHostAndARunOfTheCall
 		}
 	}
 	live.closed()
-	<-result
+	// The attach below is only a question about an ended run once the cancel has answered that the run ended: a cancel that failed in
+	// transport says nothing about the run, so it is reported as that and never as a wrong answer of the host.
+	if ended := <-result; ended.err != nil || ended.run.GetState() != remotev1.RunState_RUN_STATE_TERMINAL {
+		t.Fatalf("the cancel did not answer that the run ended: %v %v", ended.run, ended.err)
+	}
 	late := f.attachBound(t, id, 2, "process-1")
-	told := late.next().GetAttached()
+	first := late.next()
+	told := first.GetAttached()
 	if told.GetRun().GetState() != remotev1.RunState_RUN_STATE_TERMINAL || told.GetRun().GetOutcome().GetKind() != remotev1.RunOutcomeKind_RUN_OUTCOME_KIND_CANCELLED || told.GetResumeExpected() {
-		t.Fatalf("an attach after the end is told the terminal run: %v", told)
+		t.Fatalf("an attach after the end is told the terminal run: %v (first message %v)", told, first)
 	}
 	if m := late.nextOrEnd(); m.err == nil {
 		t.Fatalf("the stream ends after it: %v", m.host)

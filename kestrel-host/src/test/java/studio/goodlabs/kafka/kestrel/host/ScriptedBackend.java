@@ -316,6 +316,8 @@ final class ScriptedBackend implements ClusterBackend, BackendProvider {
             all.add(new CapabilityId("state.read.partition-offsets"));
             all.add(new CapabilityId("state.read.group-state"));
             all.add(new CapabilityId("state.read.topology"));
+            all.add(new CapabilityId("state.read.transaction-state"));
+            all.add(new CapabilityId("state.field.topology.transaction-coordinator"));
             all.add(new CapabilityId("state.guarantee.at-least-frontier"));
             all.add(new CapabilityId("state.field.partition-offsets.last-stable-offset"));
         }

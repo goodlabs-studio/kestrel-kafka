@@ -17,11 +17,16 @@ import studio.goodlabs.kafka.kestrel.domain.compatibility.ClientProfile;
 import studio.goodlabs.kafka.kestrel.domain.identity.ActionId;
 import studio.goodlabs.kafka.kestrel.domain.scenario.ActorBinding;
 import studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload;
+import studio.goodlabs.kafka.kestrel.domain.scenario.ElapsedIntervals;
 import studio.goodlabs.kafka.kestrel.domain.scenario.PortableScenario;
 
 /**
  * The one contract by which an implementation performs the client operations of a typed actor plan while KESTREL runs the
  * experiment: the managed executor that ships with KESTREL and a consumer's own product code are both an {@code OperationBinding}.
+ *
+ * <p><b>Time is the engine's.</b> A bare {@code WaitInterval} is performed by the engine itself on the run's clock and is never invoked here; an
+ * observation interval ({@code NoAcks}, a window) is invoked here and the engine measures the time between the invocation and the return, so a
+ * binding that returns early is {@code Invalid} whatever it reports ({@link studio.goodlabs.kafka.kestrel.domain.scenario.ElapsedIntervals}).
  *
  * <p><b>Who owns what.</b> KESTREL owns the sequence: it invokes {@link Session#execute} once per declared operation, in the plan's
  * order, on a thread it owns; it stops at each checkpoint, runs the faults, witnesses and mutations between them and grants
@@ -52,8 +57,8 @@ public interface OperationBinding {
 
     /**
      * Pure preflight over the entire plan and target: no clients, network or backend creation. Return the reason a plan cannot be
-     * performed by this binding on this target, or empty. The default admits exactly the plan whose every operation (a checkpoint
-     * is the engine's, not an operation) is of a kind {@link Capabilities#operations()} declares, naming the actions it does not.
+     * performed by this binding on this target, or empty. The default admits exactly the plan whose every operation (a checkpoint and a bare wait
+     * are the engine's, not operations) is of a kind {@link Capabilities#operations()} declares, naming the actions it does not.
      */
     default Optional<String> unsupported(PortableScenario definition, ExecutionTarget target) {
         var plan = definition.actorPlan();
@@ -62,7 +67,7 @@ public interface OperationBinding {
         var missing = new ArrayList<String>();
         for (var planned : plan.get().actions()) {
             var action = planned.action();
-            if (action instanceof ActorWorkload.Checkpoint) continue;
+            if (action instanceof ActorWorkload.Checkpoint || ElapsedIntervals.enginePerformed(action)) continue;
             if (declared.stream().noneMatch(kind -> kind.isInstance(action)))
                 missing.add(planned.id().value() + " (" + action.getClass().getSimpleName() + ")");
         }
