@@ -422,6 +422,8 @@ public final class KafkaActorSession implements OperationBinding.Session {
         }
         lookups.add(new CoordinatorDiscoveryReport.Lookup(a.actor(), ordinal, a.kind(), a.version(), 1, List.of(), keys));
     }
+    /** The topic an action addresses: its own named topic, or the plan's primary topic. */
+    private String addressed(studio.goodlabs.kafka.kestrel.domain.identity.TopicRef topic) { return plan.topicOf(topic); }
     private WireConnection wire(String actor) { return Objects.requireNonNull(wires.get(actor), "wire actor not open: " + actor); }
     /** Replace the retained bootstrap socket with one to the leader the SUT advertises for the partition. */
     private void wireConnect(WireConnect a) throws Exception {
@@ -763,16 +765,16 @@ public final class KafkaActorSession implements OperationBinding.Session {
         wireResponses.add(response);
     }
     private void wireProduce(ActionId ordinal, WireProduce a) throws Exception {
-        int error = WireOperations.produce(wire(a.actor()), plan.topic(), a);
+        int error = WireOperations.produce(wire(a.actor()), addressed(a.topic()), a);
         wireResponse(ordinal, a, ActorWireReport.Kind.PRODUCE, OptionalLong.empty(), error);
     }
     private void wireListOffset(ActionId ordinal, WireListOffset a) throws Exception {
-        var result = WireOperations.listOffset(wire(a.actor()), plan.topic(), a.partition(), a.version(), a.timestamp(), -1, a.timeoutMillis());
+        var result = WireOperations.listOffset(wire(a.actor()), addressed(a.topic()), a.partition(), a.version(), a.timestamp(), -1, a.timeoutMillis());
         wireResponse(ordinal, a, ActorWireReport.Kind.LIST_OFFSET, result[1] >= 0 ? OptionalLong.of(result[1]) : OptionalLong.empty(), (int) result[0]);
     }
     private void wirePartitionRead(ActionId ordinal, WirePartitionRead a) throws Exception {
-        int error = a.operation() == PartitionReadOperation.FETCH ? WireOperations.fetch(wire(a.actor()), plan.topic(), a)
-                : (int) WireOperations.listOffset(wire(a.actor()), plan.topic(), a.partition(), a.version(), -1L, a.currentEpoch(), a.timeoutMillis())[0];
+        int error = a.operation() == PartitionReadOperation.FETCH ? WireOperations.fetch(wire(a.actor()), addressed(a.topic()), a)
+                : (int) WireOperations.listOffset(wire(a.actor()), addressed(a.topic()), a.partition(), a.version(), -1L, a.currentEpoch(), a.timeoutMillis())[0];
         wireResponse(ordinal, a, ActorWireReport.Kind.PARTITION_READ, OptionalLong.empty(), error);
     }
     private Admin admin(String actor, int timeoutMillis) {
@@ -1076,7 +1078,7 @@ public final class KafkaActorSession implements OperationBinding.Session {
         try {
             if (fresh) socket = WireConnection.open(current.address(), a.timeoutMillis());
             sent = true;
-            error = WireOperations.produceWithAcks(socket, plan.topic(), a.partition(), a.version(), a.acks(), a.value(), a.timeoutMillis());
+            error = WireOperations.produceWithAcks(socket, addressed(a.topic()), a.partition(), a.version(), a.acks(), a.value(), a.timeoutMillis());
         } catch (java.io.IOException failure) {
             if (a.mode() != AcksMode.UNAVAILABLE) throw failure;
             transport = failure.getClass().getSimpleName() + ": " + failure.getMessage();
@@ -1634,7 +1636,7 @@ public final class KafkaActorSession implements OperationBinding.Session {
         else if (action instanceof Produce a) {
             var deadline = new Deadline(a.timeoutMillis() == 0 ? DEFAULT_SEND_MILLIS : a.timeoutMillis());
             var acks = new ArrayList<ClientOperationReport.Ack>();
-            for (var r : a.records()) acks.add(acknowledgement(writer(a.actor()), plan.topic(), r, deadline));
+            for (var r : a.records()) acks.add(acknowledgement(writer(a.actor()), addressed(a.topic()), r, deadline));
             sends.add(new ClientOperationReport.Produced(ordinal, a.actor(), acks));
         } else if (action instanceof QueueProduce a) { for (var r : a.records()) writer(a.actor()).queue(plan.topic(),r); }
         else if (action instanceof AwaitAcks a) controls.add(new ControlLaneReport.Acknowledged(ordinal,a.actor(),identifiedWriter(a.actor()).await(a.timeoutMillis())));
@@ -1651,7 +1653,7 @@ public final class KafkaActorSession implements OperationBinding.Session {
         else if (action instanceof ReadTopics a) readTopics(ordinal, a);
         else if (action instanceof ReadValuesWindow a && !a.logWitness().isEmpty()) window(a);
         else if (action instanceof ReadValuesWindow a) readWindow(ordinal, ActorReadReport.Kind.READ_WINDOW, a.topic().isEmpty() ? plan.topic() : a.topic(), a.partition(), a.isolation(), a.durationMillis());
-        else if (action instanceof NoCommittedRecords a) readWindow(ordinal, ActorReadReport.Kind.NO_COMMITTED_RECORDS, plan.topic(), a.partition(), ReadIsolation.READ_COMMITTED, a.durationMillis());
+        else if (action instanceof NoCommittedRecords a) readWindow(ordinal, ActorReadReport.Kind.NO_COMMITTED_RECORDS, addressed(a.topic()), a.partition(), ReadIsolation.READ_COMMITTED, a.durationMillis());
         // WaitInterval is the engine's: it waits and measures on the run's own clock and never reaches an executor (slice S16).
         else throw new IllegalArgumentException("unsupported native action " + action.getClass().getSimpleName());
         interrupted();

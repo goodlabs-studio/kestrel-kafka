@@ -2757,7 +2757,10 @@ message ActorRecordInput {
   string value = 2; // UTF-8 value
   optional string key = 3; // absent is Kafka null; present empty is empty bytes
 }
-message ActorProduce { string actor = 1; repeated ActorRecordInput records = 2; uint32 timeout_millis = 3; }
+// `topic` (feature scenario.topic-addressing.v1, #525 S17): the topic the records are sent to; empty is the workload's primary topic. A named topic
+// must be declared by the definition's cluster and must not be the primary topic's own name. Only `produce` may name a topic: `queue_produce` stays
+// on the primary topic and a non-empty topic there is refused.
+message ActorProduce { string actor = 1; repeated ActorRecordInput records = 2; uint32 timeout_millis = 3; string topic = 4; }
 message ActorWait { string actor = 1; uint32 timeout_millis = 2; }
 message ActorAssignment { string actor = 1; uint32 count = 2; }
 message ActorAssignments {
@@ -2775,7 +2778,7 @@ message ActorEndTransaction {
   uint32 timeout_millis = 3;
   uint32 retry_millis = 4;
 }
-message ActorNoCommittedRecords { uint32 partition = 1; uint32 duration_millis = 2; }
+message ActorNoCommittedRecords { uint32 partition = 1; uint32 duration_millis = 2; string topic = 3; /* scenario.topic-addressing.v1; empty is the primary topic */ }
 message ActorWireConnect { string actor = 1; uint32 partition = 2; uint32 timeout_millis = 3; string route_topic = 4; }
 message ProduceEntityExpectation { TopicPartitionRef partition = 1; string value = 2; repeated int32 errors = 3; }
 enum ThrottleApi { THROTTLE_API_UNSPECIFIED = 0; THROTTLE_API_PRODUCE = 1; THROTTLE_API_FETCH = 2; THROTTLE_API_METADATA = 3; }
@@ -2795,6 +2798,7 @@ message ActorWireProduce {
   string value = 4;
   optional int32 expected_error = 5;
   uint32 timeout_millis = 6;
+  string topic = 7; // scenario.topic-addressing.v1; empty is the primary topic
 }
 // Classic group operations use explicit wire versions: FindCoordinator 3,
 // JoinGroup 5, SyncGroup 3, Heartbeat 3, LeaveGroup 2, OffsetCommit/Fetch 7.
@@ -2920,6 +2924,7 @@ message ActorWirePartitionRead {
   optional int64 expected_high_watermark = 10;
   bool require_records = 11;
   string required_token = 12;
+  string topic = 13; // scenario.topic-addressing.v1; empty is the primary topic
   reserved 8; reserved "metadata_ordinal";
 }
 enum DirectResetPolicy {
@@ -2977,6 +2982,7 @@ message ActorWireListOffset {
   optional int64 timestamp = 4;
   optional int64 expected_offset = 5;
   uint32 timeout_millis = 6;
+  string topic = 7; // scenario.topic-addressing.v1; empty is the primary topic
 }
 enum ActorPollMode { ACTOR_POLL_MODE_UNSPECIFIED = 0; ACTOR_POLL_MODE_ONE_CALL = 1; ACTOR_POLL_MODE_NONEMPTY = 2; ACTOR_POLL_MODE_CONTAINS_VALUE = 3; ACTOR_POLL_MODE_EMPTY_CALL = 4; }
 message ActorPollNative { string actor = 1; ActorPollMode mode = 2; string value = 3; bool tolerate_errors = 4; uint32 timeout_millis = 5; }
@@ -3069,7 +3075,7 @@ message ActorPartitionedOffsetFetch { string actor = 1; repeated ActorPartitionO
 // What the client received for the action `action`: each partition's error and offset, in the request's partition order.
 message ActorPartitionedOffsetObservation { ActionRef action = 101 [(legacy_ordinal) = {name: "action_ordinal" number: 1}]; repeated ActorPartitionOffset results = 2;  reserved 1; reserved "action_ordinal"; }
 enum AcksMode { ACKS_MODE_UNSPECIFIED = 0; ACKS_MODE_ACKED = 1; ACKS_MODE_SEND_ONLY = 2; ACKS_MODE_UNAVAILABLE = 3; ACKS_MODE_RECOVERED = 4; }
-message ActorWireAcksProduce { string actor = 1; uint32 partition = 2; uint32 version = 3; optional int32 acks = 4; string value = 5; AcksMode mode = 6; uint32 timeout_millis = 7; }
+message ActorWireAcksProduce { string actor = 1; uint32 partition = 2; uint32 version = 3; optional int32 acks = 4; string value = 5; AcksMode mode = 6; uint32 timeout_millis = 7; string topic = 8; /* scenario.topic-addressing.v1; empty is the primary topic */ }
 message ActorWireAcksObservation { ActionRef action = 101 [(legacy_ordinal) = {name: "action_ordinal" number: 1}]; optional bool sent = 2; optional int32 error_code = 3; string transport = 4;  reserved 1; reserved "action_ordinal"; }
 message ActorResolveTransaction { string actor = 1; ActorRecordInput last_record = 2; uint32 produce_millis = 3; uint32 produce_retry_millis = 4; uint32 commit_millis = 5; optional bool retry_commit = 6; uint32 abort_millis = 7; optional bool require_abort = 8; }
 message ActorSettleTransaction { string actor = 1; ActionRef prior = 102 [(legacy_ordinal) = {name: "prior_ordinal" number: 2}];  reserved 2; reserved "prior_ordinal"; }

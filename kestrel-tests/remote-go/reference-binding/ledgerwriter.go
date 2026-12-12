@@ -152,15 +152,16 @@ func (l *LedgerWriter) produce(ctx context.Context, call *Call) (*remotev1.Actor
 		held.inTxn = true
 	}
 	receipt := &remotev1.ActorProduceReceipt{Actor: action.GetActor()}
+	topic := topicOf(call, action.GetTopic())
 	for _, input := range action.GetRecords() {
-		record := &kgo.Record{Topic: call.Opened.Topic, Value: []byte(input.GetValue()), Partition: int32(input.GetPartition().GetFixed())}
+		record := &kgo.Record{Topic: topic, Value: []byte(input.GetValue()), Partition: int32(input.GetPartition().GetFixed())}
 		if input.Key != nil {
 			record.Key = []byte(input.GetKey())
 		}
 		wait, cancel := context.WithTimeout(ctx, 60*time.Second)
 		results := held.client.ProduceSync(wait, record)
 		cancel()
-		receipt.Records = append(receipt.Records, sentRecord(call.Opened.Topic, input, results))
+		receipt.Records = append(receipt.Records, sentRecord(topic, input, results))
 	}
 	return ledgerReceipt(call, &remotev1.ActorClientOperationReceipt{Operation: &remotev1.ActorClientOperationReceipt_Produce{Produce: receipt}}), nil
 }

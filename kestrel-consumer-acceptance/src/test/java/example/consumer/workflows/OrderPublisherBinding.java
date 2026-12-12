@@ -56,10 +56,11 @@ final class OrderPublisherBinding implements OperationBinding {
     }
 
     @Override public Session open(ActorWorkload plan, BootstrapEndpoints endpoints, BindingContext context) {
-        return new Run(plan.topic(), endpoints.asBootstrapServers());
+        return new Run(plan, endpoints.asBootstrapServers());
     }
 
     private final class Run implements Session {
+        private final ActorWorkload plan;
         private final String topic, bootstrap;
         private final Map<String, OrderPublisher> publishers = new HashMap<>();
         private record Queued(int partition, String value, Future<RecordMetadata> acknowledgement) {}
@@ -70,7 +71,7 @@ final class OrderPublisherBinding implements OperationBinding {
         private final List<ClientOperationReport.Receipt> sends = new ArrayList<>();
         private final Set<String> flushed = new HashSet<>();
 
-        Run(String topic, String bootstrap) { this.topic = topic; this.bootstrap = bootstrap; }
+        Run(ActorWorkload plan, String bootstrap) { this.plan = plan; this.topic = plan.topic(); this.bootstrap = bootstrap; }
 
         @Override public void execute(ActionId id, ActorWorkload.Action inputs) throws Exception {
             if (inputs instanceof ActorWorkload.Open open) {
@@ -78,6 +79,7 @@ final class OrderPublisherBinding implements OperationBinding {
             } else if (inputs instanceof ActorWorkload.Metadata metadata) {
                 publishers.get(metadata.actor()).refreshMetadata(topic);
             } else if (inputs instanceof ActorWorkload.Produce produce) {
+                var topic = plan.topicOf(produce.topic()); // the topic this send addresses (the primary topic unless the plan names another)
                 // The receipt is what the client saw for each record: where it was acknowledged, or the error. It is a claim; the log is the evidence.
                 var acks = new ArrayList<ClientOperationReport.Ack>();
                 for (var record : produce.records()) {

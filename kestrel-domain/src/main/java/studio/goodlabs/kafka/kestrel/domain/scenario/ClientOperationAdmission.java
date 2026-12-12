@@ -130,7 +130,7 @@ public final class ClientOperationAdmission {
                 require(r instanceof Produced x && x.actor().equals(p.actor()) && x.acks().size() == p.records().size(),
                         "missing or foreign Produce receipt " + e.getKey());
                 var acks = ((Produced) r).acks();
-                for (int i = 0; i < acks.size(); i++) record(topic, p.records().get(i), acks.get(i), bound, e.getKey());
+                for (int i = 0; i < acks.size(); i++) record(p.topic().resolve(topic), p.records().get(i), acks.get(i), bound, e.getKey());
             } else if (action instanceof SeedRecord s) {
                 var r = remaining.remove(e.getKey());
                 require(r instanceof Seeded, "missing or foreign SeedRecord receipt " + e.getKey());
