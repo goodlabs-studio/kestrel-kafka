@@ -16,7 +16,7 @@ The engine still owns the independent backend witnesses and correctness verdict.
 | Execute a declared actor plan with the Java client adapter KESTREL ships | `ExecutionRequest.of(...).on(target).managed(ref)` with a registered provider, started with `kestrel.scenarios().start` or `run` |
 | Test your own client or application, with its product interventions | `.operations(binding, interventions...)` with your own `OperationBinding`: KESTREL invokes the operations you declare in the experiment's sequence and judges the Kafka obligations ([consumer workflows](consumer-workflows.md#test-your-own-implementation)) |
 | Own the control lane yourself (advanced) | `.external(binding)` with `startExternal` and `ExternalWorkloadBinding`, or the remote run and workload-signal API |
-| Execute a Java-authored scenario with application code | A native workload binding or the lower-level `WorkloadDriver` |
+| Execute a Java-authored scenario with application code | A native `Workload<R>` binding (`ExecutionRequest.of(nativeDefinition).on(target).workload(...)`) |
 | Own the cluster and all sequencing yourself | [Imperative control](imperative.md) |
 
 All runner-owned modes use the canonical scenario semantics. Managed execution does not automatically support

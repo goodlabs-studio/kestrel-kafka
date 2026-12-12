@@ -27,19 +27,21 @@ Suppose your application publishes orders to Kafka using an idempotent producer.
 ```java
 @Test
 void orderPublisherRecoversFromALostAcknowledgementWithoutDuplicatingTheOrder(Scenarios scenarios) {
-    scenarios.run(lostAcknowledgement(), endpoints -> {
-        try (var publisher = new OrderPublisher(endpoints.asBootstrapServers(), TOPIC)) {
+    Workload<Outcome> theOrderPublisher = context -> {
+        try (var publisher = new OrderPublisher(context.endpoints().asBootstrapServers(), TOPIC)) {
             return new Outcome(Optional.of(publisher.publish(VALUE)), Optional.empty());
         } catch (ExecutionException e) {
             return new Outcome(Optional.empty(), Optional.of(e.getCause().getClass().getSimpleName()));
         } catch (TimeoutException e) {
             return new Outcome(Optional.empty(), Optional.of(e.getClass().getSimpleName()));
         }
-    });
+    };
+
+    scenarios.run(ExecutionRequest.of(lostAcknowledgement()).on(scenarios.target()).workload(theOrderPublisher));
 }
 ```
 
-[`OrderPublisher`](kestrel-consumer-acceptance/src/main/java/example/consumer/OrderPublisher.java) is the example system under test: ordinary application code that accepts Kafka bootstrap servers and exposes a `publish` method. It has no KESTREL dependency. The test supplies the cluster address and reports the application's actual outcome; `lostAcknowledgement()` defines the behavioral contract: the fault must occur, the producer must retry the original batch successfully, the log must contain exactly the expected order at offset zero, and the application must report success with that offset. `Scenarios.run()` enforces these obligations automatically; the test does not need to inspect or count assertion results.
+[`OrderPublisher`](kestrel-consumer-acceptance/src/main/java/example/consumer/OrderPublisher.java) is the example system under test: ordinary application code that accepts Kafka bootstrap servers and exposes a `publish` method. It has no KESTREL dependency. The test supplies the cluster address and reports the application's actual outcome; `lostAcknowledgement()` defines the behavioral contract: the fault must occur, the producer must retry the original batch successfully, the log must contain exactly the expected order at offset zero, and the application must report success with that offset. `Scenarios.run(request)` enforces these obligations automatically (only a run that `Passed` returns); the test does not need to inspect or count assertion results.
 
 The [complete executable test](kestrel-consumer-acceptance/src/test/java/example/consumer/PackagedLostAcknowledgementTest.java) consumes only published KESTREL artifacts. It also shows a defective application that resends from a new producer and reports success despite storing the order twice; KESTREL fails it. See the [recipe](docs/guide/recipes/lost-acknowledgement.md) for the scenario and its evidence, or the [catalogue guide](docs/guide/using/catalogue.md) to reuse predefined experiments with your own workload.
 

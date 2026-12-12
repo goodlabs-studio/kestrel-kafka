@@ -5,6 +5,7 @@
 
 package studio.goodlabs.kafka.kestrel.application.port.out;
 
+import studio.goodlabs.kafka.kestrel.application.port.Consumer;
 import studio.goodlabs.kafka.kestrel.domain.capability.CapabilityId;
 import java.util.Set;
 
@@ -40,6 +41,7 @@ import java.util.Set;
  * that dispatches on it keeps a fail-closed {@code else}; the taxonomy table is in
  * {@code docs/design/java-remote-mapping.md}, and {@link #kind()} is the stable name of each row.
  */
+@Consumer
 public abstract sealed class BackendError extends RuntimeException
         permits BackendError.CapabilityMissing,
                 BackendError.Timeout,

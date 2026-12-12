@@ -184,6 +184,16 @@ Use the existing domain types: a typed fragment for repeated steps, witnesses, a
 --8<-- "kestrel-tests/kfake-backend/src/test/java/studio/goodlabs/kafka/kestrel/tests/kfake/ConsumerWorkflowsTest.java:author-and-run"
 ```
 
+## Run it from a JUnit test
+
+JUnit is a layer over the same facade, not a second way to execute. `@KestrelTest(backend = "kfake")` builds one `Kestrel` for each test over the run's shared registry, with that backend as its default target, and injects it with `Scenarios`, the outcome policy over it. `scenarios.target()` is the default target, so the request is the one a Java consumer builds anywhere else, and `scenarios.run(request)` starts it on the facade, awaits it and returns only if the run `Passed`. A request that names a managed executor needs that executor installed: `@KestrelTest(executors = KafkaActorExecutorProvider.class)` installs it for the test (nothing is discovered).
+
+```java title="JUnitWorkflowTest.java (excerpt)"
+--8<-- "kestrel-consumer-acceptance/src/test/java/example/consumer/workflows/JUnitWorkflowTest.java:junit-facade"
+```
+
+Every other outcome is mapped by the table of [ADR-0008](../../adr/0008-consumer-api-distribution-release.md) and never rewritten: `Failed` throws `ScenarioFailedError`, `Invalid` throws `ScenarioNotVerifiedError` and is never skippable, `InfrastructureError` and `Cancelled` have exceptions of their own, and `Unsupported` and `Inapplicable` fail the test by default and abort it (reported as skipped, never as passed) only under the explicit `unsupported` and `inapplicable` policies of the annotation. A run the test started itself, with `kestrel.scenarios().start(...)`, is mapped the same way by `scenarios.require(run.await(bound))`; a wait that ends before the run does is a `ScenarioWaitTimeoutException`, which is not an outcome. The facade is closed when the test ends, so a run the test left going is cancelled and every cluster still open is closed.
+
 ## What these examples do not establish
 
 They run against kfake in this repository. They are not a claim of real-Kafka conformance, of qualification of the whole catalogue, or of a published distribution of the optional Kafka adapter.

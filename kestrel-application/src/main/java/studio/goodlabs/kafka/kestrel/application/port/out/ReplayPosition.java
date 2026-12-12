@@ -5,11 +5,14 @@
 
 package studio.goodlabs.kafka.kestrel.application.port.out;
 
+import studio.goodlabs.kafka.kestrel.application.port.Consumer;
+
 /**
  * Where an observation subscription starts (ADR-0006). Positions are strict: a requested
  * position that has already been evicted fails the subscription at once with
  * {@link BackendError.ObservationLost}; it never silently starts from the oldest retained event.
  */
+@Consumer
 public sealed interface ReplayPosition {
 
     /** Deliver event {@code sequence}, then the ones after it, in order. Sequences start at 1. */

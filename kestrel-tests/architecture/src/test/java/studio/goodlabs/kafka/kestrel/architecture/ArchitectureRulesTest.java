@@ -229,6 +229,8 @@ class ArchitectureRulesTest {
                     "studio.goodlabs.kafka.kestrel.domain..",
                     "studio.goodlabs.kafka.kestrel.application.port..",
                     "studio.goodlabs.kafka.kestrel.bootstrap",
+                    // The spi composition root: the host is the one runnable composition that wires a backend to the application.
+                    "studio.goodlabs.kafka.kestrel.api.spi",
                     "io.grpc..",
                     "com.google.protobuf..",
                     "com.google.rpc..",
@@ -264,9 +266,13 @@ class ArchitectureRulesTest {
                     studio.goodlabs.kafka.kestrel.api.Preflight.class)))
             .allowEmptyShould(true);
 
-    /** A driving adapter drives the application through its ports; it holds no backend, transport or engine. */
+    /**
+     * A driving adapter is a layer over the consumer facade (consolidation design 9, #525 S9): it reaches the engine only through
+     * {@code Kestrel} and the consumer-level api, the ports and the registry, never through the spi composition root; it holds no backend,
+     * transport or engine of its own.
+     */
     @ArchTest
-    static final ArchRule the_junit_adapter_drives_through_ports_and_the_composition_root = classes()
+    static final ArchRule the_junit_adapter_is_a_layer_over_the_facade = classes()
             .that()
             .resideInAPackage("studio.goodlabs.kafka.kestrel.adapters.junit5..")
             .should()
@@ -275,6 +281,7 @@ class ArchitectureRulesTest {
                     "studio.goodlabs.kafka.kestrel.adapters.junit5..",
                     "studio.goodlabs.kafka.kestrel.domain..",
                     "studio.goodlabs.kafka.kestrel.application.port..",
+                    "studio.goodlabs.kafka.kestrel.api",
                     "studio.goodlabs.kafka.kestrel.bootstrap",
                     "org.junit..",
                     "org.opentest4j..",

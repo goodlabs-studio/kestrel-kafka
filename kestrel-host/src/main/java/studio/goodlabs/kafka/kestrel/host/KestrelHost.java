@@ -15,6 +15,7 @@ import java.net.InetSocketAddress;
 import java.util.Objects;
 import java.util.List;
 import studio.goodlabs.kafka.kestrel.api.ActorExecutorProvider;
+import studio.goodlabs.kafka.kestrel.application.port.Spi;
 import studio.goodlabs.kafka.kestrel.api.ManagedExecutorRegistry;
 import java.util.concurrent.TimeUnit;
 import studio.goodlabs.kafka.kestrel.host.internal.HostCore;
@@ -69,6 +70,7 @@ public final class KestrelHost implements AutoCloseable {
      * ({@link IllegalArgumentException}). {@link #start(HostOptions)} registers none, so the managed-execution feature is not
      * advertised and a host never needs the optional adapter merely to start.
      */
+    @Spi
     public static KestrelHost start(HostOptions options, List<ActorExecutorProvider> executors) throws IOException {
         Objects.requireNonNull(executors, "executors");
         return start(options, ManagedExecutorRegistry.of(executors));

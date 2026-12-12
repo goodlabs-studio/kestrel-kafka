@@ -5,12 +5,14 @@
 
 package studio.goodlabs.kafka.kestrel.application.port.out;
 
+import studio.goodlabs.kafka.kestrel.application.port.Consumer;
 import studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation;
 import studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutationResult;
 import studio.goodlabs.kafka.kestrel.domain.capability.CapabilityId;
 import java.util.Set;
 
 /** Changes logical cluster state directly. Capability: {@code CoreCapabilities.CLUSTER_MUTATION}. */
+@Consumer
 public interface ClusterMutationPort {
 
     /**

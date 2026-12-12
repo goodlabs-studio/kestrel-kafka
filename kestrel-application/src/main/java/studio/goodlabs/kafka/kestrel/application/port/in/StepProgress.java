@@ -14,6 +14,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.Consumer;
+import studio.goodlabs.kafka.kestrel.application.port.Spi;
 import studio.goodlabs.kafka.kestrel.domain.outcome.EvidenceSummary;
 import studio.goodlabs.kafka.kestrel.domain.outcome.StepResult;
 import studio.goodlabs.kafka.kestrel.domain.outcome.StepStatus;
@@ -29,6 +30,7 @@ import studio.goodlabs.kafka.kestrel.domain.outcome.StepStatus;
  * <p>Thread safe. The recording methods belong to the engine; they are public only because the engine is in another
  * package, and they validate nothing a caller could rely on.
  */
+@Spi
 public final class StepProgress {
 
     private final Map<String, StepResult> steps = new LinkedHashMap<>();
