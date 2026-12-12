@@ -33,8 +33,8 @@ import studio.goodlabs.kafka.kestrel.domain.scenario.Catalogue;
 @Timeout(600)
 @KestrelTest(backend = "kfake", executors = KafkaActorExecutorProvider.class)
 class JUnitWorkflowTest {
-    private static final Catalogue.Reference LOST_RESPONSE = new Catalogue.Reference("produce.before-apply-disconnect-idempotent", "2");
-    private static final Catalogue.Reference UNSUPPORTED_PLAN = new Catalogue.Reference("consumer.concurrent-produce-poll", "1");
+    private static final Catalogue.Reference LOST_RESPONSE = new Catalogue.Reference("produce.before-apply-disconnect-idempotent", "3");
+    private static final Catalogue.Reference UNSUPPORTED_PLAN = new Catalogue.Reference("consumer.concurrent-produce-poll", "2");
     private static final Duration BOUND = Duration.ofMinutes(5);
 
     // --8<-- [start:junit-facade]

@@ -69,17 +69,25 @@ public final class ActorReportContract {
                 || a instanceof MemberRequest || a instanceof AwaitMemberRequest || a instanceof OpenRawProducer
                 || a instanceof StartRawProduce || a instanceof AwaitRawProduce || a instanceof CheckRawConnection
                 || a instanceof ResolveTransaction || a instanceof SettleTransaction || a instanceof RecoverTransaction
-                || a instanceof WirePartitionRead || ActorReadAdmission.supports(a) || ActorWireAdmission.supports(a) || ControlLaneAdmission.supports(a) || NativeConsumerAdmission.supports(a) || ProtocolExchangeAdmission.supports(a) || ProducerOutcomeAdmission.supports(a) || ordinalOnly(a);
+                || a instanceof WirePartitionRead || ActorReadAdmission.supports(a) || ActorWireAdmission.supports(a) || ControlLaneAdmission.supports(a) || NativeConsumerAdmission.supports(a) || ProtocolExchangeAdmission.supports(a) || ProducerOutcomeAdmission.supports(a) || ClientOperationAdmission.supports(a) || ordinalOnly(a);
     }
     /** Remote admission has no dedicated action receipt for these operations. Actual native execution is still required;
      * independent scenario oracles are not replaced by a completion ordinal. Data reads, named read witnesses and exact-wire responses have their own receipts (#455). */
     private static boolean ordinalOnly(Action a) {
-        return a instanceof Produce || a instanceof Metadata || a instanceof SeedRecord || a instanceof BeginTransaction
+        return ordinalOnlyByDesign(a) || a instanceof BeginTransaction
                 || a instanceof EndTransaction
                 || a instanceof WaitInterval || a instanceof AbandonTransaction;
     }
+    /**
+     * The native {@code Metadata} refresh has nothing to report that any verdict reads: a native client does not expose its answer and no
+     * catalogue assertion refers to one (audited by {@code ClientOperationReceiptTest}), so completing it is all that is required of it.
+     * Produce and SeedRecord are not here: each reports what it sent and where it was acknowledged ({@link ClientOperationAdmission}).
+     */
+    public static boolean ordinalOnlyByDesign(Action a) {
+        return a instanceof Metadata;
+    }
     private static boolean additionalReport(WorkloadObservations report) {
-        return report instanceof PartitionedOffsetReport || report instanceof ControlLaneReport || report instanceof NamedLogReadReport || report instanceof ActorReadReport || report instanceof ActorWireReport || report instanceof TopicIdFetchReport || report instanceof ProducerOutcomeReport || report instanceof NativeProducerIdentityReport || report instanceof ProtocolExchangeReport || report instanceof NativeConsumerReport || report instanceof BatchOffsetFetchReport || report instanceof OffsetDepartureReport || report instanceof OverlappingInitReport
+        return report instanceof PartitionedOffsetReport || report instanceof ClientOperationReport || report instanceof ControlLaneReport || report instanceof NamedLogReadReport || report instanceof ActorReadReport || report instanceof ActorWireReport || report instanceof TopicIdFetchReport || report instanceof ProducerOutcomeReport || report instanceof NativeProducerIdentityReport || report instanceof ProtocolExchangeReport || report instanceof NativeConsumerReport || report instanceof BatchOffsetFetchReport || report instanceof OffsetDepartureReport || report instanceof OverlappingInitReport
                 || report instanceof KeyedBatchReport || report instanceof CoordinatorDiscoveryReport || report instanceof ExternalNativeReport
                 || report instanceof ApiVersionReport || report instanceof LeaderEpochReport || report instanceof OutstandingRequestReport || report instanceof TransactionResolutionReport;
     }
@@ -91,6 +99,7 @@ public final class ActorReportContract {
         TopicIdFetchAdmission.validate(plan.topic(),actions,values(completion,TopicIdFetchReport.class,TopicIdFetchReport::receipts),values(completion,ProtocolExchangeReport.class,ProtocolExchangeReport::receipts).stream().filter(ProtocolExchangeReport.Metadata.class::isInstance).map(ProtocolExchangeReport.Metadata.class::cast).toList());
         var inputs=new HashMap<String,String>();for(var actor:plan.actors())inputs.put(actor.id(),actor.inputTopic());
         var resolved=ControlLaneAdmission.validate(plan.topic(),inputs,actions,values(completion,ControlLaneReport.class,ControlLaneReport::receipts));
+        ClientOperationAdmission.validate(plan.topic(),actions,values(completion,ControlLaneReport.class,ControlLaneReport::receipts),values(completion,ClientOperationReport.class,ClientOperationReport::receipts));
         ProducerOutcomeAdmission.validate(plan.topic(),actions,completion.reports().stream().filter(ProducerOutcomeReport.class::isInstance).map(ProducerOutcomeReport.class::cast).findFirst(),values(completion,NativeProducerIdentityReport.class,NativeProducerIdentityReport::observations),resolved);
         ProtocolExchangeAdmission.validate(actions,completion.reports().stream().filter(ProtocolExchangeReport.class::isInstance).map(ProtocolExchangeReport.class::cast).findFirst());
         NativeConsumerAdmission.validate(actions,completion.reports().stream().filter(NativeConsumerReport.class::isInstance).map(NativeConsumerReport.class::cast).findFirst());
@@ -126,12 +135,12 @@ public final class ActorReportContract {
      * of queued sends and the quiet interval are control-lane receipts and a readback is a data-read receipt.
      */
     public static boolean admitsIncrementally(Action a) {
-        return a instanceof Open || a instanceof Close || a instanceof Metadata || a instanceof Produce || a instanceof QueueProduce
-                || a instanceof AwaitAcks || a instanceof NoAcks || a instanceof Readback;
+        return a instanceof Open || a instanceof Close || a instanceof Metadata || a instanceof Produce || a instanceof SeedRecord || a instanceof QueueProduce
+                || a instanceof AwaitAcks || a instanceof NoAcks || a instanceof Readback || a instanceof WireMetadata;
     }
 
     private static boolean receiptRequired(Action a) {
-        return a instanceof AwaitAcks || a instanceof NoAcks || a instanceof Readback;
+        return a instanceof AwaitAcks || a instanceof NoAcks || a instanceof Readback || a instanceof WireMetadata || ClientOperationAdmission.supports(a);
     }
 
     /**
@@ -156,16 +165,25 @@ public final class ActorReportContract {
         for (var actor : plan.actors()) inputs.put(actor.id(), actor.inputTopic());
         var control = new ArrayList<ControlLaneReport.Receipt>();
         var reads = new ArrayList<ActorReadReport.Read>();
+        var operations = new ArrayList<ClientOperationReport.Receipt>();
+        var exchanges = new ArrayList<ProtocolExchangeReport.Receipt>();
         for (var report : reports) {
-            if (report instanceof ControlLaneReport c) control.addAll(c.receipts());
+            if (report instanceof ProtocolExchangeReport x) exchanges.addAll(x.receipts());
+            else if (report instanceof ClientOperationReport o) operations.addAll(o.receipts());
+            else if (report instanceof ControlLaneReport c) control.addAll(c.receipts());
             else if (report instanceof ActorReadReport r) reads.addAll(r.reads());
             else throw new IllegalArgumentException("a report of a family that cannot be admitted one action at a time: " + report.getClass().getSimpleName());
         }
         for (var receipt : control) if (!actions.containsKey(receipt.action())) throw new IllegalArgumentException("a control receipt for '" + receipt.action() + "', which is not yet reached");
         for (var read : reads) if (!actions.containsKey(read.action())) throw new IllegalArgumentException("a read receipt for '" + read.action() + "', which is not yet reached");
+        for (var receipt : operations) if (!actions.containsKey(receipt.action())) throw new IllegalArgumentException("an operation receipt for '" + receipt.action() + "', which is not yet reached");
         ControlLaneAdmission.validate(plan.topic(), inputs, actions, control, false);
         ActorReadAdmission.validate(plan.topic(), actions, reads);
-        boolean has = control.stream().anyMatch(r -> r.action().equals(action)) || reads.stream().anyMatch(r -> r.action().equals(action));
+        ClientOperationAdmission.validate(plan.topic(), actions, control, operations);
+        for (var receipt : exchanges) if (!actions.containsKey(receipt.action())) throw new IllegalArgumentException("a protocol receipt for '" + receipt.action() + "', which is not yet reached");
+        ProtocolExchangeAdmission.validate(actions, exchanges.isEmpty() ? Optional.empty() : Optional.of(new ProtocolExchangeReport(exchanges)));
+        boolean has = exchanges.stream().anyMatch(r -> r.action().equals(action)) || control.stream().anyMatch(r -> r.action().equals(action)) || reads.stream().anyMatch(r -> r.action().equals(action))
+                || operations.stream().anyMatch(r -> r.action().equals(action));
         if (receiptRequired(current.action()) && !has) throw new IllegalArgumentException("missing receipt for action '" + action + "'");
         if (!receiptRequired(current.action()) && has) throw new IllegalArgumentException("action '" + action + "' has no receipt family, yet a receipt was reported for it");
     }

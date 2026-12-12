@@ -111,6 +111,9 @@ public final class DefinitionDigests {
                 case ACTOR_READ:
                     assertions.add("actor-read:" + framed(LegacyDigestText.text(assertion.getActorRead(),legacy)));
                     break;
+                case CLIENT_OPERATION:
+                    assertions.add("client-operation:" + framed(LegacyDigestText.text(assertion.getClientOperation(),legacy)));
+                    break;
                 case ACTOR_WIRE:
                     assertions.add("actor-wire:" + framed(LegacyDigestText.text(assertion.getActorWire(),legacy)));
                     break;

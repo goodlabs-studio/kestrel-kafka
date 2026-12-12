@@ -1,11 +1,12 @@
-experiment produce.held-head-pipeline 2
-digest sha-256:823144875b8278834ffe2c5487547bcbf39da5e98a28105b22a96077760ddc68
+experiment produce.held-head-pipeline 3
+digest sha-256:991387269e8247c30ed47adca6dabbf285b9a565387881d51a340e6a131710eb
 outcome PASSED
 assertion API 0 on orders-0 count in [1,5] true
 assertion exact-log:records true
 assertion fault-applied:held-head=1 true
 assertion only head applied while held, six durable records at end true
 assertion required actor reads true
+assertion required client operation outcomes true
 lane arrived:warm
 lane resumed:warm
 lane arrived:head
@@ -15,5 +16,6 @@ lane resumed:queued
 lane arrived:acked
 lane resumed:acked
 read #10 READBACK READ_UNCOMMITTED [0@0=warm 0@1=b0 0@2=b1 0@3=b2 0@4=b3 0@5=b4]
+sent #2 [0@0=warm]
 quiet #7 completions=0
 acknowledged #9 [0@1=b0 0@2=b1 0@3=b2 0@4=b3 0@5=b4]

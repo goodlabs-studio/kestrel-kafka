@@ -36,9 +36,9 @@ The table is **illustrative**: four of the available definitions, chosen to show
 
 | Goal | Catalogue ID | Important distinction |
 |---|---|---|
-| Idempotent retry after applied Produce response loss | `produce.after-apply-response-loss-retry` | Revision 9 judges the readback the workload reports and checks intermediate and final record truth; earlier revisions are retired |
+| Idempotent retry after applied Produce response loss | `produce.after-apply-response-loss-retry` | Revision 10 judges the readback the workload reports and what each send did (a send required to be acknowledged that the client saw fail is Failed), and checks intermediate and final record truth; earlier revisions are retired |
 | Committed vs aborted record visibility | `transaction.commit-abort-record-visibility` | Final visibility, not concurrent transaction atomicity |
-| Retry an ambiguous offset commit | `consumer.offset-commit-after-apply-timeout` | Explicit timeout and retry; revision 2 adds a quiescent coordinator move, not a group rebalance |
+| Retry an ambiguous offset commit | `consumer.offset-commit-after-apply-timeout` | Explicit timeout and retry; revision 6 adds a quiescent coordinator move, not a group rebalance |
 | Recover after leader movement | `produce.leader-move-retry` | Quiescent movement and subsequent traffic, not an in-flight broker roll |
 
 Browse the [generated catalogue reference](../../generated/inventory/catalogue.md) (grouped by identifier namespace, with an index) for default revisions, parameters, actor actions, and requirements. Exact guarantees are defined in the [catalogue contract](../../design/remote-catalogue.md). The runtime catalogue is authoritative for available revisions and the derived capabilities. Discover it with the API map rather than copying a second list into your suite.
@@ -65,7 +65,7 @@ The first test discovers a revision and binds its parameters. Instantiation is r
 --8<-- "kestrel-consumer-acceptance/src/test/java/example/consumer/PackagedCatalogueTest.java:catalogue-bind"
 ```
 
-Running a revision with your own implementation is the next step ([the consumer workflows](consumer-workflows.md#test-your-own-implementation)). Every recipe is a typed actor plan, including the ones that began as ordered phases (`produce.after-apply-response-loss-retry` revision 9 is its typed form): KESTREL invokes the operations of the plan with your client and judges what you report, so the code you supply is an `OperationBinding` that performs an operation and reads back, and holds no checkpoint name, record value or readback position:
+Running a revision with your own implementation is the next step ([the consumer workflows](consumer-workflows.md#test-your-own-implementation)). Every recipe is a typed actor plan, including the ones that began as ordered phases (`produce.after-apply-response-loss-retry` revision 10 is its typed form): KESTREL invokes the operations of the plan with your client and judges what you report, so the code you supply is an `OperationBinding` that performs an operation and reads back, and holds no checkpoint name, record value or readback position:
 
 ```java title="BindOwnImplementationWorkflowTest.java (excerpt)"
 --8<-- "kestrel-consumer-acceptance/src/test/java/example/consumer/workflows/BindOwnImplementationWorkflowTest.java:bind-recipe"
@@ -83,7 +83,7 @@ On the external lane, where you own the order, sending records out of phase orde
 
 ## Bind a definition with generated RPCs
 
-The second test in `imperative_test.go` (complete file in [external integration](external-harness.md)) binds a non-default topic and prefix to revision 9. This is executable discovery and binding, not scenario execution.
+The second test in `imperative_test.go` (complete file in [external integration](external-harness.md)) binds a non-default topic and prefix to revision 10. This is executable discovery and binding, not scenario execution.
 
 ```go
 --8<-- "kestrel-tests/remote-go/quickstart/imperative_test.go:catalogue-bind"

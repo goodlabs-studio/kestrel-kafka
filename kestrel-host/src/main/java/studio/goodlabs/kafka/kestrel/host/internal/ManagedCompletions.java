@@ -66,8 +66,10 @@ final class ManagedCompletions {
                 || action instanceof ActorWorkload.WireConnect
                 // opening a client yields no receipt
                 || action instanceof ActorWorkload.OpenDirectConsumer || action instanceof ActorWorkload.OpenDiscovery
+                // the operations that send records carry the receipt of what the client sent and where it was acknowledged
+                || studio.goodlabs.kafka.kestrel.domain.scenario.ClientOperationAdmission.supports(action)
                 // ordinal-only in the canonical contract: no receipt is required of them beyond the completed ordinal
-                || action instanceof ActorWorkload.Produce || action instanceof ActorWorkload.Metadata || action instanceof ActorWorkload.SeedRecord
+                || action instanceof ActorWorkload.Metadata
                 || action instanceof ActorWorkload.BeginTransaction || action instanceof ActorWorkload.EndTransaction
                 || action instanceof ActorWorkload.WaitInterval
                 || action instanceof ActorWorkload.AbandonTransaction
@@ -267,6 +269,8 @@ final class ManagedCompletions {
                 for (var read : reads.reads()) report.addLogs(ActorLogObservation.newBuilder().setWitness(read.witness()).addAllValues(read.values()));
             } else if (claim instanceof studio.goodlabs.kafka.kestrel.domain.assertion.ActorReadReport reads) {
                 for (var read : reads.reads()) report.addReads(ActorReadReports.encode(read, form));
+            } else if (claim instanceof studio.goodlabs.kafka.kestrel.domain.assertion.ClientOperationReport operations) {
+                for (var receipt : operations.receipts()) report.addOperationReceipts(ClientOperationReports.encode(receipt, form));
             } else if (claim instanceof studio.goodlabs.kafka.kestrel.domain.assertion.ActorWireReport wires) {
                 for (var response : wires.responses()) report.addWireResponses(ActorWireReports.encode(response, form));
             } else if (claim instanceof CoordinatorDiscoveryReport coordinators) {

@@ -164,7 +164,7 @@ class RemoteScenariosTest {
 
     @Test
     void multiConnectionFetchWaitRoundTripsAndFingerprintsItsCount() {
-        var entry=studio.goodlabs.kafka.kestrel.domain.scenario.Catalogue.instantiate("fetch.concurrent-reader-sessions","1",java.util.Map.of("topic","orders"));
+        var entry=studio.goodlabs.kafka.kestrel.domain.scenario.Catalogue.instantiate("fetch.concurrent-reader-sessions","2",java.util.Map.of("topic","orders"));
         var wire=DefinitionEncoder.definition(entry);
         var decoded=RemoteScenarios.toPlan(wire,true).scenario();
         int i=java.util.stream.IntStream.range(0,wire.getStepsCount()).filter(n->wire.getSteps(n).hasAwaitIncrementalFetch()).findFirst().orElseThrow();
@@ -176,7 +176,7 @@ class RemoteScenariosTest {
 
     @Test
     void fetchLifetimesRoundTripAndFingerprintEveryWindow() {
-        var entry=studio.goodlabs.kafka.kestrel.domain.scenario.Catalogue.instantiate("fetch.sequential-reader-sessions","1",java.util.Map.of("topic","orders"));
+        var entry=studio.goodlabs.kafka.kestrel.domain.scenario.Catalogue.instantiate("fetch.sequential-reader-sessions","2",java.util.Map.of("topic","orders"));
         var wire=DefinitionEncoder.definition(entry);var decoded=RemoteScenarios.toPlan(wire,true).scenario();
         assertThat(decoded.assertions()).containsAll(entry.scenario().assertions());
         int i=java.util.stream.IntStream.range(0,wire.getAssertionsCount()).filter(n->wire.getAssertions(n).hasFetchSessionWindows()).findFirst().orElseThrow();
@@ -189,7 +189,7 @@ class RemoteScenariosTest {
     @Test
     void fetchLeaderTransitionsRoundTripAndFingerprintTheirEvidence() {
         for (String id : List.of("fetch.successor-fresh-session", "fetch.held-response-leader-move")) {
-            var entry = studio.goodlabs.kafka.kestrel.domain.scenario.Catalogue.instantiate(id, "1", java.util.Map.of("topic", "orders"));
+            var entry = studio.goodlabs.kafka.kestrel.domain.scenario.Catalogue.instantiate(id, "2", java.util.Map.of("topic", "orders"));
             var wire = DefinitionEncoder.definition(entry);
             var decoded = RemoteScenarios.toPlan(wire, true).scenario();
             var oracle = entry.scenario().assertions().stream().filter(studio.goodlabs.kafka.kestrel.domain.assertion.FetchLeaderTransitionOracle.class::isInstance).findFirst().orElseThrow();

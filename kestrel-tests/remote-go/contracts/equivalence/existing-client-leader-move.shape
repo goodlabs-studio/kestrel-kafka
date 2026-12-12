@@ -1,8 +1,9 @@
-experiment produce.existing-client-leader-move 2
-digest sha-256:ed9f912b53d8dc91ffa87a91d20d4cc6d05ac0a9b50ba3c40fd4a2a54e3d3b4b
+experiment produce.existing-client-leader-move 3
+digest sha-256:3adc72bc42ff1d68c3b03d14d9bf2591e7d044e3812a04c0a67e76588000bfd5
 outcome PASSED
 assertion complete log values at physical true
 assertion required actor reads true
+assertion required client operation outcomes true
 assertion route changed and recovered for orders-0 true
 lane arrived:moved
 lane resumed:moved
@@ -11,3 +12,5 @@ lane resumed:recovered
 lane arrived:final-route
 lane resumed:final-route
 read #9 READBACK READ_UNCOMMITTED [0@0=prime 0@1=after-move]
+sent #3 [0@0=prime]
+sent #8 [0@1=after-move]

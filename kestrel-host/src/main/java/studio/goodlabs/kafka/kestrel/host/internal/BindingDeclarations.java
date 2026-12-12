@@ -41,7 +41,8 @@ final class BindingDeclarations {
     private static final Map<String, Class<? extends ActorWorkload.Action>> BINDABLE = Map.of(
             "open", ActorWorkload.Open.class, "close", ActorWorkload.Close.class, "metadata", ActorWorkload.Metadata.class,
             "produce", ActorWorkload.Produce.class, "queue_produce", ActorWorkload.QueueProduce.class,
-            "await_acks", ActorWorkload.AwaitAcks.class, "no_acks", ActorWorkload.NoAcks.class, "readback", ActorWorkload.Readback.class);
+            "await_acks", ActorWorkload.AwaitAcks.class, "no_acks", ActorWorkload.NoAcks.class, "readback", ActorWorkload.Readback.class,
+            "seed_record", ActorWorkload.SeedRecord.class, "wire_metadata", ActorWorkload.WireMetadata.class);
 
     /** The kinds of action a consumer can be handed, by the name of the {@code ActorAction.kind} field. */
     static java.util.Set<String> bindableKinds() { return BINDABLE.keySet(); }

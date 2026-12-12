@@ -25,7 +25,7 @@ class MetadataContinuationTest {
         assertTrue(Steps.problem(List.of(new Step.Inject(rule),new Step.StartWorkload(),new Step.AwaitWorkloadCheckpoint("ready"),new Step.DisarmFault(id),new Step.ResumeWorkload("ready"),new Step.AwaitWorkload())).isPresent());
     }
     @Test void givenNewDefinitions_whenInstantiated_thenTypedMetadataAndDisarmAreDeclared() {
-        var election=Catalogue.instantiate("metadata.election-window","1",Map.of());
+        var election=Catalogue.instantiate("metadata.election-window","2",Map.of());
         assertTrue(election.actorWorkload().orElseThrow().operations().stream().anyMatch(WireMetadata.class::isInstance));
         assertTrue(election.scenario().steps().stream().anyMatch(Step.DisarmFault.class::isInstance));
     }

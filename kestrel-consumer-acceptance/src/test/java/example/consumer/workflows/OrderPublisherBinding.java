@@ -24,6 +24,7 @@ import org.apache.kafka.common.TopicPartition;
 import org.apache.kafka.common.serialization.ByteArrayDeserializer;
 import studio.goodlabs.kafka.kestrel.api.OperationBinding;
 import studio.goodlabs.kafka.kestrel.domain.assertion.ActorReadReport;
+import studio.goodlabs.kafka.kestrel.domain.assertion.ClientOperationReport;
 import studio.goodlabs.kafka.kestrel.domain.assertion.ControlLaneReport;
 import studio.goodlabs.kafka.kestrel.domain.assertion.WorkloadObservations;
 import studio.goodlabs.kafka.kestrel.domain.cluster.BootstrapEndpoints;
@@ -66,6 +67,7 @@ final class OrderPublisherBinding implements OperationBinding {
         private final Map<String, List<Queued>> pending = new HashMap<>();
         private final List<ControlLaneReport.Receipt> control = new ArrayList<>();
         private final List<ActorReadReport.Read> reads = new ArrayList<>();
+        private final List<ClientOperationReport.Receipt> sends = new ArrayList<>();
         private final Set<String> flushed = new HashSet<>();
 
         Run(String topic, String bootstrap) { this.topic = topic; this.bootstrap = bootstrap; }
@@ -76,8 +78,13 @@ final class OrderPublisherBinding implements OperationBinding {
             } else if (inputs instanceof ActorWorkload.Metadata metadata) {
                 publishers.get(metadata.actor()).refreshMetadata(topic);
             } else if (inputs instanceof ActorWorkload.Produce produce) {
-                for (var record : produce.records())
-                    publishers.get(produce.actor()).publish(topic, partition(record), record.key(), record.value());
+                // The receipt is what the client saw for each record: where it was acknowledged, or the error. It is a claim; the log is the evidence.
+                var acks = new ArrayList<ClientOperationReport.Ack>();
+                for (var record : produce.records()) {
+                    var sent = publishers.get(produce.actor()).publish(topic, partition(record), record.key(), record.value());
+                    acks.add(new ClientOperationReport.Ack(topic, partition(record), sent.offset(), record.key(), record.value(), sent.error()));
+                }
+                sends.add(new ClientOperationReport.Produced(id, produce.actor(), acks));
             } else if (inputs instanceof ActorWorkload.QueueProduce queue) {
                 for (var record : queue.records())
                     pending.computeIfAbsent(queue.actor(), actor -> new ArrayList<>()).add(new Queued(partition(record), record.value(),
@@ -122,6 +129,7 @@ final class OrderPublisherBinding implements OperationBinding {
 
         @Override public List<WorkloadObservations> reports() {
             var reports = new ArrayList<WorkloadObservations>();
+            if (!sends.isEmpty()) reports.add(new ClientOperationReport(sends));
             if (!reads.isEmpty()) reports.add(new ActorReadReport(reads));
             if (!control.isEmpty()) reports.add(new ControlLaneReport(control));
             return reports;

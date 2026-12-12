@@ -207,7 +207,7 @@ func TestC239_aCatalogueRevisionKeepsTheDigestItsBaselineRecordsThroughTheModelR
 		cut := strings.LastIndex(line, " ")
 		baseline[line[:cut]] = line[cut+1:]
 	}
-	for _, recipe := range [][2]string{{"produce.held-head-pipeline", "2"}, {"transaction.end-commit-response-loss", "2"}, {"consumer.cooperative-member-churn", "1"}} {
+	for _, recipe := range [][2]string{{"produce.held-head-pipeline", "3"}, {"transaction.end-commit-response-loss", "3"}, {"consumer.cooperative-member-churn", "2"}} {
 		entry, err := remotev1.NewCatalogueClient(f.h.conn).InstantiateScenario(f.h.principal(),
 			&remotev1.InstantiateScenarioRequest{Id: recipe[0], Revision: recipe[1], RequiredFeatures: withContract(features)})
 		if err != nil {
