@@ -59,7 +59,7 @@ class ManagedReuseWorkflowTest {
                 assertThat(result.report()).isPresent();
                 var provenance = run.provenance();
                 assertThat(provenance.definitionName()).isEqualTo(LOST_RESPONSE.id());
-                assertThat(provenance.revision()).contains("2");
+                assertThat(provenance.revision()).contains("3");
                 assertThat(provenance.parameters()).containsEntry("topic", "orders");
                 assertThat(provenance.backend()).isEqualTo("kfake");
                 assertThat(provenance.managedExecutor().orElseThrow().reference()).isEqualTo(KafkaActorExecutorProvider.REFERENCE);
