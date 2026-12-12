@@ -536,7 +536,7 @@ final class HostRuns {
                 }
             });
             this.bound = launch.bound().isEmpty() ? null : new BoundSession(id, plan.actorWorkload().orElse(null), launch.actorWorkload(), launch.bound().get(),
-                    limits.binding(), plan.scenario().deadline().toMillis(), this::bindingEvent, this::snapshot);
+                    limits.binding(), plan.scenario().deadline().toMillis(), this::bindingEvent, this::snapshot, this::isTerminal);
             progress.onChange(step -> publishStepChanges());
             if (launch.retainEvidence()) progress.onJudgedEvidence(e -> capture(e));
             append(RemoteProto.RunEvent.newBuilder()

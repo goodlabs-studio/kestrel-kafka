@@ -123,7 +123,9 @@ func TestEquivalence_TheGoRemoteBindingIsJudgedLikeTheJavaLocalBinding(t *testin
 			t.Fatalf("%s: the fixture both sides must produce is missing (%v); record it with KESTREL_UPDATE_EQUIVALENCE=1", experiment.file, err)
 		}
 		if string(want) != got {
-			t.Fatalf("%s: the remote binding's outcome is not the one the Java local binding's is.\nfixture:\n%s\nremote:\n%s", experiment.file, want, got)
+			// the detail is not part of the shape, but a mismatch that is an infrastructure error must say which one
+			t.Fatalf("%s: the remote binding's outcome is not the one the Java local binding's is (outcome detail: %q).\nfixture:\n%s\nremote:\n%s",
+				experiment.file, result.GetOutcome().GetDetail(), want, got)
 		}
 	}
 }

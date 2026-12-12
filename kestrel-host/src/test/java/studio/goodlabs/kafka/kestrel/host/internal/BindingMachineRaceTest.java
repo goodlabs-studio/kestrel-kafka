@@ -247,4 +247,35 @@ class BindingMachineRaceTest {
         assertThat(ending.detail()).isNotEqualTo("binding lost");
         assertThat(w.machine.ending().kind()).as("the first reason stands").isEqualTo(EndKind.DEADLINE);
     }
+
+    // ---- a stranger's attach vs the loss of the session it would replace -----------------------------------------------------------------
+
+    @Test void aStrangersAttachProcessedAfterTheLossNamesTheInvocationWhoseEffectIsUnknown() {
+        ready();
+        w.invoke("produce-1");
+        w.drop("s1");
+        w.attach("s2", 2, "consumer-B");
+        assertThat(w.wire.refused).containsEntry("s2", BindingMachine.Refusal.REPLACED);
+        var ending = ((Resolved.Ended) w.resolved()).ending();
+        assertThat(ending.kind()).isEqualTo(EndKind.INFRASTRUCTURE);
+        assertThat(ending.detail()).startsWith("unknown outcome: " + ACTION);
+    }
+
+    /**
+     * The same two events the other way round: the stranger reaches the lane while the session that holds the clients still looks attached, so it is
+     * refused and that session is left alone. The loss that follows is then an ordinary loss, ended at the reattach bound as {@code binding lost}: the
+     * stranger is gone and nothing will reattach. A test that wants the unknown outcome must therefore make the lane see the loss first (C248 waits for
+     * the recorded loss before it attaches the stranger), never assume that two streams of two channels arrive in the order they were started.
+     */
+    @Test void aStrangersAttachProcessedBeforeTheLossLeavesTheLiveSessionAloneAndTheLossEndsAtTheReattachBoundAsBindingLost() {
+        ready();
+        w.invoke("produce-1");
+        w.attach("s2", 2, "consumer-B");
+        assertThat(w.wire.refused).containsEntry("s2", BindingMachine.Refusal.REPLACED);
+        assertThat(w.engine.isDone()).isFalse();
+        w.drop("s1");
+        assertThat(w.engine.isDone()).as("the loss alone ends nothing").isFalse();
+        w.timers.advance(BindingWorld.BOUNDS.reattachMillis());
+        assertThat(((Resolved.Ended) w.resolved()).ending()).isEqualTo(new BindingMachine.Ending(EndKind.INFRASTRUCTURE, "binding lost"));
+    }
 }
