@@ -36,11 +36,9 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
 import studio.goodlabs.kafka.kestrel.application.port.in.ClusterHandle;
-import studio.goodlabs.kafka.kestrel.application.port.in.ClusterOpening;
-import studio.goodlabs.kafka.kestrel.application.port.in.OpenCluster;
 import studio.goodlabs.kafka.kestrel.application.port.out.ReplayPosition;
-import studio.goodlabs.kafka.kestrel.bootstrap.BackendRegistry;
-import studio.goodlabs.kafka.kestrel.bootstrap.KestrelBootstrap;
+import studio.goodlabs.kafka.kestrel.api.ExecutionTarget;
+import studio.goodlabs.kafka.kestrel.api.Kestrel;
 import studio.goodlabs.kafka.kestrel.domain.capability.CapabilityId;
 import studio.goodlabs.kafka.kestrel.domain.capability.CoreCapabilities;
 import studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation;
@@ -56,7 +54,7 @@ import studio.goodlabs.kafka.kestrel.domain.kafka.BrokerId;
  * What a consumer of the published artifacts can do, and nothing it could not: this project sees only
  * what {@code verifyDistribution} stages. It opens a cluster through the public API, with no executable
  * configured, so the sidecar is the one packaged for this platform, verified and launched by the
- * registry. An unmodified Kafka client runs in another process while a broker is added and another
+ * facade. An unmodified Kafka client runs in another process while a broker is added and another
  * removed under it, and the log is read independently afterwards (ADR-0014, F).
  */
 @Timeout(600)
@@ -81,11 +79,23 @@ class PackagedClusterTest {
     @TempDir
     Path cache;
 
-    private final BackendRegistry registry = BackendRegistry.discover();
+    private Kestrel kestrel;
+
+    /** One facade per test, on the packaged sidecar, built when the test first needs it (the cache directory is the test's own). */
+    private Kestrel kestrel() {
+        if (kestrel == null) {
+            kestrel = Kestrel.builder()
+                    .defaultTarget(new ExecutionTarget("kfake", Map.of("cache-dir", cache.toString())))
+                    .build();
+        }
+        return kestrel;
+    }
 
     @AfterEach
     void shutDown() {
-        registry.close();
+        if (kestrel != null) {
+            kestrel.close();
+        }
     }
 
     private static Set<Long> sidecars() {
@@ -99,9 +109,7 @@ class PackagedClusterTest {
     }
 
     private ClusterHandle open() {
-        OpenCluster open = KestrelBootstrap.openCluster(registry, "kfake", Map.of("cache-dir", cache.toString()));
-        ClusterOpening opening = open.open(REQUEST);
-        return opening.opened().orElseThrow(() -> new AssertionError("the cluster did not open: " + opening));
+        return kestrel().clusters().open(REQUEST);
     }
 
     private static Properties clientConfig(ClusterHandle cluster) {
@@ -129,13 +137,13 @@ class PackagedClusterTest {
 
     @Test
     void theBackendTheArtifactsCarryIsDiscoveredByName() {
-        assertThat(registry.names()).contains("kfake");
+        assertThat(kestrel().backends()).contains("kfake");
     }
 
     // --- a cluster from the packaged sidecar ---
 
     @Test
-    void aClusterOpensOnThePackagedSidecarAndStopsWithItsRegistry() throws Exception {
+    void aClusterOpensOnThePackagedSidecarAndStopsWithItsFacade() throws Exception {
         Set<Long> before = sidecars();
 
         ClusterHandle cluster = open();
@@ -143,13 +151,13 @@ class PackagedClusterTest {
         assertThat(brokers(cluster)).hasSize(BROKERS);
         Set<Long> launched = sidecars();
         launched.removeAll(before);
-        assertThat(launched).as("the registry launched one sidecar, from the artifact").hasSize(1);
+        assertThat(launched).as("the facade launched one sidecar, from the artifact").hasSize(1);
 
-        registry.close();
+        kestrel().close();
 
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
         while (launched.stream().anyMatch(pid -> ProcessHandle.of(pid).map(ProcessHandle::isAlive).orElse(false))) {
-            assertThat(System.nanoTime()).as("the sidecar stopped with its registry").isLessThan(deadline);
+            assertThat(System.nanoTime()).as("the sidecar stopped with its facade").isLessThan(deadline);
             Thread.sleep(50);
         }
     }

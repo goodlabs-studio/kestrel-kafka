@@ -27,6 +27,8 @@ import studio.goodlabs.kafka.kestrel.adapters.junit5.Kestrel;
 import studio.goodlabs.kafka.kestrel.adapters.junit5.ScenarioFailedError;
 import studio.goodlabs.kafka.kestrel.adapters.junit5.Scenarios;
 import studio.goodlabs.kafka.kestrel.api.ScenarioBuilder;
+import studio.goodlabs.kafka.kestrel.api.authoring.Faults;
+import studio.goodlabs.kafka.kestrel.api.authoring.Selectors;
 import studio.goodlabs.kafka.kestrel.application.port.out.WorkloadDriver;
 import studio.goodlabs.kafka.kestrel.domain.assertion.ApplicationAssertion;
 import studio.goodlabs.kafka.kestrel.domain.assertion.AssertionResult;
@@ -42,11 +44,6 @@ import studio.goodlabs.kafka.kestrel.domain.cluster.ClusterSpecification;
 import studio.goodlabs.kafka.kestrel.domain.cluster.TopicSpec;
 import studio.goodlabs.kafka.kestrel.domain.compatibility.KafkaTarget;
 import studio.goodlabs.kafka.kestrel.domain.fault.FaultRule;
-import studio.goodlabs.kafka.kestrel.domain.fault.Occurrence;
-import studio.goodlabs.kafka.kestrel.domain.fault.OccurrenceScope;
-import studio.goodlabs.kafka.kestrel.domain.fault.RequestPhase;
-import studio.goodlabs.kafka.kestrel.domain.fault.RequestSelector;
-import studio.goodlabs.kafka.kestrel.domain.fault.RuleAction;
 import studio.goodlabs.kafka.kestrel.domain.fault.RuleId;
 import studio.goodlabs.kafka.kestrel.domain.kafka.KnownKafkaIds;
 import studio.goodlabs.kafka.kestrel.domain.kafka.TopicPartition;
@@ -84,12 +81,8 @@ class PackagedLostAcknowledgementTest {
      * workload runs to completion, then the end offset and the log are read by KESTREL, independently of the client.
      */
     private static Scenario lostAcknowledgement() {
-        FaultRule loseTheAcknowledgement = new FaultRule(
-                LOST_ACK,
-                RequestSelector.of(
-                        KnownKafkaIds.PRODUCE, TOPIC, 0, new Occurrence(1, OccurrenceScope.TOPIC_PARTITION)),
-                RequestPhase.AFTER_APPLY_BEFORE_RESPONSE,
-                new RuleAction.DisconnectConnection());
+        FaultRule loseTheAcknowledgement =
+                Faults.loseResponseAfterApply(LOST_ACK, Selectors.produce(TOPIC, 0).build());
         byte[] stored = VALUE.getBytes(StandardCharsets.UTF_8);
         return ScenarioBuilder.named("produce-recovers-from-a-lost-acknowledgement")
                 .cluster(new ClusterSpecification(1, List.of(new TopicSpec(TOPIC, 1)), KafkaTarget.of(3, 7)))
