@@ -104,11 +104,20 @@ public final class HostSession {
     static final class ConnectionEntry {
         private final studio.goodlabs.kafka.kestrel.domain.fault.ConnectionRule rule;
         private final java.util.OptionalLong cursor;
+        private final studio.goodlabs.kafka.kestrel.application.port.in.ConnectionRuleHandle handle;
         private boolean disarmed;
 
-        ConnectionEntry(studio.goodlabs.kafka.kestrel.domain.fault.ConnectionRule rule, java.util.OptionalLong cursor) {
+        ConnectionEntry(
+                studio.goodlabs.kafka.kestrel.domain.fault.ConnectionRule rule, java.util.OptionalLong cursor,
+                studio.goodlabs.kafka.kestrel.application.port.in.ConnectionRuleHandle handle) {
             this.rule = rule;
             this.cursor = cursor;
+            this.handle = handle;
+        }
+
+        /** The tracked lifecycle's handle of the rule: the one that disarms it. */
+        studio.goodlabs.kafka.kestrel.application.port.in.ConnectionRuleHandle handle() {
+            return handle;
         }
 
         studio.goodlabs.kafka.kestrel.domain.fault.ConnectionRule rule() {

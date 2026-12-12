@@ -114,7 +114,11 @@ class ClusterHandleStateTest {
                 return java.util.Optional.empty();
             }
 
-            public studio.goodlabs.kafka.kestrel.application.port.out.FaultInjectionPort faults() {
+            public studio.goodlabs.kafka.kestrel.application.port.in.FaultLifecycle faults() {
+                return null;
+            }
+
+            public studio.goodlabs.kafka.kestrel.application.port.in.ClusterSpi spi() {
                 return null;
             }
 

@@ -17,6 +17,7 @@ import studio.goodlabs.kafka.kestrel.application.port.in.AwaitQuery;
 import studio.goodlabs.kafka.kestrel.application.port.in.Awaited;
 import studio.goodlabs.kafka.kestrel.application.port.in.ClusterEvents;
 import studio.goodlabs.kafka.kestrel.application.port.in.ClusterHandle;
+import studio.goodlabs.kafka.kestrel.application.port.in.ClusterSpi;
 import studio.goodlabs.kafka.kestrel.application.port.in.FinishedTrace;
 import studio.goodlabs.kafka.kestrel.application.port.in.FaultLifecycle;
 import studio.goodlabs.kafka.kestrel.application.port.in.ClusterOpening;
@@ -286,14 +287,30 @@ public final class ClusterOpeningService implements OpenCluster {
         }
 
         @Override
-        public FaultInjectionPort faults() {
-            return open().faults();
+        public FaultLifecycle faults() {
+            // The accessor of a port throws Closed once the session is gone, whoever closed it (this handle, or the registry that owns
+            // the session): asking the session for its port is the liveness check, and its answer is not used.
+            open().faults();
+            return lifecycle;
         }
 
+        /** The session's raw ports: explicit, untracked, and refused once the handle is closed. */
+        private final ClusterSpi spi = new ClusterSpi() {
+            @Override
+            public FaultInjectionPort rawFaults() {
+                return open().faults();
+            }
+
+            @Override
+            public ClusterSession session() {
+                return open();
+            }
+        };
+
         @Override
-        public FaultLifecycle faultLifecycle() {
+        public ClusterSpi spi() {
             open();
-            return lifecycle;
+            return spi;
         }
 
         /**

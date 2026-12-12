@@ -8,7 +8,6 @@ package studio.goodlabs.kafka.kestrel.application.port.in;
 import java.util.Optional;
 import studio.goodlabs.kafka.kestrel.application.port.out.ClusterMutationPort;
 import studio.goodlabs.kafka.kestrel.application.port.out.ClusterObservationPort;
-import studio.goodlabs.kafka.kestrel.application.port.out.FaultInjectionPort;
 import studio.goodlabs.kafka.kestrel.application.port.out.StateInspectionPort;
 import studio.goodlabs.kafka.kestrel.domain.capability.BackendCapabilities;
 import studio.goodlabs.kafka.kestrel.domain.cluster.BootstrapEndpoints;
@@ -55,30 +54,27 @@ public interface ClusterHandle extends AutoCloseable {
     Optional<ClusterCompatibility> compatibility();
 
     /**
-     * The raw fault port. Rules armed through it are not tracked: {@link #faultLifecycle()}'s ledger,
-     * {@code armed()} and {@code disarmAll()} know only what was armed through the lifecycle, so arm through
-     * {@link #faultLifecycle()} when a rule must be reported and removed, and disarm raw rules yourself.
+     * The tracked fault lifecycle, the ordinary way to arm a fault (#68, ADR-0014, ADR-0015): typed handles with hit counts and
+     * bounded waits for request rules, connection-rule handles, hold handles, and a ledger whose {@code disarmAll(scope)} leaves
+     * nothing armed through it. The same lifecycle for the life of the handle; {@link #close()} still releases the cluster, and
+     * with it every rule, and never releases held traffic silently.
+     *
+     * <p>Mandatory: a handle has a lifecycle or it is not offered. A backend without fault arming is refused when the cluster is
+     * opened ({@code ClusterOpening.Unsupported}), so this is never callable and failing. The raw, untracked port is
+     * {@link #spi()}.
+     *
+     * @throws studio.goodlabs.kafka.kestrel.application.port.out.BackendError.Closed after {@link #close()}
      */
-    FaultInjectionPort faults();
+    FaultLifecycle faults();
 
     ClusterMutationPort mutations();
 
     /**
-     * Arms faults through typed handles with hit counts, bounded waits and a disarm-all that leaves nothing armed through the lifecycle
-     * (#68). The same lifecycle for the life of the handle; {@link #close()} still releases the cluster, and
-     * with it every rule.
-     *
-     * <p>A default that throws, so a handle implemented outside this library keeps compiling and never
-     * pretends to have a lifecycle it does not have.
-     *
-     * @throws studio.goodlabs.kafka.kestrel.application.port.out.BackendError.CapabilityMissing if this handle
-     *     offers none
+     * The escape hatch for a backend author or a test of one: the raw session ports, explicit and outside the tracked lifecycle. A
+     * rule armed through {@link ClusterSpi#rawFaults()} is not tracked: {@link #faults()}'s ledger, {@code armed()} and
+     * {@code disarmAll()} do not know it, and the caller disarms it.
      */
-    default FaultLifecycle faultLifecycle() {
-        throw new studio.goodlabs.kafka.kestrel.application.port.out.BackendError.CapabilityMissing(
-                java.util.Set.of(studio.goodlabs.kafka.kestrel.domain.capability.CoreCapabilities.FAULT_ARMING),
-                "this cluster handle offers no fault lifecycle");
-    }
+    ClusterSpi spi();
 
     ClusterObservationPort observations();
 
