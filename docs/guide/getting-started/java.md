@@ -68,8 +68,8 @@ The complete file the acceptance project uses also sets up its isolation checks,
     --8<-- "kestrel-consumer-acceptance/build.gradle.kts"
     ```
 
-!!! note "Two types are named `Kestrel`"
-    `studio.goodlabs.kafka.kestrel.api.Kestrel` is the environment you create in code (the facade). `studio.goodlabs.kafka.kestrel.adapters.junit5.Kestrel` is the JUnit annotation (`@Kestrel(backend = "kfake")`) that creates one for a test class. The imperative example below uses the facade; the scenario example after it uses the annotation.
+!!! note "One facade, and a JUnit layer over it"
+    `studio.goodlabs.kafka.kestrel.api.Kestrel` is the environment you create in code (the facade). The JUnit annotation is `@KestrelTest(backend = "kfake")`: it builds one facade for each test, with that backend as its default target, and injects it (and `Scenarios`, the outcome policy over it) as test parameters. The imperative example below creates the facade itself; the scenario example after it receives it from the extension.
 
 ## 3. First, send a record to an isolated cluster
 
@@ -112,8 +112,8 @@ An ordinary Kafka producer that retries, wrapped as a *workload* that records ho
 --8<-- "kestrel-consumer-acceptance/src/test/java/example/consumer/PackagedScenarioTest.java:workload"
 ```
 
-`WorkloadDriver` receives the bootstrap servers of the KESTREL cluster. Point your own client at them the way you
-would at any Kafka cluster.
+The `Workload` receives a context whose `endpoints()` are the bootstrap servers of the KESTREL cluster. Point your own client at
+them the way you would at any Kafka cluster.
 
 ### The fault and the scenario
 
@@ -143,9 +143,12 @@ the application saw:
 --8<-- "kestrel-consumer-acceptance/src/test/java/example/consumer/PackagedScenarioTest.java:test-passes"
 ```
 
-`@Kestrel(backend = "kfake")` on the class makes the JUnit extension own the backend registry, and `Scenarios` is
-injected into the test method. The extension starts the sidecar the first time it is needed and stops it, with
-every cluster still open, when the test run ends. You do not start or stop anything yourself.
+`@KestrelTest(backend = "kfake")` on the class makes the JUnit extension own the backend registry, and `Scenarios` (and the `Kestrel`
+facade, when the test declares it) is injected into the test method. `ExecutionRequest.of(definition).on(scenarios.target()).workload(client)`
+names the experiment, where it runs and the client under test; `scenarios.run(request)` starts it on the facade, awaits it and returns
+only if the run passed. The extension starts the sidecar the first time it is needed, closes the test's facade (which cancels a run still
+going and closes every cluster still open) when the test ends, and stops the sidecar when the test run ends. You do not start or stop
+anything yourself.
 
 ## 5. Run the scenario tests
 
@@ -165,7 +168,7 @@ Only **`Passed`** is success. The JUnit adapter maps every other outcome to a te
 | `Passed` | the test passes | the scenario ran and **every** assertion held |
 | `Failed` | throws `ScenarioFailedError` | the scenario ran and an assertion did not hold |
 | `Unsupported` | throws `ScenarioNotVerifiedError` | the backend cannot honour something the scenario needs; nothing was proven |
-| `Inapplicable` | fails (or aborts, if you choose) | the scenario does not apply to the Kafka version you target |
+| `Inapplicable` | fails (or aborts, if you choose; failing is the default, as in every other consumer API) | the scenario does not apply to the Kafka version you target |
 | `Invalid` | fails | the scenario is mis-defined; never skippable |
 | infrastructure error | fails | the backend could not start (for example, no sidecar) |
 

@@ -5,29 +5,56 @@
 #     package of the production modules that become published artifacts is classified;
 #   - :kestrel-dist:verifyDistribution: every package that holds a class in a published jar is classified.
 #
-# One entry per line: `<kind> <pattern>`, with a kind of `public` or `internal`. A pattern is an ArchUnit
-# package pattern: a name is exactly that package, `x..` is x and everything below it, and `..x..` is any
-# package with a segment x. A package that matches an `internal` entry is internal, even when it also
-# matches a `public` one. A package that matches nothing is UNCLASSIFIED, and an unclassified package in a
-# published jar fails the distribution: a new package is a decision (is it API?), taken here, in a PR.
+# One entry per line: `<kind> <pattern>`, with a kind of `public-consumer`, `public-authoring`, `public-spi` or
+# `internal`. A pattern is an ArchUnit package pattern: a name is exactly that package, `x..` is x and everything
+# below it, and `..x..` is any package with a segment x. A package that matches an `internal` entry is internal,
+# even when it also matches a `public-*` one; a public package matches the entries of one level only. A package
+# that matches nothing is UNCLASSIFIED, and an unclassified package in a published jar fails the distribution: a
+# new package is a decision (is it API, and for whom?), taken here, in a PR.
+#
+# The three public kinds are the API levels (ADR-0008, consolidation design 4):
+#   public-consumer   anyone running experiments: the facade, requests, runs, cluster handles, outcomes. The highest stability.
+#   public-authoring  experiment authors: the portable definition model, builders, faults, assertions. High stability.
+#   public-spi        backend, binding and executor authors: extension contracts. Lower stability (the sealed-set caveat of ADR-0008).
+# A consumer or authoring type may not expose an spi type in a public or protected signature (the architecture test
+# PublicApiLevelsTest). A package that mixes levels is split by a marker on the type: `@Spi` (application.port.Spi) makes a
+# type spi where its package is consumer, and `@Consumer` makes it consumer where its package is spi.
 
-# Public API (ADR-0008): the domain, the ports, the composition entry, the compatibility registry's own
-# package, the two adapters' own packages and the remote host's own package (the host is not published).
-public studio.goodlabs.kafka.kestrel.domain..
-public studio.goodlabs.kafka.kestrel.application.port..
-public studio.goodlabs.kafka.kestrel.bootstrap
-public studio.goodlabs.kafka.kestrel.api
-public studio.goodlabs.kafka.kestrel.api.authoring
+# The domain model. What a consumer reads of a result and a cluster, and what an author composes a definition from.
+public-consumer  studio.goodlabs.kafka.kestrel.domain.outcome
+public-consumer  studio.goodlabs.kafka.kestrel.domain.event
+public-consumer  studio.goodlabs.kafka.kestrel.domain.cluster
+public-consumer  studio.goodlabs.kafka.kestrel.domain.capability
+public-consumer  studio.goodlabs.kafka.kestrel.domain.compatibility
+public-authoring studio.goodlabs.kafka.kestrel.domain.scenario
+public-authoring studio.goodlabs.kafka.kestrel.domain.assertion
+public-authoring studio.goodlabs.kafka.kestrel.domain.fault
+public-authoring studio.goodlabs.kafka.kestrel.domain.state
+public-authoring studio.goodlabs.kafka.kestrel.domain.kafka
+public-authoring studio.goodlabs.kafka.kestrel.domain.identity
+# The ports. port.in is the consumer's (ExecuteScenario, OpenCluster and StepProgress are composition ports and carry @Spi); port.out
+# is the extension contracts of a backend (the three handle sub-APIs a consumer holds carry @Consumer); port itself holds the two markers.
+public-consumer  studio.goodlabs.kafka.kestrel.application.port
+public-consumer  studio.goodlabs.kafka.kestrel.application.port.in
+public-spi       studio.goodlabs.kafka.kestrel.application.port.out
+# The composition entry: the facade and everything a consumer or an author holds of it (api, api.authoring), and the extension
+# contracts of a workload executor and the static composition root (api.spi). The registry is the one consumer type of bootstrap.
+public-consumer  studio.goodlabs.kafka.kestrel.api
+public-authoring studio.goodlabs.kafka.kestrel.api.authoring
+public-spi       studio.goodlabs.kafka.kestrel.api.spi
+public-consumer  studio.goodlabs.kafka.kestrel.bootstrap
 # The canonical definition codec (#525, O3): only its protobuf-free facade is API; its encoder, decoders and digest are internal.
-public studio.goodlabs.kafka.kestrel.definition
-public studio.goodlabs.kafka.kestrel.adapters.compatibility
-public studio.goodlabs.kafka.kestrel.adapters.grpc
-public studio.goodlabs.kafka.kestrel.adapters.junit5
-public studio.goodlabs.kafka.kestrel.adapters.kafkaactors
-public studio.goodlabs.kafka.kestrel.host
+public-authoring studio.goodlabs.kafka.kestrel.definition
+# The adapters. The JUnit integration is a consumer's; the compatibility registry, the gRPC backend adapter and the optional native
+# Kafka client executor implement extension contracts. The remote host's own package is classified too (the host is not published).
+public-spi       studio.goodlabs.kafka.kestrel.adapters.compatibility
+public-spi       studio.goodlabs.kafka.kestrel.adapters.grpc
+public-consumer  studio.goodlabs.kafka.kestrel.adapters.junit5
+public-spi       studio.goodlabs.kafka.kestrel.adapters.kafkaactors
+public-consumer  studio.goodlabs.kafka.kestrel.host
 # The real Kafka backend (ADR-0021): its provider and the provisioner port, and the managed provisioner. Not yet a published artifact.
-public studio.goodlabs.kafka.kestrel.backends.kafka
-public studio.goodlabs.kafka.kestrel.backends.kafka.managed
+public-spi       studio.goodlabs.kafka.kestrel.backends.kafka
+public-spi       studio.goodlabs.kafka.kestrel.backends.kafka.managed
 
 # Implementation, whatever module it is in: anything named internal, generated wire types, and the service
 # implementations and runner internals of the application. These never appear in a public signature.

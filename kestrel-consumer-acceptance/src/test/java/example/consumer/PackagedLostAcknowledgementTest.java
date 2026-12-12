@@ -23,14 +23,16 @@ import org.apache.kafka.clients.producer.ProducerConfig;
 import org.apache.kafka.clients.producer.ProducerRecord;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
-import studio.goodlabs.kafka.kestrel.adapters.junit5.Kestrel;
+import studio.goodlabs.kafka.kestrel.adapters.junit5.KestrelTest;
 import studio.goodlabs.kafka.kestrel.adapters.junit5.ScenarioFailedError;
 import studio.goodlabs.kafka.kestrel.adapters.junit5.Scenarios;
+import studio.goodlabs.kafka.kestrel.api.ExecutionRequest;
+import studio.goodlabs.kafka.kestrel.api.NativeAssertion;
+import studio.goodlabs.kafka.kestrel.api.NativeDefinition;
 import studio.goodlabs.kafka.kestrel.api.ScenarioBuilder;
+import studio.goodlabs.kafka.kestrel.api.Workload;
 import studio.goodlabs.kafka.kestrel.api.authoring.Faults;
 import studio.goodlabs.kafka.kestrel.api.authoring.Selectors;
-import studio.goodlabs.kafka.kestrel.application.port.out.WorkloadDriver;
-import studio.goodlabs.kafka.kestrel.domain.assertion.ApplicationAssertion;
 import studio.goodlabs.kafka.kestrel.domain.assertion.AssertionResult;
 import studio.goodlabs.kafka.kestrel.domain.assertion.Comparison;
 import studio.goodlabs.kafka.kestrel.domain.assertion.ExactLogOracle;
@@ -39,7 +41,6 @@ import studio.goodlabs.kafka.kestrel.domain.assertion.RetryIdentityOracle;
 import studio.goodlabs.kafka.kestrel.domain.assertion.StateInvariant;
 import studio.goodlabs.kafka.kestrel.domain.assertion.StateInvariantOracle;
 import studio.goodlabs.kafka.kestrel.domain.assertion.WorkloadObservations;
-import studio.goodlabs.kafka.kestrel.domain.cluster.BootstrapEndpoints;
 import studio.goodlabs.kafka.kestrel.domain.cluster.ClusterSpecification;
 import studio.goodlabs.kafka.kestrel.domain.cluster.TopicSpec;
 import studio.goodlabs.kafka.kestrel.domain.compatibility.KafkaTarget;
@@ -48,7 +49,6 @@ import studio.goodlabs.kafka.kestrel.domain.fault.RuleId;
 import studio.goodlabs.kafka.kestrel.domain.kafka.KnownKafkaIds;
 import studio.goodlabs.kafka.kestrel.domain.kafka.TopicPartition;
 import studio.goodlabs.kafka.kestrel.domain.outcome.ScenarioOutcome;
-import studio.goodlabs.kafka.kestrel.domain.scenario.Scenario;
 import studio.goodlabs.kafka.kestrel.domain.scenario.Step;
 import studio.goodlabs.kafka.kestrel.domain.state.ConsistencyGuarantee;
 import studio.goodlabs.kafka.kestrel.domain.state.ReadIsolation;
@@ -67,7 +67,7 @@ import studio.goodlabs.kafka.kestrel.domain.state.StateValue;
  * the record from a new producer, so the oracle must fail it.
  */
 @Timeout(300)
-@Kestrel(backend = "kfake")
+@KestrelTest(backend = "kfake")
 class PackagedLostAcknowledgementTest {
 
     // --8<-- [start:lost-ack-scenario]
@@ -80,7 +80,7 @@ class PackagedLostAcknowledgementTest {
      * The first Produce to the partition is applied, then its connection is closed before the response is written. The
      * workload runs to completion, then the end offset and the log are read by KESTREL, independently of the client.
      */
-    private static Scenario lostAcknowledgement() {
+    private static NativeDefinition<Outcome> lostAcknowledgement() {
         FaultRule loseTheAcknowledgement =
                 Faults.loseResponseAfterApply(LOST_ACK, Selectors.produce(TOPIC, 0).build());
         byte[] stored = VALUE.getBytes(StandardCharsets.UTF_8);
@@ -111,7 +111,7 @@ class PackagedLostAcknowledgementTest {
                         theApplicationReportedSuccess(),
                         theApplicationAcknowledgedTheStoredOffset())
                 .deadline(Duration.ofSeconds(90))
-                .build();
+                .buildNative(Outcome.class);
     }
     // --8<-- [end:lost-ack-scenario]
 
@@ -124,9 +124,10 @@ class PackagedLostAcknowledgementTest {
      * of being retried, so the application sees a failure it must handle. It handles it wrongly, by resending the record
      * from a new producer, which has a new identity. The first write was applied, so the record is stored twice.
      */
-    private static WorkloadDriver applicationThatResendsFromANewProducer() {
-        return (BootstrapEndpoints endpoints) -> {
-            Properties config = OrderPublisher.idempotentProducerConfig(endpoints.asBootstrapServers());
+    private static Workload<Outcome> applicationThatResendsFromANewProducer() {
+        return context -> {
+            String bootstrap = context.endpoints().asBootstrapServers();
+            Properties config = OrderPublisher.idempotentProducerConfig(bootstrap);
             config.put(ProducerConfig.REQUEST_TIMEOUT_MS_CONFIG, 1_000);
             config.put(ProducerConfig.DELIVERY_TIMEOUT_MS_CONFIG, 1_000);
             config.put(ProducerConfig.RETRY_BACKOFF_MS_CONFIG, 10_000);
@@ -136,7 +137,7 @@ class PackagedLostAcknowledgementTest {
             try (KafkaProducer<byte[], byte[]> first = new KafkaProducer<>(config)) {
                 return new Outcome(Optional.of(first.send(record).get(30, TimeUnit.SECONDS).offset()), Optional.empty());
             } catch (ExecutionException expired) {
-                Properties fresh = OrderPublisher.idempotentProducerConfig(endpoints.asBootstrapServers());
+                Properties fresh = OrderPublisher.idempotentProducerConfig(bootstrap);
                 try (KafkaProducer<byte[], byte[]> second = new KafkaProducer<>(fresh)) {
                     long offset = second.send(record).get(30, TimeUnit.SECONDS).offset();
                     return new Outcome(Optional.of(offset), Optional.empty());
@@ -151,67 +152,47 @@ class PackagedLostAcknowledgementTest {
     // --8<-- [end:lost-ack-defective-workload]
 
     /** The application must return successfully; this is not evidence of what the broker stored. */
-    private static ApplicationAssertion theApplicationReportedSuccess() {
+    private static NativeAssertion<Outcome> theApplicationReportedSuccess() {
         String name = "the application reported that publishing succeeded";
-        return new ApplicationAssertion() {
-            @Override
-            public String name() {
-                return name;
-            }
-
-            @Override
-            public AssertionResult evaluate(
-                    List<studio.goodlabs.kafka.kestrel.domain.event.ScenarioEvent> trace, WorkloadObservations workload) {
-                Outcome outcome = (Outcome) workload;
-                return outcome.acknowledgedOffset().isPresent() && outcome.failure().isEmpty()
+        return new NativeAssertion<>(name, Outcome.class, (trace, outcome) ->
+                outcome.acknowledgedOffset().isPresent() && outcome.failure().isEmpty()
                         ? AssertionResult.pass(name)
-                        : AssertionResult.fail(name, "the send failed with " + outcome.failure().orElse("no outcome"));
-            }
-        };
+                        : AssertionResult.fail(name, "the send failed with " + outcome.failure().orElse("no outcome")));
     }
 
     /** The isolated log must contain the order at offset zero, and publish must acknowledge that offset. */
-    private static ApplicationAssertion theApplicationAcknowledgedTheStoredOffset() {
+    private static NativeAssertion<Outcome> theApplicationAcknowledgedTheStoredOffset() {
         String name = "the application acknowledged offset 0";
-        return new ApplicationAssertion() {
-            @Override
-            public String name() {
-                return name;
-            }
-
-            @Override
-            public AssertionResult evaluate(
-                    List<studio.goodlabs.kafka.kestrel.domain.event.ScenarioEvent> trace, WorkloadObservations workload) {
-                Outcome outcome = (Outcome) workload;
-                return outcome.acknowledgedOffset().filter(offset -> offset == 0L).isPresent()
+        return new NativeAssertion<>(name, Outcome.class, (trace, outcome) ->
+                outcome.acknowledgedOffset().filter(offset -> offset == 0L).isPresent()
                         ? AssertionResult.pass(name)
                         : AssertionResult.fail(name, "expected acknowledged offset 0, got "
-                                + outcome.acknowledgedOffset().map(String::valueOf).orElse("no acknowledgement"));
-            }
-        };
+                                + outcome.acknowledgedOffset().map(String::valueOf).orElse("no acknowledgement")));
     }
 
     // --8<-- [start:lost-ack-passes]
     @Test
     void orderPublisherRecoversFromALostAcknowledgementWithoutDuplicatingTheOrder(Scenarios scenarios) {
-        scenarios.run(lostAcknowledgement(), endpoints -> {
-            try (var publisher = new OrderPublisher(endpoints.asBootstrapServers(), TOPIC)) {
+        Workload<Outcome> theOrderPublisher = context -> {
+            try (var publisher = new OrderPublisher(context.endpoints().asBootstrapServers(), TOPIC)) {
                 return new Outcome(Optional.of(publisher.publish(VALUE)), Optional.empty());
             } catch (ExecutionException e) {
                 return new Outcome(Optional.empty(), Optional.of(e.getCause().getClass().getSimpleName()));
             } catch (TimeoutException e) {
                 return new Outcome(Optional.empty(), Optional.of(e.getClass().getSimpleName()));
             }
-        });
+        };
+
+        scenarios.run(ExecutionRequest.of(lostAcknowledgement()).on(scenarios.target()).workload(theOrderPublisher));
     }
     // --8<-- [end:lost-ack-passes]
 
     // --8<-- [start:lost-ack-fails]
     @Test
     void anApplicationThatResendsFromANewProducerStoresTheRecordTwiceAndFails(Scenarios scenarios) {
-        ScenarioFailedError failure = assertThrows(
-                ScenarioFailedError.class,
-                () -> scenarios.run(lostAcknowledgement(), applicationThatResendsFromANewProducer()));
+        var request = ExecutionRequest.of(lostAcknowledgement()).on(scenarios.target()).workload(applicationThatResendsFromANewProducer());
+
+        ScenarioFailedError failure = assertThrows(ScenarioFailedError.class, () -> scenarios.run(request));
 
         ScenarioOutcome.Failed failed = (ScenarioOutcome.Failed) failure.result().outcome();
         // Verify that the fault really occurred and that apparent success did not hide incorrect recovery.

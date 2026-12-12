@@ -4442,7 +4442,7 @@ class HostContractTest {
                                 java.util.Optional.of(studio.goodlabs.kafka.kestrel.domain.kafka.KafkaApiKey.of(0)), required)),
                         java.time.Duration.ofSeconds(60));
                 studio.goodlabs.kafka.kestrel.domain.outcome.ScenarioOutcome directOutcome =
-                        studio.goodlabs.kafka.kestrel.bootstrap.KestrelBootstrap.executeScenarioOn(direct, "scripted", Map.of(), endpoints -> {
+                        studio.goodlabs.kafka.kestrel.api.spi.KestrelBootstrap.executeScenarioOn(direct, "scripted", Map.of(), endpoints -> {
                             backend.last().request();
                             return new studio.goodlabs.kafka.kestrel.domain.assertion.WorkloadObservations() {};
                         }).execute(scenario);

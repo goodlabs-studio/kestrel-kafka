@@ -5,51 +5,79 @@
 
 package studio.goodlabs.kafka.kestrel.adapters.junit5;
 
-import java.util.Map;
+import java.time.Duration;
 import java.util.Objects;
-import studio.goodlabs.kafka.kestrel.application.port.in.ExecuteScenario;
-import studio.goodlabs.kafka.kestrel.application.port.out.WorkloadDriver;
-import studio.goodlabs.kafka.kestrel.bootstrap.BackendRegistry;
-import studio.goodlabs.kafka.kestrel.bootstrap.KestrelBootstrap;
+import java.util.concurrent.TimeoutException;
+import studio.goodlabs.kafka.kestrel.api.DefinitionSource;
+import studio.goodlabs.kafka.kestrel.api.ExecutionRequest;
+import studio.goodlabs.kafka.kestrel.api.ExecutionTarget;
+import studio.goodlabs.kafka.kestrel.api.Kestrel;
+import studio.goodlabs.kafka.kestrel.api.RunHandle;
+import studio.goodlabs.kafka.kestrel.domain.assertion.WorkloadObservations;
 import studio.goodlabs.kafka.kestrel.domain.outcome.InapplicablePolicy;
-import studio.goodlabs.kafka.kestrel.domain.outcome.ScenarioResult;
 import studio.goodlabs.kafka.kestrel.domain.outcome.SuitePolicy;
-import studio.goodlabs.kafka.kestrel.domain.scenario.Scenario;
 
-/** {@link Scenarios} over one registry: wires the application for each call and maps the outcome. */
+/** {@link Scenarios} over the test's facade: it starts nothing of its own and maps the outcome of what the facade ran. */
 final class ScenarioRuns implements Scenarios {
 
-    private final BackendRegistry registry;
-    private final String backend;
-    private final Map<String, String> options;
+    /** Added to the run's own deadline and cleanup bound, so that the deadline is the run's to report and not this wait's. */
+    static final Duration WAIT_MARGIN = Duration.ofSeconds(30);
+
+    private final Kestrel kestrel;
+    private final ExecutionTarget target;
     private final SuitePolicy unsupported;
     private final InapplicablePolicy inapplicable;
 
-    ScenarioRuns(
-            BackendRegistry registry,
-            String backend,
-            Map<String, String> options,
-            SuitePolicy unsupported,
-            InapplicablePolicy inapplicable) {
-        this.registry = Objects.requireNonNull(registry, "registry");
-        this.backend = Objects.requireNonNull(backend, "backend");
-        this.options = Map.copyOf(options);
+    ScenarioRuns(Kestrel kestrel, ExecutionTarget target, SuitePolicy unsupported, InapplicablePolicy inapplicable) {
+        this.kestrel = Objects.requireNonNull(kestrel, "kestrel");
+        this.target = Objects.requireNonNull(target, "target");
         this.unsupported = Objects.requireNonNull(unsupported, "unsupported");
         this.inapplicable = Objects.requireNonNull(inapplicable, "inapplicable");
     }
 
     @Override
-    public ScenarioResult run(Scenario scenario) {
-        return map(scenario, KestrelBootstrap.executeScenarioOn(registry, backend, options));
+    public ExecutionTarget target() {
+        return target;
     }
 
     @Override
-    public ScenarioResult run(Scenario scenario, WorkloadDriver workload) {
-        Objects.requireNonNull(workload, "workload");
-        return map(scenario, KestrelBootstrap.executeScenarioOn(registry, backend, options, workload));
+    public <R extends WorkloadObservations> RunHandle.Result<R> require(RunHandle.Result<R> result) {
+        return require("the run", result);
     }
 
-    private ScenarioResult map(Scenario scenario, ExecuteScenario execution) {
-        return OutcomeMapping.map(scenario.name(), execution.run(scenario), unsupported, inapplicable);
+    @Override
+    public <R extends WorkloadObservations> RunHandle.Result<R> run(ExecutionRequest.Hosted<R> request) {
+        Objects.requireNonNull(request, "request");
+        Duration deadline = scenarioOf(request).deadline();
+        return run(request, deadline.plus(request.policy().cleanupBound()).plus(WAIT_MARGIN));
+    }
+
+    @Override
+    public <R extends WorkloadObservations> RunHandle.Result<R> run(ExecutionRequest.Hosted<R> request, Duration awaitBound) {
+        Objects.requireNonNull(request, "request");
+        Objects.requireNonNull(awaitBound, "awaitBound");
+        String name = scenarioOf(request).name();
+        try {
+            return require(name, kestrel.scenarios().run(request, awaitBound));
+        } catch (TimeoutException e) {
+            throw new ScenarioWaitTimeoutException("scenario '" + name + "' did not end within the wait of " + awaitBound
+                    + " (a wait, not a run deadline); the run was cancelled and closed");
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("interrupted while waiting for scenario '" + name + "'; the run was cancelled and closed", e);
+        }
+    }
+
+    private <R extends WorkloadObservations> RunHandle.Result<R> require(String name, RunHandle.Result<R> result) {
+        OutcomeMapping.map(name, result.scenario(), unsupported, inapplicable);
+        return result;
+    }
+
+    private static studio.goodlabs.kafka.kestrel.domain.scenario.Scenario scenarioOf(ExecutionRequest.Hosted<?> request) {
+        DefinitionSource definition = request.definition();
+        if (definition instanceof DefinitionSource.Portable portable) {
+            return portable.definition().scenario();
+        }
+        return ((DefinitionSource.Native<?>) definition).definition().scenario();
     }
 }

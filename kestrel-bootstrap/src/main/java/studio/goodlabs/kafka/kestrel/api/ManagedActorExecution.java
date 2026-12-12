@@ -5,6 +5,7 @@
 
 package studio.goodlabs.kafka.kestrel.api;
 
+import studio.goodlabs.kafka.kestrel.application.port.Spi;
 import java.time.Clock;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -37,6 +38,7 @@ import studio.goodlabs.kafka.kestrel.domain.scenario.Scenario;
  * own. The canonical runner still owns order, checkpoints, independent witnesses and the verdict; the binding only performs client
  * I/O and reports what it observed.
  */
+@Spi
 public final class ManagedActorExecution {
     private ManagedActorExecution() {}
 

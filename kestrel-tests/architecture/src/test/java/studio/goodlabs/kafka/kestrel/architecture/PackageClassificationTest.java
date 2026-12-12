@@ -28,8 +28,9 @@ class PackageClassificationTest {
     private static final PackageClassification SAMPLE = PackageClassification.parse(List.of(
             "# a comment",
             "",
-            "public " + K + "domain..",
-            "public " + K + "bootstrap",
+            "public-authoring " + K + "domain..",
+            "public-consumer " + K + "domain.outcome",
+            "public-spi " + K + "bootstrap",
             "internal ..internal..",
             "internal " + K + "application.service.."));
 
@@ -37,6 +38,22 @@ class PackageClassificationTest {
     void aPublicPatternClassifiesItsPackageAndThoseBelowIt() {
         assertThat(SAMPLE.classify(K + "domain")).isEqualTo(PackageClassification.Kind.PUBLIC);
         assertThat(SAMPLE.classify(K + "domain.event")).isEqualTo(PackageClassification.Kind.PUBLIC);
+    }
+
+    @Test
+    void aPublicPackageHasTheLevelOfItsEntryAndAnInternalOneHasNone() {
+        assertThat(SAMPLE.level(K + "domain.event")).contains(PackageClassification.Level.AUTHORING);
+        assertThat(SAMPLE.level(K + "bootstrap")).contains(PackageClassification.Level.SPI);
+        assertThat(SAMPLE.level(K + "domain.internal")).as("internal is not a level").isEmpty();
+        assertThat(SAMPLE.level(K + "surprise")).isEmpty();
+    }
+
+    @Test
+    void aPackageClassifiedAtTwoLevelsIsRefusedWhenItIsAsked() {
+        assertThatThrownBy(() -> SAMPLE.level(K + "domain.outcome"))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("domain.outcome")
+                .hasMessageContaining("two levels");
     }
 
     @Test
@@ -58,11 +75,14 @@ class PackageClassificationTest {
 
     @Test
     void aMalformedLineIsRefused() {
-        assertThatThrownBy(() -> PackageClassification.parse(List.of("public")))
+        assertThatThrownBy(() -> PackageClassification.parse(List.of("public-consumer")))
                 .isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> PackageClassification.parse(List.of("friendly " + K + "x")))
                 .isInstanceOf(IllegalArgumentException.class);
-        assertThatThrownBy(() -> PackageClassification.parse(List.of("public " + K + "*")))
+        assertThatThrownBy(() -> PackageClassification.parse(List.of("public-consumer " + K + "*")))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> PackageClassification.parse(List.of("public " + K + "x")))
+                .as("a public package states its level: the old single kind is gone")
                 .isInstanceOf(IllegalArgumentException.class);
     }
 
@@ -93,7 +113,11 @@ class PackageClassificationTest {
     void theFileDesignatesTheApiPackagesTheArchitectureRulesCheck() {
         PackageClassification classification = PackageClassification.ofRepository();
         assertThat(classification.patterns(PackageClassification.Kind.PUBLIC)).contains(
-                K + "domain..", K + "application.port..", K + "bootstrap");
+                K + "domain.scenario", K + "application.port.in", K + "application.port.out", K + "bootstrap", K + "api", K + "api.spi");
+        assertThat(classification.level(K + "api")).contains(PackageClassification.Level.CONSUMER);
+        assertThat(classification.level(K + "api.authoring")).contains(PackageClassification.Level.AUTHORING);
+        assertThat(classification.level(K + "api.spi")).contains(PackageClassification.Level.SPI);
+        assertThat(classification.level(K + "application.port.out")).contains(PackageClassification.Level.SPI);
         assertThat(classification.patterns(PackageClassification.Kind.INTERNAL)).contains(
                 "..internal..", "..wire..", "..application.service..");
     }

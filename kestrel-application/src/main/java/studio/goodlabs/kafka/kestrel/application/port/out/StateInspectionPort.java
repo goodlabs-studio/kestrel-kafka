@@ -5,6 +5,7 @@
 
 package studio.goodlabs.kafka.kestrel.application.port.out;
 
+import studio.goodlabs.kafka.kestrel.application.port.Consumer;
 import studio.goodlabs.kafka.kestrel.domain.state.StateRequest;
 import studio.goodlabs.kafka.kestrel.domain.state.StateSnapshot;
 
@@ -17,6 +18,7 @@ import studio.goodlabs.kafka.kestrel.domain.state.StateSnapshot;
  * {@link BackendError.Closed}. The backend states what it could establish, never what was asked for:
  * the answer's guarantee is at least the one requested or the call is refused.
  */
+@Consumer
 public interface StateInspectionPort {
 
     /**

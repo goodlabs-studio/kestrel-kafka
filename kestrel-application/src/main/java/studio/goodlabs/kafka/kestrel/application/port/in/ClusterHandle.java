@@ -5,6 +5,7 @@
 
 package studio.goodlabs.kafka.kestrel.application.port.in;
 
+import studio.goodlabs.kafka.kestrel.application.port.Spi;
 import java.util.Optional;
 import studio.goodlabs.kafka.kestrel.application.port.out.ClusterMutationPort;
 import studio.goodlabs.kafka.kestrel.application.port.out.ClusterObservationPort;
@@ -74,6 +75,7 @@ public interface ClusterHandle extends AutoCloseable {
      * rule armed through {@link ClusterSpi#rawFaults()} is not tracked: {@link #faults()}'s ledger, {@code armed()} and
      * {@code disarmAll()} do not know it, and the caller disarms it.
      */
+    @Spi
     ClusterSpi spi();
 
     ClusterObservationPort observations();
