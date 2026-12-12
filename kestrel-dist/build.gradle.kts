@@ -491,7 +491,7 @@ val verifyPackageClassificationBites by tasks.registering {
         }
         val clean = jar("clean.jar", k + "domain/event/A.class", k + "application/port/out/B.class", k + "bootstrap/C.class",
             k + "adapters/grpc/D.class", k + "adapters/grpc/internal/launcher/E.class", k + "adapters/grpc/wire/F.class",
-            k + "application/service/G.class", "META-INF/versions/21/" + k + "domain/H.class", "META-INF/MANIFEST.MF", "module-info.class")
+            k + "application/service/G.class", "META-INF/versions/21/" + k + "domain/scenario/H.class", "META-INF/MANIFEST.MF", "module-info.class")
         val expectations = mapOf(
             "an unknown package" to (jar("unknown.jar", k + "domain/event/A.class", k + "surprise/Oops.class") to "studio.goodlabs.kafka.kestrel.surprise"),
             "a package below an exactly designated one" to (jar("below.jar", k + "bootstrap/sub/Oops.class") to "studio.goodlabs.kafka.kestrel.bootstrap.sub"),
