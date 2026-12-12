@@ -41,7 +41,7 @@ final class ManagedQualification {
 
     /** Every registered revision that declares an actor plan, in catalogue order. */
     static List<Catalogue.Reference> candidates(Kestrel kestrel) {
-        return kestrel.catalogue().listDescriptors().stream()
+        return kestrel.catalogue().descriptors().stream()
                 .filter(d -> d.workloadForm() == Catalogue.WorkloadForm.ACTOR_PLAN)
                 .map(Catalogue.Descriptor::reference).toList();
     }

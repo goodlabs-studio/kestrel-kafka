@@ -164,13 +164,6 @@ public final class ScenarioFeatureRequirements {
         return required.stream().filter(feature -> !declared.contains(feature)).toList();
     }
 
-    /** Whether the definition arms or releases a hold, which only a host that serves holds can run. */
-    public static boolean needsHolds(Scenario scenario) {
-        return new Definition(scenario, Optional.empty()).steps().stream().anyMatch(s ->
-                s instanceof Step.AwaitHold || s instanceof Step.ReleaseHold ||
-                s instanceof Step.Inject i && i.rule().action() instanceof RuleAction.HoldRequest);
-    }
-
     private static boolean requiresProtocolProbe(Definition e){return e.actorWorkload().map(w->w.operations().stream().anyMatch(ActorWorkload.ProtocolProbePair.class::isInstance)).orElse(false) || e.scenario().assertions().stream().anyMatch(ProtocolProbeOracle.class::isInstance);}
     private static boolean requiresScopedTopic(Definition e){return e.actorWorkload().map(w->w.operations().stream().anyMatch(ActorWorkload.ScopedTopicExchange.class::isInstance)).orElse(false)||e.scenario().assertions().stream().anyMatch(ScopedTopicOracle.class::isInstance);}
     private static boolean requiresShareCoordinator(Definition e){return e.actorWorkload().map(ActorWorkload::requiresShareCoordinator).orElse(false)||e.scenario().assertions().stream().anyMatch(ShareCoordinatorOracle.class::isInstance) || e.steps().stream().anyMatch(s->s instanceof Step.PlaceGroupAwayFromShare || s instanceof Step.Witness w && w.request().query() instanceof studio.goodlabs.kafka.kestrel.domain.state.StateQuery.Topology t && !t.shareKeys().isEmpty());}
