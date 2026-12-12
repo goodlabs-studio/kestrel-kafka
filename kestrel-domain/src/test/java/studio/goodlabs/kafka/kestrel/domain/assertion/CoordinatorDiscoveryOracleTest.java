@@ -67,7 +67,7 @@ class CoordinatorDiscoveryOracleTest {
         trace.set(0,request(1,22,3,0,0,List.of(),false,false));assertFalse(oracle.evaluate(evidence(trace,report)).passed());
         trace.set(0,request(1,22,1,0,0,List.of(),false,false));trace.set(1,answer(2,1,top(0)));assertFalse(oracle.evaluate(evidence(trace,report)).passed());
         var wrong=new CoordinatorDiscoveryReport.Init("probe",ActionId.legacy(2),ActionId.legacy(1),"same",0,16,"broker:9001");assertFalse(oracle.evaluate(evidence(trace,new CoordinatorDiscoveryReport(List.of(scalar(1)),List.of(wrong)))).passed());
-        var moved=new CoordinatorMovedOracle("same","before","after");assertFalse(moved.evaluate(evidence(trace,report)).passed());assertTrue(moved.evaluate(new Evidence(trace,Map.of("before",state(0,1),"after",state(2,0)),Optional.empty())).passed());
+        var moved=new StateInvariantOracle("moved",List.of(new StateInvariant.CoordinatorChanged(studio.goodlabs.kafka.kestrel.domain.kafka.CoordinatorKind.TRANSACTION,"same","before","after")));assertFalse(moved.evaluate(evidence(trace,report)).passed());assertTrue(moved.evaluate(new Evidence(trace,Map.of("before",state(0,1),"after",state(2,0)),Optional.empty())).passed());
         var bundle=new WorkloadObservationBundle(List.of(report));assertEquals(report,new Evidence(trace,Map.of(),Optional.of(bundle)).workload(CoordinatorDiscoveryReport.class));
         assertThrows(IllegalArgumentException.class,()->new WorkloadObservationBundle(List.of(report,report)));
     }
@@ -82,8 +82,8 @@ class CoordinatorDiscoveryOracleTest {
         assertFalse(new GroupBindingOracle("member",ActionRef.legacy(2),"probe",ActionRef.legacy(1),"b",1,"before","after").evaluate(evidence(List.of(),new CoordinatorDiscoveryReport(List.of(lookup),List.of(),List.of(failed)))).passed());
         assertThrows(AssertionEvidenceException.class,()->oracle.evaluate(evidence(List.of(),new CoordinatorDiscoveryReport(List.of(lookup),List.of()))));
         assertThrows(IllegalArgumentException.class,()->new CoordinatorDiscoveryReport(List.of(lookup),List.of(),List.of(good,good)));
-        assertTrue(new CoordinatorPlacementOracle("b",1,"before","after").evaluate(evidence(List.of(),new CoordinatorDiscoveryReport(List.of(lookup),List.of()))).passed());
-        assertFalse(new CoordinatorPlacementOracle("b",0,"before","after").evaluate(evidence(List.of(),new CoordinatorDiscoveryReport(List.of(lookup),List.of()))).passed());
+        assertTrue(new StateInvariantOracle("placed",List.of(new StateInvariant.CoordinatorIs(studio.goodlabs.kafka.kestrel.domain.kafka.CoordinatorKind.GROUP,"b",1,List.of("before","after")))).evaluate(evidence(List.of(),new CoordinatorDiscoveryReport(List.of(lookup),List.of()))).passed());
+        assertFalse(new StateInvariantOracle("placed",List.of(new StateInvariant.CoordinatorIs(studio.goodlabs.kafka.kestrel.domain.kafka.CoordinatorKind.GROUP,"b",0,List.of("before","after")))).evaluate(evidence(List.of(),new CoordinatorDiscoveryReport(List.of(lookup),List.of()))).passed());
     }
     @Test void setupPlacementNeedsActualUnambiguousGroupAndDestination(){
         var q=GroupPlacement.request("a").query();
@@ -106,7 +106,7 @@ class CoordinatorDiscoveryOracleTest {
         assertThrows(IllegalArgumentException.class,()->GroupPlacement.currentTransaction(snapshot,"other",0));
         assertThrows(IllegalArgumentException.class,()->GroupPlacement.currentTransaction(new StateSnapshot(GroupPlacement.request("same").query(),new StateAnswer.Present(groupOnly),OptionalLong.empty(),ConsistencyGuarantee.UNORDERED,"test"),"same",0));
         assertThrows(IllegalArgumentException.class,()->new StateValue.TopologyValue(List.of(0,1),List.of(),List.of(),List.of(new StateValue.TransactionCoordinator("same",0),new StateValue.TransactionCoordinator("same",1))));
-        var oracle=new TransactionPlacementOracle("same",1,"before","after");
+        var oracle=new StateInvariantOracle("placed",List.of(new StateInvariant.CoordinatorIs(studio.goodlabs.kafka.kestrel.domain.kafka.CoordinatorKind.TRANSACTION,"same",1,List.of("before","after"))));
         assertTrue(oracle.evaluate(new Evidence(List.of(),Map.of("before",state(0,1),"after",state(0,1)),Optional.empty())).passed());
         assertFalse(oracle.evaluate(new Evidence(List.of(),Map.of("before",state(0,1),"after",state(0,0)),Optional.empty())).passed());
         var place=new studio.goodlabs.kafka.kestrel.domain.scenario.Step.PlaceTransactionCoordinator("same",1);

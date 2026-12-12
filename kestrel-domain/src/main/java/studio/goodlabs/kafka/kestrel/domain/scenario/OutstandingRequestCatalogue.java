@@ -45,14 +45,14 @@ final class OutstandingRequestCatalogue {
         if(replacement){
             int atNew=request("old",MemberOperation.HEARTBEAT,"old","other",25,false,20000);at("stale-new",false,members("stale-new"));assertions.add(new MemberRequestOracle(group,"old",ActionRef.legacy(atNew),12,25,"stale","stale-new","initial","replacement",""));
             int live=request("other",MemberOperation.HEARTBEAT,"other","other",0,false,20000);at("final",false,members("final"));assertions.add(new MemberRequestOracle(group,"other",ActionRef.legacy(live),12,0,"stale-new","final","replacement","replacement",""));
-            assertions.add(new GroupMembershipOracle(group,"stale",1,"replacement",GroupMembershipOracle.Relation.SAME,""));assertions.add(new GroupMembershipOracle(group,"stale-new",1,"replacement",GroupMembershipOracle.Relation.SAME,""));assertions.add(new GroupMembershipOracle(group,"final",1,"replacement",GroupMembershipOracle.Relation.SAME,""));
+            assertions.add(StateFacts.members(group,"stale",1,"replacement",StateInvariant.MembershipRelation.SAME,""));assertions.add(StateFacts.members(group,"stale-new",1,"replacement",StateInvariant.MembershipRelation.SAME,""));assertions.add(StateFacts.members(group,"final",1,"replacement",StateInvariant.MembershipRelation.SAME,""));
         }else{
             int retry=request("other",MemberOperation.JOIN,"old","",25,false,20000);at("retired",false,members("retired"));assertions.add(new MemberRequestOracle(group,"other",ActionRef.legacy(retry),11,25,"stale","retired","initial","",""));
-            assertions.add(new GroupMembershipOracle(group,"stale",0,"",GroupMembershipOracle.Relation.ANY,""));assertions.add(new GroupMembershipOracle(group,"retired",0,"",GroupMembershipOracle.Relation.ANY,""));
-            join("other");at("final",false,members("final"));assertions.add(new GroupMembershipOracle(group,"final",1,"initial",GroupMembershipOracle.Relation.DISJOINT,""));
+            assertions.add(StateFacts.members(group,"stale",0,"",StateInvariant.MembershipRelation.ANY,""));assertions.add(StateFacts.members(group,"retired",0,"",StateInvariant.MembershipRelation.ANY,""));
+            join("other");at("final",false,members("final"));assertions.add(StateFacts.members(group,"final",1,"initial",StateInvariant.MembershipRelation.DISJOINT,""));
         }
         actions.add(new Close("other"));actions.add(new Close("old"));steps.add(new Step.AwaitWorkload());
-        assertions.add(new GroupMembershipOracle(group,"initial",1,"",GroupMembershipOracle.Relation.ANY,"route"));
+        assertions.add(StateFacts.members(group,"initial",1,"",StateInvariant.MembershipRelation.ANY,"route"));
         return entry(id,replacement?"A genuine Heartbeat success is retained across departure and admission of a different member at a later generation; the old identity fails at both generations and the live identity still works.":"A genuine rejoin success is retained across the member's departure on another connection; the retired identity cannot heartbeat or rejoin, and a new member can join.",2,90);
     }
     private Catalogue.Entry raw(){

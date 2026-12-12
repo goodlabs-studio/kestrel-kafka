@@ -9,10 +9,12 @@ import (
 	"reflect"
 	"testing"
 
+	"google.golang.org/protobuf/encoding/protowire"
+
 	"github.com/goodlabs-studio/kestrel-kafka/kestrel-tests/remote-go/remotev1"
 )
 
-// S18: the coordinator, transaction-state and group-state facts as generic state invariants. A real host, the real kfake sidecar with one broker,
+// S18, S19: the coordinator, transaction-state and group-state facts as generic state invariants. A real host, the real kfake sidecar with one broker,
 // and the state it really shows: the coordinator of every group and transactional id is that broker, and an id nothing used has no transaction state.
 
 const stateInvariantsFeature = "scenario.state-invariants.v1"
@@ -46,9 +48,9 @@ func coordinatorChanged(key string) *remotev1.StateInvariantSpec {
 		Kind: remotev1.CoordinatorKind_COORDINATOR_KIND_TRANSACTION, Key: key, Before: "before", After: "after"}}}
 }
 
-func transactionClosedInvariant() *remotev1.StateInvariantSpec {
-	return &remotev1.StateInvariantSpec{Kind: &remotev1.StateInvariantSpec_TransactionClosed{TransactionClosed: &remotev1.TransactionClosedInvariant{
-		Witness: "closed", TransactionalId: "txn"}}}
+func transactionResolvedInvariant(resolution remotev1.TransactionResolution) *remotev1.StateInvariantSpec {
+	return &remotev1.StateInvariantSpec{Kind: &remotev1.StateInvariantSpec_TransactionResolved{TransactionResolved: &remotev1.TransactionResolvedInvariant{
+		Witness: "closed", TransactionalId: "txn", Resolution: resolution}}}
 }
 
 func groupMembersInvariant(count uint32) *remotev1.StateInvariantSpec {
@@ -68,12 +70,25 @@ func (f *fixture) runStateWorld(t *testing.T, key string, d *remotev1.ScenarioDe
 	return f.awaitTerminal(t, id)
 }
 
-func passedAssertions(run *remotev1.Run) []bool {
-	var passed []bool
+// inventory is the names of the assertions a run returned, in order, and what each concluded: the run's complete assertion inventory.
+func inventory(run *remotev1.Run) ([]string, map[string]bool) {
+	var names []string
+	verdicts := map[string]bool{}
 	for _, a := range run.GetOutcome().GetAssertions() {
-		passed = append(passed, a.GetPassed())
+		names = append(names, a.GetName())
+		verdicts[a.GetName()] = a.GetPassed()
 	}
-	return passed
+	return names, verdicts
+}
+
+// requireInventory fails unless the run returned exactly these assertions, by name and in order, whatever else it concluded.
+func requireInventory(t *testing.T, label string, run *remotev1.Run, want []string) map[string]bool {
+	t.Helper()
+	names, verdicts := inventory(run)
+	if !reflect.DeepEqual(names, want) {
+		t.Fatalf("%s: the run returned the assertions %v, want exactly %v: %v", label, names, want, run.GetOutcome())
+	}
+	return verdicts
 }
 
 func TestC263_theCoordinatorTransactionAndGroupFactsAreGenericInvariantsJudgedPassedFailedOrInvalidFromTheWitnessesAndTheFeatureIsNegotiated(t *testing.T) {
@@ -83,36 +98,52 @@ func TestC263_theCoordinatorTransactionAndGroupFactsAreGenericInvariantsJudgedPa
 		t.Fatalf("the host advertises %s: %v", stateInvariantsFeature, features)
 	}
 	group, txn := remotev1.CoordinatorKind_COORDINATOR_KIND_GROUP, remotev1.CoordinatorKind_COORDINATOR_KIND_TRANSACTION
-	// the one broker is the coordinator of the group and of the transactional id at both frontiers, and nobody has joined the group
-	held := f.runStateWorld(t, "k1", stateWorld("c263",
-		stateInvariantAssertion("group placement", coordinatorIs(group, "g", 0, "before", "after")),
-		stateInvariantAssertion("transaction placement", coordinatorIs(txn, "txn", 0, "before", "after")),
-		stateInvariantAssertion("members", groupMembersInvariant(0))))
-	if !isRunPass(held) {
-		t.Fatalf("the facts the state shows pass: %v", held)
-	}
-	// each fact the state does not show is a failure of that assertion alone
-	falsified := map[string]*remotev1.ScenarioAssertion{
-		"group placement":   stateInvariantAssertion("group placement", coordinatorIs(group, "g", 1, "before", "after")),
-		"coordinator moved": stateInvariantAssertion("coordinator moved", coordinatorChanged("txn")),
-		"members":           stateInvariantAssertion("members", groupMembersInvariant(1)),
-	}
-	n := 2
-	for name, assertion := range falsified {
-		failed := f.runStateWorld(t, "k"+string(rune('0'+n)), stateWorld("c263-"+string(rune('a'+n)), assertion))
-		n++
-		if failed.GetOutcome().GetKind() != remotev1.RunOutcomeKind_RUN_OUTCOME_KIND_FAILED || isRunPass(failed) || len(failed.GetOutcome().GetAssertions()) == 0 {
-			t.Fatalf("%s must be FAILED: %v", name, failed)
+	// the one broker is the coordinator of the group and of the transactional id at both frontiers, and nobody has joined the group; the transaction
+	// coordinator has not moved, so the movement fact is the one the state never shows
+	facts := func(groupBroker int32, members uint32) []*remotev1.ScenarioAssertion {
+		return []*remotev1.ScenarioAssertion{
+			stateInvariantAssertion("group placement", coordinatorIs(group, "g", groupBroker, "before", "after")),
+			stateInvariantAssertion("transaction placement", coordinatorIs(txn, "txn", 0, "before", "after")),
+			stateInvariantAssertion("members", groupMembersInvariant(members)),
+			stateInvariantAssertion("coordinator moved", coordinatorChanged("txn")),
 		}
-		for _, a := range failed.GetOutcome().GetAssertions() {
-			if a.GetName() == name && a.GetPassed() {
-				t.Fatalf("%s is the assertion the state falsifies: %v", name, failed.GetOutcome())
+	}
+	inventoryOfFacts := []string{"group placement", "transaction placement", "members", "coordinator moved"}
+	held := f.runStateWorld(t, "k1", stateWorld("c263", facts(0, 0)...))
+	verdicts := requireInventory(t, "the facts", held, inventoryOfFacts)
+	for _, name := range []string{"group placement", "transaction placement", "members"} {
+		if !verdicts[name] {
+			t.Fatalf("%s holds in the state the backend shows: %v", name, held.GetOutcome())
+		}
+	}
+	if verdicts["coordinator moved"] || held.GetOutcome().GetKind() != remotev1.RunOutcomeKind_RUN_OUTCOME_KIND_FAILED {
+		t.Fatalf("the transaction coordinator did not move, so that fact, and only that fact, fails the run: %v", held.GetOutcome())
+	}
+	// each fact the state does not show fails, and only the intended obligation fails: the other three conclude as they did
+	falsified := []struct {
+		name  string
+		facts []*remotev1.ScenarioAssertion
+	}{
+		{"group placement", facts(1, 0)},
+		{"members", facts(0, 1)},
+	}
+	for i, c := range falsified {
+		failed := f.runStateWorld(t, "k"+string(rune('2'+i)), stateWorld("c263-"+string(rune('a'+i)), c.facts...))
+		got := requireInventory(t, c.name, failed, inventoryOfFacts)
+		for _, name := range inventoryOfFacts {
+			want := verdicts[name] && name != c.name
+			if got[name] != want {
+				t.Fatalf("%s is falsified: %s concluded passed=%v, want %v: %v", c.name, name, got[name], want, failed.GetOutcome())
 			}
 		}
 	}
-	// a transactional id nothing used has no transaction state, which says nothing about whether it is closed: INVALID, never a pass
-	unused := f.runStateWorld(t, "k8", stateWorld("c263-closed", stateInvariantAssertion("transaction closed", transactionClosedInvariant())))
-	hasOutcome(t, unused, remotev1.RunOutcomeKind_RUN_OUTCOME_KIND_INVALID)
+	// a transactional id nothing used has no transaction state, which says nothing about how it was resolved: INVALID for every resolution, never a pass
+	for i, resolution := range []remotev1.TransactionResolution{
+		remotev1.TransactionResolution_TRANSACTION_RESOLUTION_CLOSED, remotev1.TransactionResolution_TRANSACTION_RESOLUTION_ABORTED,
+		remotev1.TransactionResolution_TRANSACTION_RESOLUTION_COMMITTED} {
+		unused := f.runStateWorld(t, "k"+string(rune('4'+i)), stateWorld("c263-closed-"+string(rune('a'+i)), stateInvariantAssertion("transaction resolved", transactionResolvedInvariant(resolution))))
+		hasOutcome(t, unused, remotev1.RunOutcomeKind_RUN_OUTCOME_KIND_INVALID)
+	}
 	// a witness no step took is evidence that is not there (witnesses read the wrong way round are judged by the Java row, whose scripted backend states the frontiers)
 	hasOutcome(t, f.runStateWorld(t, "k9", stateWorld("c263-ghost", stateInvariantAssertion("ghost", coordinatorIs(group, "g", 0, "ghost")))), remotev1.RunOutcomeKind_RUN_OUTCOME_KIND_INVALID)
 
@@ -123,7 +154,7 @@ func TestC263_theCoordinatorTransactionAndGroupFactsAreGenericInvariantsJudgedPa
 			without = append(without, feature)
 		}
 	}
-	_, err := f.scenarios().CreateRun(f.h.principal(), &remotev1.CreateRunRequest{IdempotencyKey: "k11", Definition: stateWorld("c263-nofeature", falsified["members"]),
+	_, err := f.scenarios().CreateRun(f.h.principal(), &remotev1.CreateRunRequest{IdempotencyKey: "k11", Definition: stateWorld("c263-nofeature", facts(0, 0)...),
 		Target: kfakeTarget(), RequiredFeatures: withContract(without)})
 	mustBeRefusedWith(t, err, remotev1.ErrorKind_ERROR_KIND_UNSUPPORTED)
 	// a claim that leaves out what it states is refused, never read as zero
@@ -131,52 +162,29 @@ func TestC263_theCoordinatorTransactionAndGroupFactsAreGenericInvariantsJudgedPa
 		Kind: group, Key: "g", Witnesses: []string{"before"}}}})
 	_, err = f.scenarios().CreateRun(f.h.principal(), &remotev1.CreateRunRequest{IdempotencyKey: "k12", Definition: stateWorld("c263-nobroker", missing), Target: kfakeTarget(), RequiredFeatures: withContract(features)})
 	mustBeRefusedWith(t, err, remotev1.ErrorKind_ERROR_KIND_INVALID_ARGUMENT)
+	// a resolved transaction that does not say how it was resolved is refused, never read as closed
+	unresolved := stateInvariantAssertion("no resolution", transactionResolvedInvariant(remotev1.TransactionResolution_TRANSACTION_RESOLUTION_UNSPECIFIED))
+	_, err = f.scenarios().CreateRun(f.h.principal(), &remotev1.CreateRunRequest{IdempotencyKey: "k13", Definition: stateWorld("c263-noresolution", unresolved), Target: kfakeTarget(), RequiredFeatures: withContract(features)})
+	mustBeRefusedWith(t, err, remotev1.ErrorKind_ERROR_KIND_INVALID_ARGUMENT)
 }
 
-func TestC264_aGenericInvariantAndTheSpecialisedOracleItGeneralisesJudgeTheSameStateTheSameWayOverTheWire(t *testing.T) {
+func TestC264_theAssertionKindsTheSpecialisedCoordinatorTransactionAndGroupOraclesHadAreRetiredAndAMessageThatStillCarriesOneIsRefusedAsAnAssertionOfNoKind(t *testing.T) {
 	f := newFixture(t)
-	group, txn := remotev1.CoordinatorKind_COORDINATOR_KIND_GROUP, remotev1.CoordinatorKind_COORDINATOR_KIND_TRANSACTION
-	groupPlacement := func(broker int32) *remotev1.ScenarioAssertion {
-		return &remotev1.ScenarioAssertion{Kind: &remotev1.ScenarioAssertion_GroupPlacement{GroupPlacement: &remotev1.GroupPlacementAssertion{Group: "g", Broker: &broker, Before: "before", After: "after"}}}
+	features := f.hostFeatures(t)
+	// group_membership, coordinator_moved, group_placement, transaction_placement and transaction_closed: their numbers are reserved, so an old client's message
+	// carries a member the host does not know and is refused before any run, never read as another kind or as no assertion
+	for i, number := range []int{21, 36, 38, 40, 55} {
+		retired := &remotev1.ScenarioAssertion{}
+		retired.ProtoReflect().SetUnknown(unknownField(protowire.Number(number)))
+		_, err := f.scenarios().CreateRun(f.h.principal(), &remotev1.CreateRunRequest{IdempotencyKey: "c264-" + string(rune('a'+i)), Definition: stateWorld("c264-"+string(rune('a'+i)), retired),
+			Target: kfakeTarget(), RequiredFeatures: withContract(features)})
+		mustBeRefusedWith(t, err, remotev1.ErrorKind_ERROR_KIND_INVALID_ARGUMENT)
 	}
-	transactionPlacement := func(broker int32) *remotev1.ScenarioAssertion {
-		return &remotev1.ScenarioAssertion{Kind: &remotev1.ScenarioAssertion_TransactionPlacement{TransactionPlacement: &remotev1.TransactionPlacementAssertion{TransactionalId: "txn", Broker: &broker, Before: "before", After: "after"}}}
-	}
-	moved := &remotev1.ScenarioAssertion{Kind: &remotev1.ScenarioAssertion_CoordinatorMoved{CoordinatorMoved: &remotev1.CoordinatorMovedAssertion{TransactionalId: "txn", Before: "before", After: "after"}}}
-	closed := &remotev1.ScenarioAssertion{Kind: &remotev1.ScenarioAssertion_TransactionClosed{TransactionClosed: &remotev1.TransactionClosedAssertion{Witness: "closed", TransactionalId: "txn"}}}
-	members := func(count uint32) *remotev1.ScenarioAssertion {
-		return &remotev1.ScenarioAssertion{Kind: &remotev1.ScenarioAssertion_GroupMembership{GroupMembership: &remotev1.GroupMembershipAssertion{
-			Group: "g", Witness: "now", Count: &count, Relation: remotev1.MembershipRelation_MEMBERSHIP_RELATION_ANY}}}
-	}
-	// the generic form and the specialised oracle are two definitions of one fact: they must end the run the same way and agree assertion by assertion
-	cases := []struct {
-		name        string
-		generic     []*remotev1.ScenarioAssertion
-		specialised []*remotev1.ScenarioAssertion
-		want        remotev1.RunOutcomeKind
-	}{
-		{"the facts hold",
-			[]*remotev1.ScenarioAssertion{stateInvariantAssertion("a", coordinatorIs(group, "g", 0, "before", "after")), stateInvariantAssertion("b", coordinatorIs(txn, "txn", 0, "before", "after")), stateInvariantAssertion("c", groupMembersInvariant(0))},
-			[]*remotev1.ScenarioAssertion{groupPlacement(0), transactionPlacement(0), members(0)}, remotev1.RunOutcomeKind_RUN_OUTCOME_KIND_PASSED},
-		{"the facts do not hold",
-			[]*remotev1.ScenarioAssertion{stateInvariantAssertion("a", coordinatorIs(group, "g", 1, "before", "after")), stateInvariantAssertion("b", coordinatorChanged("txn")), stateInvariantAssertion("c", groupMembersInvariant(1))},
-			[]*remotev1.ScenarioAssertion{groupPlacement(1), moved, members(1)}, remotev1.RunOutcomeKind_RUN_OUTCOME_KIND_FAILED},
-		{"the evidence is not there",
-			[]*remotev1.ScenarioAssertion{stateInvariantAssertion("a", transactionClosedInvariant())},
-			[]*remotev1.ScenarioAssertion{closed}, remotev1.RunOutcomeKind_RUN_OUTCOME_KIND_INVALID},
-	}
-	n := 0
-	for _, c := range cases {
-		var kinds []remotev1.RunOutcomeKind
-		var verdicts [][]bool
-		for _, assertions := range [][]*remotev1.ScenarioAssertion{c.generic, c.specialised} {
-			run := f.runStateWorld(t, "c264-"+string(rune('a'+n)), stateWorld("c264-"+string(rune('a'+n)), assertions...))
-			n++
-			kinds = append(kinds, run.GetOutcome().GetKind())
-			verdicts = append(verdicts, passedAssertions(run))
-		}
-		if kinds[0] != kinds[1] || kinds[0] != c.want || !reflect.DeepEqual(verdicts[0], verdicts[1]) {
-			t.Fatalf("%s: the generic invariants ended %v %v and the specialised oracles %v %v, want both %v", c.name, kinds[0], verdicts[0], kinds[1], verdicts[1], c.want)
-		}
+	// the generic invariants state what they stated, in one definition and under their own names
+	run := f.runStateWorld(t, "c264-run", stateWorld("c264", stateInvariantAssertion("group placement", coordinatorIs(remotev1.CoordinatorKind_COORDINATOR_KIND_GROUP, "g", 0, "before", "after")),
+		stateInvariantAssertion("members", groupMembersInvariant(0))))
+	verdicts := requireInventory(t, "the generic facts", run, []string{"group placement", "members"})
+	if !verdicts["group placement"] || !verdicts["members"] || !isRunPass(run) {
+		t.Fatalf("the generic facts hold in the state the backend shows: %v", run.GetOutcome())
 	}
 }

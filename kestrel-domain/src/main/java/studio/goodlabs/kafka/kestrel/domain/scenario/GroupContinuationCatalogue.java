@@ -58,7 +58,7 @@ final class GroupContinuationCatalogue {
             routed.replaceAll(e->e.api()==12?new GroupTrafficOracle.Expected(12,1,Integer.MAX_VALUE,"moved",Set.of(),true):e);
             assertions.add(new GroupTrafficOracle(group,"move-armed","final",routed,List.of(),false));
             assertions.add(new GroupRecoveryOracle("rejoined-state",Optional.of("initial"),Set.of(partition),1));
-            assertions.add(new GroupMembershipOracle(group,"final-state",1,"",GroupMembershipOracle.Relation.ANY,"moved"));
+            assertions.add(StateFacts.members(group,"final-state",1,"",StateInvariant.MembershipRelation.ANY,"moved"));
             for(var rule:List.of(rebalance,generation,move)) assertions.add(new FaultAppliedAssertion(rule,1));
             description="Membership-state Heartbeat errors 27 and 22 recover without coordinator rediscovery; only then the group's own Heartbeat moves its coordinator, and the same native member consumes and heartbeats on the new route.";
         } else {
@@ -91,7 +91,7 @@ final class GroupContinuationCatalogue {
                 assertions.add(new GroupTrafficOracle(group,"before","after",primary,List.of(),false));
                 var after=groupTraffic("after",true,false,false);after.replaceAll(e->e.api()==11?new GroupTrafficOracle.Expected(11,0,0,e.coordinatorWitness(),e.errors()):e);
                 assertions.add(new GroupTrafficOracle(group,"before","after",after,List.of(),false));
-                assertions.add(new GroupMembershipOracle(group,"member-after",1,"member-before",GroupMembershipOracle.Relation.SAME,"before"));
+                assertions.add(StateFacts.members(group,"member-after",1,"member-before",StateInvariant.MembershipRelation.SAME,"before"));
             }
             if(isolation) actions.add(new Close("steady"));
             description=isolation?"A native commit retries two scoped COORDINATOR_NOT_AVAILABLE refusals within 30 seconds; the other live group remains error-free, does not rejoin or rediscover, and continues to heartbeat on its unchanged coordinator.":"A native commit retries two scoped COORDINATOR_LOAD_IN_PROGRESS refusals, advances its durable offset to ten, and the same member heartbeats on the retained coordinator without rejoining.";

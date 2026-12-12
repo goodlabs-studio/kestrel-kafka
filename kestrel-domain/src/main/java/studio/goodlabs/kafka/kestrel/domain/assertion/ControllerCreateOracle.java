@@ -20,7 +20,7 @@ public record ControllerCreateOracle(String actor,ActionRef action,String before
     @Override public AssertionResult evaluate(Evidence e){
         var claim=e.workload(ControllerExchangeReport.class).receipt(actor,action);
         if(claim.broker()!=receiving||claim.createdTopic().isBlank()||claim.attempts()<1)return fail("wrong native receipt");
-        long lo=GroupTrafficOracle.frontier(e,before),hi=GroupTrafficOracle.frontier(e,after);
+        long lo=WitnessReading.frontier(e,before),hi=WitnessReading.frontier(e,after);
         if(lo>=hi||hi>e.trace().size())throw new AssertionEvidenceException("invalid controller window");
         var responses=e.trace().stream().filter(ScenarioEvent.ResponseWritten.class::isInstance).map(ScenarioEvent.ResponseWritten.class::cast).toList();
         var delegates=e.trace().stream().filter(ScenarioEvent.ControllerRequestDelegated.class::isInstance).map(ScenarioEvent.ControllerRequestDelegated.class::cast).toList();

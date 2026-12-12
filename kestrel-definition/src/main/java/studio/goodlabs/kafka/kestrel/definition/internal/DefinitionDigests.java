@@ -135,9 +135,6 @@ public final class DefinitionDigests {
                 case GROUP_TRAFFIC:
                     assertions.add("group-traffic:" + framed(LegacyDigestText.text(assertion.getGroupTraffic(),legacy)));
                     break;
-                case GROUP_MEMBERSHIP:
-                    assertions.add("group-membership:" + framed(LegacyDigestText.text(assertion.getGroupMembership(),legacy)));
-                    break;
                 case REQUEST_API_ALLOWLIST:
                     assertions.add("request-api-allowlist:" + framed(LegacyDigestText.text(assertion.getRequestApiAllowlist(),legacy)));
                     break;
@@ -156,10 +153,6 @@ public final class DefinitionDigests {
                 case COMPRESSION_RETRY:
                     assertions.add("compression-retry:" + framed(LegacyDigestText.text(assertion.getCompressionRetry(),legacy)));
                     break;
-                case GROUP_PLACEMENT:
-                    assertions.add("group-placement:"+framed(LegacyDigestText.text(assertion.getGroupPlacement(),legacy)));break;
-                case TRANSACTION_PLACEMENT:
-                    assertions.add("transaction-placement:"+framed(LegacyDigestText.text(assertion.getTransactionPlacement(),legacy)));break;
                 case PARTITIONED_OFFSET:
                     assertions.add("partitioned-offset:"+framed(LegacyDigestText.text(assertion.getPartitionedOffset(),legacy)));break;
                 case BATCH_OFFSET_FETCH:
@@ -170,8 +163,6 @@ public final class DefinitionDigests {
                     assertions.add("coordinator-lookup:"+framed(LegacyDigestText.text(assertion.getCoordinatorLookup(),legacy)));break;
                 case COORDINATOR_INIT:
                     assertions.add("coordinator-init:"+framed(LegacyDigestText.text(assertion.getCoordinatorInit(),legacy)));break;
-                case COORDINATOR_MOVED:
-                    assertions.add("coordinator-moved:"+framed(LegacyDigestText.text(assertion.getCoordinatorMoved(),legacy)));break;
                 case TRANSACTION_COORDINATOR_RECOVERY:
                     assertions.add("transaction-coordinator-recovery:" + framed(LegacyDigestText.text(assertion.getTransactionCoordinatorRecovery(),legacy)));
                     break;
@@ -191,7 +182,6 @@ public final class DefinitionDigests {
                 case WIRE_ACKS: assertions.add("wire-acks:"+framed(LegacyDigestText.text(assertion.getWireAcks(),legacy)));break;
                 case TRANSACTION_RESOLUTION: assertions.add("transaction-resolution:"+framed(LegacyDigestText.text(assertion.getTransactionResolution(),legacy)));break;
                 case GROUP_MOVE_TRIGGER: assertions.add("group-move-trigger:"+framed(LegacyDigestText.text(assertion.getGroupMoveTrigger(),legacy)));break;
-                case TRANSACTION_CLOSED: assertions.add("transaction-closed:"+framed(LegacyDigestText.text(assertion.getTransactionClosed(),legacy)));break;
                 case APPLIED_RESPONSE: assertions.add("applied-response:"+framed(LegacyDigestText.text(assertion.getAppliedResponse(),legacy)));break;
                 case BATCH_PRODUCE: assertions.add("batch-produce:"+framed(LegacyDigestText.text(assertion.getBatchProduce(),legacy)));break;
                 case KEYED_LOG: assertions.add("keyed-log:"+framed(LegacyDigestText.text(assertion.getKeyedLog(),legacy)));break;

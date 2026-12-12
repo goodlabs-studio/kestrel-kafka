@@ -234,6 +234,20 @@ public final class Catalogue {
     static final String TRANSACTION_INSTRUCTION = "Transactions are judged: for each BeginTransaction, EndTransaction and AbandonTransaction action of the plan, report the transition you actually made "
             + "(the producer identity you held where your client exposes it, whether you committed or aborted, and the error you saw if it did not complete). "
             + "A transition that failed is reported as failed, never omitted; a run in which a transition was required to complete and did not is Failed, and one with no report is never a pass.";
+    /**
+     * The entries that state a coordinator placement, a coordinator movement, a closed transaction or the members of a group (#525, S19) are registered
+     * only as the revision that states it as a generic state invariant, one revision after the one that used a specialised oracle for it. The
+     * recipes build the invariants themselves, so unlike the sets above this adds no obligation: the revision records that the definition, and with it
+     * its digest, changed. The earlier revision is retired and no longer registered. A test holds this set equal to the entries that state such a fact.
+     */
+    private static final Set<String> STATE_FACT_IDS = Set.of(
+            "consumer.coordinator-move-join", "consumer.coordinator-move-sync", "consumer.coordinator-move-leave", "consumer.classic-wire-lifecycle",
+            "consumer.group-authorization-retained", "consumer.applied-commit-timeout-retained", "consumer.static-member-intervention",
+            "consumer.commit-coordinator-loading", "consumer.membership-errors-then-move", "transaction.coordinator-discovery",
+            "consumer.mixed-coordinator-discovery", "coordinator.ordered-directory-batches", "consumer.group-capacity-retained",
+            "consumer.late-join-after-removal", "consumer.retired-generation-late-heartbeat", "transaction.leader-crash-atomicity",
+            "transaction.coordinator-restart-atomicity", "transaction.coordinator-restart-abort", "consumer.duplicate-static-fencing",
+            "consumer.coordinator-outage-expiry");
     static final String SEND_INSTRUCTION ="Sends are judged: for each Produce and SeedRecord action of the plan, report each record as you sent it and either the offset it was acknowledged at or the error you saw. "
             + "A send that failed is reported as failed, never omitted or retried silently; a run in which a send was required to be acknowledged and was not is Failed, and one with no report is never a pass.";
     static final String READ_INSTRUCTION = "Reads are judged: for each read action of the plan, report the records you actually read through the SUT (topic, partition, offset, key, value) "
@@ -242,7 +256,8 @@ public final class Catalogue {
             + "report the Kafka error code(s) of the response you actually received and, where the response answers an offset, that offset. "
             + "Completing without that report, or with a differing response, is never a pass.";
     private static int enforcements(String id) {
-        return (ACTOR_READ_IDS.contains(id) ? 1 : 0) + (ACTOR_WIRE_IDS.contains(id) ? 1 : 0) + (ACTOR_SEND_IDS.contains(id) ? 1 : 0) + (ACTOR_TRANSACTION_IDS.contains(id) ? 1 : 0);
+        return (ACTOR_READ_IDS.contains(id) ? 1 : 0) + (ACTOR_WIRE_IDS.contains(id) ? 1 : 0) + (ACTOR_SEND_IDS.contains(id) ? 1 : 0) + (ACTOR_TRANSACTION_IDS.contains(id) ? 1 : 0)
+                + (STATE_FACT_IDS.contains(id) ? 1 : 0);
     }
     private static String enforcedRevision(String id, String recipeRevision) {
         return Integer.toString(Integer.parseInt(recipeRevision) + enforcements(id));
@@ -398,6 +413,9 @@ public final class Catalogue {
         if (!contains(id,revision)) throw new IllegalArgumentException("unknown catalogue id or revision");
         if (enforcements(id) == 0) return instantiateRegistered(id, revision, arguments);
         var built = instantiateRegistered(id, Integer.toString(Integer.parseInt(revision) - enforcements(id)), arguments);
+        if (!ACTOR_READ_IDS.contains(id) && !ACTOR_WIRE_IDS.contains(id) && !ACTOR_SEND_IDS.contains(id) && !ACTOR_TRANSACTION_IDS.contains(id)) {
+            return new Entry(built.id(), revision, built.description(), built.definition(), built.parameters(), built.arguments(), built.topic(), built.group(), built.instructions());
+        }
         var plan = built.actorWorkload().orElseThrow();
         var assertions = new ArrayList<>(built.scenario().assertions());
         var instructions = new ArrayList<>(built.instructions());

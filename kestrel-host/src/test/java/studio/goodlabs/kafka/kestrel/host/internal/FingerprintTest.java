@@ -64,12 +64,12 @@ class FingerprintTest {
     @Test void catalogueAssertionParametersAffectDefinitionIdentity() {
         var base = RemoteProto.ScenarioDefinition.newBuilder().setName("digest-test").setWorkload(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.WorkloadContract.newBuilder().setNone(com.google.protobuf.Empty.getDefaultInstance()));
         var traffic = RemoteProto.GroupTrafficAssertion.newBuilder().setGroup("g");
-        var membership = RemoteProto.GroupMembershipAssertion.newBuilder().setGroup("g").setCount(1);
+        var membership = RemoteProto.GroupMembersInvariant.newBuilder().setGroup("g").setCount(1).setRelation(RemoteProto.MembershipRelation.MEMBERSHIP_RELATION_ANY);
         var log = RemoteProto.LogValuesAssertion.newBuilder().addRequired("a");
         var protocol = RemoteProto.TransactionProtocolAssertion.newBuilder().setCommit(true);
         var topology = RemoteProto.TopologyRecoveryAssertion.newBuilder().setBeforeWitness("before");
         assertDifferent(base, RemoteProto.ScenarioAssertion.newBuilder().setGroupTraffic(traffic).build(), RemoteProto.ScenarioAssertion.newBuilder().setGroupTraffic(traffic.setGroup("other")).build());
-        assertDifferent(base, RemoteProto.ScenarioAssertion.newBuilder().setGroupMembership(membership).build(), RemoteProto.ScenarioAssertion.newBuilder().setGroupMembership(membership.setCount(2)).build());
+        assertDifferent(base, RemoteProto.ScenarioAssertion.newBuilder().setStateInvariant(RemoteProto.StateInvariantAssertion.newBuilder().setName("members").addInvariants(RemoteProto.StateInvariantSpec.newBuilder().setGroupMembers(membership))).build(), RemoteProto.ScenarioAssertion.newBuilder().setStateInvariant(RemoteProto.StateInvariantAssertion.newBuilder().setName("members").addInvariants(RemoteProto.StateInvariantSpec.newBuilder().setGroupMembers(membership.setCount(2)))).build());
         assertDifferent(base, RemoteProto.ScenarioAssertion.newBuilder().setLogValues(log).build(), RemoteProto.ScenarioAssertion.newBuilder().setLogValues(log.addRequired("b")).build());
         assertDifferent(base, RemoteProto.ScenarioAssertion.newBuilder().setTransactionProtocol(protocol).build(), RemoteProto.ScenarioAssertion.newBuilder().setTransactionProtocol(protocol.setCommit(false)).build());
         assertDifferent(base, RemoteProto.ScenarioAssertion.newBuilder().setTopologyRecovery(topology).build(), RemoteProto.ScenarioAssertion.newBuilder().setTopologyRecovery(topology.setBeforeWitness("other")).build());
