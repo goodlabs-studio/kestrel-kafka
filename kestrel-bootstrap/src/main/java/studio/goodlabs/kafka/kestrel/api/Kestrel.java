@@ -16,6 +16,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicReference;
+import studio.goodlabs.kafka.kestrel.application.port.Spi;
 import studio.goodlabs.kafka.kestrel.application.port.in.ClusterHandle;
 import studio.goodlabs.kafka.kestrel.application.port.in.ClusterOpening;
 import studio.goodlabs.kafka.kestrel.application.port.out.WorkloadDriver;
@@ -27,7 +28,7 @@ import studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload;
 import studio.goodlabs.kafka.kestrel.domain.outcome.UnsupportedStage;
 import studio.goodlabs.kafka.kestrel.domain.scenario.PortableScenario;
 import studio.goodlabs.kafka.kestrel.bootstrap.BackendRegistry;
-import studio.goodlabs.kafka.kestrel.bootstrap.KestrelBootstrap;
+import studio.goodlabs.kafka.kestrel.api.spi.KestrelBootstrap;
 import studio.goodlabs.kafka.kestrel.definition.DefinitionDigest;
 import studio.goodlabs.kafka.kestrel.application.service.ScenarioComposition;
 import studio.goodlabs.kafka.kestrel.domain.scenario.Derivation;
@@ -107,6 +108,7 @@ public final class Kestrel implements AutoCloseable {
         public Builder sharedRegistry(BackendRegistry value) { registry = Objects.requireNonNull(value); return this; }
         /** Register a locally installed managed executor. A duplicate exact reference is invalid. Nothing is selected,
          * discovered or loaded implicitly: an unregistered executor does not exist for this facade. */
+        @Spi
         public Builder actorExecutor(ActorExecutorProvider provider) {
             Objects.requireNonNull(provider, "provider");
             if (executors != null) throw new IllegalStateException("an allowlist of providers was already supplied");
@@ -118,6 +120,7 @@ public final class Kestrel implements AutoCloseable {
         }
         /** Use an existing allowlist of providers (the one a host composition root shares with its remote surface) instead of registering
          * them one by one. Mutually exclusive with {@link #actorExecutor}. */
+        @Spi
         public Builder managedExecutors(ManagedExecutorRegistry value) {
             Objects.requireNonNull(value, "value");
             if (!providers.isEmpty()) throw new IllegalStateException("providers were already registered one by one");

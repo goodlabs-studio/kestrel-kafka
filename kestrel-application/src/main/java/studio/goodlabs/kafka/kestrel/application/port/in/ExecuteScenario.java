@@ -5,11 +5,13 @@
 
 package studio.goodlabs.kafka.kestrel.application.port.in;
 
+import studio.goodlabs.kafka.kestrel.application.port.Spi;
 import studio.goodlabs.kafka.kestrel.domain.outcome.ScenarioOutcome;
 import studio.goodlabs.kafka.kestrel.domain.outcome.ScenarioResult;
 import studio.goodlabs.kafka.kestrel.domain.scenario.Scenario;
 
 /** Runs one scenario against the configured backend. */
+@Spi
 public interface ExecuteScenario {
 
     /**

@@ -5,6 +5,7 @@
 
 package studio.goodlabs.kafka.kestrel.application.port.out;
 
+import studio.goodlabs.kafka.kestrel.application.port.Consumer;
 import studio.goodlabs.kafka.kestrel.domain.event.ScenarioEvent;
 import java.util.concurrent.Flow;
 
@@ -39,6 +40,7 @@ import java.util.concurrent.Flow;
  * retained and then completes; if a needed event was evicted it ends with
  * {@code ObservationLost}. A normal completion never conceals a gap.
  */
+@Consumer
 public interface ClusterObservationPort {
 
     /**

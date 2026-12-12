@@ -9,7 +9,7 @@ import java.util.List;
 import java.util.Map;
 import studio.goodlabs.kafka.kestrel.adapters.grpc.KfakeBackendProvider;
 import studio.goodlabs.kafka.kestrel.bootstrap.BackendRegistry;
-import studio.goodlabs.kafka.kestrel.bootstrap.KestrelBootstrap;
+import studio.goodlabs.kafka.kestrel.api.spi.KestrelBootstrap;
 import studio.goodlabs.kafka.kestrel.domain.cluster.ClusterRequest;
 import studio.goodlabs.kafka.kestrel.domain.cluster.ClusterSpecification;
 import studio.goodlabs.kafka.kestrel.domain.cluster.TopicSpec;

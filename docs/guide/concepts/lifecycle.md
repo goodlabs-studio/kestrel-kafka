@@ -4,9 +4,9 @@
 
 For a Java and JUnit test, the KESTREL extension owns the resources:
 
-1. It starts a backend registry and, for the kfake backend, extracts the packaged sidecar process, verifies its checksum and launches it. You configure none of this; naming the backend (`@Kestrel(backend = "kfake")`) is enough.
-2. For each scenario it opens a cluster of its own, establishes observation, prepares the initial rules, explicitly starts and awaits your workload, restores the owned rules, closes the session, drains the trace and judges the assertions.
-3. When the test class ends, the registry and the sidecar stop with it.
+1. It starts a backend registry and, for the kfake backend, extracts the packaged sidecar process, verifies its checksum and launches it. You configure none of this; naming the backend (`@KestrelTest(backend = "kfake")`) is enough.
+2. For each test it builds one `Kestrel` facade over that registry; every run it starts, and every cluster it opens, is the facade's. For each scenario the facade opens a cluster of its own, establishes observation, prepares the initial rules, explicitly starts and awaits your workload, restores the owned rules, closes the session, drains the trace and judges the assertions.
+3. When the test ends, the facade is closed (a run still going is cancelled and the clusters still open are closed); when the test run ends, the registry and the sidecar stop with it.
 
 The packaged-consumer acceptance test checks that no Go toolchain is needed on the path, that the sidecar is extracted into the run's own cache and that no sidecar process or stray file is left behind. (In normal use the extracted executable stays in a shared cache between runs; see [where KESTREL keeps files](../getting-started/install.md#where-kestrel-keeps-files).) ([acceptance project](../../../kestrel-consumer-acceptance/build.gradle.kts)).
 

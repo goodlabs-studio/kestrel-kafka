@@ -181,6 +181,30 @@ class OutcomeMappingTest {
                 });
     }
 
+    @ParameterizedTest
+    @MethodSource("everyPolicy")
+    void theMappingAgreesWithTheDomainsSuitePolicyForEveryOutcomeSoJavaAndRemoteCallersAreJudgedAlike(
+            SuitePolicy unsupported, InapplicablePolicy inapplicable) {
+        for (ScenarioOutcome outcome : List.of(PASSED, FAILED, UNSUPPORTED, INAPPLICABLE, INVALID, INFRASTRUCTURE, CANCELLED)) {
+            boolean failsBuild = unsupported.failsBuild(outcome, inapplicable);
+            if (outcome == PASSED) {
+                assertThat(failsBuild).as("a pass never fails the build").isFalse();
+                continue;
+            }
+            assertThatThrownBy(() -> map(outcome, unsupported, inapplicable))
+                    .as("%s under %s and %s: aborted exactly when the domain's policy lets the build pass", outcome.status(), unsupported, inapplicable)
+                    .isInstanceOf(failsBuild ? Throwable.class : TestAbortedException.class)
+                    .satisfies(thrown -> assertThat(thrown instanceof TestAbortedException).isEqualTo(!failsBuild));
+        }
+    }
+
+    @Test
+    void theAnnotationFailsAnUnsupportedAndAnInapplicableScenarioByDefaultLikeTheDomainsDefault() throws Exception {
+        assertThat(KestrelTest.class.getMethod("unsupported").getDefaultValue()).isEqualTo(SuitePolicy.UNSUPPORTED_IS_FAILURE);
+        assertThat(KestrelTest.class.getMethod("inapplicable").getDefaultValue()).isEqualTo(InapplicablePolicy.INAPPLICABLE_IS_FAILURE);
+        assertThat(SuitePolicy.UNSUPPORTED_IS_FAILURE.failsBuild(INAPPLICABLE)).as("the domain's default, asked with no policy").isTrue();
+    }
+
     @Test
     void theSelectedVariantIsInTheMessage() {
         ScenarioResult selected = new ScenarioResult(FAILED, Optional.of(new VariantSelection("kip-848", List.of())));

@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // -- END LICENSE HEADER --------------------------------------
 
-package studio.goodlabs.kafka.kestrel.bootstrap;
+package studio.goodlabs.kafka.kestrel.api.spi;
 
 import studio.goodlabs.kafka.kestrel.adapters.compatibility.VerifiedCompatibilityRegistry;
 import studio.goodlabs.kafka.kestrel.application.port.in.ExecuteScenario;
@@ -15,6 +15,7 @@ import studio.goodlabs.kafka.kestrel.application.service.StepScenarioRunner;
 import java.util.Map;
 import java.util.Optional;
 import java.util.function.Consumer;
+import studio.goodlabs.kafka.kestrel.bootstrap.BackendRegistry;
 
 /** Wires the application to a chosen backend. The only place that connects ports to implementations. */
 public final class KestrelBootstrap {

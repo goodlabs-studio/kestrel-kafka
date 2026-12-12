@@ -25,6 +25,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import org.junit.jupiter.api.Test;
+import studio.goodlabs.kafka.kestrel.api.spi.KestrelBootstrap;
 
 class BackendRegistryTest {
 
