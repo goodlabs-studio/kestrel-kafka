@@ -66,7 +66,7 @@ public interface FaultLifecycle {
     ConnectionRuleHandle arm(ConnectionRule rule);
 
     /**
-     * Waits, for at most {@code bound}, until the hold rule {@code rule} has made a hold and returns it, or is empty when none was
+     * Waits, for at most {@code bound}, until the hold rule {@code rule} has made a hold and returns the first it made, or is empty when none was
      * observed in that time (a timeout, a lost trace and a released handle say nothing about absence: use
      * {@link FaultHandle#waitFired} for the typed reason). Only a rule armed with {@code HoldRequest} or {@code WithholdResponse}
      * holds.
