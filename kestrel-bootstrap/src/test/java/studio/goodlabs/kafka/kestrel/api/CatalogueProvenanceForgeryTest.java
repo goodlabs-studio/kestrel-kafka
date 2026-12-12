@@ -39,8 +39,7 @@ class CatalogueProvenanceForgeryTest {
     }
 
     private static Catalogue.Entry with(Catalogue.Entry e, String id, String revision, PortableScenario definition, Map<String, String> arguments) {
-        return new Catalogue.Entry(id, revision, e.description(), definition, e.parameters(), arguments, e.topic(), e.group(), e.phases(), e.instructions(),
-                e.nonIdempotentProducer(), e.maxClientTarget());
+        return new Catalogue.Entry(id, revision, e.description(), definition, e.parameters(), arguments, e.topic(), e.group(), e.instructions());
     }
 
     private static Scenario rebuilt(Scenario s, List<Step> steps, List<Assertion> assertions) {

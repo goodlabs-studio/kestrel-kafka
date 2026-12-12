@@ -39,7 +39,7 @@ final class TransactionalOffsetCatalogue {
         List<Assertion> assertions=List.of(first,recovered,new StateInvariantOracle("transactionally committed offset",List.of(new StateInvariant.CommittedOffset("committed",p,Comparison.EXACTLY,6))));
         var scenario=new Scenario(id,new ClusterSpecification(2,List.of(new TopicSpec(topic,1)),KafkaTarget.of(3,7)),Set.of(),steps,assertions,Duration.ofMinutes(4));
         String description="A genuinely pending transactional offset returns UNSTABLE_OFFSET_COMMIT to a RequireStable OffsetFetch on the original group connection; after EndTxn the offset becomes stable without rediscovery.";
-        return new Catalogue.Entry(id,"1",description,scenario,List.of(TOPIC),Map.of("topic",topic),topic,group,List.of(),List.of(description),false,Optional.empty(),Optional.of(PlanBuilder.legacy(topic,List.of(Actor.classicGroupWire("group",group),Actor.classicTransactionWire("txn",txn)),actions)));
+        return new Catalogue.Entry(id,"1",description,scenario,List.of(TOPIC),Map.of("topic",topic),topic,group,List.of(description),Optional.of(PlanBuilder.legacy(topic,List.of(Actor.classicGroupWire("group",group),Actor.classicTransactionWire("txn",txn)),actions)));
     }
     private static void at(List<Action> a,List<Step> s,String n,Step... w){a.add(new Checkpoint(n));s.add(new Step.AwaitWorkloadCheckpoint(n));s.addAll(List.of(w));s.add(new Step.ResumeWorkload(n));}
     private static Step.Witness topology(String n,String topic,String group){return new Step.Witness(n,new StateRequest(new StateQuery.Topology(Set.of(topic),Set.of(group)),ConsistencyGuarantee.AT_LEAST_FRONTIER),Step.WitnessTiming.WHEN_REACHED);}

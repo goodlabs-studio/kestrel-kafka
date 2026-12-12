@@ -2153,7 +2153,8 @@ enum CatalogueWorkloadForm {
   CATALOGUE_WORKLOAD_FORM_UNSPECIFIED = 0;
   CATALOGUE_WORKLOAD_FORM_NONE = 1;
   CATALOGUE_WORKLOAD_FORM_EXTERNAL = 2;
-  CATALOGUE_WORKLOAD_FORM_LEGACY_PHASES = 3;
+  reserved 3; // CATALOGUE_WORKLOAD_FORM_LEGACY_PHASES: the phase recipes were retired (#525, S7c)
+  reserved "CATALOGUE_WORKLOAD_FORM_LEGACY_PHASES";
   CATALOGUE_WORKLOAD_FORM_ACTOR_PLAN = 4;
 }
 message ListScenariosRequest {
@@ -2176,37 +2177,6 @@ message InstantiateScenarioRequest {
   repeated string required_features = 4;
   string host_instance_id = 5;
 }
-// Consumer obligations, not evidence. Execute in order, signal each named checkpoint and await resume.
-// Signal completion only after every phase (including consumer checks) succeeds.
-message CatalogueWorkload {
-  string topic = 1;
-  string group = 2; // empty for workloads that do not commit group offsets
-  repeated CataloguePhase phases = 3;
-  bool transactional_producer = 4; // otherwise one idempotent producer unless non_idempotent_producer
-  bool non_idempotent_producer = 5; // workload v3; incompatible with transactional_producer
-  KafkaRelease max_client_release = 6; // optional client ceiling, e.g. name-addressed offsets
-}
-enum CatalogueOperation {
-  CATALOGUE_OPERATION_UNSPECIFIED = 0;
-  CATALOGUE_OPERATION_READY = 1;
-  CATALOGUE_OPERATION_PRODUCE = 2;
-  CATALOGUE_OPERATION_COMMIT_TRANSACTION = 3;
-  CATALOGUE_OPERATION_ABORT_TRANSACTION = 4;
-  CATALOGUE_OPERATION_COMMIT_OFFSET = 5;
-  CATALOGUE_OPERATION_COMMIT_OFFSET_RETRY = 6;
-  CATALOGUE_OPERATION_COMMIT_OFFSET_EXPECT_TIMEOUT = 7;
-  CATALOGUE_OPERATION_METADATA = 8; // explicit named-topic Metadata exchange
-  CATALOGUE_OPERATION_METADATA_EXPECT_TOPIC = 9; // also require named topic and no topic error
-  CATALOGUE_OPERATION_FIND_GROUP_COORDINATOR = 10; // retry COORDINATOR_LOAD_IN_PROGRESS only
-  CATALOGUE_OPERATION_PRODUCE_RECOVER = 11; // bounded retry with Metadata refresh after a failed send
-  CATALOGUE_OPERATION_COMMIT_PARTITIONS = 12; // single batched OffsetCommit
-  CATALOGUE_OPERATION_FETCH_COMMITTED_OFFSETS = 13; // single batched OffsetFetch
-}
-message CatalogueRecordInput {
-  uint32 partition = 1;
-  optional string key = 2; // UTF-8; absent is a null Kafka key, present empty is an empty key
-  string value = 3; // UTF-8
-}
 message CatalogueExpectedRecord {
   uint32 partition = 1;
   uint64 offset = 2;
@@ -2218,25 +2188,8 @@ message CatalogueExpectedRecord {
 message CatalogueReadback {
   ReadIsolation isolation = 1;
   repeated CatalogueExpectedRecord records = 2;
-  bool use_workload_client = 3; // workload v3: same native client, read-uncommitted, topic subscription
-}
-// A requested next offset and expected partition error for a commit, or the
-// expected committed offset for a fetch. For fetch, absent means missing or -1.
-message CatalogueOffsetCheck {
-  uint32 partition = 1;
-  int64 offset = 2;
-  int32 error_code = 3;
-  bool absent = 4;
-}
-message CataloguePhase {
-  CatalogueOperation operation = 1;
-  repeated CatalogueRecordInput records = 2;
-  string checkpoint = 3; // empty means continue, not implicit completion
-  reserved 4; // pre-release workload v1 boolean readback
-  optional uint64 offset = 5; // next offset for group commit operations only
-  CatalogueReadback readback = 6; // absent means no readback required
-  string topic = 7; // workload v3: optional topic override, only for Metadata operations
-  repeated CatalogueOffsetCheck offsets = 8; // workload v3: batched commit/fetch only
+  reserved 3; // use_workload_client: a phase-recipe hint, retired with the phase recipes (#525, S7c)
+  reserved "use_workload_client";
 }
 message CatalogueScenario {
   string id = 1;
@@ -2254,7 +2207,8 @@ message CatalogueScenario {
   repeated string workload_instructions = 7;
   // Declarations and canonical bound values also appear in the concrete definition's provenance. Not set when the definition
   // carries an `actor_workload`: that plan is then the workload.
-  CatalogueWorkload workload = 8;
+  reserved 8; // workload: the phase-recipe description, retired with the phase recipes (#525, S7c)
+  reserved "workload";
   // Sorted unique remote extensions required by the concrete definition, not backend capability IDs. A request that uses this
   // definition (ListScenarios, DescribeScenario, InstantiateScenario, ValidateScenario, CreateRun) must list every one in its
   // `required_features`; a missing one is refused UNSUPPORTED before any change.
@@ -3093,6 +3047,15 @@ message ActorInitAtCoordinator {
 message GroupOffsetResult { string group = 1; optional int32 error_code = 2; optional int64 offset = 3; }
 message ActorBatchOffsetFetch { string actor = 1; uint32 partition = 2; repeated GroupOffsetResult groups = 3; uint32 timeout_millis = 4; }
 message ActorBatchOffsetObservation { ActionRef action = 101 [(legacy_ordinal) = {name: "action_ordinal" number: 1}]; repeated GroupOffsetResult groups = 2;  reserved 1; reserved "action_ordinal"; }
+// What one partition of a multi-partition group offset request answers: its own Kafka error code and the committed offset. `offset` is unset for a
+// partition that has no commit (a fetch answering no offset, with no error) and for a partition whose answer was an error.
+message ActorPartitionOffset { uint32 partition = 1; optional int64 offset = 2; int32 error = 3; bool absent = 4; }
+// Feature scenario.partitioned-offsets.v1. One memberless OffsetCommit naming several partitions of the plan topic on the bound group coordinator connection.
+message ActorPartitionedOffsetCommit { string actor = 1; repeated ActorPartitionOffset checks = 2; uint32 timeout_millis = 3; }
+// Feature scenario.partitioned-offsets.v1. One OffsetFetch naming several partitions of the plan topic on the bound group coordinator connection.
+message ActorPartitionedOffsetFetch { string actor = 1; repeated ActorPartitionOffset checks = 2; uint32 timeout_millis = 3; }
+// What the client received for the action `action`: each partition's error and offset, in the request's partition order.
+message ActorPartitionedOffsetObservation { ActionRef action = 101 [(legacy_ordinal) = {name: "action_ordinal" number: 1}]; repeated ActorPartitionOffset results = 2;  reserved 1; reserved "action_ordinal"; }
 enum AcksMode { ACKS_MODE_UNSPECIFIED = 0; ACKS_MODE_ACKED = 1; ACKS_MODE_SEND_ONLY = 2; ACKS_MODE_UNAVAILABLE = 3; ACKS_MODE_RECOVERED = 4; }
 message ActorWireAcksProduce { string actor = 1; uint32 partition = 2; uint32 version = 3; optional int32 acks = 4; string value = 5; AcksMode mode = 6; uint32 timeout_millis = 7; }
 message ActorWireAcksObservation { ActionRef action = 101 [(legacy_ordinal) = {name: "action_ordinal" number: 1}]; optional bool sent = 2; optional int32 error_code = 3; string transport = 4;  reserved 1; reserved "action_ordinal"; }
@@ -3217,6 +3180,8 @@ message ActorAction {
     ActorOpenDiscovery open_discovery = 53; // scenario.topic-lifecycle.v1
     ActorAwaitDiscovery await_discovery = 54; // scenario.topic-lifecycle.v1
     ActorBatchOffsetFetch batch_offset_fetch = 52; // scenario.batch-offset-fetch.v1
+    ActorPartitionedOffsetCommit partitioned_offset_commit = 109; // scenario.partitioned-offsets.v1
+    ActorPartitionedOffsetFetch partitioned_offset_fetch = 110; // scenario.partitioned-offsets.v1
     ActorBindGroupCoordinator bind_group_coordinator = 51; // scenario.group-coordinator-binding.v1
     ActorInitAtCoordinator init_at_coordinator = 50; // scenario.coordinator-discovery.v1
     ActorReadTopics read_topics = 48; // scenario.multi-topic-readback.v1
@@ -3728,6 +3693,12 @@ message BatchOffsetFetchAssertion {
   optional string fault_rule_id = 8; optional string previous_window = 9;
   reserved 2; reserved "ordinal";
 }
+// Feature scenario.partitioned-offsets.v1. The per-partition answers the client must report for the multi-partition offset request `action`: each partition's
+// own error and offset. A request the client does not report is INVALID; a differing answer FAILS.
+message PartitionedOffsetAssertion {
+  string actor = 1; ActionRef action = 102 [(legacy_ordinal) = {name: "ordinal" number: 2}]; repeated ActorPartitionOffset expected = 3;
+  reserved 2; reserved "ordinal";
+}
 message TransactionPlacementAssertion { string transactional_id = 1; optional int32 broker = 2; string before = 3; string after = 4; }
 message GroupPlacementAssertion { string group = 1; optional int32 broker = 2; string before = 3; string after = 4; }
 message GroupBindingAssertion { string actor = 1; ActionRef action = 102 [(legacy_ordinal) = {name: "ordinal" number: 2}]; string lookup_actor = 3; ActionRef lookup = 104 [(legacy_ordinal) = {name: "lookup_ordinal" number: 4}]; string group = 5; optional int32 broker = 6; string before = 7; string after = 8;  reserved 2, 4; reserved "ordinal", "lookup_ordinal"; }
@@ -3901,9 +3872,9 @@ message ScenarioAssertion {
     MetadataTopologyAssertion metadata_topology = 42; // scenario.topic-lifecycle.v1
     FaultApplicationWindowAssertion fault_application_window = 41; // scenario.assert.fault-window.v1
     TransactionCoordinatorRecoveryAssertion transaction_coordinator_recovery = 33; // scenario.transaction-coordinator.v1
-    ReadbackAssertion readback = 102; // scenario.assert.readback.v1
     ActorReadAssertion actor_read = 103; // scenario.actor-read.v1
     ActorWireAssertion actor_wire = 104; // scenario.actor-wire-response.v1
+    PartitionedOffsetAssertion partitioned_offset = 105; // scenario.partitioned-offsets.v1
     NativeProducerIdentityAssertion native_producer_identity = 32; // scenario.native-producer-identity.v1
     FetchSessionWindowsAssertion fetch_session_windows = 31; // scenario.fetch-session-windows.v1
     FetchLeaderTransitionAssertion fetch_leader_transition = 30; // scenario.fetch-leader-transition.v1
@@ -4276,43 +4247,11 @@ enum DeliverySemantics {
 // What the caller's producing workload says it did (client reported application evidence, never a broker witness): the records it
 // sent under a deterministic identity (the record's key as UTF-8).
 //
-// `readbacks` is what the workload actually read back through the system under test (feature scenario.assert.readback.v1), one
-// observation per declared readback phase. A report may carry the sent records, the readbacks, or both; `semantics` is required
-// exactly when `records` is not empty or when no readback is reported.
 message WorkloadReport {
   DeliverySemantics semantics = 1;
   repeated ReportedRecord records = 2;
-  repeated ReadbackObservation readbacks = 3;
-}
-
-// The records the client observed for the declared phase `phase` (its zero-based position in the definition's phase list), under
-// `isolation`. The client reports what it read, never a belief that an expectation held.
-message ReadbackObservation {
-  uint32 phase = 1;
-  ReadIsolation isolation = 2;
-  repeated ObservedRecord records = 3;
-}
-
-// One record as the client saw it, at its actual offset. An unset key is a null key, which is distinct from an empty key.
-message ObservedRecord {
-  uint32 partition = 1;
-  uint64 offset = 2;
-  optional string key = 3;
-  optional string value = 4;
-}
-
-// Feature scenario.assert.readback.v1: each declared phase must be reported as read back, and its observed records must begin with
-// the expected ones: a positional prefix per topic-partition at the actual offsets, with the exact key (unset is not empty), value and
-// isolation. Records after the prefix do not fail it and nothing here proves absence. A phase that is not reported is never judged:
-// the run is INVALID, naming the missing readback.
-message ReadbackAssertion {
-  repeated ReadbackExpectation phases = 1;
-}
-
-message ReadbackExpectation {
-  uint32 phase = 1;
-  ReadIsolation isolation = 2;
-  repeated CatalogueExpectedRecord records = 3;
+  reserved 3; // readbacks: a typed plan's Readback action reports its read in ActorCompletionReport (#525, S7c)
+  reserved "readbacks";
 }
 
 message ReportedRecord {
@@ -4956,6 +4895,7 @@ message ActorObservation {
   repeated ActorCoordinatorInitObservation coordinator_inits = 23;
   repeated ActorGroupBindingObservation group_bindings = 24;
   repeated ActorBatchOffsetObservation batch_offsets = 25;
+  repeated ActorPartitionedOffsetObservation partitioned_offsets = 111; // scenario.partitioned-offsets.v1
   repeated ActorThrottleObservation throttle_probes = 32;
   repeated ActorExternalObservation external_actions = 91;
   repeated ActorApiVersionsObservation api_versions = 92;
@@ -5155,7 +5095,7 @@ message CheckpointArrival {
 }
 
 // The workload is done, for a definition with NO typed actor plan and an assertion that reads the workload report: what it reports
-// (records and/or readbacks, at least one present) is a claim, recorded once. A report no assertion reads is INVALID_ARGUMENT, an
+// (records, at least one present) is a claim, recorded once. A report no assertion reads is INVALID_ARGUMENT, an
 // identical one later is REPLAYED, a different one ALREADY_EXISTS.
 message LegacyCompletion { WorkloadReport report = 1; }
 

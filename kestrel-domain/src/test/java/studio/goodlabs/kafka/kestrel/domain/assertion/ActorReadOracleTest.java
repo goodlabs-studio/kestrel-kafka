@@ -24,11 +24,11 @@ class ActorReadOracleTest {
     private static final ReadIsolation C = ReadIsolation.READ_COMMITTED;
     private static final ActorReadOracle ORACLE = new ActorReadOracle(List.of(
             new ActorReadOracle.Prefix(ActionRef.legacy(4), Kind.READBACK, U, List.of(new ActorReadOracle.TopicPrefix("t", List.of(
-                    new ReadbackOracle.ExpectedRecord(0, 0, null, "a"), new ReadbackOracle.ExpectedRecord(0, 2, "", "b"),
-                    new ReadbackOracle.ExpectedRecord(1, 0, "k", "c"))))),
+                    new ActorReadOracle.ExpectedRecord(0, 0, null, "a"), new ActorReadOracle.ExpectedRecord(0, 2, "", "b"),
+                    new ActorReadOracle.ExpectedRecord(1, 0, "k", "c"))))),
             new ActorReadOracle.Prefix(ActionRef.legacy(6), Kind.READ_TOPICS, C, List.of(
-                    new ActorReadOracle.TopicPrefix("x", List.of(new ReadbackOracle.ExpectedRecord(0, 0, null, "x0"))),
-                    new ActorReadOracle.TopicPrefix("y", List.of(new ReadbackOracle.ExpectedRecord(0, 0, null, "y0"))))),
+                    new ActorReadOracle.TopicPrefix("x", List.of(new ActorReadOracle.ExpectedRecord(0, 0, null, "x0"))),
+                    new ActorReadOracle.TopicPrefix("y", List.of(new ActorReadOracle.ExpectedRecord(0, 0, null, "y0"))))),
             new ActorReadOracle.Window(ActionRef.legacy(8), Kind.READ_WINDOW, C, "t", 0, List.of("p", "q")),
             new ActorReadOracle.Window(ActionRef.legacy(9), Kind.NO_COMMITTED_RECORDS, C, "t", 1, List.of())));
 

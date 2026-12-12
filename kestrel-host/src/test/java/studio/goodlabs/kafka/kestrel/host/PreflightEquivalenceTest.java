@@ -207,7 +207,7 @@ class PreflightEquivalenceTest {
 
     @Test
     void anUnregisteredBackendAndARegisteredOneThatLacksWhatTheDefinitionNeedsAreRefusedAtTargetDepthOnBothSurfaces() {
-        var entry = Catalogue.list().stream().filter(e -> e.actorWorkload().isEmpty() && !e.scenario().requiredCapabilities().isEmpty()).findFirst().orElseThrow();
+        var entry = Catalogue.list().stream().filter(e -> !e.scenario().requiredCapabilities().isEmpty()).findFirst().orElseThrow();
         var unregistered = javaAnswer(entry, Lane.EXTERNAL, "no-such-backend", Preflight.Depth.TARGET);
         assertThat(unregistered.target().diagnostics().get(0).code()).isEqualTo("target.backend-unknown");
         var wire = remoteAnswer(entry, Lane.EXTERNAL, "no-such-backend", Preflight.Depth.TARGET);

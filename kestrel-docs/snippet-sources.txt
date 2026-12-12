@@ -10,7 +10,6 @@ kestrel-consumer-acceptance/src/test/java/example/consumer/workflows/BindOwnImpl
 kestrel-consumer-acceptance/src/test/java/example/consumer/workflows/InterveneWorkflowTest.java
 kestrel-consumer-acceptance/src/test/java/example/consumer/workflows/OrderPublisher.java
 kestrel-consumer-acceptance/src/test/java/example/consumer/workflows/OrderPublisherBinding.java
-kestrel-consumer-acceptance/src/test/java/example/consumer/workflows/OrderPublisherPhases.java
 kestrel-tests/remote-go/conformance/crossclient_test.go
 kestrel-tests/remote-go/conformance/scenario_test.go
 kestrel-tests/remote-go/conformance/group_tx_test.go

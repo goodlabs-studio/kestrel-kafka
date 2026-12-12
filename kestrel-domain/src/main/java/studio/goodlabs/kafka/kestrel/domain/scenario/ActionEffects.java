@@ -120,7 +120,7 @@ public final class ActionEffects {
                 ResolveTransaction.class, SettleTransaction.class, RecoverTransaction.class, ProcessOne.class, TransactionExchange.class,
                 StartTransactionInit.class, AwaitTransactionInit.class, ProbeSupersededTransaction.class, WireInitProducerId.class,
                 InitAtCoordinator.class, StageTransactionalOffset.class);
-        effectful(Effect.MEMBERSHIP_OR_OFFSETS, GroupExchange.class, MemberRequest.class, AwaitMemberRequest.class, OffsetRequest.class,
+        effectful(Effect.MEMBERSHIP_OR_OFFSETS, GroupExchange.class, PartitionedOffsetCommit.class, PartitionedOffsetFetch.class, MemberRequest.class, AwaitMemberRequest.class, OffsetRequest.class,
                 CommitConsumed.class, CommitRecord.class, PollRecords.class, PollNative.class, PollTopicRecords.class, PollProduced.class,
                 StartPollWindow.class, JoinPollWindow.class, BindGroupCoordinator.class, OpenGroupConsumer.class, OpenDirectConsumer.class,
                 OpenSubscription.class, OpenDiscovery.class, OpenAbandonablePoll.class, ResetAbandonablePoll.class, SetFetchPaused.class);

@@ -213,7 +213,6 @@ final class RequestAdmission {
         var portable = source.definition();
         var binding = hosted.binding();
         if (binding instanceof HostedBinding.None) return unbound(hosted, portable);
-        if (binding instanceof HostedBinding.Phases phases) return phases(hosted, source, phases);
         if (binding instanceof HostedBinding.NativeWorkload<?>)
             return Optional.of(new Refusal(Preflight.Part.BINDING, "binding.native-workload",
                     new ScenarioOutcome.Invalid("a native workload requires a native definition, not a portable one"), Set.of(Preflight.Part.DEFINITION)));
@@ -227,17 +226,12 @@ final class RequestAdmission {
                 .map(found -> new Refusal(found.part(), found.code(), found.outcome(), found.passed()));
     }
 
-    private static Optional<Refusal> phases(ExecutionRequest.Hosted<?> hosted, DefinitionSource.Portable source, HostedBinding.Phases binding) {
-        return PhaseExecution.refusal(source, hosted.target(), binding.executor())
-                .map(found -> new Refusal(found.part(), found.code(), found.outcome(), found.passed()));
-    }
-
     private static Optional<Refusal> unbound(ExecutionRequest.Hosted<?> hosted, PortableScenario definition) {
         var invalid = ScenarioValidation.validate(definition);
         if (invalid.isPresent()) return Optional.of(new Refusal(Preflight.Part.DEFINITION, "definition.invalid", invalid.orElseThrow(), Set.of()));
         if (definition.hasWorkload())
             return Optional.of(new Refusal(Preflight.Part.BINDING, "binding.workload-required",
-                    new ScenarioOutcome.Invalid("the definition declares a workload, so it needs a managed executor, an operations binding, a phase executor or the external lane"),
+                    new ScenarioOutcome.Invalid("the definition declares a workload, so it needs a managed executor, an operations binding or the external lane"),
                     Set.of(Preflight.Part.DEFINITION)));
         var whole = ScenarioValidation.validate(definition.scenario(), StepScenarioRunner.withoutWorkload());
         if (whole.isPresent()) return Optional.of(new Refusal(Preflight.Part.DEFINITION, "definition.invalid", whole.orElseThrow(), Set.of()));

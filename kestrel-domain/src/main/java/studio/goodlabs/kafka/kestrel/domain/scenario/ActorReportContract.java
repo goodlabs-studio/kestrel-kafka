@@ -60,7 +60,7 @@ public final class ActorReportContract {
     }
     /** Java admission supports exactly these actions for now. A completed ordinal is never a substitute for a required receipt. */
     private static boolean additional(Action a) {
-        return a instanceof BatchOffsetFetch || a instanceof OffsetRequest || a instanceof AwaitTransactionInit
+        return a instanceof BatchOffsetFetch || a instanceof PartitionedOffsetCommit || a instanceof PartitionedOffsetFetch || a instanceof OffsetRequest || a instanceof AwaitTransactionInit
                 || a instanceof ProbeSupersededTransaction || a instanceof StartTransactionInit
                 || a instanceof ProduceKeyed || a instanceof PollProduced || a instanceof OpenKeyedProducer
                 || a instanceof OpenGroupConsumer || a instanceof LookupCoordinator || a instanceof InitAtCoordinator
@@ -79,7 +79,7 @@ public final class ActorReportContract {
                 || a instanceof WaitInterval || a instanceof AbandonTransaction;
     }
     private static boolean additionalReport(WorkloadObservations report) {
-        return report instanceof ControlLaneReport || report instanceof NamedLogReadReport || report instanceof ActorReadReport || report instanceof ActorWireReport || report instanceof TopicIdFetchReport || report instanceof ProducerOutcomeReport || report instanceof NativeProducerIdentityReport || report instanceof ProtocolExchangeReport || report instanceof NativeConsumerReport || report instanceof BatchOffsetFetchReport || report instanceof OffsetDepartureReport || report instanceof OverlappingInitReport
+        return report instanceof PartitionedOffsetReport || report instanceof ControlLaneReport || report instanceof NamedLogReadReport || report instanceof ActorReadReport || report instanceof ActorWireReport || report instanceof TopicIdFetchReport || report instanceof ProducerOutcomeReport || report instanceof NativeProducerIdentityReport || report instanceof ProtocolExchangeReport || report instanceof NativeConsumerReport || report instanceof BatchOffsetFetchReport || report instanceof OffsetDepartureReport || report instanceof OverlappingInitReport
                 || report instanceof KeyedBatchReport || report instanceof CoordinatorDiscoveryReport || report instanceof ExternalNativeReport
                 || report instanceof ApiVersionReport || report instanceof LeaderEpochReport || report instanceof OutstandingRequestReport || report instanceof TransactionResolutionReport;
     }
@@ -95,6 +95,7 @@ public final class ActorReportContract {
         ProtocolExchangeAdmission.validate(actions,completion.reports().stream().filter(ProtocolExchangeReport.class::isInstance).map(ProtocolExchangeReport.class::cast).findFirst());
         NativeConsumerAdmission.validate(actions,completion.reports().stream().filter(NativeConsumerReport.class::isInstance).map(NativeConsumerReport.class::cast).findFirst());
         ActorReceiptFamilies.batchOffsets(actions,values(completion,BatchOffsetFetchReport.class,BatchOffsetFetchReport::receipts));
+        ActorReceiptFamilies.partitionedOffsets(actions,values(completion,PartitionedOffsetReport.class,PartitionedOffsetReport::receipts));
         ActorReceiptFamilies.offsetDeparture(actions,values(completion,OffsetDepartureReport.class,OffsetDepartureReport::receipts));
         ActorReceiptFamilies.overlappingInit(actions,values(completion,OverlappingInitReport.class,OverlappingInitReport::inits),values(completion,OverlappingInitReport.class,OverlappingInitReport::probes));
         ActorReceiptFamilies.keyed(actions,values(completion,KeyedBatchReport.class,KeyedBatchReport::receipts));

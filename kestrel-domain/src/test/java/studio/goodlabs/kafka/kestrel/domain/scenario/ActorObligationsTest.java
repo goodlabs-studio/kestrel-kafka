@@ -33,7 +33,7 @@ class ActorObligationsTest {
             if (ActorObligations.mixed(kinds)) mixed++;
             kinds.forEach(kind -> counts.merge(kind, 1, Integer::sum));
         }
-        assertEquals(162, plans);
+        assertEquals(Catalogue.descriptors().stream().filter(d -> d.workloadForm() == Catalogue.WorkloadForm.ACTOR_PLAN).count(), plans, "every typed plan of the registry is classified");
         assertTrue(plans >= mixed);
         final int total = plans;
         assertTrue(counts.values().stream().allMatch(c -> c > 0 && c <= total), counts.toString());

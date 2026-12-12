@@ -97,7 +97,7 @@ Generated tallies: actions: evidence R 61, O 15, O\* 13, P 3; category N 47, W 2
 
 **F9. Control-flow steps have no catalogue consumer.** `Parallel`, `Conditional`, `Repeat`, `Barrier` and `AwaitSignal` are used by contract tests (6, 2, 4, 4 and 7 test files) and by remote-authored definitions, not by any of the 55 catalogue families.
 
-**F10. Legacy phase instructions are not in the definition.** For legacy recipes the phases live in `Catalogue.Entry.phases()` and `CatalogueScenario.workload`, while the canonical `PortableScenario` holds only `externalWorkload = true`, the checkpoint steps and the assertions (including the `ReadbackOracle`s derived from them). A definition alone cannot tell a consumer what to do.
+**F10. Legacy phase instructions are not in the definition (resolved in S7c: the phase recipes are typed plans and the phase API is removed).** For legacy recipes the phases live in `Catalogue.Entry.phases()` and `CatalogueScenario.workload`, while the canonical `PortableScenario` holds only `externalWorkload = true`, the checkpoint steps and the assertions (including the `ReadbackOracle`s derived from them). A definition alone cannot tell a consumer what to do.
 
 ---
 
@@ -161,6 +161,8 @@ The Java representation is `ActorWorkload.<Name>(...)`, a record permitted by `A
 | 50 | `InitAtCoordinator` / `init_at_coordinator`=50<br>`scenario.coordinator-discovery.v1` | Exact InitProducerId v1 at a looked-up coordinator route | CoordinatorDiscovery | W | R:CoordinatorDiscovery | WireInitProducerId + route | Dynamic coordinator route | retain |
 | 51 | `BindGroupCoordinator` / `bind_group_coordinator`=51<br>`scenario.group-coordinator-binding.v1` | Bind a classic group actor to a prior lookup for its group | BatchOffset, GroupCapacity, MixedCoordinator | C | R:CoordinatorDiscovery | primitive | Reference to an earlier lookup (ordinal today) | retain (ActionRef) |
 | 52 | `BatchOffsetFetch` / `batch_offset_fetch`=52<br>`scenario.batch-offset-fetch.v1` | One exact OffsetFetch v8 batch with ordered per-group results | BatchOffset | W | R:BatchOffsetFetch | primitive | Atomic multi-group exchange | retain |
+| 52b | `PartitionedOffsetCommit` / `partitioned_offset_commit`=109<br>`scenario.partitioned-offsets.v1` | One memberless OffsetCommit naming several partitions, each partition's own answer reported | PartialOffsetCommit | W | R:PartitionedOffset | primitive | Per-partition error and offset on a bound group connection (S7c) | retain |
+| 52c | `PartitionedOffsetFetch` / `partitioned_offset_fetch`=110<br>`scenario.partitioned-offsets.v1` | One OffsetFetch naming several partitions, absent where there is no commit | PartialOffsetCommit | W | R:PartitionedOffset | primitive | Per-partition error and offset on a bound group connection (S7c) | retain |
 | 53 | `OpenDiscovery` / `open_discovery`=53<br>`scenario.topic-lifecycle.v1` | Open a native client with explicit discovery settings | TopicLifecycle | N | O* | Open + actor profile | Discovery settings (auto-create, retries, delivery) | retain (candidate: fold into actor profile) |
 | 54 | `AwaitDiscovery` / `await_discovery`=54<br>`scenario.topic-lifecycle.v1` | Wait for the native client's own successful Metadata read | TopicLifecycle | N | R:NativeConsumer | primitive | Client-side discovery readiness | retain |
 | 55 | `WaitInterval` / `wait_interval`=55<br>`scenario.topic-lifecycle.v1` | Wait a declared interval of the plan | TopicLifecycle | C | O* | primitive | Negative evidence needs elapsed bounded time; deterministic-test rules apply | retain (time-based; never as synchronization) |
@@ -207,7 +209,7 @@ The Java representation is `ActorWorkload.<Name>(...)`, a record permitted by `A
 | Family (`WorkloadObservations`) | Actions it covers | Remote representation | Notes |
 |---|---|---|---|
 | `KafkaWorkloadReport` | legacy phase sends (records the workload sent) | `WorkloadReport.records`, `semantics` | claim only; never evidence |
-| `ReadbackReport` | legacy phase readbacks (zero-based phase position) | `WorkloadReport.readbacks`; feature `scenario.assert.readback.v1` | #455; judged by `ReadbackOracle` (positional prefix, null key distinct from empty) |
+| `ReadbackReport` (removed in S7c) | legacy phase readbacks (zero-based phase position) | `WorkloadReport.readbacks`; feature `scenario.assert.readback.v1` | #455; was judged by `ReadbackOracle`; a typed plan's `Readback` is judged by `ActorReadOracle` |
 | `ControlLaneReport` | `QueueProduce`, `AwaitAcks`, `NoAcks`, `AwaitAssignment`, `BindPartition`, `AwaitValues`, `CheckRevocations`, `FinalizedFeature`, `ProcessOne` | `ActorCompletionReport.control_receipts` (`ActorControlReceipt`, oneof of 8 observations) | queued/quiet callbacks, assignment snapshot, partition binding, values, revocations |
 | `ProducerOutcomeReport` | `ProduceAttempt`, `FailedCommit`, `StageTransactionalOffset`, `StableOffsetFetch` | `ActorObservation.produce_attempts=12`, `failed_commits=21`, `staged_offsets=19`, `stable_offsets=20` | non-success-only observation |
 | `NativeProducerIdentityReport` | `ObserveProducerIdentity` | `native_producer_identities=18` | compared by `NativeProducerIdentityOracle` |
@@ -307,8 +309,9 @@ Evidence column: **I** independent backend evidence (witness or complete trace);
 | 50 | `PartitionTrafficOracle`<br>`partition_traffic`=24<br>`scenario.partition-recovery.v1` | Attributable partition requests with required response codes, routes and acks | 12 families (e.g. AbortableTransaction, DirectConsumer) | S | I | Count | Existential response codes per partition | retain |
 | 51 | `ProducerReinitializationOracle`<br>`producer_reinitialization`=25<br>`scenario.partition-recovery.v1` | Idempotent producer keeps identity, bumps epoch at sequence 0, or reinitializes | ClientRecovery, PartitionRecovery | S | I | primitive | Three legal recovery shapes | retain |
 | 52 | `ProtocolProbeOracle`<br>`protocol_probe`=101 | Metamorphic verdict over a plain/tagged pair; absence of reply is never intended | TaggedProtocol | S | R+I | report | Paired exact exchange | retain |
+| 52b | `PartitionedOffsetOracle`<br>`partitioned_offset`=105<br>`scenario.partitioned-offsets.v1` | The client's per-partition answers to a multi-partition offset request equal the declared ones | PartialOffsetCommit | S | R+I | report | Client-reported per-partition answers (S7c); the backend's own state is judged by the recipe's witnesses | retain |
 | 53 | `RawDisconnectOracle`<br>`raw_disconnect`=95 | Before-apply connection death, bounded native result, successor on fresh connection | OutstandingRequest | S | R+I | ConnectionRejection + Count | Raw disconnect evidence | retain |
-| 54 | `ReadbackOracle`<br>`readback`=102<br>`scenario.assert.readback.v1` | Client readback of each declared phase begins with the declared records | Catalogue | S | R+I | report | Client readback obligation (#455) | retain |
+| 54 | `ReadbackOracle`<br>`readback`=102<br>`scenario.assert.readback.v1` | Client readback of each declared phase begins with the declared records | Catalogue | S | R+I | report | Client readback obligation (#455); removed in S7c with the phase recipes | removed |
 | 55 | `RecoveryOracle`<br>`recovery`=6 | After a fault applied, a clean response of the API within a bound | none | G | I | FaultApplicationWindow + Count | Recovery bound after a named fault | retain |
 | 56 | `RequestApiAllowlistOracle`<br>`request_api_allowlist`=43<br>`scenario.topic-lifecycle.v1` | Fail on any request outside an API allowlist in a complete window | TopicLifecycle | G | I | Count by API | Negative over all APIs | retain |
 | 57 | `RequestObservedAssertion`<br>`request_observed`=2 | At least N requests (of an API) observed | Admin, Catalogue | G | I | primitive | Existence of traffic | retain |
@@ -591,7 +594,7 @@ public record PortableScenario(Scenario scenario, WorkloadContract workload) { .
 
 The constructor checks keep their present meaning, expressed on the union: a declared client profile requires `workload != None`; an assertion that reads a workload report requires `workload != None`; the typed-plan-only oracles (`needsActorContract`) require `ActorPlan`; `ActorPlan` requires a concrete (variant-free) scenario; an `ActorPlan`'s checkpoints equal the scenario's workload checkpoints; and every action-reference oracle is validated against the plan by id. `externalBarriers()` is unchanged.
 
-Legacy phases are **not** added to the union (F10): typed plans are the authoring vocabulary and a legacy phase recipe is retired as it gains a typed revision. `PhaseExecutor` ([consolidation 8.4](consumer-api-consolidation.md#84-legacy-phase-recipes)) therefore requires a verified catalogue origin and refuses a definition-only request with `Invalid`.
+Legacy phases were **not** added to the union (F10): typed plans are the authoring vocabulary, and the phase recipes were retired as they gained typed revisions (S7c, [consolidation 8.4](consumer-api-consolidation.md#84-legacy-phase-recipes)); the `PhaseExecutor` bridge is removed.
 
 ### 8.2 Remote
 

@@ -15,7 +15,6 @@ import studio.goodlabs.kafka.kestrel.domain.assertion.ActorWireOracle;
 import studio.goodlabs.kafka.kestrel.domain.assertion.Assertion;
 import studio.goodlabs.kafka.kestrel.domain.assertion.AssertionEvidenceException;
 import studio.goodlabs.kafka.kestrel.domain.assertion.Evidence;
-import studio.goodlabs.kafka.kestrel.domain.assertion.ReadbackOracle;
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
@@ -37,8 +36,7 @@ class PortableScenarioJudgedObligationsTest {
     private static Assertion other(Catalogue.Entry entry) {
         return entry.scenario().assertions().stream()
                 .filter(a -> !(a instanceof ActorReadOracle) && !(a instanceof ActorWireOracle)).findFirst()
-                .orElse(new ReadbackOracle(List.of(new ReadbackOracle.Expected(0, studio.goodlabs.kafka.kestrel.domain.state.ReadIsolation.READ_COMMITTED,
-                        List.of(new ReadbackOracle.ExpectedRecord(0, 0, null, "x"))))));
+                .orElse(new studio.goodlabs.kafka.kestrel.domain.assertion.RequestObservedAssertion(Optional.empty(), 1));
     }
 
     @Test void aDefinitionThatDeclaresReadsButOmitsTheirOracleIsRefused() {
@@ -81,18 +79,5 @@ class PortableScenarioJudgedObligationsTest {
             if (a instanceof ActorReadOracle || a instanceof ActorWireOracle)
                 assertThrows(AssertionEvidenceException.class, () -> ((studio.goodlabs.kafka.kestrel.domain.assertion.EvidenceAssertion) a).evaluate(new Evidence(List.of(), Map.of(), Optional.empty())));
         }
-    }
-
-    @Test void aCatalogueEntryThatDeclaresPhaseReadbacksButCarriesNoReadbackOracleIsRefused() {
-        int checked = 0;
-        for (var entry : Catalogue.list()) {
-            if (entry.phases().stream().noneMatch(p -> p.readback().isPresent())) continue;
-            var stripped = without(entry.scenario(), ReadbackOracle.class, other(entry));
-            assertThrows(IllegalArgumentException.class, () -> new Catalogue.Entry(entry.id(), entry.revision(), entry.description(), stripped,
-                    entry.parameters(), entry.arguments(), entry.topic(), entry.group(), entry.phases(), entry.instructions(),
-                    entry.nonIdempotentProducer(), entry.maxClientTarget(), Optional.empty()), entry.id());
-            checked++;
-        }
-        assertTrue(checked > 0, "the catalogue declares phase readbacks");
     }
 }

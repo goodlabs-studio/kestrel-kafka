@@ -130,20 +130,20 @@ func TestQuickstartCatalogue_BindDefinition(t *testing.T) {
 	principal := metadata.AppendToOutgoingContext(ctx, "authorization", "Bearer "+secret)
 	catalogue := remotev1.NewCatalogueClient(conn)
 	entry, err := catalogue.InstantiateScenario(principal, &remotev1.InstantiateScenarioRequest{
-		Id: "produce.after-apply-response-loss-retry", Revision: "8",
+		Id: "produce.after-apply-response-loss-retry", Revision: "9",
 		Arguments:        map[string]string{"topic": "orders", "prefix": "example-"},
-		RequiredFeatures: []string{"scenario.catalogue.instantiate.v1", "scenario.catalogue.workload.v2", "scenario.workload-contract.v1", "scenario.action-ids.v1"},
+		RequiredFeatures: []string{"scenario.catalogue.instantiate.v1", "scenario.workload-contract.v1", "scenario.action-ids.v1", "scenario.actor-workload.v1", "scenario.actor-read.v1", "scenario.protocol-actors.v1"},
 	})
-	if err != nil || entry.GetRevision() != "8" || entry.GetDefinition() == nil || entry.GetDefinitionDigest() == "" || len(entry.GetRequiredCapabilityIds()) == 0 {
+	if err != nil || entry.GetRevision() != "9" || entry.GetDefinition() == nil || entry.GetDefinitionDigest() == "" || len(entry.GetRequiredCapabilityIds()) == 0 {
 		t.Fatalf("bind catalogue definition: %v %v", entry, err)
 	}
-	workload := entry.GetWorkload()
-	if workload.GetTopic() != "orders" || len(workload.GetPhases()) == 0 {
-		t.Fatalf("bound workload: %v", workload)
+	plan := entry.GetDefinition().GetWorkload().GetActorPlan()
+	if plan.GetTopic() != "orders" || len(plan.GetActions()) == 0 {
+		t.Fatalf("bound workload: %v", plan)
 	}
-	// Inspect phases before deciding how to drive the real application.
-	for _, phase := range workload.GetPhases() {
-		t.Logf("operation=%s checkpoint=%q readback=%v", phase.GetOperation(), phase.GetCheckpoint(), phase.GetReadback())
+	// Inspect the plan's actions before deciding how to drive the real application.
+	for _, action := range plan.GetActions() {
+		t.Logf("action=%s", action.GetId())
 	}
 	// Binding alone has not run the scenario or provisioned a Kafka cluster.
 }

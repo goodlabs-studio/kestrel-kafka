@@ -85,7 +85,7 @@ final class DirectConsumerCatalogue {
         var records=new ArrayList<StateValue.LogRecord>(); for(int i=start;i<end;i++) records.add(new StateValue.LogRecord(i,null,("r"+i).getBytes(StandardCharsets.UTF_8)));
         assertions.add(new ExactLogOracle(WitnessRef.log("durable"),p,start,end,records));
         var scenario=new Scenario(id,new ClusterSpecification(2,List.of(new TopicSpec(topic,1)),KafkaTarget.of(3,7)),Set.of(),steps,assertions,Duration.ofMinutes(5));
-        return new Catalogue.Entry(id,"1",description,scenario,List.of(TOPIC),Map.of("topic",topic),topic,"",List.of(),List.of(description),false,Optional.empty(),Optional.of(PlanBuilder.legacy(topic,actors,actions)));
+        return new Catalogue.Entry(id,"1",description,scenario,List.of(TOPIC),Map.of("topic",topic),topic,"",List.of(description),Optional.of(PlanBuilder.legacy(topic,actors,actions)));
     }
     private void write(int i) { actions.add(new Produce("writer",List.of(new ActorWorkload.Record(new Fixed(0),"r"+i)))); }
     private void open(String id,ResetPolicy reset,int bytes) { actions.add(new OpenDirectConsumer(id,List.of(new DirectPartition(0,0)),reset,bytes)); }

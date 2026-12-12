@@ -59,7 +59,7 @@ final class AbortableTransactionCatalogue {
         assertions.add(new LogValuesOracle("committed-log",p,List.of("warm","next"),Set.of()));
         String description="KIP-890 "+(produce?"Produce":"EndTxn")+" returns TRANSACTION_ABORTABLE before apply. The same native producer explicitly aborts, commits its next transaction and retains its leader and coordinator routes; independent read_committed logs and optional product counter overlays establish the verdict.";
         var scenario=new Scenario(id,new ClusterSpecification(2,List.of(new TopicSpec(topic,1)),KafkaTarget.of(4,1)),Set.of(),steps,assertions,Duration.ofMinutes(2));
-        return new Catalogue.Entry(id,"1",description,scenario,List.of(TOPIC),Map.of("topic",topic),topic,"",List.of(),List.of(description),false,Optional.empty(),Optional.of(PlanBuilder.legacy(topic,List.of(Actor.transactionalProducer("writer",txn)),actions,List.of("routing-before","routing-after"))));
+        return new Catalogue.Entry(id,"1",description,scenario,List.of(TOPIC),Map.of("topic",topic),topic,"",List.of(description),Optional.of(PlanBuilder.legacy(topic,List.of(Actor.transactionalProducer("writer",txn)),actions,List.of("routing-before","routing-after"))));
     }
     private static Produce write(String value) {return new Produce("writer",List.of(new ActorWorkload.Record(new Fixed(0),value)),45000);}
     private static void at(List<Action> actions,List<Step> steps,String name,Step... inside) {actions.add(new Checkpoint(name));steps.add(new Step.AwaitWorkloadCheckpoint(name));steps.addAll(List.of(inside));steps.add(new Step.ResumeWorkload(name));}

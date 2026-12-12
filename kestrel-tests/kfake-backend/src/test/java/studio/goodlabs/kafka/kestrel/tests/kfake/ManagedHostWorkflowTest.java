@@ -348,7 +348,7 @@ class ManagedHostWorkflowTest {
      */
     @Test void aDefinitionIsInstantiatedAtItsExactRevisionNotAtTheFirstOfItsId() throws Exception {
         withHost(List.of(new KafkaActorExecutorProvider()), wire -> {
-            var id = "produce.after-apply-response-loss-retry";
+            var id = "consumer.offset-commit-after-apply-timeout";
             var revisions = studio.goodlabs.kafka.kestrel.domain.scenario.Catalogue.descriptors().stream()
                     .filter(d -> d.reference().id().equals(id)).map(d -> d.reference().revision()).toList();
             assertThat(revisions).as("an id with several registered revisions").hasSizeGreaterThan(1);

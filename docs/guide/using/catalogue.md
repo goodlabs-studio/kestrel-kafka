@@ -18,7 +18,7 @@ In Java, use the public `Kestrel` facade: `kestrel.catalogue()` discovers descri
 | Discover revisions | `kestrel.catalogue().listDescriptors()` | `Catalogue.ListScenarioDescriptors` |
 | Inspect a revision descriptor | `kestrel.catalogue().describe(reference)` | `Catalogue.DescribeScenarioDescriptor` |
 | Bind inputs | `kestrel.catalogue().instantiate(reference, Arguments.of("topic", "orders"))` | `Catalogue.InstantiateScenario` (or `DescribeScenario` for defaults) |
-| Inspect | `PortableScenario`, typed actor plan or legacy phases | Definition, digest, required feature IDs, backend capabilities and workload contract |
+| Inspect | `PortableScenario` and its typed actor plan | Definition, digest, required feature IDs, backend capabilities and workload contract |
 | Execute | `scenarios().start(ExecutionRequest.of(entry).on(target).managed(executorRef))` or `startExternal(ExecutionRequest.of(entry).on(target).external(binding))` | `Scenarios.CreateManagedRun` or `CreateRun` |
 | Verify | Engine verdict and workload obligations | Terminal outcome, typed evidence, provenance and external checks |
 
@@ -36,12 +36,12 @@ The table is **illustrative**: four of the available definitions, chosen to show
 
 | Goal | Catalogue ID | Important distinction |
 |---|---|---|
-| Idempotent retry after applied Produce response loss | `produce.after-apply-response-loss-retry` | Revisions 5 to 8 judge the readback the workload reports; revision 8 also checks intermediate and final record truth |
+| Idempotent retry after applied Produce response loss | `produce.after-apply-response-loss-retry` | Revision 9 judges the readback the workload reports and checks intermediate and final record truth; earlier revisions are retired |
 | Committed vs aborted record visibility | `transaction.commit-abort-record-visibility` | Final visibility, not concurrent transaction atomicity |
 | Retry an ambiguous offset commit | `consumer.offset-commit-after-apply-timeout` | Explicit timeout and retry; revision 2 adds a quiescent coordinator move, not a group rebalance |
 | Recover after leader movement | `produce.leader-move-retry` | Quiescent movement and subsequent traffic, not an in-flight broker roll |
 
-Browse the [generated catalogue reference](../../generated/inventory/catalogue.md) (grouped by identifier namespace, with an index) for default revisions, parameters, actor actions or legacy phases, and requirements. Exact guarantees are defined in the [catalogue contract](../../design/remote-catalogue.md). The runtime catalogue is authoritative for available revisions and the derived capabilities. Discover it with the API map rather than copying a second list into your suite.
+Browse the [generated catalogue reference](../../generated/inventory/catalogue.md) (grouped by identifier namespace, with an index) for default revisions, parameters, actor actions, and requirements. Exact guarantees are defined in the [catalogue contract](../../design/remote-catalogue.md). The runtime catalogue is authoritative for available revisions and the derived capabilities. Discover it with the API map rather than copying a second list into your suite.
 
 ## What discovery does and does not tell you
 
@@ -65,27 +65,15 @@ The first test discovers a revision and binds its parameters. Instantiation is r
 --8<-- "kestrel-consumer-acceptance/src/test/java/example/consumer/PackagedCatalogueTest.java:catalogue-bind"
 ```
 
-Running a revision with your own implementation is the next step ([the consumer workflows](consumer-workflows.md#test-your-own-implementation)). A legacy-phase definition such as `produce.after-apply-response-loss-retry` revision 8 declares ordered phases and their checkpoints (`entry.phases()`); KESTREL walks them, so the code you supply is a `PhaseExecutor` that performs an operation with your client and reads back, and holds no checkpoint name, record value or readback position:
+Running a revision with your own implementation is the next step ([the consumer workflows](consumer-workflows.md#test-your-own-implementation)). Every recipe is a typed actor plan, including the ones that began as ordered phases (`produce.after-apply-response-loss-retry` revision 9 is its typed form): KESTREL invokes the operations of the plan with your client and judges what you report, so the code you supply is an `OperationBinding` that performs an operation and reads back, and holds no checkpoint name, record value or readback position:
 
 ```java title="BindOwnImplementationWorkflowTest.java (excerpt)"
---8<-- "kestrel-consumer-acceptance/src/test/java/example/consumer/workflows/BindOwnImplementationWorkflowTest.java:bind-phases"
+--8<-- "kestrel-consumer-acceptance/src/test/java/example/consumer/workflows/BindOwnImplementationWorkflowTest.java:bind-recipe"
 ```
 
-```java title="OrderPublisherPhases.java (excerpt)"
---8<-- "kestrel-consumer-acceptance/src/test/java/example/consumer/workflows/OrderPublisherPhases.java:phase-executor"
-```
+When your code must own the control lane instead (arrive at each checkpoint and wait for the resume yourself), the run's bounded waits (`awaitEndpoints`, `arriveAndAwaitResume`) are the whole of the duty; see [external integration](external-harness.md).
 
-When your code must own the control lane instead (arrive at each checkpoint and wait for the resume yourself), the run's bounded waits (`awaitEndpoints`, `arriveAndAwaitResume`) are the whole of the duty; see [external integration](external-harness.md). The table below is that lane's protocol for revision 8:
-
-| Phase of the definition | What your harness does |
-|---|---|
-| endpoints | `awaitEndpoints`, then start the client on the bootstrap servers it returns. |
-| `ready` | Arrive at `ready` **before** the first Produce, and wait for the resume (`arriveAndAwaitResume`). |
-| `baseline` | Send the first record, wait for its acknowledgement, arrive at `baseline`; wait for the resume. |
-| `retried` | Send the second record (the fault applies to this Produce and the idempotent producer retries it), wait for its acknowledgement, arrive at `retried`; wait for the resume. |
-| final | Send the third record, read all three records back through your client, then complete the run with the readbacks you observed (`ExternalRun.Legacy.readback(...)`). Use `ExternalRun.Bare` only for a definition that declares no readback. |
-
-The phase executor above reads the records back through its own consumer when KESTREL asks it to, after the second and third sends, and the engine reports both. On the external lane, where you own the order, sending records out of phase order is a common mistake; see [troubleshooting](../troubleshooting.md#the-harness-is-out-of-phase-order).
+On the external lane, where you own the order, sending records out of phase order is a common mistake; see [troubleshooting](../troubleshooting.md#the-harness-is-out-of-phase-order).
 
 ??? example "Complete file: BindOwnImplementationWorkflowTest.java"
 
@@ -95,7 +83,7 @@ The phase executor above reads the records back through its own consumer when KE
 
 ## Bind a definition with generated RPCs
 
-The second test in `imperative_test.go` (complete file in [external integration](external-harness.md)) binds a non-default topic and prefix to revision 8. This is executable discovery and binding, not scenario execution.
+The second test in `imperative_test.go` (complete file in [external integration](external-harness.md)) binds a non-default topic and prefix to revision 9. This is executable discovery and binding, not scenario execution.
 
 ```go
 --8<-- "kestrel-tests/remote-go/quickstart/imperative_test.go:catalogue-bind"
@@ -105,10 +93,10 @@ The second test in `imperative_test.go` (complete file in [external integration]
 go test ./quickstart -run '^TestQuickstartCatalogue_BindDefinition$' -count=1 -v
 ```
 
-The returned definition goes into `CreateRun` with your execution target. The returned legacy phases or typed actor plan determine which operations the caller must perform; do not substitute a one-shot producer for the multi-phase workload. The [portable example](../recipes/portable-scenarios.md) demonstrates the execution and checkpoint protocol independently of catalogue binding.
+The returned definition goes into `CreateRun` with your execution target. The returned typed actor plan determines which operations the caller must perform; do not substitute a one-shot producer for the multi-phase workload. The [portable example](../recipes/portable-scenarios.md) demonstrates the execution and checkpoint protocol independently of catalogue binding.
 
 ## Satisfy the workload contract
 
-A catalogue entry defines both the experiment and its workload contract. Inspect the typed actors, ordered actions, inputs, checkpoints and receipt requirements, or the legacy phases when no actor plan is declared. For typed plans, use the [managed Java actor API](managed-actors.md) with a supporting executor or the explicit external workload binding. A consumer must report actual observations at the declared action boundaries, not reconstruct them from expected values or final snapshots. For example, the applied-Produce catalogue scenario uses a single idempotent producer with acknowledged sequential sends, then pauses at the declared checkpoints; do not replace it with a new producer on every phase. Wait for each resume grant before sending the next traffic. Carry out any required readback through the SUT and fail the outer test if it differs, even if the engine verdict is `Passed`.
+A catalogue entry defines both the experiment and its workload contract. Inspect the typed actors, ordered actions, inputs, checkpoints and receipt requirements. Use the [managed Java actor API](managed-actors.md) with a supporting executor or the explicit external workload binding. A consumer must report actual observations at the declared action boundaries, not reconstruct them from expected values or final snapshots. For example, the applied-Produce catalogue scenario uses a single idempotent producer with acknowledged sequential sends, then pauses at the declared checkpoints; do not replace it with a new producer on every phase. Wait for each resume grant before sending the next traffic. Carry out any required readback through the SUT and fail the outer test if it differs, even if the engine verdict is `Passed`.
 
 A backend may refuse the entry's capabilities; native qualification does not establish portability or fidelity across all Kafka versions. If your behavior is not in the catalogue, compose a [portable definition](../recipes/portable-scenarios.md), or write a Java-native scenario with your own assertions. A new server-side primitive is an API change, not a consumer plugin.

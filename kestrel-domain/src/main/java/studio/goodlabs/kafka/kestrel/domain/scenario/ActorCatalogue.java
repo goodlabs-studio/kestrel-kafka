@@ -212,7 +212,7 @@ final class ActorCatalogue {
         List<Assertion> assertions=List.of(new FaultAppliedAssertion(rule,1),new ExactLogOracle(WitnessRef.log("visible"),partition,0,2,logRecords(expected)));
         String description="The coordinator applies the request, all its admitted sockets are severed while the response is held, and the hold is independently proven discarded with the lost connection. Native Produce succeeds, commit succeeds, and the committed record appears exactly once.";
         var scenario=new Scenario(id,new ClusterSpecification(2,List.of(new TopicSpec(topic,1)),KafkaTarget.of(3,7)),Set.of(),steps,assertions,Duration.ofMinutes(4));
-        return new Catalogue.Entry(id,"1",description,scenario,parameters,args,topic,"",List.of(),List.of(description),false,Optional.empty(),Optional.of(PlanBuilder.legacy(topic,List.of(Actor.transactionalProducer("writer",txn)),actions)));
+        return new Catalogue.Entry(id,"1",description,scenario,parameters,args,topic,"",List.of(description),Optional.of(PlanBuilder.legacy(topic,List.of(Actor.transactionalProducer("writer",txn)),actions)));
     }
     private static Catalogue.Entry transaction(String id,List<Fragment.Parameter> parameters,Map<String,String> args) {
         String topic=args.get("topic"), txn=topic+"-txn";
@@ -272,7 +272,7 @@ final class ActorCatalogue {
         assertions.add(new ExactLogOracle(WitnessRef.log("physical"),partition,0,end,logRecords(physical)));
         assertions.add(new ExactLogOracle(WitnessRef.log("visible"),partition,0,end,logRecords(visible)));
         var scenario=new Scenario(id,new ClusterSpecification(2,List.of(new TopicSpec(topic,1)),KafkaTarget.of(3,7)),Set.of(),steps,assertions,Duration.ofMinutes(4));
-        return new Catalogue.Entry(id,"1",description,scenario,parameters,args,topic,"",List.of(),List.of(description),false,Optional.empty(),Optional.of(PlanBuilder.legacy(topic,actors,actions)));
+        return new Catalogue.Entry(id,"1",description,scenario,parameters,args,topic,"",List.of(description),Optional.of(PlanBuilder.legacy(topic,actors,actions)));
     }
     private static void txWrite(List<Action> actions,String actor,String value) {
         actions.add(new BeginTransaction(actor)); actions.add(new Produce(actor,List.of(new ActorWorkload.Record(new Fixed(0),value)),60000));
@@ -287,7 +287,7 @@ final class ActorCatalogue {
     private static Catalogue.Entry entry(String id,String description,List<Fragment.Parameter> parameters,Map<String,String> args,String topic,String group,int partitions,
             List<Step> steps,List<Assertion> assertions,ActorWorkload workload) {
         var scenario=new Scenario(id,new ClusterSpecification(2,List.of(new TopicSpec(topic,partitions)),KafkaTarget.of(3,7)),Set.of(),steps,assertions,Duration.ofMinutes(3));
-        return new Catalogue.Entry(id,"1",description,scenario,parameters,args,topic,group,List.of(),List.of(description),false,Optional.empty(),Optional.of(workload));
+        return new Catalogue.Entry(id,"1",description,scenario,parameters,args,topic,group,List.of(description),Optional.of(workload));
     }
     private static void at(List<Action> actions,List<Step> steps,String name,List<Step> inside) {
         actions.add(new Checkpoint(name)); steps.add(new Step.AwaitWorkloadCheckpoint(name)); steps.addAll(inside); steps.add(new Step.ResumeWorkload(name));

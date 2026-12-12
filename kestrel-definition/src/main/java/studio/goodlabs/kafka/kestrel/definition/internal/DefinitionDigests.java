@@ -108,9 +108,6 @@ public final class DefinitionDigests {
                     }
                     assertions.add(log.toString());
                     break;
-                case READBACK:
-                    assertions.add("readback:" + framed(LegacyDigestText.text(assertion.getReadback(),legacy)));
-                    break;
                 case ACTOR_READ:
                     assertions.add("actor-read:" + framed(LegacyDigestText.text(assertion.getActorRead(),legacy)));
                     break;
@@ -160,6 +157,8 @@ public final class DefinitionDigests {
                     assertions.add("group-placement:"+framed(LegacyDigestText.text(assertion.getGroupPlacement(),legacy)));break;
                 case TRANSACTION_PLACEMENT:
                     assertions.add("transaction-placement:"+framed(LegacyDigestText.text(assertion.getTransactionPlacement(),legacy)));break;
+                case PARTITIONED_OFFSET:
+                    assertions.add("partitioned-offset:"+framed(LegacyDigestText.text(assertion.getPartitionedOffset(),legacy)));break;
                 case BATCH_OFFSET_FETCH:
                     assertions.add("batch-offset-fetch:"+framed(LegacyDigestText.text(assertion.getBatchOffsetFetch(),legacy)));break;
                 case GROUP_BINDING:

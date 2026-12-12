@@ -195,15 +195,14 @@ class ManagedProviderTest {
             var target = ExecutionTarget.of(provider.name());
             var real = kestrel.catalogue().instantiate(new Catalogue.Reference("produce.before-apply-disconnect-idempotent", "2"), Arguments.none());
             var forged = new Catalogue.Entry(real.id(), real.revision(), real.description(), ExternalRunCases.managedDefinition(),
-                    real.parameters(), real.arguments(), "plain", real.group(), List.of(), real.instructions(),
-                    real.nonIdempotentProducer(), real.maxClientTarget());
+                    real.parameters(), real.arguments(), "plain", real.group(), real.instructions());
             assertThrows(IllegalArgumentException.class, () -> kestrel.scenarios().start(ExecutionRequest.of(forged).on(target).managed(REF)));
             var relabelled = new Catalogue.Entry(real.id(), "99", real.description(), real.definition(), real.parameters(), real.arguments(),
-                    real.topic(), real.group(), real.phases(), real.instructions(), real.nonIdempotentProducer(), real.maxClientTarget());
+                    real.topic(), real.group(), real.instructions());
             assertThrows(IllegalArgumentException.class, () -> kestrel.scenarios().startExternal(ExecutionRequest.of(relabelled).on(target)
                     .external(ExternalWorkloadBinding.untyped(ExternalRunCases.CLIENT))));
             var defaultsDropped = new Catalogue.Entry(real.id(), real.revision(), real.description(), real.definition(), real.parameters(),
-                    Map.of(), real.topic(), real.group(), real.phases(), real.instructions(), real.nonIdempotentProducer(), real.maxClientTarget());
+                    Map.of(), real.topic(), real.group(), real.instructions());
             assertThrows(IllegalArgumentException.class, () -> kestrel.scenarios().start(ExecutionRequest.of(defaultsDropped).on(target).managed(REF)),
                     "bound arguments must be the canonical ones, defaults included");
             assertEquals(0, provider.created.get());

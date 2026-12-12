@@ -59,7 +59,7 @@ final class FetchLeaderCatalogue {
         var scenario=new Scenario(id,new ClusterSpecification(2,List.of(new TopicSpec(topic,1)),KafkaTarget.of(3,7)),Set.of(),steps,assertions,Duration.ofMinutes(5));
         String description=held?"A genuine incremental Fetch response is withheld on the old leader, leadership changes, the response is released, and the original native subscriber sends Fetch to the successor after release.":"A native direct reader with an established incremental session follows a leader change and receives the new record within fifteen seconds; the successor's first Fetch starts with session ID and epoch zero.";
         var writer=held?Actor.idempotentProducer("writer"):Actor.producer("writer",1);
-        return new Catalogue.Entry(id,"1",description,scenario,List.of(TOPIC),Map.of("topic",topic),topic,"",List.of(),List.of(description),false,Optional.empty(),Optional.of(PlanBuilder.legacy(topic,List.of(writer,held?Actor.subscribedConsumer("reader"):Actor.directConsumer("reader")),actions)));
+        return new Catalogue.Entry(id,"1",description,scenario,List.of(TOPIC),Map.of("topic",topic),topic,"",List.of(description),Optional.of(PlanBuilder.legacy(topic,List.of(writer,held?Actor.subscribedConsumer("reader"):Actor.directConsumer("reader")),actions)));
     }
     private static Step.Witness topology(String name,String topic){return new Step.Witness(name,new StateRequest(new StateQuery.Topology(Set.of(topic),Set.of()),ConsistencyGuarantee.AT_LEAST_FRONTIER),Step.WitnessTiming.WHEN_REACHED);}
 }

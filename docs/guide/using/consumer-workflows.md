@@ -61,7 +61,7 @@ Running an experiment the host selects is a declaration, a preflight, a creation
 --8<-- "kestrel-tests/remote-go/workflows/workflow_bind_test.go:bind-remote"
 ```
 
-`PreflightRun` accepts the same declaration (`remote_binding`) and is answered by the same admission as the Java `operations(binding, interventions...)` request: an operation you did not register is `Unsupported` at `PREFLIGHT` naming the actions, a choice that is not one of the definition's checkpoints is `Invalid`, and a recipe with no typed actor plan (a legacy phase recipe or an untyped external workload) has no remote binding at all and is `Unsupported` at `PREFLIGHT` (run it on the external lane until it has a typed successor revision). Nothing is provisioned until your consumer has attached.
+`PreflightRun` accepts the same declaration (`remote_binding`) and is answered by the same admission as the Java `operations(binding, interventions...)` request: an operation you did not register is `Unsupported` at `PREFLIGHT` naming the actions, a choice that is not one of the definition's checkpoints is `Invalid`, and a definition with no typed actor plan (an untyped external workload) has no remote binding at all and is `Unsupported` at `PREFLIGHT` (run it on the external lane). Nothing is provisioned until your consumer has attached.
 
 **The session is explicit, and it never repeats an effect that may have happened.** You journal each delivery before you acknowledge it and acknowledge it (`DeliveryAck`, which is not a receipt and never evidence) before you act. If the stream drops you reattach at a higher epoch, which fences the session before it, and say from your own journal where you stand. A delivery is redelivered only when the same process, which holds the journal, attests that it never acted on it; in every other case (a fresh process, a lost journal, an acknowledged delivery) the effect is unknown and the run ends `InfrastructureError`, never `Passed`, and the operation is never run again.
 
@@ -89,18 +89,6 @@ An experiment can ask the product to do something at a pause (restart a service,
 ```
 
 The receipt is a claim, never proof of the product's effect. The effect is judged where you declared it: by a KESTREL witness taken at the pause, of something the intervention did that can be seen beside the product (here, the publisher records how far it had published as the committed offset of its own consumer group, and the witness reads that offset), and by whatever the product verifies about itself inside the intervention. A binding that returns the receipt and omits the effect fails the witness: the example's negative control claims the intervention without performing it, and the verdict is `Failed`. Do not pick a witness of an unrelated property of the experiment (the end offset of the topic, say): it would pass whether or not the product did anything. The generic Kafka verdict and the product verdict stay separate: the run must be `Passed`, and your own checks hold as well. An intervention that fails ends the run `InfrastructureError`, one that is not performed is `Invalid`, and neither ever resumes the pause.
-
-## Legacy phase recipes
-
-A retained catalogue revision whose workload is an ordered list of phases (not a typed plan) runs through a `PhaseExecutor`, a Java-only bridge. KESTREL walks the phases; the executor performs the operation of each and reads back, and it holds no pause name and no readback position. The remote API has no counterpart: a remote request for a phase recipe is refused at preflight, and such a recipe is migrated to a typed plan, which both the Java and the remote binding run (the bridge is removed after the last phase recipe has a qualified typed successor).
-
-```java
---8<-- "kestrel-consumer-acceptance/src/test/java/example/consumer/workflows/OrderPublisherPhases.java:phase-executor"
-```
-
-```java
---8<-- "kestrel-consumer-acceptance/src/test/java/example/consumer/workflows/BindOwnImplementationWorkflowTest.java:bind-phases"
-```
 
 ## Own the control lane (advanced)
 
