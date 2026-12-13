@@ -878,7 +878,7 @@ public final class KafkaActorSession implements OperationBinding.Session {
         // The members' views change under their own monitors, so the joint condition is re-checked on a short bound while one of them is waited on.
         while (!covers(a)) {
             long left = deadline.left() / 1_000_000;
-            require(left > 0, "the members did not reach their declared coverage before its deadline");
+            if (left <= 0) break; // the deadline arrived first: what each member holds is reported, and the definition's statement judges whether it is the coverage required
             first.awaitOrDeadline(() -> covers(a), Math.min(left, 50));
         }
         var report = new ArrayList<ControlLaneReport.Member>();
@@ -904,7 +904,8 @@ public final class KafkaActorSession implements OperationBinding.Session {
     /** Wait until the consumer has received every declared value (the stop condition), then report what it has received and the errors it has seen. */
     private void awaitValues(ActionId ordinal, AwaitValues a) throws Exception {
         var m = member(a.actor());
-        m.await(() -> m.received().containsAll(a.values()), a.timeoutMillis(), "its declared values");
+        // a deadline that arrives first still reports what the member received: whether that is the required set is the definition's statement
+        m.awaitOrDeadline(() -> m.received().containsAll(a.values()), a.timeoutMillis());
         controls.add(new ControlLaneReport.Values(ordinal, a.actor(), m.received(), m.errorsSoFar()));
     }
     /** Report the revocation callbacks the member has seen so far; whether they were the required ones is the definition's statement. */
@@ -1425,24 +1426,24 @@ public final class KafkaActorSession implements OperationBinding.Session {
         sends.add(new ClientOperationReport.Abandoned(ordinal, a.actor(), a.attemptAbort(), abortError));
     }
 
-    private List<NativeConsumerReport.Record> poll(KafkaConsumer<byte[],byte[]> reader, String actor, Deadline deadline,
-            java.util.function.Predicate<List<NativeConsumerReport.Record>> done) throws Exception {
-        return poll(reader, actor, deadline, done, false, new ArrayList<>(), new ArrayList<>());
-    }
     /**
-     * Poll until {@code done}. When errors are tolerated, a native refusal raised by the client is recorded with the Kafka error it
+     * Poll until {@code done} or until the deadline: a poll whose stop condition the deadline reached first returns what it saw, because what the
+     * consumer received (and any error it raised) is the observation the definition's statement of the poll judges, and ending the session instead would
+     * leave the run with no receipt for a poll that did run. When errors are tolerated, a native refusal raised by the client is recorded with the Kafka error it
      * maps to and polling continues; a local timeout or interruption never is one. An error without a mapped code is recorded
      * without it, which the shared receipt admission then refuses wherever a code is required.
      */
-    private List<NativeConsumerReport.Record> poll(KafkaConsumer<byte[],byte[]> reader, String actor, Deadline deadline,
+    static List<NativeConsumerReport.Record> poll(org.apache.kafka.clients.consumer.Consumer<byte[],byte[]> reader, String topic, String actor, Deadline deadline,
             java.util.function.Predicate<List<NativeConsumerReport.Record>> done, boolean tolerate, List<String> errors, List<Integer> codes) throws Exception {
         var result = new ArrayList<NativeConsumerReport.Record>();
         do {
+            interrupted();
+            if (deadline.left() == 0) break;
             try {
                 var batch = reader.poll(deadline.remaining());
                 interrupted();
                 for (var record : batch) {
-                    require(record.topic().equals(plan.topic()), "foreign poll topic for " + actor);
+                    require(record.topic().equals(topic), "foreign poll topic for " + actor);
                     result.add(new NativeConsumerReport.Record(record.partition(), record.offset(),text(record.value())));
                     require(result.size() <= MAX_RECORDS, "native poll receipt overflow");
                 }
@@ -1459,14 +1460,14 @@ public final class KafkaActorSession implements OperationBinding.Session {
         var errors = new ArrayList<String>();
         var codes = new ArrayList<Integer>();
         // the stop condition is the request's; what the poll must have returned, and which errors it may have raised, is the definition's statement
-        var records = poll(reader(a.actor()), a.actor(), new Deadline(a.timeoutMillis()),
+        var records = poll(reader(a.actor()), plan.topic(), a.actor(), new Deadline(a.timeoutMillis()),
                 got -> a.untilError() ? !errors.isEmpty() : got.size() >= a.records(), a.tolerateErrors(), errors, codes);
         admitPoll(ordinal,a,new NativeConsumerReport.Poll(a.actor(),ordinal,records,errors,codes));
     }
     private void pollNative(ActionId ordinal, PollNative a) throws Exception {
         var errors = new ArrayList<String>();
         var codes = new ArrayList<Integer>();
-        var records = poll(reader(a.actor()),a.actor(),new Deadline(a.timeoutMillis()),got -> switch (a.mode()) {
+        var records = poll(reader(a.actor()),plan.topic(),a.actor(),new Deadline(a.timeoutMillis()),got -> switch (a.mode()) {
             case ONE_CALL -> true;
             case NONEMPTY -> !got.isEmpty();
             case CONTAINS_VALUE -> got.stream().anyMatch(r -> r.value().equals(a.value()));
