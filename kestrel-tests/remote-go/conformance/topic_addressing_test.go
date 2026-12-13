@@ -6,6 +6,7 @@
 package conformance
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/goodlabs-studio/kestrel-kafka/kestrel-tests/remote-go/remotev1"
@@ -102,6 +103,53 @@ func TestC261_aDataAddressingActionNamesItsTopicAndTheReceiptOfASendIsAdmittedOn
 	}
 	_, err = start("c261-undeclared-feature", multiTopicDefinition("c261-undeclared-feature", "audit"), without)
 	mustBeRefusedWith(t, err, remotev1.ErrorKind_ERROR_KIND_UNSUPPORTED)
+}
+
+// S21 consumer qualification: a remote binding is told the configuration of its actors as an in-process binding is, so that it commits for the group the plan
+// declares and holds the transactional identity it declares; the message carries configuration and no expectation.
+func TestC276_aRemoteBindingIsToldTheConfigurationOfTheActorsItPerformsForAsInputsAndNeverWhatTheExperimentExpects(t *testing.T) {
+	f := newFixture(t)
+	d := multiTopicDefinition("c276", "audit")
+	plan := d.GetWorkload().GetActorPlan()
+	plan.Actors = append(plan.Actors,
+		&remotev1.WorkloadActor{Id: "committer", Role: remotev1.WorkloadActorRole_WORKLOAD_ACTOR_ROLE_CLASSIC_GROUP_WIRE, Group: "billing"},
+		&remotev1.WorkloadActor{Id: "ledger", Role: remotev1.WorkloadActorRole_WORKLOAD_ACTOR_ROLE_TRANSACTIONAL_PRODUCER, MaxInflight: 1, TransactionalId: "billing-txn"})
+	for _, other := range []string{"committer", "ledger"} {
+		plan.Actions = append(plan.Actions, &remotev1.ActorAction{Kind: &remotev1.ActorAction_Open{Open: &remotev1.ActorRef{Actor: other}}},
+			&remotev1.ActorAction{Kind: &remotev1.ActorAction_Close{Close: &remotev1.ActorRef{Actor: other}}})
+	}
+	declaration := &remotev1.BindingDeclaration{Operations: []string{"open", "produce", "close"}, ImplementationName: "group-client", ImplementationVersion: "1.0.0"}
+	id := f.createBound(t, "c276-actors", d, declaration)
+	consumer := f.attachBound(t, id, 1, "process-1")
+	open := consumer.openAndServe(t, true)
+	actors := open.GetActors()
+	if len(actors) != 3 || actors[0].GetId() != "writer" || actors[1].GetId() != "committer" || actors[2].GetId() != "ledger" {
+		t.Fatalf("the open names the actors of the plan, in the plan's order: %v", actors)
+	}
+	if actors[0].GetGroup() != "" || actors[1].GetGroup() != "billing" || actors[2].GetTransactionalId() != "billing-txn" {
+		t.Fatalf("each actor's configuration is handed as the definition declares it: %v", actors)
+	}
+	// configuration only: no field of the message states an answer, a record or an offset the experiment expects
+	var fields []string
+	for i := 0; i < actors[1].ProtoReflect().Descriptor().Fields().Len(); i++ {
+		fields = append(fields, string(actors[1].ProtoReflect().Descriptor().Fields().Get(i).Name()))
+	}
+	if strings.Join(fields, ",") != "id,group,transactional_id,input_topic,instance_id" {
+		t.Fatalf("a configuration message holds no expectation: %v", fields)
+	}
+	consumer.serve(t, map[string]int{}, func(i *remotev1.BindingInvoke) *remotev1.ActorCompletionReport {
+		if i.GetRequest().GetProduce() == nil {
+			return nil
+		}
+		record := sentOn("t", 0, 0, "a")
+		if i.GetRequest().GetProduce().GetRecords()[0].GetValue() == "b" {
+			record = sentOn("audit", 1, 0, "b")
+		}
+		return &remotev1.ActorCompletionReport{OperationReceipts: []*remotev1.ActorClientOperationReceipt{producedReceipt(i.GetAction(), "writer", record)}}
+	})
+	if run := f.awaitTerminal(t, id); !isRunPass(run) {
+		t.Fatalf("a run whose actors are configured passes: %v", run.GetOutcome())
+	}
 }
 
 // S17: a remote binding is handed the topic each send addresses, and what it reports is admitted for that topic alone.

@@ -80,7 +80,26 @@ class RemoteBindingEquivalenceTest {
             // The exact Metadata request, handed to a consumer's own client (S13): the answer it reports is judged against what the engine kept; one it
             // does not report is a request KESTREL cannot tell from a skipped one.
             new Case("metadata-isolation", new Catalogue.Reference(Catalogue.METADATA_ISOLATION, "3"), () -> new MetadataProbeBinding(false)),
-            new Case("metadata-isolation-unreported", new Catalogue.Reference(Catalogue.METADATA_ISOLATION, "3"), () -> new MetadataProbeBinding(true)));
+            new Case("metadata-isolation-unreported", new Catalogue.Reference(Catalogue.METADATA_ISOLATION, "3"), () -> new MetadataProbeBinding(true)),
+            // The group recipes, performed by a team's group tooling that speaks to the coordinator itself (consumer-bound qualification, S7c successors): the same tool
+            // on the Go reference binding is held to the same fixtures, honest and defective.
+            new Case("offset-commit-retry", new Catalogue.Reference(Catalogue.OFFSET, "9"), group(GroupClientBinding.Defect.NONE)),
+            new Case("offset-commit-retry-coordinator-move", new Catalogue.Reference(Catalogue.OFFSET, "10"), group(GroupClientBinding.Defect.NONE)),
+            new Case("offset-commit-retry-accepts-every-commit", new Catalogue.Reference(Catalogue.OFFSET, "9"), group(GroupClientBinding.Defect.REPORTS_EVERY_COMMIT_AS_ACCEPTED)),
+            new Case("coordinator-discovery", new Catalogue.Reference(Catalogue.DISCOVERY, "3"), group(GroupClientBinding.Defect.NONE)),
+            new Case("coordinator-discovery-wrong-coordinator", new Catalogue.Reference(Catalogue.DISCOVERY, "3"), group(GroupClientBinding.Defect.NAMES_THE_WRONG_COORDINATOR)),
+            new Case("coordinator-discovery-unreported", new Catalogue.Reference(Catalogue.DISCOVERY, "3"), group(GroupClientBinding.Defect.FORGETS_TO_REPORT_EXCHANGES)),
+            new Case("partial-offset-commit", new Catalogue.Reference(Catalogue.PARTIAL_COMMIT, "4"), group(GroupClientBinding.Defect.NONE)),
+            new Case("partial-offset-commit-another-offset", new Catalogue.Reference(Catalogue.PARTIAL_COMMIT, "4"), group(GroupClientBinding.Defect.COMMITS_ANOTHER_OFFSET)));
+
+    private static java.util.function.Supplier<studio.goodlabs.kafka.kestrel.api.OperationBinding> group(GroupClientBinding.Defect defect) { return () -> new GroupClientBinding(defect); }
+
+    /**
+     * A receipt the tool never reported ends the remote run at the invocation that lacks it (the host admits each receipt as it arrives), while the local run is
+     * ended by the engine at the next checkpoint it reaches, so the lane story before the same INVALID verdict differs by one checkpoint. The verdict and the
+     * receipts are compared; the story is not, and the difference is recorded in the design notes rather than hidden.
+     */
+    private static final java.util.Set<String> LANE_STORY_NOT_COMPARED = java.util.Set.of("coordinator-discovery-unreported");
 
     private static String partitionOffsetValue(int partition, long offset, String value) { return partition + "@" + offset + "=" + value; }
 
@@ -94,6 +113,7 @@ class RemoteBindingEquivalenceTest {
         out.append("outcome ").append(outcome instanceof ScenarioOutcome.Passed ? "PASSED" : outcome instanceof ScenarioOutcome.Failed ? "FAILED" : outcome.getClass().getSimpleName().toUpperCase()).append('\n');
         assertions.stream().sorted(Comparator.comparing(AssertionResult::assertion)).forEach(a -> out.append("assertion ").append(a.assertion()).append(' ').append(a.passed()).append('\n'));
         for (var event : run.events().after(0)) {
+            if (LANE_STORY_NOT_COMPARED.contains(c.file())) break;
             if (event instanceof RunEvent.CheckpointArrived arrived) out.append("lane arrived:").append(arrived.checkpoint()).append('\n');
             else if (event instanceof RunEvent.CheckpointResumed resumed) out.append("lane resumed:").append(resumed.checkpoint()).append('\n');
             else if (event instanceof RunEvent.InterventionRecorded recorded) out.append("lane intervention:").append(recorded.checkpoint()).append('\n');
@@ -104,21 +124,37 @@ class RemoteBindingEquivalenceTest {
             if (report instanceof WorkloadObservationBundle bundle) reports.addAll(bundle.reports()); else reports.add(report);
         });
         for (var report : reports) {
+            if (report instanceof studio.goodlabs.kafka.kestrel.domain.assertion.ProtocolExchangeReport exchanges) {
+                for (var receipt : exchanges.receipts()) {
+                    if (receipt instanceof studio.goodlabs.kafka.kestrel.domain.assertion.ProtocolExchangeReport.Metadata m) {
+                        out.append("metadata ").append(m.action().value()).append(' ').append(m.topic()).append(" error=").append(m.error()).append(" partitions=")
+                                .append("[" + String.join(" ", m.partitions().stream().map(p -> p.partition() + ":" + p.error()).sorted().toList()) + "]").append(" brokers=").append(m.brokers().size()).append('\n');
+                    }
+                }
+            }
+        }
+        // The exact-wire group answers, the coordinator lookups and the multi-partition offset answers the client reports (sorted: the order of the families is not part of the shape).
+        var answers = new ArrayList<String>();
+        for (var report : reports) {
+            if (report instanceof studio.goodlabs.kafka.kestrel.domain.assertion.ActorWireReport wires) {
+                for (var response : wires.responses())
+                    answers.add("wire " + response.action().value() + " " + response.kind().name() + " errors=" + response.errors() + " offset=" + (response.offset().isPresent() ? response.offset().getAsLong() : "none"));
+            } else if (report instanceof studio.goodlabs.kafka.kestrel.domain.assertion.CoordinatorDiscoveryReport discovery) {
+                for (var lookup : discovery.lookups())
+                    answers.add("lookup " + lookup.action().value() + " " + lookup.kind().name() + " v" + lookup.version() + " attempts=" + lookup.attempts() + " preceding=" + lookup.precedingErrors()
+                            + " keys=" + lookup.keys().stream().map(k -> k.key() + ":" + k.error() + "@" + k.node()).toList());
+            } else if (report instanceof studio.goodlabs.kafka.kestrel.domain.assertion.PartitionedOffsetReport partitioned) {
+                for (var receipt : partitioned.receipts())
+                    answers.add("offsets " + receipt.action().value() + " " + receipt.results().stream().map(r -> r.partition() + ":" + r.error() + "@" + (r.absent() ? "absent" : r.offset())).toList());
+            }
+        }
+        answers.stream().sorted().forEach(line -> out.append(line).append('\n'));
+        for (var report : reports) {
             if (report instanceof ActorReadReport reads) {
                 for (var read : reads.reads()) {
                     var records = read.records().stream().map(r -> partitionOffsetValue(r.partition(), r.offset(), r.value())).toList();
                     out.append("read ").append(read.action().value()).append(' ').append(read.kind().name()).append(' ').append(read.isolation().name())
                             .append(" [").append(String.join(" ", records)).append("]\n");
-                }
-            }
-        }
-        for (var report : reports) {
-            if (report instanceof studio.goodlabs.kafka.kestrel.domain.assertion.ProtocolExchangeReport exchanges) {
-                for (var receipt : exchanges.receipts()) {
-                    if (receipt instanceof studio.goodlabs.kafka.kestrel.domain.assertion.ProtocolExchangeReport.Metadata m) {
-                        out.append("metadata ").append(m.action().value()).append(' ').append(m.topic()).append(" error=").append(m.error()).append(" partitions=")
-                                .append(m.partitions().stream().map(p -> p.partition() + ":" + p.error()).toList()).append(" brokers=").append(m.brokers().size()).append('\n');
-                    }
                 }
             }
         }

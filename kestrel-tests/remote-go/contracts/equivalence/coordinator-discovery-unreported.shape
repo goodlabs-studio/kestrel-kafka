@@ -1,0 +1,3 @@
+experiment consumer.find-group-coordinator 3
+digest sha-256:b36093a72284b45411505ea4325ee940b732a1144766493fc1abdddff36f26c2
+outcome INVALID

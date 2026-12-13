@@ -34,6 +34,10 @@ var (
 	lostAcknowledgement = reference{"produce.after-apply-response-loss-retry", "11"}
 	leaderMoveRetry     = reference{"produce.leader-move-retry", "5"}
 	metadataIsolation   = reference{"metadata.late-topic-isolation", "3"}
+	offsetCommitRetry    = reference{"consumer.offset-commit-after-apply-timeout", "9"}
+	offsetCommitMove     = reference{"consumer.offset-commit-after-apply-timeout", "10"}
+	coordinatorDiscovery = reference{"consumer.find-group-coordinator", "3"}
+	partialOffsetCommit  = reference{"consumer.partial-offset-commit", "4"}
 	unknownProducer     = reference{"produce.unknown-producer-recovery", "2"}
 	leaderMove          = reference{"produce.existing-client-leader-move", "4"}
 	// An experiment that demands what the product does not do: it is idempotent, and this one asks for a producer that is not.

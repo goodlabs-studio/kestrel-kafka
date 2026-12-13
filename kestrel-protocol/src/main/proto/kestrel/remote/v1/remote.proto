@@ -4610,6 +4610,19 @@ message BindingOpen {
   // The topic the experiment's actions address when an action names none: what an in-process binding is given as the plan's topic. It is where the
   // cluster is to be used, not what the experiment expects; a consumer that reads or writes another topic leaves the experiment's evidence without it.
   string topic = 6;
+  // The configuration of the actors whose operations the consumer is asked to perform (#525, S21 consumer qualification), as an in-process binding is handed
+  // them: which group an actor commits for, which transactional identity it holds, which topic it reads. Inputs only, never an expectation: a consumer that
+  // commits or fetches for a group other than the actor's own leaves the experiment's witnesses without it, and the run ends INVALID or FAILED, never PASSED.
+  repeated BindingActor actors = 7;
+}
+
+// The configuration of one actor of the plan, as the definition declares it. An empty string is the absence of the setting.
+message BindingActor {
+  string id = 1;
+  string group = 2;
+  string transactional_id = 3;
+  string input_topic = 4;
+  string instance_id = 5;
 }
 
 // Perform ONE operation. `request` is the closed typed ActorAction with its INPUTS only: every embedded expectation is cleared, and a consumer is
