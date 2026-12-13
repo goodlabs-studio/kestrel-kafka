@@ -31,71 +31,13 @@ final class ManagedCompletions {
     private ManagedCompletions() {}
 
     /**
-     * Managed admission as the remote host applies it: the shared canonical preflight, then the host's own limit. A plan whose
-     * completion this host cannot export is refused {@code Unsupported} at {@code PREFLIGHT}, before anything is provisioned,
-     * rather than run to a completion the encoder would then refuse. The canonical receipt contract is not narrowed: Java
-     * embedding still admits the wider vocabulary.
+     * Managed admission as the remote host applies it: the shared canonical preflight. Every receipt family has a wire form here, so the host
+     * refuses no plan for the completion it would have to export.
      */
     static java.util.Optional<studio.goodlabs.kafka.kestrel.domain.outcome.ScenarioOutcome> admit(
             studio.goodlabs.kafka.kestrel.domain.scenario.PortableScenario definition,
             studio.goodlabs.kafka.kestrel.api.ExecutionTarget target, studio.goodlabs.kafka.kestrel.api.OperationBinding executor) {
-        var refusal = studio.goodlabs.kafka.kestrel.api.ManagedActorExecution.validate(definition, target, executor);
-        if (refusal.isPresent()) return refusal;
-        return hostRefusal(definition).map(studio.goodlabs.kafka.kestrel.domain.outcome.ScenarioOutcome.class::cast);
-    }
-
-    /**
-     * What only this host refuses of a plan the canonical contract admits: it cannot export the completion receipts of some actions,
-     * so managed execution over the remote API is refused {@code Unsupported} at {@code PREFLIGHT}, before provisioning. A property of
-     * the remote host (a divergence from the Java facade, which exports nothing), never of the plan; empty when it can export them all.
-     */
-    static java.util.Optional<studio.goodlabs.kafka.kestrel.domain.outcome.ScenarioOutcome.Unsupported> hostRefusal(
-            studio.goodlabs.kafka.kestrel.domain.scenario.PortableScenario definition) {
-        var plan = definition.actorPlan();
-        if (plan.isEmpty()) return java.util.Optional.empty();
-        var unexportable = plan.get().operations().stream().filter(action -> !exportable(action)).map(a -> a.getClass().getSimpleName()).distinct().sorted().toList();
-        if (unexportable.isEmpty()) return java.util.Optional.empty();
-        return java.util.Optional.of(new studio.goodlabs.kafka.kestrel.domain.outcome.ScenarioOutcome.Unsupported(java.util.Set.of(),
-                studio.goodlabs.kafka.kestrel.domain.outcome.UnsupportedStage.PREFLIGHT,
-                "this host cannot export the completion receipts of " + unexportable + "; managed execution over the remote API is refused before provisioning"));
-    }
-
-    /** The actions whose receipts {@link #encode} carries completely, or that have none; every other action is refused. */
-    static boolean exportable(ActorWorkload.Action action) {
-        return action instanceof ActorWorkload.Open || action instanceof ActorWorkload.Close || action instanceof ActorWorkload.Checkpoint
-                || action instanceof ActorWorkload.WireConnect
-                // opening a client yields no receipt
-                || action instanceof ActorWorkload.OpenDirectConsumer || action instanceof ActorWorkload.OpenDiscovery
-                // the operations that send records or move a transaction carry the receipt of what the client did and what became of it
-                || studio.goodlabs.kafka.kestrel.domain.scenario.ClientOperationAdmission.supports(action)
-                // ordinal-only in the canonical contract: no receipt is required of them beyond the completed ordinal
-                || action instanceof ActorWorkload.Metadata
-                || action instanceof ActorWorkload.WaitInterval
-                // data reads carry a receipt of what the client read
-                || studio.goodlabs.kafka.kestrel.domain.scenario.ActorReadAdmission.supports(action)
-                // exact-wire requests carry a receipt of the response the client received
-                || studio.goodlabs.kafka.kestrel.domain.scenario.ActorWireAdmission.supports(action)
-                // receipts the encoder carries
-                || action instanceof ActorWorkload.QueueProduce || action instanceof ActorWorkload.AwaitAcks || action instanceof ActorWorkload.NoAcks
-                || action instanceof ActorWorkload.ProduceAttempt
-                || action instanceof ActorWorkload.PollRecords || action instanceof ActorWorkload.NativeListOffset
-                || action instanceof ActorWorkload.LookupCoordinator || action instanceof ActorWorkload.StartTransactionInit || action instanceof ActorWorkload.AwaitTransactionInit || action instanceof ActorWorkload.ProbeSupersededTransaction || action instanceof ActorWorkload.ObserveProducerIdentity || action instanceof ActorWorkload.ResolveTransaction || action instanceof ActorWorkload.SettleTransaction || action instanceof ActorWorkload.RecoverTransaction || action instanceof ActorWorkload.StageTransactionalOffset || action instanceof ActorWorkload.StableOffsetFetch || action instanceof ActorWorkload.BatchOffsetFetch || action instanceof ActorWorkload.PartitionedOffsetCommit || action instanceof ActorWorkload.PartitionedOffsetFetch || action instanceof ActorWorkload.InitAtCoordinator || action instanceof ActorWorkload.BindGroupCoordinator
-                // group-member control-lane snapshots, a refused commit, exact Metadata and native administration
-                || action instanceof ActorWorkload.AwaitAssignment || action instanceof ActorWorkload.AwaitValues
-                || action instanceof ActorWorkload.BindPartition || action instanceof ActorWorkload.CheckRevocations
-                || action instanceof ActorWorkload.CommitAttempt || action instanceof ActorWorkload.CommitConsumed
-                || action instanceof ActorWorkload.CheckConsumerErrors
-                || action instanceof ActorWorkload.ProcessOne || action instanceof ActorWorkload.ShareCoordinatorLookup || action instanceof ActorWorkload.ProtocolProbePair
-                || action instanceof ActorWorkload.OpenRawProducer || action instanceof ActorWorkload.StartRawProduce
-                || action instanceof ActorWorkload.AwaitRawProduce || action instanceof ActorWorkload.CheckRawConnection
-                || action instanceof ActorWorkload.OpenGroupConsumer || action instanceof ActorWorkload.CommitRecord
-                || action instanceof ActorWorkload.CaptureLeaderEpoch || action instanceof ActorWorkload.EpochEndOffset || action instanceof ActorWorkload.MetadataPipeline || action instanceof ActorWorkload.MemberRequest || action instanceof ActorWorkload.AwaitMemberRequest
-                || action instanceof ActorWorkload.WireMetadata m && !m.retryFreshTransport()
-                || action instanceof ActorWorkload.TopicAdmin t && t.route() == ActorWorkload.AdminRoute.NATIVE
-                || action instanceof ActorWorkload.CreateTopics || action instanceof ActorWorkload.EstablishRouting
-                || action instanceof ActorWorkload.WireInitProducerId || action instanceof ActorWorkload.WireBatchProduce || action instanceof ActorWorkload.WireAcksProduce
-                // name-addressed Fetch and ListOffsets carry no receipt; Fetch v13 and later is topic-ID addressed
-                || action instanceof ActorWorkload.WirePartitionRead r && r.version() < 13;
+        return studio.goodlabs.kafka.kestrel.api.ManagedActorExecution.validate(definition, target, executor);
     }
 
     static ActorCompletionReport encode(ActorWorkload plan, ActorReportContract.Completion completion) {
@@ -160,6 +102,23 @@ final class ManagedCompletions {
                             wire.addErrors(error);
                         }
                         actor(actors, errors.actor()).addConsumerErrors(wire);
+                    } else if (receipt instanceof NativeConsumerReport.TopicPoll poll) {
+                        var wire = ActorTopicPollObservation.newBuilder().setAction(ActionRefs.encode(poll.action(), form)).addAllErrors(poll.errors());
+                        for (var r : poll.records()) wire.addRecords(TopicOffsetValue.newBuilder().setTopic(r.topic()).setPartition(r.partition()).setOffset(r.offset()).setValue(r.value()));
+                        actor(actors, poll.actor()).addTopicPolls(wire);
+                    } else if (receipt instanceof NativeConsumerReport.Window window) {
+                        actor(actors, window.actor()).addPollWindows(ActorPollWindowObservation.newBuilder().setStart(ActionRefs.encode(window.start(), form))
+                                .setJoin(ActionRefs.encode(window.action(), form)).setElapsedMillis(window.elapsedMillis()).setPolls(window.polls()));
+                    } else if (receipt instanceof NativeConsumerReport.FetchStart start) {
+                        actor(actors, start.actor()).addFetchStarts(ActorFetchStartObservation.newBuilder().setAction(ActionRefs.encode(start.action(), form))
+                                .setWritten(start.written()).setPollCalls(start.pollCalls()));
+                    } else if (receipt instanceof NativeConsumerReport.Reset reset) {
+                        actor(actors, reset.actor()).addResetPolls(ActorResetPollObservation.newBuilder().setAction(ActionRefs.encode(reset.action(), form))
+                                .setSocketsReset(reset.socketsReset()).setPollPending(reset.pollPending()).setJoined(reset.joined()));
+                    } else if (receipt instanceof NativeConsumerReport.Discovery discovery) {
+                        var wire = ActorDiscoveryObservation.newBuilder().setAction(ActionRefs.encode(discovery.action(), form)).setMetadataReads(discovery.metadataReads());
+                        discovery.pendingProduce().ifPresent(wire::setPendingProduce);
+                        actor(actors, discovery.actor()).addDiscovery(wire);
                     } else throw unsupported(receipt);
                 }
             } else if (claim instanceof ProtocolExchangeReport exchanges) {
@@ -182,8 +141,11 @@ final class ManagedCompletions {
                         pipeline.quiet().ifPresent(wire::setQuiet);
                         actor(actors, pipeline.actor()).addMetadataPipelines(wire);
                     } else if (receipt instanceof ProtocolExchangeReport.Admin admin) {
-                        if (admin.route() != ProtocolExchangeReport.Route.NATIVE) throw unsupported(receipt);
-                        var wire = ActorTopicAdminObservation.newBuilder().setAction(ActionRefs.encode(admin.action(), form));
+                        var wire = ActorTopicAdminObservation.newBuilder().setAction(ActionRefs.encode(admin.action(), form)).setRoute(switch (admin.route()) {
+                            case NATIVE -> AdminRoute.ADMIN_ROUTE_UNSPECIFIED;
+                            case CONTROLLER -> AdminRoute.ADMIN_ROUTE_CONTROLLER;
+                            case DIRECT_CONTROLLER -> AdminRoute.ADMIN_ROUTE_DIRECT_CONTROLLER;
+                        });
                         for (var v : admin.verdicts()) {
                             var verdict = ActorTopicVerdict.newBuilder().setTopic(v.topic()).setErrorCode(v.error());
                             v.configValue().ifPresent(verdict::setConfigValue);
@@ -191,6 +153,11 @@ final class ManagedCompletions {
                         }
                         admin.version().ifPresent(wire::setWireVersion);
                         actor(actors, admin.actor()).addTopicAdminObservations(wire);
+                    } else if (receipt instanceof ProtocolExchangeReport.Throttle throttle) {
+                        actor(actors, throttle.actor()).addThrottleProbes(ActorThrottleObservation.newBuilder().setAction(ActionRefs.encode(throttle.action(), form)).setMillis(throttle.millis()));
+                    } else if (receipt instanceof ProtocolExchangeReport.TimedProduce timed) {
+                        actor(actors, timed.actor()).addTimedProduces(ActorTimedProduceObservation.newBuilder().setAction(ActionRefs.encode(timed.action(), form))
+                                .setElapsedNanos(timed.elapsedNanos()).setOffset(timed.offset()).addAllObservedThrottles(timed.observedThrottles()));
                     } else throw unsupported(receipt);
                 }
             } else if (claim instanceof studio.goodlabs.kafka.kestrel.domain.assertion.LeaderEpochReport epochs) {
@@ -291,6 +258,42 @@ final class ManagedCompletions {
                         .setShare(coordinatorKey(r.share())).setGroup(coordinatorKey(r.group())));
             } else if (claim instanceof studio.goodlabs.kafka.kestrel.domain.assertion.ProtocolProbeReport probes) {
                 for (var r : probes.receipts()) actor(actors, r.actor()).addProtocolProbeReceipts(ProtocolProbeReports.encodeReceipt(r, form));
+            } else if (claim instanceof studio.goodlabs.kafka.kestrel.domain.assertion.ExternalNativeReport external) {
+                for (var r : external.receipts()) actor(actors, r.actor()).addExternalActions(ActorExternalObservation.newBuilder().setAction(ActionRefs.encode(r.action(), form))
+                        .setRuntime(r.runtime()).setCompleted(r.completed()).addAllValues(r.values()).addAllAcknowledgedValues(r.acknowledgedValues()));
+            } else if (claim instanceof studio.goodlabs.kafka.kestrel.domain.assertion.ApiVersionReport versions) {
+                for (var r : versions.probes()) {
+                    var wire = ActorApiVersionsObservation.newBuilder().setAction(ActionRefs.encode(r.action(), form));
+                    for (var range : r.ranges()) wire.addRanges(ApiVersionRangeObservation.newBuilder().setApi(range.api()).setMinimum(range.minimum()).setMaximum(range.maximum()));
+                    actor(actors, r.actor()).addApiVersions(wire);
+                }
+            } else if (claim instanceof studio.goodlabs.kafka.kestrel.domain.assertion.ControllerExchangeReport controller) {
+                for (var r : controller.receipts()) actor(actors, r.actor()).addControllerExchanges(ActorControllerObservation.newBuilder().setAction(ActionRefs.encode(r.action(), form))
+                        .setBroker(r.broker()).setCreatedTopic(r.createdTopic()).setAttempts(r.attempts()));
+            } else if (claim instanceof studio.goodlabs.kafka.kestrel.domain.assertion.OffsetDepartureReport departures) {
+                for (var r : departures.receipts()) {
+                    var wire = ActorOffsetReceipt.newBuilder().setAction(ActionRefs.encode(r.action(), form)).setGroup(r.group());
+                    r.error().ifPresent(wire::setErrorCode);
+                    r.offset().ifPresent(wire::setOffset);
+                    r.departedStart().ifPresent(start -> wire.setDepartedStart(ActionRefs.encode(start, form)));
+                    actor(actors, r.actor()).addOffsetReceipts(wire);
+                }
+            } else if (claim instanceof studio.goodlabs.kafka.kestrel.domain.assertion.KeyedBatchReport keyed) {
+                for (var r : keyed.receipts()) {
+                    var wire = ActorKeyedBatchObservation.newBuilder().setAction(ActionRefs.encode(r.action(), form));
+                    for (var v : r.records()) wire.addRecords(KeyedRecordObservation.newBuilder().setPartition(v.partition()).setOffset(v.offset()).setKey(v.key()).setValue(v.value()));
+                    actor(actors, r.actor()).addKeyedBatches(wire);
+                }
+            } else if (claim instanceof studio.goodlabs.kafka.kestrel.domain.assertion.ScopedTopicReport scoped) {
+                for (var r : scoped.receipts()) actor(actors, r.actor()).addScopedTopicReceipts(ActorScopedTopicReceipt.newBuilder().setAction(ActionRefs.encode(r.action(), form))
+                        .addAllMetadata(ScopedTopicReports.wire(r.metadata())).addAllProduce(ScopedTopicReports.wire(r.produce())));
+            } else if (claim instanceof studio.goodlabs.kafka.kestrel.domain.assertion.TopicIdFetchReport fetches) {
+                for (var r : fetches.receipts()) {
+                    var wire = ActorWireFetchObservation.newBuilder().setAction(ActionRefs.encode(r.action(), form)).setPartition(r.partition())
+                            .setTopicId(com.google.protobuf.ByteString.copyFrom(java.util.HexFormat.of().parseHex(r.topicId()))).setErrorCode(r.error());
+                    r.extent().ifPresent(e -> wire.setHighWatermark(e.highWatermark()).setRecordBytes(e.recordBytes()).setMatchedToken(e.matchedToken()));
+                    actor(actors, r.actor()).addWireFetches(wire);
+                }
             } else if (claim instanceof studio.goodlabs.kafka.kestrel.domain.assertion.IntervalReport) {
                 // The engine's own measurement of the plan's intervals: it is evidence the engine holds, not a receipt a consumer reports, so it has no wire form.
             } else throw unsupported(claim);

@@ -341,7 +341,7 @@ The disposition is decided inside the one serialized admission that makes the ch
 | `Preflight.requiredRemoteFeatures()` | `required_feature_ids` | The definition-derived features plus the lane's (`scenario.managed-execution.v1`, `scenario.actor-report.v1` for a typed external binding). |
 | `NoSuchElementException` for an unknown executor | `NOT_FOUND` | The only refusal that is a transport error besides an undecodable definition (`INVALID_ARGUMENT`) and an unlisted feature (`UNSUPPORTED`). |
 
-`ESTABLISHED` is never a verdict and never qualification: at target depth it carries the notice `target.static-only`, because a started session's runtime capabilities and effective compatibility are checked only when a run starts (a run can still end `Unsupported` at `RUNTIME`). One divergence is deliberate and a limit of the remote host, not of any plan: a plan whose completion receipts the host cannot export is refused by the host's managed lane (`executor.host-export`), while the Java facade, which exports nothing, admits it. Rows C227 to C229 are implemented in both suites.
+`ESTABLISHED` is never a verdict and never qualification: at target depth it carries the notice `target.static-only`, because a started session's runtime capabilities and effective compatibility are checked only when a run starts (a run can still end `Unsupported` at `RUNTIME`). The host exports every receipt family of a completion (S21), so it refuses no plan for what it would have to export and `executor.host-export` no longer exists: the two surfaces answer a preflight alike. Rows C227 to C229 are implemented in both suites.
 
 ### Lane safety and reconciliation
 

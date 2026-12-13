@@ -224,7 +224,7 @@ func TestC282_theReceiptOfAFirstFetchReadinessAndOfAnApiVersionProbeIsAdmittedFo
 			{Id: "probe", Role: remotev1.WorkloadActorRole_WORKLOAD_ACTOR_ROLE_WIRE}},
 		Actions: []*remotev1.ActorAction{
 			{Kind: &remotev1.ActorAction_OpenDirectConsumer{OpenDirectConsumer: &remotev1.ActorOpenDirectConsumer{Actor: "reader",
-				Partitions: []*remotev1.DirectPartitionPosition{{Partition: 0, Offset: 0}}, Reset_: remotev1.DirectResetPolicy_DIRECT_RESET_POLICY_EARLIEST}}},
+				Partitions: []*remotev1.DirectPartitionPosition{{Partition: 0, Offset: proto.Int64(0)}}, Reset_: remotev1.DirectResetPolicy_DIRECT_RESET_POLICY_EARLIEST}}},
 			{Kind: &remotev1.ActorAction_AwaitDirectFetch{AwaitDirectFetch: &remotev1.ActorWait{Actor: "reader", TimeoutMillis: 30000}}},
 			{Kind: &remotev1.ActorAction_Open{Open: &remotev1.ActorRef{Actor: "probe"}}},
 			{Kind: &remotev1.ActorAction_ProbeApiVersions{ProbeApiVersions: &remotev1.ActorProbeApiVersions{Actor: "probe", Apis: []uint32{0}, TimeoutMillis: 30000}}},
