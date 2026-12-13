@@ -6633,6 +6633,156 @@ class HostContractTest {
         }
     }
 
+    // ---- S19b: the error filter, the range and the partition scope of a count ----
+
+    private static final String ERROR_COUNT_FEATURE = "scenario.assert.response-error-count.v1";
+    private static final String COUNT_RANGE_FEATURE = "scenario.assert.count-range.v1";
+    private static final String PARTITION_COUNT_FEATURE = "scenario.assert.partition-count.v1";
+    private static final RemoteProto.CountTarget RESPONSES = RemoteProto.CountTarget.COUNT_TARGET_RESPONSES;
+    private static final RemoteProto.CountComparison AT_MOST = RemoteProto.CountComparison.COUNT_COMPARISON_AT_MOST;
+
+    /** A count of the responses of an API that report an error (absence is the count exactly zero). */
+    private static RemoteProto.ScenarioAssertion responsesReporting(int api, int error, RemoteProto.CountComparison comparison, long expected) {
+        return RemoteProto.ScenarioAssertion.newBuilder().setCount(RemoteProto.CountAssertion.newBuilder().setApiKey(api).setTarget(RESPONSES)
+                .setComparison(comparison).setExpected(expected).setErrorCode(error)).build();
+    }
+
+    /** A count of the requests of an API that name a partition, at least {@code minimum} and, when given, at most {@code maximum}. */
+    private static RemoteProto.ScenarioAssertion requestsNaming(int api, String topic, int partition, RemoteProto.CountComparison comparison, long expected, Long maximum) {
+        var b = RemoteProto.CountAssertion.newBuilder().setApiKey(api).setTarget(REQUESTS).setComparison(comparison).setExpected(expected).setPartition(tp(topic, partition));
+        if (maximum != null) b.setAtMost(maximum);
+        return RemoteProto.ScenarioAssertion.newBuilder().setCount(b).build();
+    }
+
+    /** A validation of a definition by a client that lists every feature the host advertises, so that what is refused is the definition and not a missing declaration. */
+    private RemoteProto.ValidateScenarioRequest validatingWithEverythingTheHostListed(RemoteProto.ScenarioDefinition definition) {
+        return RemoteProto.ValidateScenarioRequest.newBuilder().setDefinition(definition).addAllRequiredFeatures(hostFeatures()).build();
+    }
+
+    private RemoteProto.ScenarioDefinition.Builder countWorld(String name, RemoteProto.ScenarioAssertion... assertions) {
+        var d = definition(name).clearAssertions().addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep());
+        for (var a : assertions) d.addAssertions(a);
+        return d;
+    }
+
+    @Test
+    void c290_theErrorFilterTheRangeAndThePartitionScopeOfACountAreFeaturesAHostLackingThemRefusesAndTheRetiredKindsAreAssertionsOfNoKind() {
+        var features = hostFeatures();
+        assertThat(features).contains(ERROR_COUNT_FEATURE, COUNT_RANGE_FEATURE, PARTITION_COUNT_FEATURE).doesNotContain("scenario.assert.partition-window.v1");
+        // a definition that uses a dimension derives its feature, and one that uses none derives none of them
+        var byFeature = new java.util.LinkedHashMap<String, RemoteProto.ScenarioAssertion>();
+        byFeature.put(ERROR_COUNT_FEATURE, responsesReporting(0, 7, EXACTLY, 0));
+        byFeature.put(COUNT_RANGE_FEATURE, count(0, REQUESTS, AT_LEAST, 1L).toBuilder().setCount(count(0, REQUESTS, AT_LEAST, 1L).getCount().toBuilder().setAtMost(5)).build());
+        byFeature.put(PARTITION_COUNT_FEATURE, requestsNaming(0, "t", 0, EXACTLY, 1, null));
+        for (var entry : byFeature.entrySet()) {
+            var derived = principal.scenarios.validateScenario(validatingWithEverythingTheHostListed(countWorld("c290", entry.getValue()).build())).getRequiredFeatureIdsList();
+            assertThat(derived).as(entry.getKey()).contains(entry.getKey());
+            assertThat(derived).as(entry.getKey() + " is the only dimension it uses").doesNotContain(
+                    byFeature.keySet().stream().filter(f -> !f.equals(entry.getKey())).toArray(String[]::new));
+            // a client that does not list the feature cannot create the run: a host without it could not read the dimension
+            var without = RemoteProto.CreateRunRequest.newBuilder().setIdempotencyKey("k-" + entry.getKey()).setDefinition(countWorld("c290-nofeature", entry.getValue()).build())
+                    .addAllRequiredFeatures(features.stream().filter(f -> !f.equals(entry.getKey())).toList()).setTarget(target("scripted").build()).build();
+            assertThat(refusedWith(() -> principal.scenarios.createRun(without))).as(entry.getKey()).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED);
+        }
+        assertThat(principal.scenarios.validateScenario(validatingWithEverythingTheHostListed(countWorld("c290-plain", count(0, REQUESTS, AT_LEAST, 1L)).build())).getRequiredFeatureIdsList())
+                .doesNotContain(ERROR_COUNT_FEATURE, COUNT_RANGE_FEATURE, PARTITION_COUNT_FEATURE);
+
+        // a combination that means nothing is refused, never read as another claim
+        var invalid = new java.util.LinkedHashMap<String, RemoteProto.ScenarioAssertion>();
+        invalid.put("an error filter on a count of requests", count(0, REQUESTS, EXACTLY, 0L).toBuilder().setCount(count(0, REQUESTS, EXACTLY, 0L).getCount().toBuilder().setErrorCode(7)).build());
+        invalid.put("a partition scope on a count of responses", RemoteProto.ScenarioAssertion.newBuilder().setCount(RemoteProto.CountAssertion.newBuilder().setApiKey(0).setTarget(RESPONSES)
+                .setComparison(EXACTLY).setExpected(1).setPartition(tp("t", 0))).build());
+        invalid.put("a range that is not above its minimum", requestsNaming(0, "t", 0, AT_LEAST, 3, 3L));
+        invalid.put("a range below its minimum", requestsNaming(0, "t", 0, AT_LEAST, 3, 2L));
+        invalid.put("a range with no positive minimum (at most states it)", requestsNaming(0, "t", 0, AT_LEAST, 0, 2L));
+        invalid.put("a range on an exact count", requestsNaming(0, "t", 0, EXACTLY, 1, 5L));
+        invalid.put("a range on an at-most count", requestsNaming(0, "t", 0, AT_MOST, 1, 5L));
+        for (var entry : invalid.entrySet()) {
+            assertThat(refusedWith(() -> principal.scenarios.validateScenario(validatingWithEverythingTheHostListed(countWorld("c290-invalid", entry.getValue()).build()))))
+                    .as(entry.getKey()).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        }
+        // never_observed (4) and partition_request_window (18) are retired and their numbers reserved: a message that still carries one is an assertion of no kind
+        for (int number : new int[] {4, 18}) {
+            var retired = RemoteProto.ScenarioAssertion.newBuilder().setUnknownFields(com.google.protobuf.UnknownFieldSet.newBuilder()
+                    .addField(number, com.google.protobuf.UnknownFieldSet.Field.newBuilder().addLengthDelimited(com.google.protobuf.ByteString.EMPTY).build()).build()).build();
+            assertThat(refusedWith(() -> principal.scenarios.validateScenario(validatingWithEverythingTheHostListed(countWorld("c290-retired-" + number, retired).build()))))
+                    .as("kind " + number).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        }
+    }
+
+    private static final studio.goodlabs.kafka.kestrel.domain.event.PartitionReference T0_REF = new studio.goodlabs.kafka.kestrel.domain.event.PartitionReference(
+            new studio.goodlabs.kafka.kestrel.domain.event.TopicReference.Resolved("t"), 0);
+    private static final studio.goodlabs.kafka.kestrel.domain.event.PartitionReference T1_REF = new studio.goodlabs.kafka.kestrel.domain.event.PartitionReference(
+            new studio.goodlabs.kafka.kestrel.domain.event.TopicReference.Resolved("t"), 1);
+
+    /** Runs a count world over what the scripted backend then shows: the trace {@code script} records, and returns the terminal run. */
+    private RemoteProto.Run runCounts(String key, RemoteProto.ScenarioDefinition definition, java.util.function.Consumer<ScriptedBackend.Session> script) {
+        backend.responsesAdvertised = true;
+        var request = RemoteProto.CreateRunRequest.newBuilder().setIdempotencyKey(key).setDefinition(definition).addAllRequiredFeatures(hostFeatures()).setTarget(target("scripted").build());
+        String runId = runIdOf(principal.scenarios.createRun(request.build()));
+        awaitPublished(runId);
+        script.accept(backend.last());
+        signal(runId);
+        return awaitTerminal(runId);
+    }
+
+    @Test
+    void c291_theErrorFilterTheRangeAndThePartitionScopeAreJudgedPassedFailedOrInvalidAndOnlyTheIntendedObligationFails() {
+        // what the backend shows: three Produce requests, two naming t-0 and one naming t-1; the first response to t-0 reports error 7, the others none
+        java.util.function.Consumer<ScriptedBackend.Session> traffic = session -> {
+            String first = session.requestNaming(0, List.of(T0_REF), false);
+            session.response(first, 0, false, T0_REF, 7);
+            String retry = session.requestNaming(0, List.of(T0_REF), false);
+            session.response(retry, 0, false, T0_REF, 0);
+            String other = session.requestNaming(0, List.of(T1_REF), false);
+            session.response(other, 0, false, T1_REF, 0);
+        };
+        var obligations = new RemoteProto.ScenarioAssertion[] {
+                responsesReporting(0, 7, EXACTLY, 0),                 // never reporting 7: it was reported once, so this fails
+                responsesReporting(0, 7, EXACTLY, 1),                 // exactly once: holds
+                responsesReporting(0, 3, EXACTLY, 0),                 // never reporting 3: holds
+                requestsNaming(0, "t", 0, EXACTLY, 2, null),          // two requests name t-0: holds
+                requestsNaming(0, "t", 1, AT_LEAST, 1, 3L),           // between 1 and 3 name t-1: holds
+                requestsNaming(0, "t", 0, AT_LEAST, 3, 5L)};          // between 3 and 5 name t-0: only two do, so this fails
+        var names = List.of("response count of API 0 reporting error 7 is exactly 0", "response count of API 0 reporting error 7 is exactly 1",
+                "response count of API 0 reporting error 3 is exactly 0", "request count of API 0 on t-0 is exactly 2", "request count of API 0 on t-1 is between 1 and 3",
+                "request count of API 0 on t-0 is between 3 and 5");
+        var run = runCounts("k1", countWorld("c291", obligations).build(), traffic);
+        assertThat(run.getOutcome().getKind()).as(run.toString()).isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_FAILED);
+        assertThat(run.getOutcome().getAssertionsList()).extracting(RemoteProto.AssertionOutcome::getName).containsExactlyElementsOf(names);
+        assertThat(run.getOutcome().getAssertionsList()).filteredOn(a -> !a.getPassed()).extracting(RemoteProto.AssertionOutcome::getName)
+                .containsExactly(names.get(0), names.get(5));
+        assertThat(RUNS.isRunPass(run)).isFalse();
+
+        // an error that is shown fails an absence even in a cut list, and an unreported response never passes one: INVALID, never a pass
+        var absence = countWorld("c291-absence", responsesReporting(0, 7, EXACTLY, 0)).build();
+        var shownInACutList = runCounts("k2", absence, session -> session.response(session.requestNaming(0, List.of(T0_REF), false), 0, true, T0_REF, 7));
+        assertThat(shownInACutList.getOutcome().getKind()).as(shownInACutList.toString()).isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_FAILED);
+        var hiddenByACutList = runCounts("k3", absence, session -> session.response(session.requestNaming(0, List.of(T0_REF), false), 0, true, T0_REF, 0));
+        assertThat(hiddenByACutList.getOutcome().getKind()).as(hiddenByACutList.toString()).isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_INVALID);
+        assertThat(RUNS.isRunPass(hiddenByACutList)).isFalse();
+        var unreported = runCounts("k4", absence, session -> session.responseUnreported(session.requestNaming(0, List.of(T0_REF), false)));
+        assertThat(unreported.getOutcome().getKind()).as(unreported.toString()).isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_INVALID);
+        // a claim the unreported responses do not settle is undecided, and one they cannot change is decided: at least one holds whatever the second response held
+        var atLeastOne = countWorld("c291-interval", responsesReporting(0, 7, AT_LEAST, 1)).build();
+        var settled = runCounts("k5", atLeastOne, session -> {
+            session.response(session.requestNaming(0, List.of(T0_REF), false), 0, false, T0_REF, 7);
+            session.responseUnreported(session.requestNaming(0, List.of(T0_REF), false));
+        });
+        assertThat(RUNS.isRunPass(settled)).as(settled.toString()).isTrue();
+        var exactlyOne = countWorld("c291-interval-exact", responsesReporting(0, 7, EXACTLY, 1)).build();
+        var unsettled = runCounts("k6", exactlyOne, session -> {
+            session.response(session.requestNaming(0, List.of(T0_REF), false), 0, false, T0_REF, 7);
+            session.responseUnreported(session.requestNaming(0, List.of(T0_REF), false));
+        });
+        assertThat(unsettled.getOutcome().getKind()).as(unsettled.toString()).isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_INVALID);
+
+        // a request whose partition attribution was cut cannot be counted for a partition: INVALID
+        var cut = runCounts("k7", countWorld("c291-cut", requestsNaming(0, "t", 0, EXACTLY, 1, null)).build(),
+                session -> session.requestNaming(0, List.of(T0_REF), true));
+        assertThat(cut.getOutcome().getKind()).as(cut.toString()).isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_INVALID);
+    }
+
     @Test
     void c101_aMutationOrWitnessKindTheBackendDoesNotAdvertiseIsARunThatEndsUnsupportedNamingTheCapabilityIdsAndIsNeverAppliedOrSubstituted() {
         backend.mutationsAdvertised = true;
