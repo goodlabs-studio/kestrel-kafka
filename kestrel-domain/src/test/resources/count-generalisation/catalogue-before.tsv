@@ -1,0 +1,47 @@
+fetch.abandoned-native-poll	3	0	API 1 on orders-0 count in [1,2147483647]	before:partition-offsets:AT_LEAST_FRONTIER,parked:partition-offsets:AT_LEAST_FRONTIER	observation.event.request-observed,observation.events,state.guarantee.at-least-frontier,state.inspection,state.read.partition-offsets
+fetch.abandoned-native-poll	3	1	API 1 on orders-0 count in [1,2147483647]	released:partition-offsets:AT_LEAST_FRONTIER,final:partition-offsets:AT_LEAST_FRONTIER	observation.event.request-observed,observation.events,state.guarantee.at-least-frontier,state.inspection,state.read.partition-offsets
+fetch.abandoned-native-poll	3	2	empty until abandoned client releases	before:partition-offsets:UNORDERED,parked:partition-offsets:UNORDERED,released:partition-offsets:UNORDERED,final:partition-offsets:UNORDERED	observation.events,state.inspection,state.read.partition-offsets
+fetch.abandoned-native-poll	3	3	complete log values at log	log:log:UNORDERED	observation.events,state.inspection,state.read.log
+fetch.abandoned-native-poll	3	4	required client operation outcomes		observation.events
+produce.after-append-replica-shortfall	6	0	idempotent retry identity for retry-fault	retry:partition-offsets:AT_LEAST_FRONTIER	observation.event.fault-applied,observation.event.request-observed,observation.event.response-written,observation.event.rule-armed,observation.events,observation.field.request-observed.produce-acks,observation.field.request-observed.producer-identity,observation.field.response-written.errors,state.guarantee.at-least-frontier,state.inspection,state.read.partition-offsets
+produce.after-append-replica-shortfall	6	1	one append per acknowledged operation	before:partition-offsets:UNORDERED,retry:partition-offsets:UNORDERED	observation.events,state.inspection,state.read.partition-offsets
+produce.after-append-replica-shortfall	6	2	required wire responses		observation.events
+produce.after-append-replica-shortfall	6	3	fault-applied:raw-fault=1	-	-
+produce.after-append-replica-shortfall	6	4	API 0 on orders-0 count in [1,1]	before-raw:partition-offsets:AT_LEAST_FRONTIER,after-raw:partition-offsets:AT_LEAST_FRONTIER	observation.event.request-observed,observation.events,state.guarantee.at-least-frontier,state.inspection,state.read.partition-offsets
+produce.after-append-replica-shortfall	6	5	raw error accompanies a durable append	before-raw:partition-offsets:UNORDERED,after-raw:partition-offsets:UNORDERED	observation.events,state.inspection,state.read.partition-offsets
+produce.after-append-replica-shortfall	6	6	exact-log:records	records:log:UNORDERED	observation.events,state.inspection,state.read.log
+produce.after-append-replica-shortfall	6	7	required actor reads		observation.events
+produce.after-append-replica-shortfall	6	8	required client operation outcomes		observation.events
+produce.duplicate-sequence-relay	4	0	required wire responses		observation.events
+produce.duplicate-sequence-relay	4	1	fault-applied:raw-duplicate=1	-	-
+produce.duplicate-sequence-relay	4	2	fault-applied:native-duplicate=1	-	-
+produce.duplicate-sequence-relay	4	3	API 0 on orders-0 count in [1,1]	before-raw:partition-offsets:AT_LEAST_FRONTIER,after-raw:partition-offsets:AT_LEAST_FRONTIER	observation.event.request-observed,observation.events,state.guarantee.at-least-frontier,state.inspection,state.read.partition-offsets
+produce.duplicate-sequence-relay	4	4	API 0 on orders-0 count in [1,1]	after-raw:partition-offsets:AT_LEAST_FRONTIER,after-native:partition-offsets:AT_LEAST_FRONTIER	observation.event.request-observed,observation.events,state.guarantee.at-least-frontier,state.inspection,state.read.partition-offsets
+produce.duplicate-sequence-relay	4	5	exact-log:records	records:log:UNORDERED	observation.events,state.inspection,state.read.log
+produce.duplicate-sequence-relay	4	6	required client operation outcomes		observation.events
+produce.held-head-pipeline	5	0	fault-applied:held-head=1	-	-
+produce.held-head-pipeline	5	1	only head applied while held, six durable records at end	warm:partition-offsets:UNORDERED,held:partition-offsets:UNORDERED,final:partition-offsets:UNORDERED	observation.events,state.inspection,state.read.partition-offsets
+produce.held-head-pipeline	5	2	API 0 on orders-0 count in [1,5]	warm:partition-offsets:AT_LEAST_FRONTIER,final:partition-offsets:AT_LEAST_FRONTIER	observation.event.request-observed,observation.events,state.guarantee.at-least-frontier,state.inspection,state.read.partition-offsets
+produce.held-head-pipeline	5	3	exact-log:records	records:log:UNORDERED	observation.events,state.inspection,state.read.log
+produce.held-head-pipeline	5	4	required actor reads		observation.events
+produce.held-head-pipeline	5	5	required client operation outcomes		observation.events
+produce.invalid-epoch-recovery	4	0	fault-applied:invalid-epoch=1	-	-
+produce.invalid-epoch-recovery	4	1	API 0 on orders-0 count in [1,4]	before:partition-offsets:AT_LEAST_FRONTIER,rejected:partition-offsets:AT_LEAST_FRONTIER	observation.event.request-observed,observation.events,state.guarantee.at-least-frontier,state.inspection,state.read.partition-offsets
+produce.invalid-epoch-recovery	4	2	complete log values at visible	visible:log:UNORDERED	observation.events,state.inspection,state.read.log
+produce.invalid-epoch-recovery	4	3	required client operation outcomes		observation.events
+produce.leader-outage-bootstrap-up	3	0	broker 1 connection refusals between before-refusal and after-refusal	before-refusal:connection-stats:AT_LEAST_FRONTIER,after-refusal:connection-stats:AT_LEAST_FRONTIER	observation.events,state.guarantee.at-least-frontier,state.inspection,state.read.connection-stats
+produce.leader-outage-bootstrap-up	3	1	API 0 on orders-0 count in [0,0]	before-outage:partition-offsets:AT_LEAST_FRONTIER,after-outage:partition-offsets:AT_LEAST_FRONTIER	observation.event.request-observed,observation.events,state.guarantee.at-least-frontier,state.inspection,state.read.partition-offsets
+produce.leader-outage-bootstrap-up	3	2	no append while leader is unavailable	before-outage:partition-offsets:UNORDERED,after-outage:partition-offsets:UNORDERED,end:partition-offsets:UNORDERED	observation.events,state.inspection,state.read.partition-offsets
+produce.leader-outage-bootstrap-up	3	3	complete log values at log	log:log:UNORDERED	observation.events,state.inspection,state.read.log
+produce.leader-outage-bootstrap-up	3	4	required client operation outcomes		observation.events
+produce.mixed-topic-outcomes	2	0	exact batch Produce retained/#10	before:partition-offsets:AT_LEAST_FRONTIER,mixed:partition-offsets:AT_LEAST_FRONTIER	observation.event.request-observed,observation.event.response-written,observation.events,observation.field.request-observed.produce-acks,observation.field.response-written.errors,state.guarantee.at-least-frontier,state.inspection,state.read.partition-offsets
+produce.mixed-topic-outcomes	2	1	exact batch Produce retry/#14	mixed:partition-offsets:AT_LEAST_FRONTIER,final:partition-offsets:AT_LEAST_FRONTIER	observation.event.request-observed,observation.event.response-written,observation.events,observation.field.request-observed.produce-acks,observation.field.response-written.errors,state.guarantee.at-least-frontier,state.inspection,state.read.partition-offsets
+produce.mixed-topic-outcomes	2	2	API 0 on orders-0 count in [1,1]	before:partition-offsets:AT_LEAST_FRONTIER,final:partition-offsets:AT_LEAST_FRONTIER	observation.event.request-observed,observation.events,state.guarantee.at-least-frontier,state.inspection,state.read.partition-offsets
+produce.mixed-topic-outcomes	2	3	correlated fault result transient-entity		observation.event.fault-applied,observation.event.request-observed,observation.event.response-written,observation.events,observation.field.response-written.errors
+produce.mixed-topic-outcomes	2	4	per-entity independent extents	before:partition-offsets:UNORDERED,mixed:partition-offsets:UNORDERED,final:partition-offsets:UNORDERED	observation.events,state.inspection,state.read.partition-offsets
+produce.mixed-topic-outcomes	2	5	complete log values at healthy-log	healthy-log:log:UNORDERED	observation.events,state.inspection,state.read.log
+produce.mixed-topic-outcomes	2	6	complete log values at moved-log	moved-log:log:UNORDERED	observation.events,state.inspection,state.read.log
+transaction.competing-producer-fencing	6	0	API 0 on orders-0 count in [0,3]	taken-over:partition-offsets:AT_LEAST_FRONTIER,rejected:partition-offsets:AT_LEAST_FRONTIER	observation.event.request-observed,observation.events,state.guarantee.at-least-frontier,state.inspection,state.read.partition-offsets
+transaction.competing-producer-fencing	6	1	complete log values at visible	visible:log:UNORDERED	observation.events,state.inspection,state.read.log
+transaction.competing-producer-fencing	6	2	required actor reads		observation.events
+transaction.competing-producer-fencing	6	3	required client operation outcomes		observation.events
