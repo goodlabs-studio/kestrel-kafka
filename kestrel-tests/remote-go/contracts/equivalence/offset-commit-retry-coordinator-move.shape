@@ -1,5 +1,5 @@
 experiment consumer.offset-commit-after-apply-timeout 10
-digest sha-256:6a34e8db385b655ddae424c55ec269df8883f3680d88f7e3ad969d2ec355fe14
+digest sha-256:ba8dcc6f210b4efd0e9443c9a2460d545cfcbdc39a5108e6cecbdbc906563b94
 outcome PASSED
 assertion ambiguous OffsetCommit retry for catalogue-group/t-0 true
 assertion ambiguous commit is applied and retry preserves it true

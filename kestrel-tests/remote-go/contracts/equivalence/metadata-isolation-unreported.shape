@@ -1,5 +1,5 @@
 experiment metadata.late-topic-isolation 3
-digest sha-256:0e9fcf9c84bc9ce93f64b619bed683323e0c62aaea64843312265d742a5c1d07
+digest sha-256:6107d796927887bbdc1e0b1b1f357ea2f622cd371c2ff143a14424af85a4cdf7
 outcome INVALID
 lane arrived:ready
 lane resumed:ready

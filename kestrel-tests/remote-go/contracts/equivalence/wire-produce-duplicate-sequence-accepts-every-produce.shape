@@ -1,5 +1,5 @@
 experiment produce.duplicate-sequence-relay 5
-digest sha-256:d3beb6fbdc192f06b7296e9f230237d6686e346f34359c0239ccdfe9244ddbac
+digest sha-256:cceeb56548631e5346b206eadbd538053abd5c68acbfda63766d1d79944d5c8b
 outcome FAILED
 assertion exact-log:records true
 assertion fault-applied:native-duplicate=1 true

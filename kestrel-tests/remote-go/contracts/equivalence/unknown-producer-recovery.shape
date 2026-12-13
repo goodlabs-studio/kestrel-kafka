@@ -1,5 +1,5 @@
 experiment produce.unknown-producer-recovery 2
-digest sha-256:4cfa38368bc5d60ab74306758b5e2e3080e794ae49eed55aed7e862622a5f3a0
+digest sha-256:2332e704505cef05eb104a46cb0d9035dbe03a536c3e731cc75e49d32f515aa1
 outcome PASSED
 assertion complete log values at complete-log true
 assertion no missing or extra appends true

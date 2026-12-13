@@ -1,5 +1,5 @@
 experiment metadata.produce-fetch-roundtrip 5
-digest sha-256:5ef6c3415d9e4fa1e26c003082ed8743863b715453c499e93bb8234e01045013
+digest sha-256:94817331a2c9b90cb5b5eae4fc99575ae600c46b235fcb7e5235cd28622a9ae9
 outcome INVALID
 lane arrived:ready
 lane resumed:ready

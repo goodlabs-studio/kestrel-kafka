@@ -1,5 +1,5 @@
 experiment fetch.fenced-epoch-relay 6
-digest sha-256:06f1bbd0e6167eb8a2f0d78ca3b701b3a84eec00d0fc39871c4dfd1190d06c82
+digest sha-256:36f2419908d99b9562b012bbd8e6c9b64f4eeba485746f2d2b5df33a2d46654e
 outcome PASSED
 assertion complete log values at complete-log true
 assertion no missing or extra appends true

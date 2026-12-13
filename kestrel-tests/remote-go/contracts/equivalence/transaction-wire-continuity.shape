@@ -1,5 +1,5 @@
 experiment transaction.wire-commit-abort-continuity 5
-digest sha-256:e0ad7b0bdb31b0fda5d166c371c433c507ba3752576ef437c01f3cf85a9e6ae7
+digest sha-256:ada83695fc444fe6e11123d36b376944f57b3d869aa29a7e6599d5a14d7a01bc
 outcome PASSED
 assertion complete log values at visible-log true
 assertion required actor reads true

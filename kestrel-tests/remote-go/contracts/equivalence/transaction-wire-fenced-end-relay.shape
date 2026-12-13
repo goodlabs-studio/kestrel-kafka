@@ -1,5 +1,5 @@
 experiment transaction.wire-fenced-end-relay 5
-digest sha-256:a27c01108e1ac4e7ca44c3a4481b922707815629363bd711cdfa8518ef69e4cc
+digest sha-256:f7b49fa8c8bc26d66a11cd06d68e7b6f3545fa822f2075d8688104728e505098
 outcome PASSED
 assertion complete log values at visible-log true
 assertion required actor reads true

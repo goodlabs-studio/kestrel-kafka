@@ -1,5 +1,5 @@
 experiment produce.acknowledged-durability 3
-digest sha-256:bc898326b35ed90e93ffa787ee25a30a70f676401cf8610743bf452e474539de
+digest sha-256:feb28b0e2ce2c4e6aedf0f4bdfc3fea6bf687c88ce3dc611ce1bf6dfd9fc8671
 outcome PASSED
 assertion acknowledgements equal durable appends true
 assertion exact-log:records true

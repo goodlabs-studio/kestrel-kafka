@@ -1,5 +1,5 @@
 experiment consumer.find-group-coordinator 3
-digest sha-256:b36093a72284b45411505ea4325ee940b732a1144766493fc1abdddff36f26c2
+digest sha-256:7a7518515017c4d6caf5bc54129caecab4e2db55bf4e1ac61e3109fb869d6e9e
 outcome FAILED
 assertion coordinator lookup probe/lookup-coordinator-1 false
 assertion request-observed:api-10>=1 true

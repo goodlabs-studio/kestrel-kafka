@@ -1,5 +1,5 @@
 experiment produce.before-apply-disconnect-idempotent 4
-digest sha-256:bcc95f6a3c2f67534d560974039dd1cef471ce0a55ab96ecf75940b6334eddc4
+digest sha-256:4176879225f231f5d1b1d6c5134aeca7668215bd1f9892ffdf84ca5d04fccb93
 outcome PASSED
 assertion exact-log:records true
 assertion idempotent retry identity for retry-fault true

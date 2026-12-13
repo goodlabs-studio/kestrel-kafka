@@ -1,5 +1,5 @@
 experiment produce.held-head-pipeline 6
-digest sha-256:8216f0ea9ebe462b0b129899d1e529213183cdd6739ee1158a0fffbaac921d5b
+digest sha-256:194489129f4ebc3d5a264f475d159125a6c2b0cd4d39ba3e8c681deeb9dcbfba
 outcome INVALID
 lane arrived:warm
 lane resumed:warm
