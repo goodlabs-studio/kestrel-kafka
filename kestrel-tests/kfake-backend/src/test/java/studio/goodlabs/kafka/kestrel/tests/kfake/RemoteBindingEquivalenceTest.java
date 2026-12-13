@@ -64,10 +64,10 @@ class RemoteBindingEquivalenceTest {
 
     private static final List<Case> CASES = List.of(
             new Case("idempotent-produce", new Catalogue.Reference("produce.before-apply-disconnect-idempotent", "4"), publisher(true)),
-            new Case("held-head-pipeline", new Catalogue.Reference("produce.held-head-pipeline", "4"), publisher(true)),
+            new Case("held-head-pipeline", new Catalogue.Reference("produce.held-head-pipeline", "5"), publisher(true)),
             // Elapsed time is the engine's (S16): the quiet interval of this experiment is measured around the invocation, so the same experiment bound to a publisher
             // that returns at once is Invalid, however much time its own receipt says went by.
-            new Case("held-head-pipeline-impatient", new Catalogue.Reference("produce.held-head-pipeline", "4"), impatientPublisher()),
+            new Case("held-head-pipeline-impatient", new Catalogue.Reference("produce.held-head-pipeline", "5"), impatientPublisher()),
             new Case("unknown-producer-recovery", new Catalogue.Reference("produce.unknown-producer-recovery", "2"), publisher(true)),
             new Case("existing-client-leader-move", new Catalogue.Reference("produce.existing-client-leader-move", "4"), publisher(true)),
             new Case("idempotent-produce-defective", new Catalogue.Reference("produce.before-apply-disconnect-idempotent", "4"), publisher(false)),
