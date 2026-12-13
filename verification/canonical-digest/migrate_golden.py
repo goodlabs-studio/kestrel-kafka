@@ -1,4 +1,9 @@
 #!/usr/bin/env python3
+# -- LICENSE HEADER -------------------------------------------
+# SPDX-FileCopyrightText: 2026 GoodLabs Studio
+# SPDX-License-Identifier: Apache-2.0
+# -- END LICENSE HEADER ---------------------------------------
+
 """One-off migration of the golden definition-digest baseline to the canonical encoding (#525, S22).
 
 Inputs: the golden file, old.tsv (key TAB digest, produced by the encoder of the base commit over the registered definitions, the derived
