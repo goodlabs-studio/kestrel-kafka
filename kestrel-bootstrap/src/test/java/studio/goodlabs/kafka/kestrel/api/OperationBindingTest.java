@@ -378,6 +378,18 @@ class OperationBindingTest {
         });
     }
 
+    @Test void aBackendThatAdvertisesTheControllerEndpointAndPresentsNoneIsAnInfrastructureErrorAndTheBindingIsNeverOpened() throws Exception {
+        withKestrel((kestrel, backend, target) -> {
+            backend.advertisesControllerWithoutOne = true;
+            var binding = new Script();
+            binding.capabilities = ADMINISTERING.withControllerEndpoint();
+            var outcome = run(kestrel, target, directController(), binding);
+            assertInstanceOf(ScenarioOutcome.InfrastructureError.class, outcome);
+            assertEquals(0, binding.opened.get(), "a binding is never invoked with an unsatisfied connection requirement");
+            assertTrue(binding.calls.isEmpty());
+        });
+    }
+
     @Test void aPlanThatNeedsInterventionsIsRefusedWhenTheBindingDeclaresNoneOrNotTheOneChosenOrTheChoiceIsMissing() throws Exception {
         withKestrel((kestrel, backend, target) -> {
             var intervening = definition(Duration.ofSeconds(20), List.of("cut"));

@@ -53,12 +53,14 @@ final class ExternalRunCases {
         volatile Optional<String> version=Optional.empty();
         /** The controller endpoint the sessions of this provider present: none unless a test states one (the backend then advertises the capability too). */
         volatile Optional<BootstrapEndpoints> controller=Optional.empty();
+        /** A broken backend: it advertises the controller capability and presents no endpoint. */
+        volatile boolean advertisesControllerWithoutOne=false;
         @Override public String name(){return "external-control-double";}
         @Override public ClusterBackend create(Map<String,String> options){
             created.incrementAndGet(); return new ClusterBackend(){
         @Override public java.util.Optional<String> implementationVersion() { return version; }
 
-                final BackendCapabilities caps=controller.isPresent()?BackendCapabilities.of(CoreCapabilities.OBSERVATION,CoreCapabilities.CONTROLLER_ENDPOINT):BackendCapabilities.of(CoreCapabilities.OBSERVATION);
+                final BackendCapabilities caps=controller.isPresent()||advertisesControllerWithoutOne?BackendCapabilities.of(CoreCapabilities.OBSERVATION,CoreCapabilities.CONTROLLER_ENDPOINT):BackendCapabilities.of(CoreCapabilities.OBSERVATION);
                 public BackendCapabilities capabilities(){return caps;}
                 public PreflightResult preflight(ClusterSpecification spec,Set<CapabilityRequirement> required){var missing=caps.missing(required);return missing.isEmpty()?new PreflightResult.Supported():new PreflightResult.Unsupported(missing,"test double lacks capability");}
                 public ClusterSession start(ClusterSpecification spec){started.incrementAndGet();return new ClusterSession(){

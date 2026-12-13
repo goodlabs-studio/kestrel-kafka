@@ -229,6 +229,10 @@ public final class ManagedActorExecution {
                 if (!plan.checkpoints().equals(checkpoints.names())) throw new IllegalStateException("selected checkpoints differ from actor plan");
                 // The controller endpoint is handed only to a plan that needs it: a binding that was not asked for a direct exchange is never given a socket to the controller.
                 var controller = PerformerRequirement.controllerEndpoints(plan).isEmpty() ? Optional.<studio.goodlabs.kafka.kestrel.domain.cluster.BootstrapEndpoints>empty() : checkpoints.controllerEndpoints();
+                // The invariant of the negotiation: a plan that needs the controller is never opened with that requirement unsatisfied. A backend that advertised the capability
+                // and presents no endpoint is broken, not unsupported: the run ends as an infrastructure error before the binding is invoked.
+                if (!PerformerRequirement.controllerEndpoints(plan).isEmpty() && controller.isEmpty())
+                    throw new IllegalStateException("the backend advertises session.controller-endpoint but presents no controller endpoint; the binding was not opened");
                 var context = new OperationBinding.BindingContext() {
                     @Override public String runId() { return run.runId(); }
                     @Override public Clock clock() { return Clock.systemUTC(); }
