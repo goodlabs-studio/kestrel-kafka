@@ -29,7 +29,7 @@ import (
 var (
 	// What the order publisher can perform and passes: experiments the host selects, none of which the binding knows by name.
 	idempotentProduce = reference{"produce.before-apply-disconnect-idempotent", "4"}
-	heldHead          = reference{"produce.held-head-pipeline", "5"}
+	heldHead          = reference{"produce.held-head-pipeline", "6"}
 	// The typed successors of the first catalogue's phase recipes (#525, S7c): the recipe a consumer once drove phase by phase is bound like any other.
 	lostAcknowledgement = reference{"produce.after-apply-response-loss-retry", "11"}
 	leaderMoveRetry     = reference{"produce.leader-move-retry", "5"}
@@ -45,8 +45,8 @@ var (
 	// the read, poll and commit families performed by a team's consumer application (consumer-bound qualification, S21)
 	directRetention      = reference{"fetch.retention-reset-policy", "5"}
 	groupMemberLifecycle = reference{"consumer.native-classic-lifecycle", "3"}
-	replicaShortfall     = reference{"produce.after-append-replica-shortfall", "6"}
-	duplicateSequence    = reference{"produce.duplicate-sequence-relay", "4"}
+	replicaShortfall     = reference{"produce.after-append-replica-shortfall", "7"}
+	duplicateSequence    = reference{"produce.duplicate-sequence-relay", "5"}
 	// a stale and a future leader epoch on an exact name-addressed Fetch and ListOffsets
 	fencedEpoch = reference{"fetch.fenced-epoch-relay", "6"}
 	futureEpoch = reference{"fetch.future-epoch-relay", "6"}

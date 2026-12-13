@@ -6,6 +6,8 @@
 package studio.goodlabs.kafka.kestrel.tests.kfake;
 
 import java.util.ArrayList;
+import studio.goodlabs.kafka.kestrel.domain.assertion.ActionAnswerOracle;
+import studio.goodlabs.kafka.kestrel.domain.assertion.Assertion;
 import studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload;
 import studio.goodlabs.kafka.kestrel.domain.scenario.PlannedAction;
 import studio.goodlabs.kafka.kestrel.domain.scenario.PortableScenario;
@@ -30,5 +32,16 @@ final class DerivedDefinitions {
                 scenario.variants(), scenario.premises(), scenario.resolvedFrom()),
                 new studio.goodlabs.kafka.kestrel.domain.scenario.WorkloadContract.ActorPlan(
                         new ActorWorkload(workload.topic(), workload.actors(), actions, workload.interventionCheckpoints(), workload.initiallyAbsentPartitions())));
+    }
+
+    /** The same experiment with every answer the definition states turned into the explicit statement that the answer is observed only (every receipt is still required). */
+    static PortableScenario observedOnly(PortableScenario definition) {
+        var scenario = definition.scenario();
+        var assertions = new ArrayList<Assertion>();
+        for (var assertion : scenario.assertions())
+            assertions.add(assertion instanceof ActionAnswerOracle answers
+                    ? new ActionAnswerOracle(answers.answers().stream().<ActionAnswerOracle.Answer>map(a -> new ActionAnswerOracle.Observed(a.action())).toList()) : assertion);
+        return new PortableScenario(new Scenario(scenario.name(), scenario.cluster(), scenario.requirements(), scenario.steps(), assertions, scenario.deadline(), scenario.compatibility(),
+                scenario.variants(), scenario.premises(), scenario.resolvedFrom()), definition.workload());
     }
 }

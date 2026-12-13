@@ -159,6 +159,16 @@ public final class DefinitionEncoder {
         return d.build();
     }
 
+    /** A count and every dimension it narrows by, each stated only when the claim uses it (so a count that does not is encoded as it always was). */
+    private static CountAssertion countAssertion(CountOracle count) {
+        var b = CountAssertion.newBuilder().setApiKey(count.api().value()).setTarget(CountTarget.valueOf("COUNT_TARGET_"+count.target().name()))
+                .setComparison(CountComparison.valueOf("COUNT_COMPARISON_"+count.comparison().name())).setExpected(count.expected())
+                .setAfterWitness(count.afterWitness()).setThroughWitness(count.throughWitness()).setNamedTopic(count.namedTopic());
+        count.error().ifPresent(code -> b.setErrorCode(code.value()));
+        count.atMost().ifPresent(b::setAtMost);
+        count.partition().ifPresent(p -> b.setPartition(partition(p)));
+        return b.build();
+    }
     private static TopicPartitionRef partition(TopicPartition p) { return TopicPartitionRef.newBuilder().setTopic(p.topic()).setPartition(p.partition()).build(); }
     public static ScenarioStep step(Step step) {
         var b=ScenarioStep.newBuilder();
@@ -295,7 +305,7 @@ public final class DefinitionEncoder {
         else if(a instanceof studio.goodlabs.kafka.kestrel.domain.assertion.RequestObservedAssertion observed) {
             var request = studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.RequestObservedAssertion.newBuilder().setAtLeast(observed.atLeast());
             observed.api().ifPresent(api->request.setApiKey(api.value())); b.setRequestObserved(request);
-        } else if(a instanceof CountOracle count) b.setCount(CountAssertion.newBuilder().setApiKey(count.api().value()).setTarget(CountTarget.valueOf("COUNT_TARGET_"+count.target().name())).setComparison(CountComparison.valueOf("COUNT_COMPARISON_"+count.comparison().name())).setExpected(count.expected()).setAfterWitness(count.afterWitness()).setThroughWitness(count.throughWitness()).setNamedTopic(count.namedTopic()));
+        } else if(a instanceof CountOracle count) b.setCount(countAssertion(count));
         else if(a instanceof GroupChurnOracle churn) b.setGroupChurn(GroupChurnAssertion.newBuilder().setGroup(churn.group()).setTopic(churn.topic())
                 .setPartitions(churn.partitions()).setRoutingStart(churn.routingStart()).setBefore(churn.before()).setAfter(churn.after())
                 .setTopologyAfter(churn.topologyAfter()).setRequireRejoin(churn.requireRejoin()));
@@ -373,9 +383,6 @@ public final class DefinitionEncoder {
             x.broker().ifPresent(b2::setBroker); b.setPartitionTraffic(b2);
         }
         else if(a instanceof ProducerReinitializationOracle x) b.setProducerReinitialization(ProducerReinitializationAssertion.newBuilder().setPartition(partition(x.partition())).setRuleId(x.rule().value()).setBefore(x.before()).setAfter(x.after()).setMaxAttempts(x.maxAttempts()).setCold(x.cold()));
-        else if(a instanceof PartitionRequestWindowOracle count) b.setPartitionRequestWindow(PartitionRequestWindowAssertion.newBuilder()
-                .setApiKey(count.api().value()).setPartition(partition(count.partition())).setBefore(count.before()).setAfter(count.after())
-                .setMinimum(count.minimum()).setMaximum(count.maximum()));
         else if(a instanceof KeyedLogOracle x)b.setKeyedLog(KeyedLogAssertion.newBuilder().setActor(x.actor()).addAllProduce(x.produces().stream().map(r->ActionRefs.encode(r,form)).toList()).setTopic(x.topic()).addAllLogWitnesses(x.logWitnesses()));
         else if(a instanceof BrokerLifecycleOracle x) b.setBrokerLifecycle(BrokerLifecycleAssertion.newBuilder().setPartition(partition(x.partition())).setChangedBroker(x.changedBroker()).setOldLeader(x.oldLeader()).setNewLeader(x.newLeader()).setKind(BrokerLifecycleAssertion.Kind.valueOf("KIND_"+x.kind().name())).setBefore(x.before()).setAbsent(x.absent()).setReady(x.ready()).setRecovered(x.recovered()).setTerminal(x.terminal()));
         else if(a instanceof TopologyRecoveryOracle recovery) {

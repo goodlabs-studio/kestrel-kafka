@@ -95,7 +95,10 @@ class SuccessorQualificationTest {
      * The experiments a consumer derived from a catalogue revision by changing one stated input, and the derivation each is qualified for. They are not catalogue revisions and
      * claim nothing for the revision they were derived from: they are held to the same standard (a recorded pass and a recorded non-pass on both surfaces) under their own name.
      */
-    private static final Map<Recorded, String> DERIVED = Map.of(new Recorded(ConsumerBindingWorkflowTest.SHORTFALL, "every exact Produce at v10"), "the exact Produce at version 10");
+    private static final Map<Recorded, String> DERIVED = Map.of(
+            new Recorded(ConsumerBindingWorkflowTest.SHORTFALL, "every exact Produce at v10"), "the exact Produce at version 10",
+            new Recorded(ConsumerBindingWorkflowTest.SHORTFALL, "every answer observed only"), "an observed-only statement, which still requires every receipt (exact Produce)",
+            new Recorded(ConsumerBindingWorkflowTest.RETENTION, "every answer observed only"), "an observed-only statement, which still requires every receipt (poll and offsets)");
 
     /** The experiments the team's order publisher performs beside the successors of the retired phase recipes (the first catalogue the equivalence fixtures were recorded for). */
     private static final List<Catalogue.Reference> PUBLISHER_BOUND = List.of(new Catalogue.Reference("produce.before-apply-disconnect-idempotent", "4"),

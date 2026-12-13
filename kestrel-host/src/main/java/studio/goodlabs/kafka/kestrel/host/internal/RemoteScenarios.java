@@ -30,7 +30,6 @@ import studio.goodlabs.kafka.kestrel.domain.assertion.CountOracle;
 import studio.goodlabs.kafka.kestrel.domain.assertion.FaultApplicationWindowOracle;
 import studio.goodlabs.kafka.kestrel.domain.assertion.EvidenceAssertion;
 import studio.goodlabs.kafka.kestrel.domain.assertion.FaultEffectivenessOracle;
-import studio.goodlabs.kafka.kestrel.domain.assertion.NeverObservedOracle;
 import studio.goodlabs.kafka.kestrel.domain.assertion.NoLossOracle;
 import studio.goodlabs.kafka.kestrel.domain.assertion.NoUnjustifiedDuplicatesOracle;
 import studio.goodlabs.kafka.kestrel.domain.assertion.ObservedOrderOracle;
@@ -45,7 +44,6 @@ import studio.goodlabs.kafka.kestrel.domain.assertion.LogValuesOracle;
 import studio.goodlabs.kafka.kestrel.domain.assertion.GroupTrafficOracle;
 import studio.goodlabs.kafka.kestrel.domain.assertion.GroupBindingOracle;
 import studio.goodlabs.kafka.kestrel.domain.assertion.TransactionRequestOracle;
-import studio.goodlabs.kafka.kestrel.domain.assertion.PartitionRequestWindowOracle;
 import studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation;
 import studio.goodlabs.kafka.kestrel.domain.cluster.TopicSpec;
 import studio.goodlabs.kafka.kestrel.domain.kafka.BrokerId;
@@ -891,16 +889,16 @@ final class RemoteScenarios {
                     if (!count.hasExpected()) {
                         throw new IllegalArgumentException("expected must be stated (0 is a real claim, so not set is not 0)");
                     }
-                    return new CountOracle(requiredApi(count.hasApiKey(), count.getApiKey()), target,
+                    CountOracle counted = new CountOracle(requiredApi(count.hasApiKey(), count.getApiKey()), target,
                             comparison(count.getComparison().name(), count.getComparison() == RemoteProto.CountComparison.COUNT_COMPARISON_AT_LEAST,
                                     count.getComparison() == RemoteProto.CountComparison.COUNT_COMPARISON_AT_MOST,
                                     count.getComparison() == RemoteProto.CountComparison.COUNT_COMPARISON_EXACTLY),
                             count.getExpected(),binding.apply(count.getAfterWitness()),binding.apply(count.getThroughWitness()),binding.apply(count.getNamedTopic()));
-                }
-                case NEVER_OBSERVED: {
-                    RemoteProto.NeverObservedAssertion never = wire.getNeverObserved();
-                    return new NeverObservedOracle(requiredApi(never.hasApiKey(), never.getApiKey()),
-                            never.hasErrorCode() ? Optional.of(KafkaErrorCode.of(never.getErrorCode())) : Optional.empty());
+                    // each further dimension is a claim of its own and is stated only when used; the oracle refuses the combinations that mean nothing
+                    if (count.hasAtMost()) counted = counted.andAtMost(count.getAtMost());
+                    if (count.hasPartition()) counted = counted.onPartition(partitionOf(true, count.getPartition(), binding));
+                    if (count.hasErrorCode()) counted = counted.reportingError(KafkaErrorCode.of(count.getErrorCode()));
+                    return counted;
                 }
                 case OBSERVED_ORDER: {
                     List<KafkaApiKey> order = new ArrayList<>();
@@ -1082,12 +1080,6 @@ final class RemoteScenarios {
                 case PRODUCER_REINITIALIZATION: {
                     var x=wire.getProducerReinitialization();
                     return new studio.goodlabs.kafka.kestrel.domain.assertion.ProducerReinitializationOracle(partitionOf(x.hasPartition(),x.getPartition(),binding),new RuleId(binding.apply(x.getRuleId())),binding.apply(x.getBefore()),binding.apply(x.getAfter()),x.getMaxAttempts(),x.getCold());
-                }
-                case PARTITION_REQUEST_WINDOW: {
-                    var c=wire.getPartitionRequestWindow();
-                    if(!c.hasMinimum() || !c.hasMaximum()) throw new IllegalArgumentException("request window needs both bounds");
-                    return new PartitionRequestWindowOracle(requiredApi(c.hasApiKey(),c.getApiKey()),partitionOf(c.hasPartition(),c.getPartition(),binding),
-                            binding.apply(c.getBefore()),binding.apply(c.getAfter()),c.getMinimum(),c.getMaximum());
                 }
                 case GROUP_RECOVERY: {
                     RemoteProto.GroupRecoveryAssertion group = wire.getGroupRecovery();

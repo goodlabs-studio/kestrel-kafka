@@ -398,6 +398,37 @@ func exactProduceAt(t *testing.T, d *remotev1.ScenarioDefinition, version uint32
 	}
 }
 
+// observedOnlyEquivalents are the experiments an observed-only statement derives from a revision: every answer the definition states becomes the explicit statement
+// that the answer is observed only, and every receipt is still required (owner review of S21).
+var observedOnlyEquivalents = []struct {
+	file       string
+	ref        reference
+	unreported bool
+}{
+	{"wire-produce-shortfall-observed-only", replicaShortfall, false},
+	{"wire-produce-shortfall-observed-only-unreported", replicaShortfall, true},
+	{"direct-consumer-retention-observed-only", directRetention, false},
+	{"direct-consumer-retention-observed-only-unreported", directRetention, true},
+}
+
+// observedOnly turns every answer the definition states into the statement that the answer is observed only; the result is a derived definition, as the Java side authors it.
+func observedOnly(t *testing.T, d *remotev1.ScenarioDefinition) {
+	t.Helper()
+	d.Revision, d.Parameters, d.Arguments = "", nil, nil
+	changed := 0
+	for _, assertion := range d.GetAssertions() {
+		if statement := assertion.GetActionAnswer(); statement != nil {
+			for _, answer := range statement.GetAnswers() {
+				answer.Answer = &remotev1.ActionAnswer_ObservedOnly{ObservedOnly: &remotev1.ObservedOnlyAnswer{}}
+				changed++
+			}
+		}
+	}
+	if changed == 0 {
+		t.Fatalf("the definition states no answer")
+	}
+}
+
 // laneStoryNotCompared are the runs of a consumer that reports nothing of what it did (the lane story before the same INVALID verdict differs by a checkpoint).
 var laneStoryNotCompared = map[string]bool{"coordinator-discovery-unreported": true, "acknowledged-durability-unreported": true, "metadata-produce-fetch-roundtrip-unreported": true,
 	"request-triggered-leader-move-unreported": true, "leader-move-retry-unreported": true, "direct-consumer-retention-unreported": true, "group-member-lifecycle-unreported": true,
@@ -405,7 +436,8 @@ var laneStoryNotCompared = map[string]bool{"coordinator-discovery-unreported": t
 	"partition-read-fenced-epoch-unreported": true, "partition-read-future-epoch-unreported": true, "topic-admin-delete-unreported": true, "topic-admin-expand-unreported": true, "group-members-cooperative-churn-unreported": true, "group-members-explicit-leave-unreported": true,
 	// an observation that is not evidence at all (the members' claims overlap) ends the remote run at the invocation that reported it, the local one at the next checkpoint
 	"group-members-cooperative-churn-claims-every-partition": true, "group-members-explicit-leave-claims-every-partition": true,
-	"transaction-wire-continuity-unreported": true, "transaction-wire-repeated-abort-unreported": true, "transaction-wire-competing-sockets-unreported": true, "transaction-wire-unknown-producer-reinit-unreported": true, "transaction-wire-wrong-epoch-recovery-unreported": true, "transaction-wire-fenced-end-relay-unreported": true, "wire-produce-v10-replica-shortfall-unreported": true}
+	"transaction-wire-continuity-unreported": true, "transaction-wire-repeated-abort-unreported": true, "transaction-wire-competing-sockets-unreported": true, "transaction-wire-unknown-producer-reinit-unreported": true, "transaction-wire-wrong-epoch-recovery-unreported": true, "transaction-wire-fenced-end-relay-unreported": true, "wire-produce-v10-replica-shortfall-unreported": true,
+	"wire-produce-shortfall-observed-only-unreported": true, "direct-consumer-retention-observed-only-unreported": true}
 
 func TestEquivalence_TheGoRemoteBindingIsJudgedLikeTheJavaLocalBinding(t *testing.T) {
 	s := connect(t)
@@ -417,6 +449,7 @@ func TestEquivalence_TheGoRemoteBindingIsJudgedLikeTheJavaLocalBinding(t *testin
 		declaration    string
 		expectedToFail string
 		produceVersion uint32
+		observedOnly   bool
 	}
 	var cases []bound
 	for _, experiment := range equivalents {
@@ -427,34 +460,41 @@ func TestEquivalence_TheGoRemoteBindingIsJudgedLikeTheJavaLocalBinding(t *testin
 		if experiment.impatient {
 			publisher.Impatient()
 		}
-		cases = append(cases, bound{experiment.file, experiment.ref, publisher.Binding(), "order-publisher", experiment.expectedToFail, 0})
+		cases = append(cases, bound{experiment.file, experiment.ref, publisher.Binding(), "order-publisher", experiment.expectedToFail, 0, false})
 	}
 	for _, experiment := range ledgerEquivalents {
 		ledger := rb.NewLedgerWriter()
 		if experiment.lazy {
 			ledger.BeginsLazily()
 		}
-		cases = append(cases, bound{experiment.file, experiment.ref, ledger.Binding(), "ledger-writer", "", 0})
+		cases = append(cases, bound{experiment.file, experiment.ref, ledger.Binding(), "ledger-writer", "", 0, false})
 	}
 	for _, experiment := range unreportedEquivalents {
-		cases = append(cases, bound{experiment.file, experiment.ref, rb.Unreported(rb.NewOrderPublisher(true).Binding()), "order-publisher", "", 0})
+		cases = append(cases, bound{experiment.file, experiment.ref, rb.Unreported(rb.NewOrderPublisher(true).Binding()), "order-publisher", "", 0, false})
 	}
 	for _, experiment := range groupEquivalents {
-		cases = append(cases, bound{experiment.file, experiment.ref, rb.NewGroupClient(experiment.defect).Binding(), "group-client", "", 0})
+		cases = append(cases, bound{experiment.file, experiment.ref, rb.NewGroupClient(experiment.defect).Binding(), "group-client", "", 0, false})
 	}
 	for _, experiment := range consumerEquivalents {
 		binding := rb.NewConsumerClient(experiment.defect).Binding()
 		if experiment.unreported {
 			binding = rb.Unreported(binding)
 		}
-		cases = append(cases, bound{experiment.file, experiment.ref, binding, "consumer-client", "", 0})
+		cases = append(cases, bound{experiment.file, experiment.ref, binding, "consumer-client", "", 0, false})
 	}
 	for _, experiment := range producedAtEquivalents {
 		binding := rb.NewConsumerClient(experiment.defect).Binding()
 		if experiment.unreported {
 			binding = rb.Unreported(binding)
 		}
-		cases = append(cases, bound{experiment.file, experiment.ref, binding, "consumer-client", "", experiment.version})
+		cases = append(cases, bound{experiment.file, experiment.ref, binding, "consumer-client", "", experiment.version, false})
+	}
+	for _, experiment := range observedOnlyEquivalents {
+		binding := rb.NewConsumerClient(rb.ConsumerHonest).Binding()
+		if experiment.unreported {
+			binding = rb.Unreported(binding)
+		}
+		cases = append(cases, bound{experiment.file, experiment.ref, binding, "consumer-client", "", 0, true})
 	}
 	for i, experiment := range cases {
 		binding := experiment.binding
@@ -464,6 +504,9 @@ func TestEquivalence_TheGoRemoteBindingIsJudgedLikeTheJavaLocalBinding(t *testin
 		}
 		if experiment.produceVersion != 0 {
 			exactProduceAt(t, d, experiment.produceVersion)
+		}
+		if experiment.observedOnly {
+			observedOnly(t, d)
 		}
 		run := s.createBound(t, fmt.Sprintf("equivalence-%d", i), d, binding.Declaration(experiment.declaration, "1.0.0"))
 		ended := s.serve(s.scenarios, run, binding, rb.NewJournal())
@@ -476,6 +519,9 @@ func TestEquivalence_TheGoRemoteBindingIsJudgedLikeTheJavaLocalBinding(t *testin
 		derivation := ""
 		if experiment.produceVersion != 0 {
 			derivation = fmt.Sprintf("every exact Produce at v%d", experiment.produceVersion)
+		}
+		if experiment.observedOnly {
+			derivation = "every answer observed only"
 		}
 		got := shapeOf(experiment.ref, result, events, !laneStoryNotCompared[experiment.file], derivation)
 		path := filepath.Join("..", "contracts", "equivalence", experiment.file+".shape")

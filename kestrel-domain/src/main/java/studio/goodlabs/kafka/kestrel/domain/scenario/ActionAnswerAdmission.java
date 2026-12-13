@@ -60,6 +60,7 @@ public final class ActionAnswerAdmission {
         if (a instanceof AwaitAssignment) return ActionAnswerOracle.AssignmentShares.class;
         if (a instanceof ExternalFinish) return ActionAnswerOracle.ExternalValues.class;
         if (a instanceof ProcessOne) return ActionAnswerOracle.ProcessedInput.class;
+        if (a instanceof RecoverTransaction r && r.record().isEmpty()) return ActionAnswerOracle.ProcessedInput.class;
         return null;
     }
 

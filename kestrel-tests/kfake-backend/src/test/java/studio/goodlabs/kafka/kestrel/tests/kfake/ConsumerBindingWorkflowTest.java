@@ -8,7 +8,6 @@ package studio.goodlabs.kafka.kestrel.tests.kfake;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import java.time.Duration;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
@@ -20,14 +19,10 @@ import studio.goodlabs.kafka.kestrel.api.Kestrel;
 import studio.goodlabs.kafka.kestrel.api.OperationBinding;
 import studio.goodlabs.kafka.kestrel.api.RunPolicy;
 import studio.goodlabs.kafka.kestrel.bootstrap.BackendRegistry;
-import studio.goodlabs.kafka.kestrel.domain.assertion.ActionAnswerOracle;
-import studio.goodlabs.kafka.kestrel.domain.assertion.Assertion;
 import studio.goodlabs.kafka.kestrel.domain.assertion.AssertionResult;
 import studio.goodlabs.kafka.kestrel.domain.outcome.ScenarioOutcome;
 import studio.goodlabs.kafka.kestrel.domain.scenario.Arguments;
 import studio.goodlabs.kafka.kestrel.domain.scenario.Catalogue;
-import studio.goodlabs.kafka.kestrel.domain.scenario.PortableScenario;
-import studio.goodlabs.kafka.kestrel.domain.scenario.Scenario;
 
 /**
  * The consumer-bound qualification of the read, poll and commit families on the Java surface (#525, S21): a team's consumer application
@@ -48,8 +43,8 @@ class ConsumerBindingWorkflowTest {
     /** A member of a consumer group that consumes, commits and leaves. */
     static final Catalogue.Reference LIFECYCLE = new Catalogue.Reference("consumer.native-classic-lifecycle", "3");
     /** An exact Produce request refused by the broker after it was applied, on the connection to the leader, beside the application's own publisher and a read of the log. */
-    static final Catalogue.Reference SHORTFALL = new Catalogue.Reference("produce.after-append-replica-shortfall", "6");
-    static final Catalogue.Reference DUPLICATE = new Catalogue.Reference("produce.duplicate-sequence-relay", "4");
+    static final Catalogue.Reference SHORTFALL = new Catalogue.Reference("produce.after-append-replica-shortfall", "7");
+    static final Catalogue.Reference DUPLICATE = new Catalogue.Reference("produce.duplicate-sequence-relay", "5");
     /** A stale and a future leader epoch on an exact name-addressed Fetch (and ListOffsets), relayed from the actual leader, and a normal consumer's read of the record afterwards. */
     static final Catalogue.Reference FENCED_EPOCH = new Catalogue.Reference("fetch.fenced-epoch-relay", "6");
     static final Catalogue.Reference FUTURE_EPOCH = new Catalogue.Reference("fetch.future-epoch-relay", "6");
@@ -232,23 +227,12 @@ class ConsumerBindingWorkflowTest {
         }
     }
 
-    /** The same experiment with every answer the definition states turned into the explicit statement that the answer is observed only (the receipt is still required). */
-    private static PortableScenario observedOnly(PortableScenario definition) {
-        var scenario = definition.scenario();
-        var assertions = new ArrayList<Assertion>();
-        for (var assertion : scenario.assertions())
-            assertions.add(assertion instanceof ActionAnswerOracle answers
-                    ? new ActionAnswerOracle(answers.answers().stream().<ActionAnswerOracle.Answer>map(a -> new ActionAnswerOracle.Observed(a.action())).toList()) : assertion);
-        return new PortableScenario(new Scenario(scenario.name(), scenario.cluster(), scenario.requirements(), scenario.steps(), assertions, scenario.deadline(), scenario.compatibility(),
-                scenario.variants(), scenario.premises(), scenario.resolvedFrom()), definition.workload());
-    }
-
     @Test void anObservedOnlyDeclarationStillRequiresTheReceiptsOfThePollsAndRefusesARunThatRemovedThem() throws Exception {
         try (var sidecar = new SidecarProcess(0);
                 var registry = BackendRegistry.of(List.of(new KfakeBackendProvider()));
                 var kestrel = Kestrel.builder().sharedRegistry(registry).build()) {
             for (var recipe : RECIPES) {
-                var derived = observedOnly(kestrel.catalogue().instantiate(recipe, Arguments.of()).definition());
+                var derived = DerivedDefinitions.observedOnly(kestrel.catalogue().instantiate(recipe, Arguments.of()).definition());
                 var honest = kestrel.scenarios().run(ExecutionRequest.of(derived).on(target(sidecar)).policy(JUDGED).operations(new ConsumerClientBinding(ConsumerClientBinding.Defect.NONE)), BOUND).scenario().outcome();
                 assertThat(honest).as("observed only, every receipt reported, %s: %s", recipe, honest).isInstanceOf(ScenarioOutcome.Passed.class);
                 var removed = kestrel.scenarios().run(ExecutionRequest.of(derived).on(target(sidecar)).policy(JUDGED).operations(new UnreportingBinding(new ConsumerClientBinding(ConsumerClientBinding.Defect.NONE))), BOUND).scenario().outcome();

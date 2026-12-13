@@ -9,12 +9,11 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import java.time.Duration;
 import java.util.List;
-import java.util.Optional;
 import java.util.Set;
 import org.junit.jupiter.api.Test;
 import studio.goodlabs.kafka.kestrel.application.port.out.WorkloadDriver;
 import studio.goodlabs.kafka.kestrel.domain.assertion.Assertion;
-import studio.goodlabs.kafka.kestrel.domain.assertion.NeverObservedOracle;
+import studio.goodlabs.kafka.kestrel.domain.assertion.CountOracle;
 import studio.goodlabs.kafka.kestrel.domain.assertion.ObservedOrderOracle;
 import studio.goodlabs.kafka.kestrel.domain.assertion.RecoveryOracle;
 import studio.goodlabs.kafka.kestrel.domain.assertion.WorkloadObservations;
@@ -60,12 +59,12 @@ class TraceOracleRunnerTest {
 
     @Test
     void anApiThatWasNeverRequestedIsPassedOnTheCompleteTraceAndOneThatWasIsFailed() {
-        assertThat(run(scenario(new NeverObservedOracle(KnownKafkaIds.FETCH, Optional.empty())), 2))
+        assertThat(run(scenario(CountOracle.never(KnownKafkaIds.FETCH)), 2))
                 .isInstanceOf(ScenarioOutcome.Passed.class);
 
-        assertThat(run(scenario(new NeverObservedOracle(KnownKafkaIds.PRODUCE, Optional.empty())), 2))
+        assertThat(run(scenario(CountOracle.never(KnownKafkaIds.PRODUCE)), 2))
                 .isInstanceOfSatisfying(ScenarioOutcome.Failed.class, failed ->
-                        assertThat(failed.detail()).contains("2 request(s)"));
+                        assertThat(failed.detail()).contains("the trace holds 2, not exactly 0"));
     }
 
     @Test

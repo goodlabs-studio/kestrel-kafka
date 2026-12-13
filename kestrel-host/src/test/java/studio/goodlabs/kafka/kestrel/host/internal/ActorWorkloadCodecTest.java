@@ -375,7 +375,7 @@ class ActorWorkloadCodecTest {
     }
 
     @Test void changedClientObservationObligationChangesDefinitionDigest() {
-        var definition=DefinitionEncoder.definition(Catalogue.instantiate("produce.held-head-pipeline","5",Map.of()));
+        var definition=DefinitionEncoder.definition(Catalogue.instantiate("produce.held-head-pipeline","6",Map.of()));
         var actor=definition.getWorkload().getActorPlan().toBuilder();
         for(int i=0;i<actor.getActionsCount();i++) if(actor.getActions(i).hasNoAcks()) {
             actor.getActionsBuilder(i).getNoAcksBuilder().setTimeoutMillis(3000);
@@ -420,7 +420,7 @@ class ActorWorkloadCodecTest {
     }
     /** The request is the action; what it must answer is the definition's assertion (#525, S21): the assertion moves the identity, and a definition without it is refused. */
     @Test void exactWireExpectationIsTheAssertionsAndFingerprintBound() {
-        var d=DefinitionEncoder.definition(Catalogue.instantiate("produce.after-append-replica-shortfall","6",Map.of()));
+        var d=DefinitionEncoder.definition(Catalogue.instantiate("produce.after-append-replica-shortfall","7",Map.of()));
         int at=-1;for(int i=0;i<d.getAssertionsCount();i++) if(d.getAssertions(i).hasActorWire()) at=i;
         assertTrue(at>=0,"the definition states what the exact Produce must answer");
         var changed=d.toBuilder();
@@ -430,7 +430,7 @@ class ActorWorkloadCodecTest {
         assertThrows(RuntimeException.class,()->RemoteScenarios.toPlan(without,true));
     }
     @Test void unknownActionAndWrongCheckpointFailClosed() {
-        var definition=DefinitionEncoder.definition(Catalogue.instantiate("produce.held-head-pipeline","5",Map.of()));
+        var definition=DefinitionEncoder.definition(Catalogue.instantiate("produce.held-head-pipeline","6",Map.of()));
         assertThrows(IllegalArgumentException.class,()->ActorWorkloadCodec.decode(definition.getWorkload().getActorPlan().toBuilder().addActions(RemoteProto.ActorAction.getDefaultInstance()).build()));
         var actor=definition.getWorkload().getActorPlan().toBuilder();
         for(int i=0;i<actor.getActionsCount();i++) if(actor.getActions(i).hasCheckpoint()) {actor.getActionsBuilder(i).getCheckpointBuilder().setName("different");break;}

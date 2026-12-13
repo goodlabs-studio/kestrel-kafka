@@ -23,7 +23,7 @@ Actor plans are part of the definition digest, including action order and client
 expectations. Clients explicitly negotiate `scenario.actor-workload.v1`; old
 catalogue consumers continue receiving the original linear workload definitions.
 New step and oracle features are `scenario.await-hold.v1`,
-`scenario.assert.group-churn.v1`, and `scenario.assert.partition-window.v1`.
+`scenario.assert.group-churn.v1`, and (S19b: the partition window is a count scoped to a partition) `scenario.assert.partition-count.v1`.
 The host validates the concrete definition, actor lifetimes, partition bounds,
 checkpoint correspondence and unknown nested actor fields before allocating a run.
 Actor v1 currently refuses variants/fragments and structured engine branches.
@@ -46,7 +46,7 @@ negative callback interval is an experimental obligation, not a readiness wait.
   completion, high-watermark and exact-log witnesses, bounded Produce count.
 
 The group oracle uses ordered group/topology witnesses and complete typed request
-attribution; the partition-window oracle refuses incomplete attribution. These
+attribution; the count scoped to a partition refuses incomplete attribution. These
 windows rely on the declared workload boundaries (AT_LEAST_FRONTIER does not
 mean an atomic snapshot). No claim is made that all external traffic is paused.
 

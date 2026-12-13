@@ -1,11 +1,11 @@
-experiment produce.duplicate-sequence-relay 4
-digest sha-256:dd0adf9881a277f5ebdc629a9daed70cc7b877152d36308e4059838c80e74576
+experiment produce.duplicate-sequence-relay 5
+digest sha-256:d3beb6fbdc192f06b7296e9f230237d6686e346f34359c0239ccdfe9244ddbac
 outcome PASSED
-assertion API 0 on orders-0 count in [1,1] true
-assertion API 0 on orders-0 count in [1,1] true
 assertion exact-log:records true
 assertion fault-applied:native-duplicate=1 true
 assertion fault-applied:raw-duplicate=1 true
+assertion request count of API 0 on orders-0 is exactly 1 after after-raw through after-native true
+assertion request count of API 0 on orders-0 is exactly 1 after before-raw through after-raw true
 assertion required client operation outcomes true
 assertion required wire responses true
 lane arrived:raw-ready

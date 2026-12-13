@@ -36,6 +36,9 @@ type OrderPublisher struct {
 	askedMetadata  map[string]bool
 	// impatient is a defect: an observation interval is not observed. The publisher returns at once and reports the whole interval as the time it took.
 	impatient bool
+	// resendsFromANewClient is a defect in how it recovers: a send that gets no answer is not retried and the record is resent from a client of the
+	// publisher's own making, so a write the broker applied is written again.
+	resendsFromANewClient bool
 
 	mu         sync.Mutex
 	publishers map[string]*publisher
@@ -78,6 +81,16 @@ func (p *OrderPublisher) Impatient() *OrderPublisher {
 	return p
 }
 
+// ResendsFromANewClient makes the publisher recover from a lost acknowledgement the wrong way: the send is not retried and the record is resent from a
+// client the publisher makes then. The Kafka client it uses (franz-go) retries an idempotent send until it is answered and offers no way to let it
+// expire, so this publisher does not use idempotence: it has no producer identity at all, and the one it resends from is another client's. KESTREL
+// judges it on the broker's evidence (the retry identity, the exact log, the end offsets and the number of producer identities), never on what the
+// publisher says it did.
+func (p *OrderPublisher) ResendsFromANewClient() *OrderPublisher {
+	p.resendsFromANewClient = true
+	return p
+}
+
 // Binding registers what the publisher can perform: the operations it knows how to do, and the product action it can perform at a pause.
 func (p *OrderPublisher) Binding() *Binding {
 	// --8<-- [start:binding-registration]
@@ -117,9 +130,17 @@ func (p *OrderPublisher) closeAllLocked() {
 }
 
 func (p *OrderPublisher) options(opened Opened, actor string) []kgo.Opt {
+	return p.optionsFor(opened, actor, p.resendsFromANewClient)
+}
+
+// optionsFor is the configuration of a client; expiring is one whose send is not retried but expires, so that the application is the one to deal with it.
+func (p *OrderPublisher) optionsFor(opened Opened, actor string, expiring bool) []kgo.Opt {
 	opts := []kgo.Opt{kgo.SeedBrokers(opened.BootstrapServers...), kgo.ClientID(opened.ClientIDPrefix + "." + actor),
 		kgo.RecordPartitioner(kgo.ManualPartitioner()), kgo.ProduceRequestTimeout(5 * time.Second), kgo.RecordDeliveryTimeout(30 * time.Second),
 		kgo.RetryBackoffFn(func(int) time.Duration { return 50 * time.Millisecond })}
+	if expiring {
+		return append(opts, kgo.RecordRetries(0), kgo.DisableIdempotentWrite(), kgo.RequiredAcks(kgo.LeaderAck()))
+	}
 	if p.resilient {
 		return append(opts, kgo.RecordRetries(5))
 	}
@@ -150,6 +171,22 @@ func (p *OrderPublisher) openPublisher(_ context.Context, call *Call) (*remotev1
 	}
 	p.publishers[actor] = &publisher{client: client}
 	return nil, nil
+}
+
+// replaceClient closes the actor's client and opens another of the same configuration: the application's own way of handling a send that was not answered.
+func (p *OrderPublisher) replaceClient(call *Call, actor string) (*publisher, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if previous, ok := p.publishers[actor]; ok {
+		previous.client.Close()
+	}
+	client, err := kgo.NewClient(p.optionsFor(call.Opened, actor, true)...)
+	if err != nil {
+		return nil, err
+	}
+	replacement := &publisher{client: client}
+	p.publishers[actor] = replacement
+	return replacement, nil
 }
 
 func (p *OrderPublisher) closePublisher(_ context.Context, call *Call) (*remotev1.ActorCompletionReport, error) {
@@ -254,6 +291,15 @@ func (p *OrderPublisher) produce(ctx context.Context, call *Call) (*remotev1.Act
 		wait, cancel := context.WithTimeout(ctx, 60*time.Second)
 		results := pub.client.ProduceSync(wait, p.recordOf(call, topic, input))
 		cancel()
+		if results.FirstErr() != nil && p.resendsFromANewClient {
+			// the application deals with the failure itself: it resends the record from a client it makes now, and that client is a new producer identity
+			if pub, err = p.replaceClient(call, action.GetActor()); err != nil {
+				return nil, err
+			}
+			wait, cancel = context.WithTimeout(ctx, 60*time.Second)
+			results = pub.client.ProduceSync(wait, p.recordOf(call, topic, input))
+			cancel()
+		}
 		if results.FirstErr() != nil && p.resilient {
 			return nil, results.FirstErr()
 		}

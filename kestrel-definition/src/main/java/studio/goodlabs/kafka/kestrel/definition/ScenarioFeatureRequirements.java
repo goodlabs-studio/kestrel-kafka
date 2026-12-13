@@ -167,6 +167,9 @@ public final class ScenarioFeatureRequirements {
         if (d.actorWorkload().map(ActorWorkload::requiresKeyedRecords).orElse(false)) features.add("scenario.keyed-actor-records.v1");
         if (d.actorWorkload().map(ActorWorkload::requiresConsumerOffsets).orElse(false)) features.add("scenario.native-consumer-offsets.v1");
         if (requiresNamedTopicCount(d)) features.add("scenario.assert.named-topic-count.v1");
+        if (requiresPartitionCount(d)) features.add("scenario.assert.partition-count.v1");
+        if (requiresCountRange(d)) features.add("scenario.assert.count-range.v1");
+        if (requiresResponseErrorCount(d)) features.add("scenario.assert.response-error-count.v1");
         if (requiresNativeProducer(d)) features.add("scenario.native-producer.v1");
         if (requiresNativeConsumer(d)) features.add("scenario.native-consumer.v1");
         if (d.actorWorkload().map(w->w.requiresManualGroup() || w.operations().stream().anyMatch(a->a instanceof ActorWorkload.OpenGroupConsumer || a instanceof ActorWorkload.CommitRecord)).orElse(false) || stated(d,ActionAnswerOracle.Polled.class).anyMatch(p->p.delivery() instanceof ActionAnswerOracle.Prefix)) features.add("scenario.manual-group-consumer.v1");
@@ -250,6 +253,9 @@ public final class ScenarioFeatureRequirements {
         return entry.actorWorkload().map(ActorWorkload::requiresNativeConsumer).orElse(false) || entry.scenario().assertions().stream().anyMatch(a->a instanceof GroupTrafficOracle g && (g.joinBeforeSync() || g.expectations().stream().anyMatch(GroupTrafficOracle.Expected::selectCoordinator))) || entry.steps().stream().anyMatch(s->s instanceof Step.AwaitObservation a && a.timeout().isPresent());
     }
     private static boolean requiresNamedTopicCount(Definition entry) {return entry.scenario().assertions().stream().anyMatch(a->a instanceof CountOracle c && !c.namedTopic().isEmpty());}
+    private static boolean requiresPartitionCount(Definition entry) { return entry.scenario().assertions().stream().anyMatch(a->a instanceof CountOracle c && c.partition().isPresent()); }
+    private static boolean requiresCountRange(Definition entry) { return entry.scenario().assertions().stream().anyMatch(a->a instanceof CountOracle c && c.atMost().isPresent()); }
+    private static boolean requiresResponseErrorCount(Definition entry) { return entry.scenario().assertions().stream().anyMatch(a->a instanceof CountOracle c && c.error().isPresent()); }
     private static boolean requiresClosedCount(Definition entry) { return entry.scenario().assertions().stream().anyMatch(a->a instanceof CountOracle c && !c.throughWitness().isEmpty()); }
     private static boolean requiresCountWindow(Definition entry) { return entry.scenario().assertions().stream().anyMatch(a->a instanceof CountOracle c && !c.afterWitness().isEmpty()); }
     private static boolean requiresSeverance(Definition entry) {

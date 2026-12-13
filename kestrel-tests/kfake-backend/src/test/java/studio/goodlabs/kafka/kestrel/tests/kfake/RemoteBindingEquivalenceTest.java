@@ -54,9 +54,12 @@ class RemoteBindingEquivalenceTest {
      * Go side applies the same change to the instantiated definition, so the digest, the verdict and the receipts are the same file.
      */
     private record Case(String file, Catalogue.Reference reference, java.util.function.Supplier<studio.goodlabs.kafka.kestrel.api.OperationBinding> binding, String expectedToFail,
-            int produceVersion) {
-        Case(String file, Catalogue.Reference reference, java.util.function.Supplier<studio.goodlabs.kafka.kestrel.api.OperationBinding> binding, String expectedToFail) { this(file, reference, binding, expectedToFail, 0); }
-        Case(String file, Catalogue.Reference reference, java.util.function.Supplier<studio.goodlabs.kafka.kestrel.api.OperationBinding> binding) { this(file, reference, binding, "", 0); }
+            int produceVersion, boolean observedOnly) {
+        Case(String file, Catalogue.Reference reference, java.util.function.Supplier<studio.goodlabs.kafka.kestrel.api.OperationBinding> binding, String expectedToFail) { this(file, reference, binding, expectedToFail, 0, false); }
+        Case(String file, Catalogue.Reference reference, java.util.function.Supplier<studio.goodlabs.kafka.kestrel.api.OperationBinding> binding) { this(file, reference, binding, "", 0, false); }
+        Case(String file, Catalogue.Reference reference, java.util.function.Supplier<studio.goodlabs.kafka.kestrel.api.OperationBinding> binding, String expectedToFail, int produceVersion) { this(file, reference, binding, expectedToFail, produceVersion, false); }
+        /** The same experiment with every answer it states turned into the statement that the answer is observed only (the receipts are still required). */
+        static Case observedOnly(String file, Catalogue.Reference reference, java.util.function.Supplier<studio.goodlabs.kafka.kestrel.api.OperationBinding> binding) { return new Case(file, reference, binding, "", 0, true); }
     }
 
     private static java.util.function.Supplier<studio.goodlabs.kafka.kestrel.api.OperationBinding> publisher(boolean resilient) { return () -> new OrderPublisherBinding(resilient); }
@@ -66,10 +69,10 @@ class RemoteBindingEquivalenceTest {
 
     private static final List<Case> CASES = List.of(
             new Case("idempotent-produce", new Catalogue.Reference("produce.before-apply-disconnect-idempotent", "4"), publisher(true)),
-            new Case("held-head-pipeline", new Catalogue.Reference("produce.held-head-pipeline", "5"), publisher(true)),
+            new Case("held-head-pipeline", new Catalogue.Reference("produce.held-head-pipeline", "6"), publisher(true)),
             // Elapsed time is the engine's (S16): the quiet interval of this experiment is measured around the invocation, so the same experiment bound to a publisher
             // that returns at once is Invalid, however much time its own receipt says went by.
-            new Case("held-head-pipeline-impatient", new Catalogue.Reference("produce.held-head-pipeline", "5"), impatientPublisher()),
+            new Case("held-head-pipeline-impatient", new Catalogue.Reference("produce.held-head-pipeline", "6"), impatientPublisher()),
             new Case("unknown-producer-recovery", new Catalogue.Reference("produce.unknown-producer-recovery", "2"), publisher(true)),
             new Case("existing-client-leader-move", new Catalogue.Reference("produce.existing-client-leader-move", "4"), publisher(true)),
             new Case("idempotent-produce-defective", new Catalogue.Reference("produce.before-apply-disconnect-idempotent", "4"), publisher(false)),
@@ -169,7 +172,12 @@ class RemoteBindingEquivalenceTest {
             // same experiment as the shortfall above with the version the only difference, derived by the consumer's own test, never a catalogue revision.
             new Case("wire-produce-v10-replica-shortfall", ConsumerBindingWorkflowTest.SHORTFALL, consumer(ConsumerClientBinding.Defect.NONE), "", 10),
             new Case("wire-produce-v10-replica-shortfall-unreported", ConsumerBindingWorkflowTest.SHORTFALL, () -> new UnreportingBinding(new ConsumerClientBinding(ConsumerClientBinding.Defect.NONE)), "", 10),
-            new Case("wire-produce-v10-replica-shortfall-accepts-every-produce", ConsumerBindingWorkflowTest.SHORTFALL, consumer(ConsumerClientBinding.Defect.ACCEPTS_EVERY_PRODUCE), "", 10));
+            new Case("wire-produce-v10-replica-shortfall-accepts-every-produce", ConsumerBindingWorkflowTest.SHORTFALL, consumer(ConsumerClientBinding.Defect.ACCEPTS_EVERY_PRODUCE), "", 10),
+            // An observed-only statement still requires every receipt (owner review): the honest application passes, the one that removed its receipts is INVALID, on both surfaces.
+            Case.observedOnly("wire-produce-shortfall-observed-only", ConsumerBindingWorkflowTest.SHORTFALL, consumer(ConsumerClientBinding.Defect.NONE)),
+            Case.observedOnly("wire-produce-shortfall-observed-only-unreported", ConsumerBindingWorkflowTest.SHORTFALL, () -> new UnreportingBinding(new ConsumerClientBinding(ConsumerClientBinding.Defect.NONE))),
+            Case.observedOnly("direct-consumer-retention-observed-only", ConsumerBindingWorkflowTest.RETENTION, consumer(ConsumerClientBinding.Defect.NONE)),
+            Case.observedOnly("direct-consumer-retention-observed-only-unreported", ConsumerBindingWorkflowTest.RETENTION, () -> new UnreportingBinding(new ConsumerClientBinding(ConsumerClientBinding.Defect.NONE))));
 
     private static java.util.function.Supplier<studio.goodlabs.kafka.kestrel.api.OperationBinding> consumer(ConsumerClientBinding.Defect defect) { return () -> new ConsumerClientBinding(defect); }
 
@@ -184,7 +192,7 @@ class RemoteBindingEquivalenceTest {
             "metadata-produce-fetch-roundtrip-unreported", "request-triggered-leader-move-unreported", "leader-move-retry-unreported",
             "direct-consumer-retention-unreported", "group-member-lifecycle-unreported", "wire-produce-replica-shortfall-unreported", "wire-produce-duplicate-sequence-unreported",
             "partition-read-fenced-epoch-unreported", "partition-read-future-epoch-unreported", "topic-admin-delete-unreported", "topic-admin-expand-unreported", "group-members-cooperative-churn-unreported", "group-members-explicit-leave-unreported", "group-members-cooperative-churn-claims-every-partition", "group-members-explicit-leave-claims-every-partition",
-            "transaction-wire-continuity-unreported", "transaction-wire-repeated-abort-unreported", "transaction-wire-competing-sockets-unreported", "transaction-wire-unknown-producer-reinit-unreported", "transaction-wire-wrong-epoch-recovery-unreported", "transaction-wire-fenced-end-relay-unreported", "wire-produce-v10-replica-shortfall-unreported");
+            "transaction-wire-continuity-unreported", "transaction-wire-repeated-abort-unreported", "transaction-wire-competing-sockets-unreported", "transaction-wire-unknown-producer-reinit-unreported", "transaction-wire-wrong-epoch-recovery-unreported", "transaction-wire-fenced-end-relay-unreported", "wire-produce-v10-replica-shortfall-unreported", "wire-produce-shortfall-observed-only-unreported", "direct-consumer-retention-observed-only-unreported");
 
     private static String partitionOffsetValue(int partition, long offset, String value) { return partition + "@" + offset + "=" + value; }
 
@@ -195,6 +203,7 @@ class RemoteBindingEquivalenceTest {
         var out = new StringBuilder();
         out.append("experiment ").append(c.reference().id()).append(' ').append(c.reference().revision()).append('\n');
         if (c.produceVersion() != 0) out.append("derived every exact Produce at v").append(c.produceVersion()).append('\n');
+        if (c.observedOnly()) out.append("derived every answer observed only\n");
         out.append("digest ").append(run.provenance().definitionDigest().orElseThrow()).append('\n');
         var outcome = result.scenario().outcome();
         List<AssertionResult> assertions = outcome instanceof ScenarioOutcome.Passed p ? p.assertions()
@@ -328,8 +337,8 @@ class RemoteBindingEquivalenceTest {
             var target = new ExecutionTarget("kfake", Map.of("address", sidecar.address()));
             for (var c : CASES) {
                 var entry = kestrel.catalogue().instantiate(c.reference(), Arguments.of());
-                var definition = c.produceVersion() == 0 ? entry.definition() : DerivedDefinitions.exactProduceAt(entry.definition(), c.produceVersion());
-                var request = (c.expectedToFail().isEmpty() && c.produceVersion() == 0 ? ExecutionRequest.of(entry)
+                var definition = c.observedOnly() ? DerivedDefinitions.observedOnly(entry.definition()) : c.produceVersion() == 0 ? entry.definition() : DerivedDefinitions.exactProduceAt(entry.definition(), c.produceVersion());
+                var request = (c.expectedToFail().isEmpty() && c.produceVersion() == 0 && !c.observedOnly() ? ExecutionRequest.of(entry)
                         : ExecutionRequest.of(c.expectedToFail().isEmpty() ? definition : expecting(definition, c.expectedToFail()))).on(target).policy(JUDGED).operations(c.binding().get());
                 try (var run = kestrel.scenarios().start(request)) {
                     var result = run.await(BOUND);

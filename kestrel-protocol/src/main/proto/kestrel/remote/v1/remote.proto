@@ -3092,9 +3092,10 @@ message ActorWireAcksProduce { string actor = 1; uint32 partition = 2; uint32 ve
 message ActorWireAcksObservation { ActionRef action = 101 [(legacy_ordinal) = {name: "action_ordinal" number: 1}]; optional bool sent = 2; optional int32 error_code = 3; string transport = 4;  reserved 1; reserved "action_ordinal"; }
 message ActorResolveTransaction { string actor = 1; ActorRecordInput last_record = 2; uint32 produce_millis = 3; uint32 produce_retry_millis = 4; uint32 commit_millis = 5; optional bool retry_commit = 6; uint32 abort_millis = 7; reserved 8; reserved "require_abort"; /* whether the abort must have succeeded is the definition's ActionAnswerAssertion (resolution_abort) (#525, S21) */ }
 message ActorSettleTransaction { string actor = 1; ActionRef prior = 102 [(legacy_ordinal) = {name: "prior_ordinal" number: 2}];  reserved 2; reserved "prior_ordinal"; }
+// The record a recovery that names none of its own (it reprocesses the input) must have consumed is the definition's ActionAnswerAssertion (processed_input), never the request (#525, S21).
 message ActorRecoverTransaction { string actor = 1; string prior_actor = 2; ActionRef prior = 103 [(legacy_ordinal) = {name: "prior_ordinal" number: 3}]; ActorRecordInput record = 4; string input = 5; string output = 6; uint32 timeout_millis = 7;  reserved 3; reserved "prior_ordinal"; }
 message ActorTransactionResolutionObservation { ActionRef action = 101 [(legacy_ordinal) = {name: "action_ordinal" number: 1}]; optional bool produced = 2; string produce_error = 3; optional bool commit_attempted = 4; optional bool committed = 5; string commit_error = 6; optional bool abort_attempted = 7; string abort_error = 8;  reserved 1, 9, 109; reserved "action_ordinal", "settlement_ordinal", "settlement"; /* the settling action is a fact of the plan and no observation; the receipt of a native resolution is reported at that settlement (#525, S21) */ }
-message ActorTransactionRecoveryObservation { ActionRef action = 101 [(legacy_ordinal) = {name: "action_ordinal" number: 1}]; ActionRef prior = 102 [(legacy_ordinal) = {name: "prior_ordinal" number: 2}]; optional bool skipped = 3; optional bool committed = 4; string consumed = 5; /* the value a reprocessing recovery consumed from its input topic, empty when it consumed none; the request names the input, and the performer never compares it (#525, S21) */ reserved 1, 2; reserved "action_ordinal", "prior_ordinal"; }
+message ActorTransactionRecoveryObservation { ActionRef action = 101 [(legacy_ordinal) = {name: "action_ordinal" number: 1}]; ActionRef prior = 102 [(legacy_ordinal) = {name: "prior_ordinal" number: 2}]; optional bool skipped = 3; optional bool committed = 4; string consumed = 5; /* the value a reprocessing recovery consumed from its input topic, empty when it consumed none; the request names the input and the performer never compares it: that it is the input is the definition's ActionAnswerAssertion (processed_input), so another record is FAILED and none reported where one is due is INVALID (#525, S21) */ reserved 1, 2; reserved "action_ordinal", "prior_ordinal"; }
 enum MetadataPipelineMode { METADATA_PIPELINE_MODE_UNSPECIFIED = 0; METADATA_PIPELINE_MODE_SEND = 1; METADATA_PIPELINE_MODE_QUIET = 2; METADATA_PIPELINE_MODE_DRAIN = 3; }
 message ActorMetadataPipeline { string actor = 1; MetadataPipelineMode mode = 2; repeated string topics = 3; uint32 timeout_millis = 4; }
 message PipelineResponse { int32 correlation = 1; string topic = 2; }
@@ -3826,6 +3827,10 @@ message ScenarioAssertion {
   // coordinator_is, coordinator_changed, transaction_resolved and group_members of state_invariant (7), judged identically.
   reserved 21, 36, 38, 40, 55;
   reserved "group_membership", "coordinator_moved", "group_placement", "transaction_placement", "transaction_closed";
+  // The never-observed and partition request window oracles are retired (#525, S19b): absence is a count of exactly zero, a partition window is a
+  // count scoped to the partition and bounded by a range, both of count (3), judged identically.
+  reserved 4, 18;
+  reserved "never_observed", "partition_request_window";
   oneof kind {
     FaultAppliedAssertion fault_applied = 1;
     RequestObservedAssertion request_observed = 2;
@@ -3834,7 +3839,6 @@ message ScenarioAssertion {
     // is INVALID, one answered unsupported or too weak never passes, an unavailable one is an infrastructure error, a trace that
     // is not complete is never judged.
     CountAssertion count = 3;
-    NeverObservedAssertion never_observed = 4;
     ObservedOrderAssertion observed_order = 5;
     RecoveryAssertion recovery = 6;
     StateInvariantAssertion state_invariant = 7;
@@ -3853,7 +3857,6 @@ message ScenarioAssertion {
     // Feature scenario.assert.topology-recovery.v1. A quiescent topology move and successful selected traffic.
     TopologyRecoveryAssertion topology_recovery = 16;
     GroupChurnAssertion group_churn = 17; // scenario.assert.group-churn.v1
-    PartitionRequestWindowAssertion partition_request_window = 18; // scenario.assert.partition-window.v1
     TransactionRequestAssertion transaction_request = 19; // scenario.transaction-actors.v1
     GroupTrafficAssertion group_traffic = 20; // scenario.classic-group-wire.v1
     LogValuesAssertion log_values = 22; // scenario.producer-outcomes.v1
@@ -4086,14 +4089,6 @@ message ProducerReinitializationAssertion {
   uint32 max_attempts = 5;
   bool cold = 6; // scenario.native-client-recovery.v1
 }
-message PartitionRequestWindowAssertion {
-  optional int32 api_key = 1;
-  TopicPartitionRef partition = 2;
-  string before = 3;
-  string after = 4;
-  optional uint32 minimum = 5;
-  optional uint32 maximum = 6;
-}
 
 // Count attributed transactional requests, optionally from a witness frontier and
 // require every application of a named fault to belong to that request selection.
@@ -4146,7 +4141,8 @@ enum CountComparison {
   COUNT_COMPARISON_EXACTLY = 3;
 }
 
-// The requests (or responses) of the API on the complete trace, compared with `expected` (0 is a real claim).
+// The requests (or responses) of the API on the complete trace, compared with `expected` (0 is a real claim: absence is a count of exactly zero,
+// claimed only from a complete interval).
 message CountAssertion {
   optional int32 api_key = 1;
   CountTarget target = 2;
@@ -4155,13 +4151,16 @@ message CountAssertion {
   string after_witness = 5; // scenario.assert.count-window.v1; strictly after the partition-offset frontier
   string through_witness = 6; // scenario.assert.closed-count-window.v1; inclusive ending frontier
   string named_topic = 7; // scenario.assert.named-topic-count.v1; Metadata/ListOffsets explicitly naming this topic
-}
-
-// No request of the API was observed (no response of it reported the error, when `error_code` is set), judged on the complete
-// trace: absence is claimed only from a complete interval, and an unreported error is never read as none.
-message NeverObservedAssertion {
-  optional int32 api_key = 1;
-  optional int32 error_code = 2;
+  // Only RESPONSES: count the responses that report this error code at the top level or for any entity (scenario.assert.response-error-count.v1).
+  // A response whose errors were not reported, or were cut before the code could be seen, makes the count an interval: the claim holds when every
+  // value of the interval satisfies it, fails when none does and is INVALID otherwise, never a pass or a failure it cannot prove.
+  optional int32 error_code = 8;
+  // Only REQUESTS with comparison AT_LEAST (and expected at least 1): the count may not exceed this, so the claim is "between expected and at_most"
+  // (scenario.assert.count-range.v1). Greater than expected; exactly, at least and at most state the rest.
+  optional uint64 at_most = 9;
+  // Only REQUESTS: count the requests that name this partition, attributed completely in the window, whose witnesses must be offsets witnesses of the
+  // partition (scenario.assert.partition-count.v1).
+  TopicPartitionRef partition = 10;
 }
 
 // The APIs were observed in this order (a subsequence of the observation order, which is not processing order).

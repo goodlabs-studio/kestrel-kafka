@@ -118,7 +118,7 @@ final class ActorCatalogue {
         assertions.add(new StateInvariantOracle("only head applied while held, six durable records at end",List.of(
                 new StateInvariant.EndOffset("warm",partition,Comparison.EXACTLY,1),new StateInvariant.EndOffset("held",partition,Comparison.EXACTLY,2),
                 new StateInvariant.EndOffset("final",partition,Comparison.EXACTLY,6))));
-        assertions.add(new PartitionRequestWindowOracle(KafkaApiKey.of(0),partition,"warm","final",1,5));
+        assertions.add(CountOracle.between(KafkaApiKey.of(0),CountOracle.Target.REQUESTS,1,5,"warm","final").onPartition(partition));
         List<StateValue.LogRecord> records=new ArrayList<>(); records.add(new StateValue.LogRecord(0,null,"warm".getBytes(StandardCharsets.UTF_8)));
         for(int i=0;i<5;i++) records.add(new StateValue.LogRecord(i+1,null,("b"+i).getBytes(StandardCharsets.UTF_8)));
         assertions.add(new ExactLogOracle(WitnessRef.log("records"),partition,0,6,records));
@@ -157,7 +157,7 @@ final class ActorCatalogue {
             actions.add(new WireProduce("raw",0,7,"raw-ambiguous",20000)); assertions.add(WireExpectations.produceAt(actions.size(),20)); actions.add(new Close("raw"));
             at(actions,steps,"raw-done",List.of(offsets("after-raw",p)));
             assertions.add(new FaultAppliedAssertion(raw,1));
-            assertions.add(new PartitionRequestWindowOracle(KafkaApiKey.of(0),p,"before-raw","after-raw",1,1));
+            assertions.add(new CountOracle(KafkaApiKey.of(0),CountOracle.Target.REQUESTS,Comparison.EXACTLY,1,"before-raw","after-raw").onPartition(p));
             assertions.add(new StateInvariantOracle("raw error accompanies a durable append",List.of(
                     new StateInvariant.EndOffset("before-raw",p,Comparison.EXACTLY,3),new StateInvariant.EndOffset("after-raw",p,Comparison.EXACTLY,4))));
             expected.add(expected(3,"raw-ambiguous"));
@@ -183,8 +183,8 @@ final class ActorCatalogue {
         at(actions,steps,"native-done",List.of(offsets("after-native",p)));
         steps.add(new Step.AwaitWorkload()); steps.add(txLog("records",p,ReadIsolation.READ_UNCOMMITTED,Step.WitnessTiming.AFTER_WORKLOAD));
         assertions.add(new FaultAppliedAssertion(raw,1)); assertions.add(new FaultAppliedAssertion(nativeRule,1));
-        assertions.add(new PartitionRequestWindowOracle(KafkaApiKey.of(0),p,"before-raw","after-raw",1,1));
-        assertions.add(new PartitionRequestWindowOracle(KafkaApiKey.of(0),p,"after-raw","after-native",1,1));
+        assertions.add(new CountOracle(KafkaApiKey.of(0),CountOracle.Target.REQUESTS,Comparison.EXACTLY,1,"before-raw","after-raw").onPartition(p));
+        assertions.add(new CountOracle(KafkaApiKey.of(0),CountOracle.Target.REQUESTS,Comparison.EXACTLY,1,"after-raw","after-native").onPartition(p));
         // These are synthetic before-apply errors: the native client's success is not evidence of a durable append.
         assertions.add(new ExactLogOracle(WitnessRef.log("records"),p,0,1,logRecords(List.of(expected(0,"seed")))));
         return entry(DUPLICATE,"Exact Produce v7 relays DUPLICATE_SEQUENCE_NUMBER once; a fresh native idempotent client completes on that error without resending.",parameters,args,topic,"",1,steps,assertions,PlanBuilder.legacy(topic,actors,actions));
