@@ -675,6 +675,7 @@ public final class KafkaActorSession implements OperationBinding.Session {
         var prior = Objects.requireNonNull(resolutions.get(a.prior().id()), "no resolution at " + a.prior());
         require(prior.actor.equals(a.priorActor()), "recovery names another prior actor");
         boolean skipped = prior.committed;
+        String consumed = "";
         if (!skipped) {
             var actor = declarations.get(a.actor());
             var producer = producer(actor);
@@ -689,7 +690,8 @@ public final class KafkaActorSession implements OperationBinding.Session {
                 } else {
                     // A consume-transform-produce session reprocesses its input under the same transactional ID.
                     input = groupInput(actor);
-                    input.consume(a.input(), deadline);
+                    var record = input.consume(deadline);
+                    consumed = record.value() == null ? "" : new String(record.value(), StandardCharsets.UTF_8);
                     producer.send(new ProducerRecord<>(plan.topic(), 0, null, bytes(a.output()))).get(deadline.remaining().toMillis(), TimeUnit.MILLISECONDS);
                     input.stage(producer);
                 }
@@ -699,7 +701,7 @@ public final class KafkaActorSession implements OperationBinding.Session {
             }
         }
         require(closed.add(a.actor()), "actor closed twice");
-        recoveries.add(new TransactionResolutionReport.Recovery(a.actor(), ordinal, a.prior().id(), skipped, !skipped));
+        recoveries.add(new TransactionResolutionReport.Recovery(a.actor(), ordinal, a.prior().id(), skipped, !skipped, consumed));
     }
     /**
      * An exact InitProducerId left outstanding on its own thread, so a held response does not block the control lane that must

@@ -178,6 +178,8 @@ public final class ActorReceiptFamilies {
         });
         each(actions,RecoverTransaction.class,recoveries,TransactionResolutionReport.Recovery::action,RecoverTransaction::actor,TransactionResolutionReport.Recovery::actor,(a,r)->{
             var p=prior.get(r.prior());require(r.prior().equals(a.prior().id()) && p!=null && a.priorActor().equals(p.actor()) && r.skipped()==p.committed(),"recovery branch disagrees with prior resolution");
+            // the record a reprocessing recovery consumed is reported, never compared by the performer: that it is the request's input is admission's rule, so a mismatch is an invalid report and never a failed session
+            require(r.consumed().equals(!r.skipped() && a.record().isEmpty() ? a.input() : ""),"recovery consumed another record than its input");
         });
     }
 }

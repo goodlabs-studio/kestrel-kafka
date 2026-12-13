@@ -239,7 +239,7 @@ final class ManagedCompletions {
                         .setAction(ActionRefs.encode(r.action(), form)).setProduced(r.produced()).setProduceError(r.produceError()).setCommitAttempted(r.commitAttempted())
                         .setCommitted(r.committed()).setCommitError(r.commitError()).setAbortAttempted(r.abortAttempted()).setAbortError(r.abortError()), r.settlement(), form));
                 for (var r : resolution.recoveries()) actor(actors, r.actor()).addTransactionRecoveries(ActorTransactionRecoveryObservation.newBuilder()
-                        .setAction(ActionRefs.encode(r.action(), form)).setPrior(ActionRefs.encode(r.prior(), form)).setSkipped(r.skipped()).setCommitted(r.committed()));
+                        .setAction(ActionRefs.encode(r.action(), form)).setPrior(ActionRefs.encode(r.prior(), form)).setSkipped(r.skipped()).setCommitted(r.committed()).setConsumed(r.consumed()));
             } else if (claim instanceof studio.goodlabs.kafka.kestrel.domain.assertion.PartitionedOffsetReport partitioned) {
                 for (var receipt : partitioned.receipts()) {
                     var wire = ActorPartitionedOffsetObservation.newBuilder().setAction(ActionRefs.encode(receipt.action(), form));

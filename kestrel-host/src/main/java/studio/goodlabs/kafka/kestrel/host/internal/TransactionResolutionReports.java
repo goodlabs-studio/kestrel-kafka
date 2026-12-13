@@ -17,7 +17,7 @@ final class TransactionResolutionReports {
     }
     private static TransactionResolutionReport.Recovery recovery(String actor,RemoteProto.ActorTransactionRecoveryObservation r) {
         if(!r.hasSkipped() || !r.hasCommitted())throw invalid("missing recovery verdict");
-        return new TransactionResolutionReport.Recovery(actor,ActionRefs.idOf(r.getAction()),ActionRefs.idOf(r.getPrior()),r.getSkipped(),r.getCommitted());
+        return new TransactionResolutionReport.Recovery(actor,ActionRefs.idOf(r.getAction()),ActionRefs.idOf(r.getPrior()),r.getSkipped(),r.getCommitted(),r.getConsumed());
     }
     private static List<TransactionResolutionReport.Resolution> resolutions(RemoteProto.ActorCompletionReport report) {
         var result=new ArrayList<TransactionResolutionReport.Resolution>();for(var a:report.getActorsList())for(var r:a.getTransactionResolutionsList())result.add(receipt(a.getActor(),r));return result;
