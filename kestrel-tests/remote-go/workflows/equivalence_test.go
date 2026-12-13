@@ -82,10 +82,7 @@ var ledgerEquivalents = []ledgerEquivalent{
 }
 
 func refText(ref *remotev1.ActionRef) string {
-	if ref.GetId() != "" {
-		return ref.GetId()
-	}
-	return fmt.Sprintf("#%d", ref.GetOrdinal())
+	return ref.GetId()
 }
 
 // shapeOf is what an outcome is, left of its transport: nothing in it is a timing, an address, a run id or a host's word for a session.

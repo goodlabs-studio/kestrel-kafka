@@ -67,8 +67,8 @@ final class ActorReadReports {
         }
     }
 
-    static RemoteProto.ActorReadObservation.Builder encode(ActorReadReport.Read read, ActionRefs.Form form) {
-        var wire = RemoteProto.ActorReadObservation.newBuilder().setAction(ActionRefs.encode(read.action(), form)).setKind(switch (read.kind()) {
+    static RemoteProto.ActorReadObservation.Builder encode(ActorReadReport.Read read) {
+        var wire = RemoteProto.ActorReadObservation.newBuilder().setAction(ActionRefs.encode(read.action())).setKind(switch (read.kind()) {
             case READBACK -> RemoteProto.ActorReadKind.ACTOR_READ_KIND_READBACK;
             case READ_TOPICS -> RemoteProto.ActorReadKind.ACTOR_READ_KIND_READ_TOPICS;
             case READ_WINDOW -> RemoteProto.ActorReadKind.ACTOR_READ_KIND_READ_WINDOW;
@@ -87,8 +87,8 @@ final class ActorReadReports {
 
 
 
-    static RemoteProto.ActorReadAssertion assertion(ActorReadOracle oracle, ActionRefs.Form form) {
-        return AssertionWireCodec.actorReadAssertion(oracle, form);
+    static RemoteProto.ActorReadAssertion assertion(ActorReadOracle oracle) {
+        return AssertionWireCodec.actorReadAssertion(oracle);
     }
 
     static ActorReadOracle oracle(RemoteProto.ActorReadAssertion wire) {

@@ -35,18 +35,18 @@ class ActionAnswerWireTest {
                 new ActionAnswerOracle.ResolutionAbort(ActionRef.legacy(11), false),
                 new ActionAnswerOracle.KeyedDestinations(ActionRef.legacy(12), List.of(2, 3)),
                 new ActionAnswerOracle.KeyedDestinations(ActionRef.legacy(13), List.of())));
-        var wire = AssertionWireCodec.actionAnswerAssertion(answers, ActionRefs.Form.LEGACY_ORDINAL);
+        var wire = AssertionWireCodec.actionAnswerAssertion(answers);
         assertThat(AssertionWireCodec.actionAnswerOracle(wire)).isEqualTo(answers);
         assertThat(wire.getAnswers(5).getAnswerCase()).isEqualTo(RemoteProto.ActionAnswer.AnswerCase.TIMED_PRODUCE);
     }
 
     @Test void anAnswerThatStatesNoKindIsRefused() {
-        var wire = RemoteProto.ActionAnswerAssertion.newBuilder().addAnswers(RemoteProto.ActionAnswer.newBuilder().setAction(ActionRefs.encode(A, ActionRefs.Form.LEGACY_ORDINAL))).build();
+        var wire = RemoteProto.ActionAnswerAssertion.newBuilder().addAnswers(RemoteProto.ActionAnswer.newBuilder().setAction(ActionRefs.encode(A))).build();
         assertThatThrownBy(() -> AssertionWireCodec.actionAnswerOracle(wire)).isInstanceOf(IllegalArgumentException.class);
     }
 
     @Test void aStableOffsetThatContradictsItsErrorIsRefused() {
-        var wire = RemoteProto.ActionAnswerAssertion.newBuilder().addAnswers(RemoteProto.ActionAnswer.newBuilder().setAction(ActionRefs.encode(A, ActionRefs.Form.LEGACY_ORDINAL))
+        var wire = RemoteProto.ActionAnswerAssertion.newBuilder().addAnswers(RemoteProto.ActionAnswer.newBuilder().setAction(ActionRefs.encode(A))
                 .setStableOffset(RemoteProto.StableOffsetAnswer.newBuilder().setPartitionError(88).setOffset(3))).build();
         assertThatThrownBy(() -> AssertionWireCodec.actionAnswerOracle(wire)).isInstanceOf(IllegalArgumentException.class);
     }

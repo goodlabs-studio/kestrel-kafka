@@ -276,29 +276,26 @@ class PortableModelAuthoringTest {
         return new PortableScenario(scenario, new WorkloadContract.ActorPlan(plan));
     }
 
-    @Test void aPlanHasExactlyOneWireFormAndAnyOtherEncodingIsRefused() {
+    @Test void aPlanHasExactlyOneWireFormInWhichEveryActionStatesItsId() {
         var open = new Open("w");
         var close = new Close("w");
 
-        // ids that are exactly #1..#N and no name: the legacy-ordinal form, with no id on any action
+        // a plan of frozen ids (the catalogue's) states each as the literal "#n", like every other plan
         var legacy = DefinitionEncoder.authored(openClose(List.of(new PlannedAction(ActionId.legacy(1), open), new PlannedAction(ActionId.legacy(2), close))));
-        assertThat(legacy.getWorkload().getActorPlan().getActionsList()).allSatisfy(a -> assertThat(a.getId()).isEmpty());
+        assertThat(legacy.getWorkload().getActorPlan().getActionsList()).extracting(RemoteProto.ActorAction::getId).containsExactly("#1", "#2");
         assertThat(RemoteScenarios.toPlan(legacy, true).definition().actorPlan().orElseThrow().ids()).containsExactly(ActionId.legacy(1), ActionId.legacy(2));
 
-        // a frozen composite (legacy ids beside a name) is the id form, with the literal "#n" ids
+        // a frozen composite (frozen ids beside a name) is the same form
         var frozen = DefinitionEncoder.authored(openClose(List.of(new PlannedAction(ActionId.parse("#1"), open),
                 new PlannedAction(ActionId.named("note"), new Metadata("w")), new PlannedAction(ActionId.parse("#2"), close))));
         assertThat(frozen.getWorkload().getActorPlan().getActionsList()).extracting(RemoteProto.ActorAction::getId).containsExactly("#1", "note", "#2");
         assertThat(RemoteScenarios.toPlan(frozen, true).definition().actorPlan().orElseThrow().ids())
                 .containsExactly(ActionId.parse("#1"), ActionId.named("note"), ActionId.parse("#2"));
 
-        // mixed forms: some actions with an id and some without
-        assertInvalid(withActions(frozen, plan -> plan.getActionsBuilder(0).clearId()), "mixed");
-        assertInvalid(withActions(legacy, plan -> plan.getActionsBuilder(0).setId("first")), "mixed");
-
-        // non-canonical: an id form whose ids are exactly #1..#N with no name has a second digest, so it is refused
-        assertInvalid(withActions(legacy, plan -> { plan.getActionsBuilder(0).setId("#1"); plan.getActionsBuilder(1).setId("#2"); }), "legacy-ordinal form");
-        // an id-form plan may not state a legacy id as a name, and a name is a name
+        // an action with no id has no identity: there is no other form to read it in
+        assertInvalid(withActions(frozen, plan -> plan.getActionsBuilder(0).clearId()), "states no id");
+        assertInvalid(withActions(legacy, plan -> plan.getActionsBuilder(1).clearId()), "states no id");
+        // an id is a name or a frozen id, and nothing else
         assertInvalid(withActions(frozen, plan -> plan.getActionsBuilder(1).setId("Not A Name")), "invalid action id");
 
         // an unset union is never "no workload"

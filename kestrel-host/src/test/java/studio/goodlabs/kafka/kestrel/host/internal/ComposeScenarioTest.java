@@ -103,7 +103,7 @@ class ComposeScenarioTest {
         return RemoteProto.ScenarioExtension.newBuilder().setName("extended-lost-response")
                 .addCheckpoints(RemoteProto.CheckpointExtension.newBuilder().setCheckpoint(checkpoint)
                         .addBeforeResume(DefinitionEncoder.step(witness("consumer-check"))).setDeclareIntervention(intervention))
-                .addAssertions(DefinitionEncoder.assertion(obligation(), ActionRefs.Form.LEGACY_ORDINAL));
+                .addAssertions(DefinitionEncoder.assertion(obligation()));
     }
 
     private RemoteProto.ComposeScenarioRequest.Builder request(RemoteProto.ScenarioDefinition base, RemoteProto.ScenarioExtension.Builder extension) {
@@ -115,8 +115,8 @@ class ComposeScenarioTest {
     }
 
     private static RemoteProto.ActionInsertion.Builder insertion(ActionRef anchor, ScenarioExtension.Position position, PlannedAction... actions) {
-        var wire = RemoteProto.ActionInsertion.newBuilder().setAnchor(ActionRefs.encode(anchor, ActionRefs.Form.ID)).setPosition(DefinitionEncoder.position(position));
-        for (var action : actions) wire.addActions(ActorWorkloadCodec.action(action, ActionRefs.Form.ID));
+        var wire = RemoteProto.ActionInsertion.newBuilder().setAnchor(ActionRefs.encode(anchor)).setPosition(DefinitionEncoder.position(position));
+        for (var action : actions) wire.addActions(ActorWorkloadCodec.action(action));
         return wire;
     }
 
@@ -132,8 +132,7 @@ class ComposeScenarioTest {
     }
 
     private static RemoteProto.ScenarioAssertion wireReadStatement(String id) {
-        return RemoteProto.ScenarioAssertion.newBuilder().setActorRead(studio.goodlabs.kafka.kestrel.definition.internal.AssertionWireCodec.actorReadAssertion(readStatement(id),
-                studio.goodlabs.kafka.kestrel.definition.internal.ActionRefs.Form.ID)).build();
+        return RemoteProto.ScenarioAssertion.newBuilder().setActorRead(studio.goodlabs.kafka.kestrel.definition.internal.AssertionWireCodec.actorReadAssertion(readStatement(id))).build();
     }
 
     private String digestOf(RemoteProto.ScenarioDefinition definition) {
@@ -191,7 +190,7 @@ class ComposeScenarioTest {
         assertThat(ids).containsExactly("#1", "#2", "#3", "#4", "#5", "#6", "visible-read", "#7");
         // The slots follow the plan into the id form, still anchored at the literal id.
         assertThat(out.getInsertionSlotsList()).allSatisfy(slot -> assertThat(slot.getAnchorCase() != RemoteProto.InsertionSlot.AnchorCase.ACTION
-                || slot.getAction().getAction().hasId()).isTrue());
+                || !slot.getAction().getAction().getId().isEmpty()).isTrue());
         // It decodes to the identical plan and encodes again to exactly itself, with a stable digest.
         var decoded = RemoteScenarios.toPlan(out, true);
         assertThat(DefinitionEncoder.authored(decoded.definition())).isEqualTo(out);
@@ -237,7 +236,7 @@ class ComposeScenarioTest {
                 List.of(new ActorWorkload.Record(new ActorWorkload.Fixed(0), "extra")), 1000));
         var wire = RemoteProto.DeriveScenario.newBuilder().setName("lost-response-with-extra-write")
                 .addActions(insertion(ActionRef.legacy(7), ScenarioExtension.Position.BEFORE, extra))
-                .addAssertions(DefinitionEncoder.assertion(new StateInvariantOracle("two records at least", List.of(new StateInvariant.EndOffset("retry", PARTITION, Comparison.EXACTLY, 2))), ActionRefs.Form.ID))
+                .addAssertions(DefinitionEncoder.assertion(new StateInvariantOracle("two records at least", List.of(new StateInvariant.EndOffset("retry", PARTITION, Comparison.EXACTLY, 2)))))
                 .addRestatedAssertions("idempotent retry identity for retry-fault").addRestatedAssertions("required actor reads");
         var baseWire = DefinitionEncoder.authored(javaBase);
         var response = core.composeScenario(derive(baseWire, wire).build());
@@ -303,13 +302,13 @@ class ComposeScenarioTest {
                 e -> assertThat(kind(e)).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED));
     }
 
-    @Test void aSlotInTheOtherWireFormIsRefusedSoADefinitionHasOneEncoding() {
+    @Test void aSlotAnchoredAtAnActionThePlanDoesNotHaveIsRefused() {
         var base = DefinitionEncoder.authored(slotted()).toBuilder();
-        // the plan is in the legacy-ordinal form, so its slot anchors are ordinals; an id anchor would be a second encoding of one definition
+        // the plan has seven actions, #1 to #7: an anchor names the id of one of them
         for (int i = 0; i < base.getInsertionSlotsCount(); i++) {
             var slot = base.getInsertionSlots(i);
             if (slot.hasAction()) base.setInsertionSlots(i, slot.toBuilder().setAction(slot.getAction().toBuilder().setAction(
-                    RemoteProto.ActionRef.newBuilder().setId("#7"))));
+                    RemoteProto.ActionRef.newBuilder().setId("#99"))));
         }
         var other = base.build();
         assertThatThrownBy(() -> core.validateScenario(RemoteProto.ValidateScenarioRequest.newBuilder().setDefinition(other).addAllRequiredFeatures(core.features()).build()))

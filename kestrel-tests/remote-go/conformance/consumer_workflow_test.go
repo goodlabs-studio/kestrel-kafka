@@ -62,7 +62,7 @@ func (f *fixture) arriveAt(t *testing.T, id, checkpoint string, receipt *remotev
 
 // runAgainstOwnClient drives the declared operations of the lost-response plan with the Go caller's own producer: send "before", pause at
 // "baseline", send "retried", pause at "retried", then read back every record the plan declares a read of (the plan's own, and any a
-// composition inserted) and report each by the reference the plan gives it (an ordinal in the legacy form, an id in the id form).
+// composition inserted) and report each by the id the plan gives it.
 func (f *fixture) runAgainstOwnClient(t *testing.T, key string, definition *remotev1.ScenarioDefinition, features []string, resilient, intervene bool) *remotev1.Run {
 	t.Helper()
 	op, err := f.scenarios().CreateRun(f.h.principal(), &remotev1.CreateRunRequest{IdempotencyKey: key, Definition: definition, Target: kfakeTarget(),

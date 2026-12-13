@@ -86,8 +86,8 @@ final class ClientOperationReports {
         return wire;
     }
 
-    static RemoteProto.ActorClientOperationReceipt.Builder encode(ClientOperationReport.Receipt receipt, ActionRefs.Form form) {
-        var wire = RemoteProto.ActorClientOperationReceipt.newBuilder().setAction(ActionRefs.encode(receipt.action(), form));
+    static RemoteProto.ActorClientOperationReceipt.Builder encode(ClientOperationReport.Receipt receipt) {
+        var wire = RemoteProto.ActorClientOperationReceipt.newBuilder().setAction(ActionRefs.encode(receipt.action()));
         if (receipt instanceof ClientOperationReport.Produced p) {
             var produce = RemoteProto.ActorProduceReceipt.newBuilder().setActor(p.actor());
             p.acks().forEach(a -> produce.addRecords(encode(a)));

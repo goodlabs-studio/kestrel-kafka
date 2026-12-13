@@ -341,7 +341,7 @@ public final class CanonicalForm {
         try {
             return ofMutation("", MutationCodec.decode("fingerprint", step, true));
         } catch (RuntimeException unreadable) {
-            return "unreadable:" + sha256(step.toString());
+            return "unreadable:" + sha256(CanonicalMessageText.of(step));
         }
     }
 }

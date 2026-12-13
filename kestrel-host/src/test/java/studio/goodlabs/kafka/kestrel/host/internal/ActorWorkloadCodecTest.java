@@ -242,7 +242,7 @@ class ActorWorkloadCodecTest {
         var n=DefinitionEncoder.definition(Catalogue.instantiate("transaction.native-produce-identity","5",Map.of()));
         assertDoesNotThrow(()->RemoteScenarios.toPlan(n,true));
         var wrong=n.toBuilder();
-        for(int i=0;i<wrong.getAssertionsCount();i++) if(wrong.getAssertions(i).hasNativeProducerIdentity()) wrong.getAssertionsBuilder(i).getNativeProducerIdentityBuilder().setAction(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.ActionRef.newBuilder().setOrdinal(1));
+        for(int i=0;i<wrong.getAssertionsCount();i++) if(wrong.getAssertions(i).hasNativeProducerIdentity()) wrong.getAssertionsBuilder(i).getNativeProducerIdentityBuilder().setAction(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.ActionRef.newBuilder().setId("#1"));
         assertNotEquals(Fingerprint.ofDefinition(n),Fingerprint.ofDefinition(wrong.build()));
         assertThrows(RuntimeException.class,()->RemoteScenarios.toPlan(wrong.build(),true));
         var s=DefinitionEncoder.definition(Catalogue.instantiate("consumer.transactional-offset-stability","4",Map.of()));

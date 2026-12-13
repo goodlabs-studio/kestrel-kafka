@@ -21,10 +21,10 @@ class ScopedTopicReportsTest {
         assertNotEquals(Fingerprint.ofDefinition(d),Fingerprint.ofDefinition(modified.build()));
     }
     @Test void exactNamedReceiptsAreRequired() {
-        var plan=RemoteProto.ActorWorkload.newBuilder().addActions(RemoteProto.ActorAction.newBuilder().setScopedTopicExchange(RemoteProto.ActorScopedTopicExchange.newBuilder().setActor("writer").putValues("allowed","ok").putValues("denied","denied").setMetadataTimeoutMillis(60000).setTimeoutMillis(120000))).build();
+        var plan=RemoteProto.ActorWorkload.newBuilder().addActions(RemoteProto.ActorAction.newBuilder().setId("#1").setScopedTopicExchange(RemoteProto.ActorScopedTopicExchange.newBuilder().setActor("writer").putValues("allowed","ok").putValues("denied","denied").setMetadataTimeoutMillis(60000).setTimeoutMillis(120000))).build();
         var verdicts=ScopedTopicReports.wire(Map.of("allowed",0,"denied",29));
         assertEquals(Map.of("allowed",0,"denied",29),ScopedTopicReports.verdicts(verdicts));
-        var receipt=RemoteProto.ActorScopedTopicReceipt.newBuilder().setAction(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.ActionRef.newBuilder().setOrdinal(1)).addAllMetadata(verdicts).addAllProduce(verdicts).build();
+        var receipt=RemoteProto.ActorScopedTopicReceipt.newBuilder().setAction(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.ActionRef.newBuilder().setId("#1")).addAllMetadata(verdicts).addAllProduce(verdicts).build();
         var owner=RemoteProto.ActorObservation.newBuilder().setActor("writer");
         assertDoesNotThrow(()->ScopedTopicReports.validate(plan,owner.clone().addScopedTopicReceipts(receipt).build()));
         assertThrows(RuntimeException.class,()->ScopedTopicReports.validate(plan,owner.clone().build()));

@@ -113,16 +113,15 @@ final class RemoteOperationBinding implements OperationBinding {
     }
 
     /** The wire form of an action as the performer is handed it: the request, which holds no expectation of its answer (#525, S21), in the plan's own encoding. */
-    static RemoteProto.ActorAction request(ActionId id, ActorWorkload.Action inputs, ActionRefs.Form form) {
-        return ActorWorkloadCodec.action(new PlannedAction(id, inputs), form);
+    static RemoteProto.ActorAction request(ActionId id, ActorWorkload.Action inputs) {
+        return ActorWorkloadCodec.action(new PlannedAction(id, inputs));
     }
 
     private final class Performed implements Session {
         @Override public void execute(ActionId id, ActorWorkload.Action inputs) throws Exception {
-            // The action as the plan states it, in the plan's own id form, with its inputs only.
-            var form = ActionRefs.formOf(plan.actions());
-            var invoke = RemoteProto.BindingInvoke.newBuilder().setAction(ActionRefs.encode(id, form))
-                    .setRequest(request(id, inputs, form)).build();
+            // The action as the plan states it, with its inputs only.
+            var invoke = RemoteProto.BindingInvoke.newBuilder().setAction(ActionRefs.encode(id))
+                    .setRequest(request(id, inputs)).build();
             var resolved = call(new BindingMachine.In.InvokeCommand(session.runId() + "/" + id.value(), invoke, session.invocationBoundMillis()));
             if (!(resolved instanceof BindingMachine.Resolved.Receipt)) throw unexpected(resolved);
         }

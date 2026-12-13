@@ -64,8 +64,8 @@ final class ActorWireReports {
         }
     }
 
-    static RemoteProto.ActorWireObservation.Builder encode(ActorWireReport.Response response, ActionRefs.Form form) {
-        var wire = RemoteProto.ActorWireObservation.newBuilder().setAction(ActionRefs.encode(response.action(), form)).setKind(wireKind(response.kind()))
+    static RemoteProto.ActorWireObservation.Builder encode(ActorWireReport.Response response) {
+        var wire = RemoteProto.ActorWireObservation.newBuilder().setAction(ActionRefs.encode(response.action())).setKind(wireKind(response.kind()))
                 .addAllErrorCodes(response.errors());
         response.offset().ifPresent(wire::setOffset);
         response.identity().ifPresent(i -> wire.setProducerId(i.producerId()).setProducerEpoch(i.epoch()));
@@ -77,8 +77,8 @@ final class ActorWireReports {
         return AssertionWireCodec.actorWireKind(kind);
     }
 
-    static RemoteProto.ActorWireAssertion assertion(ActorWireOracle oracle, ActionRefs.Form form) {
-        return AssertionWireCodec.actorWireAssertion(oracle, form);
+    static RemoteProto.ActorWireAssertion assertion(ActorWireOracle oracle) {
+        return AssertionWireCodec.actorWireAssertion(oracle);
     }
 
     static ActorWireOracle oracle(RemoteProto.ActorWireAssertion wire) {
