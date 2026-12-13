@@ -411,10 +411,10 @@ final class RecipeCatalogue {
         r.checkpoint("primed", new Step.Inject(new FaultRule(PARTIAL, new RequestSelector(KafkaApiKey.of(8), Optional.of(topic), Optional.of(1), Optional.of(group),
                 new Occurrence(1, OccurrenceScope.CLUSTER)), RequestPhase.BEFORE_APPLY, new RuleAction.ReturnPartitionError(KafkaErrorCode.of(-1)))));
         var committed = List.of(new PartitionOffsetResult(0, 100, 0, false), new PartitionOffsetResult(1, 101, -1, false));
-        var commit = r.act(new PartitionedOffsetCommit("committer", committed, 20000));
+        var commit = r.act(new PartitionedOffsetCommit("committer", List.of(new ActorWorkload.CommitOffset(0, 100), new ActorWorkload.CommitOffset(1, 101)), 20000));
         r.checkpoint("committed", witness("committed-offsets", new StateQuery.CommittedOffsets(group, Set.of(p, rejected)), ConsistencyGuarantee.AT_LEAST_FRONTIER, Step.WitnessTiming.WHEN_REACHED));
         var fetched = List.of(new PartitionOffsetResult(0, 100, 0, false), new PartitionOffsetResult(1, -1, 0, true));
-        var fetch = r.act(new PartitionedOffsetFetch("committer", fetched, 20000));
+        var fetch = r.act(new PartitionedOffsetFetch("committer", List.of(0, 1), 20000));
         r.act(new Close("committer"));
         r.steps.add(new Step.AwaitWorkload());
         r.assertions.addAll(List.of(new PartitionedOffsetOracle("committer", commit, committed), new PartitionedOffsetOracle("committer", fetch, fetched)));

@@ -150,7 +150,7 @@ class CatalogueTest {
                 && i.rule().action() instanceof studio.goodlabs.kafka.kestrel.domain.fault.RuleAction.ApplyMutation));
         var partial = Catalogue.instantiate(Catalogue.PARTIAL_COMMIT, "3", Map.of());
         assertEquals(2, partial.scenario().cluster().topics().get(0).partitions());
-        assertTrue(actions(partial).stream().anyMatch(a -> a instanceof ActorWorkload.PartitionedOffsetCommit c && c.checks().size() == 2));
+        assertTrue(actions(partial).stream().anyMatch(a -> a instanceof ActorWorkload.PartitionedOffsetCommit c && c.offsets().size() == 2));
         var timeout = Catalogue.instantiate(Catalogue.APPLIED_TIMEOUT, "4", Map.of());
         var retry = timeout.scenario().assertions().stream().filter(studio.goodlabs.kafka.kestrel.domain.assertion.RetryIdentityOracle.class::isInstance)
                 .map(studio.goodlabs.kafka.kestrel.domain.assertion.RetryIdentityOracle.class::cast).findFirst().orElseThrow();

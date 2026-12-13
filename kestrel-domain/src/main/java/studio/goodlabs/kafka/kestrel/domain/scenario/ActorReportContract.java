@@ -137,12 +137,12 @@ public final class ActorReportContract {
         return a instanceof Open || a instanceof Close || a instanceof Metadata || a instanceof Produce || a instanceof SeedRecord || a instanceof QueueProduce
                 || a instanceof AwaitAcks || a instanceof NoAcks || a instanceof Readback || a instanceof WireMetadata
                 || a instanceof BeginTransaction || a instanceof EndTransaction || a instanceof AbandonTransaction
-                || a instanceof WireConnect || ActorWireAdmission.supports(a);
+                || a instanceof WireConnect || ActorWireAdmission.supports(a) || a instanceof PartitionedOffsetCommit || a instanceof PartitionedOffsetFetch;
     }
 
     private static boolean receiptRequired(Action a) {
         return a instanceof AwaitAcks || a instanceof NoAcks || a instanceof Readback || a instanceof WireMetadata || ClientOperationAdmission.supports(a)
-                || ActorWireAdmission.supports(a);
+                || ActorWireAdmission.supports(a) || a instanceof PartitionedOffsetCommit || a instanceof PartitionedOffsetFetch;
     }
 
     /**
@@ -170,7 +170,9 @@ public final class ActorReportContract {
         var operations = new ArrayList<ClientOperationReport.Receipt>();
         var exchanges = new ArrayList<ProtocolExchangeReport.Receipt>();
         var wires = new ArrayList<ActorWireReport.Response>();
+        var offsets = new ArrayList<PartitionedOffsetReport.Receipt>();
         for (var report : reports) {
+            if (report instanceof PartitionedOffsetReport p) { offsets.addAll(p.receipts()); continue; }
             if (report instanceof ActorWireReport w) wires.addAll(w.responses());
             else if (report instanceof ProtocolExchangeReport x) exchanges.addAll(x.receipts());
             else if (report instanceof ClientOperationReport o) operations.addAll(o.receipts());
@@ -187,9 +189,11 @@ public final class ActorReportContract {
         for (var receipt : exchanges) if (!actions.containsKey(receipt.action())) throw new IllegalArgumentException("a protocol receipt for '" + receipt.action() + "', which is not yet reached");
         for (var response : wires) if (!actions.containsKey(response.action())) throw new IllegalArgumentException("a wire response for '" + response.action() + "', which is not yet reached");
         ActorWireAdmission.validate(actions, wires);
+        for (var receipt : offsets) if (!actions.containsKey(receipt.action())) throw new IllegalArgumentException("a partitioned offset receipt for '" + receipt.action() + "', which is not yet reached");
+        ActorReceiptFamilies.partitionedOffsets(actions, offsets);
         ProtocolExchangeAdmission.validate(actions, exchanges.isEmpty() ? Optional.empty() : Optional.of(new ProtocolExchangeReport(exchanges)));
         boolean has = exchanges.stream().anyMatch(r -> r.action().equals(action)) || control.stream().anyMatch(r -> r.action().equals(action)) || reads.stream().anyMatch(r -> r.action().equals(action))
-                || operations.stream().anyMatch(r -> r.action().equals(action)) || wires.stream().anyMatch(r -> r.action().equals(action));
+                || operations.stream().anyMatch(r -> r.action().equals(action)) || wires.stream().anyMatch(r -> r.action().equals(action)) || offsets.stream().anyMatch(r -> r.action().equals(action));
         if (receiptRequired(current.action()) && !has) throw new IllegalArgumentException("missing receipt for action '" + action + "'");
         if (!receiptRequired(current.action()) && has) throw new IllegalArgumentException("action '" + action + "' has no receipt family, yet a receipt was reported for it");
     }

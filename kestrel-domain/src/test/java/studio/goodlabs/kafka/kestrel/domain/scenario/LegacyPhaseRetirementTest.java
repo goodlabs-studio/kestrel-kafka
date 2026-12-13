@@ -73,6 +73,6 @@ class LegacyPhaseRetirementTest {
         }
         assertEquals(java.util.List.of(Catalogue.APPLIED_TIMEOUT + "@4", Catalogue.DURABILITY + "@3", Catalogue.LEADER + "@4", Catalogue.PRODUCE + "@10",
                 Catalogue.TRIGGERED_LEADER + "@3", Catalogue.ROUNDTRIP + "@4", Catalogue.METADATA_ISOLATION + "@2", Catalogue.TRANSACTION + "@7",
-                Catalogue.OFFSET + "@7", Catalogue.OFFSET + "@8").stream().sorted().toList(), List.copyOf(bindable));
+                Catalogue.OFFSET + "@7", Catalogue.OFFSET + "@8", Catalogue.PARTIAL_COMMIT + "@3").stream().sorted().toList(), List.copyOf(bindable));
     }
 }

@@ -5007,7 +5007,7 @@ class HostContractTest {
             var a = mismatched.getAssertions(i);
             if (!a.hasPartitionedOffset()) continue;
             var changed = a.getPartitionedOffset().toBuilder();
-            changed.setExpected(0, changed.getExpected(0).toBuilder().setError(5));
+            changed.setExpected(0, changed.getExpected(0).toBuilder().setOffset(999));
             mismatched.setAssertions(i, a.toBuilder().setPartitionedOffset(changed));
             break;
         }

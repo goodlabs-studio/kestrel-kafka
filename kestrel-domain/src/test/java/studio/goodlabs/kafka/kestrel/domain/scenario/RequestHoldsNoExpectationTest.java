@@ -26,7 +26,7 @@ class RequestHoldsNoExpectationTest {
 
     /** Records of {@link ActorWorkload} that still state what their answer must be in the request: slated for the remaining S21 families. */
     private static final Set<String> NOT_YET_SEPARATED = Set.of(
-            "NativeListOffset", "PollRecords", "PartitionedOffsetCommit", "PartitionedOffsetFetch", "BatchOffsetFetch", "InitAtCoordinator",
+            "NativeListOffset", "PollRecords", "BatchOffsetFetch", "InitAtCoordinator",
             "MemberRequest", "OffsetRequest", "TopicCreation", "TopicAdminResource", "MetadataPartition", "EpochEndOffset", "WireMetadata",
             "CheckConsumerErrors", "WireThrottleProbe", "ProduceAttempt", "FailedCommit", "ProduceEntity");
 

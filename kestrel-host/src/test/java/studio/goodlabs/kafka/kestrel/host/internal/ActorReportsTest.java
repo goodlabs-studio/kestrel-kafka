@@ -383,7 +383,7 @@ class ActorReportsTest {
     @Test void partitionedOffsetReceiptsAreRequiredOnePerRequestAndNameTheRequestsPartitions(){
         var p0=ActorPartitionOffset.newBuilder().setPartition(0).setOffset(100).setError(0).build();
         var p1=ActorPartitionOffset.newBuilder().setPartition(1).setOffset(101).setError(-1).build();
-        var action=ActorPartitionedOffsetCommit.newBuilder().setActor("committer").setTimeoutMillis(1000).addChecks(p0).addChecks(p1);
+        var action=ActorPartitionedOffsetCommit.newBuilder().setActor("committer").setTimeoutMillis(1000).addOffsets(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.ActorCommitOffset.newBuilder().setPartition(0).setOffset(100)).addOffsets(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.ActorCommitOffset.newBuilder().setPartition(1).setOffset(101));
         var w=ActorWorkload.newBuilder().setTopic("orders").addActions(ActorAction.newBuilder().setPartitionedOffsetCommit(action)).build();
         var result=ActorPartitionedOffsetObservation.newBuilder().setAction(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.ActionRef.newBuilder().setOrdinal(1)).addResults(p0).addResults(p1).build();
         var obs=ActorObservation.newBuilder().setActor("committer").addPartitionedOffsets(result).build();

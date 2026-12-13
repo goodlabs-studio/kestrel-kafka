@@ -124,6 +124,23 @@ class ActorReportAdmitTest {
                 "a response of another kind");
     }
 
+    /** The multi-partition offset requests name partitions (and the offsets a commit asks for) and nothing else: the answer each must give is the definition's assertion (#525, S21). */
+    @Test void aPartitionedOffsetReceiptIsAdmittedForExactlyTheRequestsPartitionsWhateverTheyAnswered() {
+        var plan = PlanBuilder.legacy("t", List.of(ActorWorkload.Actor.classicGroupWire("c", "g")), List.of(new ActorWorkload.Open("c"),
+                new ActorWorkload.GroupExchange("c", ActorWorkload.GroupOperation.DISCOVER, java.util.OptionalLong.empty(), false, 1000, "w"),
+                new ActorWorkload.PartitionedOffsetCommit("c", List.of(new ActorWorkload.CommitOffset(0, 5), new ActorWorkload.CommitOffset(1, 6)), 1000), new ActorWorkload.Close("c")));
+        var commit = ActionId.legacy(3);
+        assertTrue(ActorReportContract.admitsIncrementally(plan.find(studio.goodlabs.kafka.kestrel.domain.identity.ActionRef.legacy(3)).orElseThrow()));
+        java.util.function.Function<Integer, WorkloadObservations> receipt = secondError -> new studio.goodlabs.kafka.kestrel.domain.assertion.PartitionedOffsetReport(List.of(
+                new studio.goodlabs.kafka.kestrel.domain.assertion.PartitionedOffsetReport.Receipt("c", commit, List.of(
+                        new studio.goodlabs.kafka.kestrel.domain.kafka.PartitionOffsetResult(0, 5, 0, false), new studio.goodlabs.kafka.kestrel.domain.kafka.PartitionOffsetResult(1, 6, secondError, false)))));
+        assertDoesNotThrow(() -> ActorReportContract.admit(plan, commit, List.of(receipt.apply(-1))), "a partition the broker refused is an observation");
+        assertThrows(IllegalArgumentException.class, () -> ActorReportContract.admit(plan, commit, List.of()), "a skipped request has no receipt");
+        assertThrows(IllegalArgumentException.class, () -> ActorReportContract.admit(plan, commit, List.of(new studio.goodlabs.kafka.kestrel.domain.assertion.PartitionedOffsetReport(List.of(
+                new studio.goodlabs.kafka.kestrel.domain.assertion.PartitionedOffsetReport.Receipt("c", commit, List.of(new studio.goodlabs.kafka.kestrel.domain.kafka.PartitionOffsetResult(0, 5, 0, false))))))),
+                "a receipt that names other partitions than the request");
+    }
+
     @Test void anUnknownActionIsRefused() {
         assertThrows(IllegalArgumentException.class, () -> ActorReportContract.admit(plan(), ActionId.legacy(99), List.of()));
     }

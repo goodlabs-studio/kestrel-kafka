@@ -51,6 +51,7 @@ final class BoundSession {
     private final List<ClientOperationReport.Receipt> operations = new ArrayList<>();
     private final List<ProtocolExchangeReport.Receipt> exchanges = new ArrayList<>();
     private final List<ActorWireReport.Response> wires = new ArrayList<>();
+    private final List<studio.goodlabs.kafka.kestrel.domain.assertion.PartitionedOffsetReport.Receipt> offsets = new ArrayList<>();
     private volatile boolean cancelRequested;
     private volatile long startedMillis;
 
@@ -119,6 +120,8 @@ final class BoundSession {
                 var newReads = ActorReadReports.domain(wirePlan, fragment).map(ActorReadReport::reads).orElse(List.of());
                 var newOperations = ClientOperationReports.decode(fragment).map(ClientOperationReport::receipts).orElse(List.of());
                 var newExchanges = ProtocolExchangeReports.domain(wirePlan, fragment).map(ProtocolExchangeReport::receipts).orElse(List.of());
+                var newOffsets = PartitionedOffsetReports.domain(fragment).map(studio.goodlabs.kafka.kestrel.domain.assertion.PartitionedOffsetReport::receipts).orElse(List.of());
+                for (var r : newOffsets) if (!r.action().equals(id)) return "a partitioned offset receipt for '" + r.action() + "' was reported as the receipt of '" + id + "'";
                 var newWires = ActorWireReports.domain(wirePlan, fragment).map(ActorWireReport::responses).orElse(List.of());
                 for (var r : newWires) if (!r.action().equals(id)) return "a wire response for '" + r.action() + "' was reported as the receipt of '" + id + "'";
                 for (var r : newOperations) if (!r.action().equals(id)) return "an operation receipt for '" + r.action() + "' was reported as the receipt of '" + id + "'";
@@ -141,12 +144,16 @@ final class BoundSession {
                 var allWires = new ArrayList<>(wires);
                 allWires.addAll(newWires);
                 if (!allWires.isEmpty()) all.add(new ActorWireReport(allWires));
+                var allOffsets = new ArrayList<>(offsets);
+                allOffsets.addAll(newOffsets);
+                if (!allOffsets.isEmpty()) all.add(new studio.goodlabs.kafka.kestrel.domain.assertion.PartitionedOffsetReport(allOffsets));
                 ActorReportContract.admit(plan, id, all);
                 control.addAll(newControl);
                 reads.addAll(newReads);
                 operations.addAll(newOperations);
                 exchanges.addAll(newExchanges);
                 wires.addAll(newWires);
+                offsets.addAll(newOffsets);
                 return null;
             } catch (IllegalArgumentException | NullPointerException | StatusRuntimeException bad) {
                 return "the receipt of '" + id + "' is not admitted: " + bad.getMessage();
@@ -157,7 +164,7 @@ final class BoundSession {
     /** Whether the only actor observations a receipt carries are exact Metadata answers: the one protocol family a binding can be handed. */
     private static boolean onlyExactMetadata(RemoteProto.ActorCompletionReport fragment) {
         for (var observation : fragment.getActorsList())
-            if (!observation.toBuilder().clearActor().clearWireMetadata().build().equals(RemoteProto.ActorObservation.getDefaultInstance())) return false;
+            if (!observation.toBuilder().clearActor().clearWireMetadata().clearPartitionedOffsets().build().equals(RemoteProto.ActorObservation.getDefaultInstance())) return false;
         return true;
     }
 
@@ -170,6 +177,7 @@ final class BoundSession {
             if (!operations.isEmpty()) all.add(new ClientOperationReport(operations));
             if (!exchanges.isEmpty()) all.add(new ProtocolExchangeReport(exchanges));
             if (!wires.isEmpty()) all.add(new ActorWireReport(wires));
+            if (!offsets.isEmpty()) all.add(new studio.goodlabs.kafka.kestrel.domain.assertion.PartitionedOffsetReport(offsets));
             return List.copyOf(all);
         }
     }

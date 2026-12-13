@@ -173,12 +173,17 @@ public record PortableScenario(Scenario scenario, WorkloadContract workload, Lis
             var action = planned.action();
             if (!(action instanceof ActorWorkload.PartitionedOffsetCommit) && !(action instanceof ActorWorkload.PartitionedOffsetFetch)) continue;
             var actor = action instanceof ActorWorkload.PartitionedOffsetCommit c ? c.actor() : ((ActorWorkload.PartitionedOffsetFetch) action).actor();
-            var checks = action instanceof ActorWorkload.PartitionedOffsetCommit c ? c.checks() : ((ActorWorkload.PartitionedOffsetFetch) action).checks();
+            var partitions = action instanceof ActorWorkload.PartitionedOffsetCommit c ? c.partitions() : ((ActorWorkload.PartitionedOffsetFetch) action).partitions();
             var judges = assertions.stream().filter(PartitionedOffsetOracle.class::isInstance).map(PartitionedOffsetOracle.class::cast)
                     .filter(o -> o.action().id().equals(planned.id())).toList();
             if (judges.size() != 1) throw new IllegalArgumentException("the plan declares a partitioned offset request '" + planned.id() + "' but the definition has " + judges.size() + " assertions judging it, not one");
-            if (!judges.get(0).actor().equals(actor) || !judges.get(0).expected().equals(checks))
-                throw new IllegalArgumentException("the assertion judging partitioned offset request '" + planned.id() + "' states other answers than the request declares");
+            var stated = judges.get(0).expected();
+            boolean sameRequest = judges.get(0).actor().equals(actor) && stated.stream().map(studio.goodlabs.kafka.kestrel.domain.kafka.PartitionOffsetResult::partition).toList().equals(partitions);
+            // a commit answers the offset it was asked to commit, whatever its error: the request and the statement of its answer must agree on it
+            if (sameRequest && action instanceof ActorWorkload.PartitionedOffsetCommit c)
+                for (int i = 0; i < stated.size(); i++) sameRequest &= stated.get(i).offset() == c.offsets().get(i).offset();
+            if (!sameRequest)
+                throw new IllegalArgumentException("the assertion judging partitioned offset request '" + planned.id() + "' states answers for other partitions or offsets than the request names");
         }
         for (var assertion : assertions)
             if (assertion instanceof PartitionedOffsetOracle o && !(actorWorkload.find(o.action()).orElse(null) instanceof ActorWorkload.PartitionedOffsetCommit)

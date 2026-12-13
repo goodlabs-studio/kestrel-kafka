@@ -1595,8 +1595,8 @@ public final class KafkaActorSession implements OperationBinding.Session {
         else if (action instanceof CaptureLeaderEpoch a) captureLeaderEpoch(ordinal, a);
         else if (action instanceof InitAtCoordinator a) initAtCoordinator(ordinal, a);
         else if (action instanceof BatchOffsetFetch a) batchOffsetFetch(ordinal, a);
-        else if (action instanceof PartitionedOffsetCommit a) partitionedOffsets(ordinal, a.actor(), a.checks(), true, a.timeoutMillis());
-        else if (action instanceof PartitionedOffsetFetch a) partitionedOffsets(ordinal, a.actor(), a.checks(), false, a.timeoutMillis());
+        else if (action instanceof PartitionedOffsetCommit a) partitionedOffsets(ordinal, a.actor(), a.offsets().stream().map(o -> new studio.goodlabs.kafka.kestrel.domain.kafka.PartitionOffsetResult(o.partition(), o.offset(), 0, false)).toList(), true, a.timeoutMillis());
+        else if (action instanceof PartitionedOffsetFetch a) partitionedOffsets(ordinal, a.actor(), a.partitions().stream().map(p -> new studio.goodlabs.kafka.kestrel.domain.kafka.PartitionOffsetResult(p, -1, 0, true)).toList(), false, a.timeoutMillis());
         else if (action instanceof ResolveTransaction a) resolveTransaction(ordinal, a);
         else if (action instanceof SeedRecord a) seedRecord(ordinal, a);
         else if (action instanceof OpenGroupConsumer a) openGroupConsumer(a);

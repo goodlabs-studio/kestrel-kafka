@@ -169,18 +169,21 @@ public record ActorWorkload(String topic, List<Actor> actors, List<PlannedAction
             if(version!=3 && version!=4 || version==3 && keys.size()!=1 || keys.size()>64 || keys.stream().map(CoordinatorKey::key).distinct().count()!=keys.size() || retryRetriable && (version!=3 || keys.get(0).expectedError()!=0))throw new IllegalArgumentException("invalid coordinator lookup");
         }
     }
-    private static List<PartitionOffsetResult> distinct(List<PartitionOffsetResult> checks) {
-        checks=List.copyOf(checks);
-        if(checks.isEmpty() || checks.size()>64 || checks.stream().map(PartitionOffsetResult::partition).distinct().count()!=checks.size()) throw new IllegalArgumentException("partition offsets must be nonempty and distinct");
-        return checks;
+    private static void distinctPartitions(List<Integer> partitions) {
+        if(partitions.isEmpty() || partitions.size()>64 || partitions.stream().distinct().count()!=partitions.size() || partitions.stream().anyMatch(p->p<0)) throw new IllegalArgumentException("partition offsets must be nonempty and distinct");
+    }
+    /** One offset a multi-partition commit asks for: the request. What each partition must answer is the definition's {@code PartitionedOffsetOracle}. */
+    public record CommitOffset(int partition,long offset) {
+        public CommitOffset { if(partition<0 || offset<0) throw new IllegalArgumentException("invalid commit offset"); }
     }
     /** One memberless OffsetCommit naming several partitions of the plan topic, on an already-bound classic group connection; each partition's answer is its own. */
-    public record PartitionedOffsetCommit(String actor,List<PartitionOffsetResult> checks,int timeoutMillis) implements Action {
-        public PartitionedOffsetCommit { name(actor); timeout(timeoutMillis); checks=distinct(checks); if(checks.stream().anyMatch(PartitionOffsetResult::absent)) throw new IllegalArgumentException("cannot commit an absent offset"); }
+    public record PartitionedOffsetCommit(String actor,List<CommitOffset> offsets,int timeoutMillis) implements Action {
+        public PartitionedOffsetCommit { name(actor); timeout(timeoutMillis); offsets=List.copyOf(offsets); distinctPartitions(offsets.stream().map(CommitOffset::partition).toList()); }
+        public List<Integer> partitions() { return offsets.stream().map(CommitOffset::partition).toList(); }
     }
     /** One OffsetFetch naming several partitions of the plan topic, on an already-bound classic group connection; a partition with no commit answers absent. */
-    public record PartitionedOffsetFetch(String actor,List<PartitionOffsetResult> checks,int timeoutMillis) implements Action {
-        public PartitionedOffsetFetch { name(actor); timeout(timeoutMillis); checks=distinct(checks); }
+    public record PartitionedOffsetFetch(String actor,List<Integer> partitions,int timeoutMillis) implements Action {
+        public PartitionedOffsetFetch { name(actor); timeout(timeoutMillis); partitions=List.copyOf(partitions); distinctPartitions(partitions); }
     }
     /** Bind a classic group actor to a prior successful lookup for its own group. */
     /** Ordered result of an OffsetFetch v8 group; a successful group has one successful partition offset. */
@@ -1070,7 +1073,7 @@ public record ActorWorkload(String topic, List<Actor> actors, List<PlannedAction
             if(action instanceof OpenDirectConsumer a && a.partitions().stream().anyMatch(p->p.partition()>=partitionCount)) throw new IllegalArgumentException("direct consumer partition outside topic");
             if(action instanceof NativeListOffset a && a.partition()>=partitionCount) throw new IllegalArgumentException("ListOffsets partition outside topic");
             if(action instanceof BatchOffsetFetch a && a.partition()>=partitionCount) throw new IllegalArgumentException("batch offset partition outside topic");
-            if(action instanceof PartitionedOffsetCommit a && a.checks().stream().anyMatch(c->c.partition()>=partitionCount) || action instanceof PartitionedOffsetFetch f && f.checks().stream().anyMatch(c->c.partition()>=partitionCount)) throw new IllegalArgumentException("partitioned offset partition outside topic");
+            if(action instanceof PartitionedOffsetCommit a && a.partitions().stream().anyMatch(c->c>=partitionCount) || action instanceof PartitionedOffsetFetch f && f.partitions().stream().anyMatch(c->c>=partitionCount)) throw new IllegalArgumentException("partitioned offset partition outside topic");
             if(action instanceof CaptureLeaderEpoch a && a.partition()>=partitionCount || action instanceof EpochEndOffset x && x.partition()>=partitionCount)throw new IllegalArgumentException("epoch partition outside topic");
             if(action instanceof WireListOffset a && a.topic().isPrimary() && a.partition()>=partitionCount) throw new IllegalArgumentException("ListOffsets partition outside topic");
             if(action instanceof ProduceAttempt a && a.topic().isEmpty()) checkPartition(a.record().partition(),partitionCount);

@@ -3059,9 +3059,11 @@ message ActorBatchOffsetObservation { ActionRef action = 101 [(legacy_ordinal) =
 // partition that has no commit (a fetch answering no offset, with no error) and for a partition whose answer was an error.
 message ActorPartitionOffset { uint32 partition = 1; optional int64 offset = 2; int32 error = 3; bool absent = 4; }
 // Feature scenario.partitioned-offsets.v1. One memberless OffsetCommit naming several partitions of the plan topic on the bound group coordinator connection.
-message ActorPartitionedOffsetCommit { string actor = 1; repeated ActorPartitionOffset checks = 2; uint32 timeout_millis = 3; }
+message ActorCommitOffset { uint32 partition = 1; int64 offset = 2; }
+message ActorPartitionedOffsetCommit { string actor = 1; reserved 2; reserved "checks"; // the answer each partition must give is the definition's PartitionedOffsetAssertion (#525, S21)
+  uint32 timeout_millis = 3; repeated ActorCommitOffset offsets = 4; }
 // Feature scenario.partitioned-offsets.v1. One OffsetFetch naming several partitions of the plan topic on the bound group coordinator connection.
-message ActorPartitionedOffsetFetch { string actor = 1; repeated ActorPartitionOffset checks = 2; uint32 timeout_millis = 3; }
+message ActorPartitionedOffsetFetch { string actor = 1; reserved 2; reserved "checks"; uint32 timeout_millis = 3; repeated uint32 partitions = 4; }
 // What the client received for the action `action`: each partition's error and offset, in the request's partition order.
 message ActorPartitionedOffsetObservation { ActionRef action = 101 [(legacy_ordinal) = {name: "action_ordinal" number: 1}]; repeated ActorPartitionOffset results = 2;  reserved 1; reserved "action_ordinal"; }
 enum AcksMode { ACKS_MODE_UNSPECIFIED = 0; ACKS_MODE_ACKED = 1; ACKS_MODE_SEND_ONLY = 2; ACKS_MODE_UNAVAILABLE = 3; ACKS_MODE_RECOVERED = 4; }

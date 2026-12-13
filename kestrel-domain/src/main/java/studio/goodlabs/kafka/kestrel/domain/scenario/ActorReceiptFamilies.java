@@ -52,9 +52,9 @@ public final class ActorReceiptFamilies {
         for(var receipt:values) {
             var action=requests.get(receipt.action());
             require(action!=null && seen.add(receipt.action()),"foreign or duplicate partitioned offset receipt");
-            var checks=action instanceof PartitionedOffsetCommit c?c.checks():((PartitionedOffsetFetch) action).checks();
+            var checks=action instanceof PartitionedOffsetCommit c?c.partitions():((PartitionedOffsetFetch) action).partitions();
             var actor=action instanceof PartitionedOffsetCommit c?c.actor():((PartitionedOffsetFetch) action).actor();
-            require(actor.equals(receipt.actor()) && receipt.results().stream().map(r->r.partition()).toList().equals(checks.stream().map(r->r.partition()).toList()),
+            require(actor.equals(receipt.actor()) && receipt.results().stream().map(r->r.partition()).toList().equals(checks),
                     "partitioned offset receipt names other partitions than its request");
         }
         require(seen.equals(requests.keySet()),"a partitioned offset request has no receipt");
