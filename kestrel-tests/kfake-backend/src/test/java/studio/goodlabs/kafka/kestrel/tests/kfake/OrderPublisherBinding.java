@@ -41,13 +41,18 @@ import studio.goodlabs.kafka.kestrel.domain.state.ReadIsolation;
  */
 final class OrderPublisherBinding implements OperationBinding {
     static final String FLUSH_CACHE = "flush-application-cache";
-    private final boolean resilient;
+    private final OrderPublisher.Recovery recovery;
     /** A defect: the observation interval is not observed. The binding returns at once and reports the whole interval as the time it took. */
     private final boolean impatient;
 
     OrderPublisherBinding(boolean resilient) { this(resilient, false); }
 
-    OrderPublisherBinding(boolean resilient, boolean impatient) { this.resilient = resilient; this.impatient = impatient; }
+    OrderPublisherBinding(boolean resilient, boolean impatient) { this(resilient ? OrderPublisher.Recovery.RETRIES : OrderPublisher.Recovery.DROPS, impatient); }
+
+    /** A publisher that recovers from a lost acknowledgement in the given way. */
+    OrderPublisherBinding(OrderPublisher.Recovery recovery) { this(recovery, false); }
+
+    private OrderPublisherBinding(OrderPublisher.Recovery recovery, boolean impatient) { this.recovery = recovery; this.impatient = impatient; }
 
     @Override public ClientProfile clientProfile() { return ClientProfile.declared("order-publisher/1", Set.of()); }
 
@@ -76,7 +81,7 @@ final class OrderPublisherBinding implements OperationBinding {
 
         @Override public void execute(ActionId id, ActorWorkload.Action inputs) throws Exception {
             if (inputs instanceof ActorWorkload.Open open) {
-                publishers.put(open.actor(), new OrderPublisher(bootstrap, resilient));
+                publishers.put(open.actor(), new OrderPublisher(bootstrap, recovery));
             } else if (inputs instanceof ActorWorkload.Metadata metadata) {
                 publishers.get(metadata.actor()).refreshMetadata(topic);
             } else if (inputs instanceof ActorWorkload.Produce produce) {
