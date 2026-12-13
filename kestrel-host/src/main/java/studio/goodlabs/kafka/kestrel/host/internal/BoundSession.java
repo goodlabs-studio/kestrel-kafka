@@ -101,7 +101,6 @@ final class BoundSession {
             try {
                 if (fragment.getSerializedSize() > MAX_RECEIPT_BYTES || !fragment.getUnknownFields().asMap().isEmpty())
                     return "the receipt is over its bound or carries fields this host does not know";
-                ActionRefs.requireForm(fragment, ActionRefs.formOf(wirePlan));
                 // A receipt carries the typed receipts of the action it reports and nothing else: a completion is the host's to assemble, and the whole of what an actor
                 // observed is no representation any family reads.
                 if (fragment.getCompletedCount() > 0 || fragment.getCoordinatorsCount() > 0 || FragmentReports.carriesUndecoded(fragment))

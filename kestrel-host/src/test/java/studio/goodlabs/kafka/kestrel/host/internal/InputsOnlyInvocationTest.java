@@ -74,8 +74,8 @@ class InputsOnlyInvocationTest {
     @Test void theExactMetadataRequestHoldsNothingItExpectsOfTheAnswerSoItIsSentAsItIs() {
         var request = new ActorWorkload.WireMetadata("probe","t",12,20000);
         var id = new ActionId("meta");
-        var sent = RemoteOperationBinding.request(id, request, ActionRefs.Form.ID).getWireMetadata();
-        assertThat(sent).as("the request the engine holds is the request the consumer is handed").isEqualTo(ActorWorkloadCodec.action(new PlannedAction(id, request), ActionRefs.Form.ID).getWireMetadata());
+        var sent = RemoteOperationBinding.request(id, request).getWireMetadata();
+        assertThat(sent).as("the request the engine holds is the request the consumer is handed").isEqualTo(ActorWorkloadCodec.action(new PlannedAction(id, request)).getWireMetadata());
         assertThat(sent.getTopic()).isEqualTo("t");
         assertThat(sent.getVersion()).isEqualTo(12);
     }
@@ -83,9 +83,8 @@ class InputsOnlyInvocationTest {
     @Test void aReadbackIsHandedOverAsItIsBecauseItHoldsNoExpectation() {
         var readback = new ActorWorkload.Readback(ReadIsolation.READ_COMMITTED, List.of(new ActorWorkload.ReadExtent(0, 2)));
         var id = new ActionId("readback");
-        var form = ActionRefs.Form.ID;
-        var held = ActorWorkloadCodec.action(new PlannedAction(id, readback), form);
-        var sent = ActorWorkloadCodec.action(new PlannedAction(id, readback), form);
+        var held = ActorWorkloadCodec.action(new PlannedAction(id, readback));
+        var sent = ActorWorkloadCodec.action(new PlannedAction(id, readback));
         assertThat(sent).as("an action that holds no expectation is handed over as it is").isEqualTo(held);
         assertThat(sent.getReadback().getExtentCount()).as("how much the consumer is told to read").isEqualTo(1);
         assertThat(sent.getReadback().getExtent(0).getRecords()).isEqualTo(2);

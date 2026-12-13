@@ -1,5 +1,5 @@
 experiment transaction.wire-wrong-epoch-recovery 5
-digest sha-256:e2293cbd75dbcab19865d09b200cf6ddd5de6164a85e099871a13ae81a77d06b
+digest sha-256:7f496b19e01380c612a615c0cd1ef24758f9b0e4eae861aab7bbec44b4b340e3
 outcome PASSED
 assertion complete log values at visible-log true
 assertion fault-applied:refusal=1 true

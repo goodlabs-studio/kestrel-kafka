@@ -37,18 +37,12 @@ public final class DefinitionDigests {
         clusterSpec(canonical, definition.getCluster(), out -> { }, out -> { });
         field(canonical, "deadline", Integer.toUnsignedString(definition.getDeadlineMillis()));
         // The workload union hashes as the pair it replaced: none is "no"; untyped and a typed plan are "yes" (and the plan follows).
-        boolean legacy;
         switch (definition.getWorkload().getKindCase()) {
             case NONE:
-                legacy = true;
                 field(canonical, "external", "no");
                 break;
             case UNTYPED:
-                legacy = true;
-                field(canonical, "external", "yes");
-                break;
             case ACTOR_PLAN:
-                legacy = ActionRefs.formOf(definition.getWorkload().getActorPlan()) == ActionRefs.Form.LEGACY_ORDINAL;
                 field(canonical, "external", "yes");
                 break;
             default:
@@ -68,7 +62,7 @@ public final class DefinitionDigests {
                             + (applied.hasExactly() ? Integer.toUnsignedString(applied.getExactly()) : "unset"));
                     break;
                 case FAULT_APPLICATION_WINDOW:
-                    assertions.add("fault-application-window:"+framed(LegacyDigestText.text(assertion.getFaultApplicationWindow(),legacy)));
+                    assertions.add("fault-application-window:"+framed(CanonicalMessageText.of(assertion.getFaultApplicationWindow())));
                     break;
                 case REQUEST_OBSERVED:
                     RemoteProto.RequestObservedAssertion observed = assertion.getRequestObserved();
@@ -76,19 +70,19 @@ public final class DefinitionDigests {
                             + (observed.hasAtLeast() ? Integer.toUnsignedString(observed.getAtLeast()) : "unset"));
                     break;
                 case COUNT:
-                    assertions.add("count:" + framed(LegacyDigestText.text(assertion.getCount(),legacy)));
+                    assertions.add("count:" + framed(CanonicalMessageText.of(assertion.getCount())));
                     break;
                 case OBSERVED_ORDER:
-                    assertions.add("observed-order:" + framed(LegacyDigestText.text(assertion.getObservedOrder(),legacy)));
+                    assertions.add("observed-order:" + framed(CanonicalMessageText.of(assertion.getObservedOrder())));
                     break;
                 case RECOVERY:
-                    assertions.add("recovery:" + framed(LegacyDigestText.text(assertion.getRecovery(),legacy)));
+                    assertions.add("recovery:" + framed(CanonicalMessageText.of(assertion.getRecovery())));
                     break;
                 case STATE_INVARIANT:
-                    assertions.add("state-invariant:" + framed(LegacyDigestText.text(assertion.getStateInvariant(),legacy)));
+                    assertions.add("state-invariant:" + framed(CanonicalMessageText.of(assertion.getStateInvariant())));
                     break;
                 case RETRY_IDENTITY:
-                    assertions.add("retry-identity:" + framed(LegacyDigestText.text(assertion.getRetryIdentity(),legacy)));
+                    assertions.add("retry-identity:" + framed(CanonicalMessageText.of(assertion.getRetryIdentity())));
                     break;
                 case EXACT_LOG:
                     var exact = assertion.getExactLog();
@@ -106,122 +100,122 @@ public final class DefinitionDigests {
                     assertions.add(log.toString());
                     break;
                 case ACTOR_READ:
-                    assertions.add("actor-read:" + framed(LegacyDigestText.text(assertion.getActorRead(),legacy)));
+                    assertions.add("actor-read:" + framed(CanonicalMessageText.of(assertion.getActorRead())));
                     break;
                 case CLIENT_OPERATION:
-                    assertions.add("client-operation:" + framed(LegacyDigestText.text(assertion.getClientOperation(),legacy)));
+                    assertions.add("client-operation:" + framed(CanonicalMessageText.of(assertion.getClientOperation())));
                     break;
                 case ACTOR_WIRE:
-                    assertions.add("actor-wire:" + framed(LegacyDigestText.text(assertion.getActorWire(),legacy)));
+                    assertions.add("actor-wire:" + framed(CanonicalMessageText.of(assertion.getActorWire())));
                     break;
                 case ACTION_ANSWER:
-                    assertions.add("action-answer:" + framed(LegacyDigestText.text(assertion.getActionAnswer(),legacy)));
+                    assertions.add("action-answer:" + framed(CanonicalMessageText.of(assertion.getActionAnswer())));
                     break;
                 case NO_LOSS:
-                    assertions.add("no-loss:" + framed(LegacyDigestText.text(assertion.getNoLoss(),legacy)));
+                    assertions.add("no-loss:" + framed(CanonicalMessageText.of(assertion.getNoLoss())));
                     break;
                 case NO_UNJUSTIFIED_DUPLICATES:
-                    assertions.add("no-unjustified-duplicates:" + framed(LegacyDigestText.text(assertion.getNoUnjustifiedDuplicates(),legacy)));
+                    assertions.add("no-unjustified-duplicates:" + framed(CanonicalMessageText.of(assertion.getNoUnjustifiedDuplicates())));
                     break;
                 case FAULT_EFFECTIVENESS:
-                    assertions.add("fault-effectiveness:" + framed(LegacyDigestText.text(assertion.getFaultEffectiveness(),legacy)));
+                    assertions.add("fault-effectiveness:" + framed(CanonicalMessageText.of(assertion.getFaultEffectiveness())));
                     break;
                 case GROUP_CHURN:
-                    assertions.add("group-churn:" + framed(LegacyDigestText.text(assertion.getGroupChurn(),legacy)));
+                    assertions.add("group-churn:" + framed(CanonicalMessageText.of(assertion.getGroupChurn())));
                     break;
                 case TRANSACTION_PROTOCOL:
-                    assertions.add("transaction-protocol:" + framed(LegacyDigestText.text(assertion.getTransactionProtocol(),legacy)));
+                    assertions.add("transaction-protocol:" + framed(CanonicalMessageText.of(assertion.getTransactionProtocol())));
                     break;
                 case GROUP_TRAFFIC:
-                    assertions.add("group-traffic:" + framed(LegacyDigestText.text(assertion.getGroupTraffic(),legacy)));
+                    assertions.add("group-traffic:" + framed(CanonicalMessageText.of(assertion.getGroupTraffic())));
                     break;
                 case REQUEST_API_ALLOWLIST:
-                    assertions.add("request-api-allowlist:" + framed(LegacyDigestText.text(assertion.getRequestApiAllowlist(),legacy)));
+                    assertions.add("request-api-allowlist:" + framed(CanonicalMessageText.of(assertion.getRequestApiAllowlist())));
                     break;
                 case METADATA_TOPOLOGY:
-                    assertions.add("metadata-topology:" + framed(LegacyDigestText.text(assertion.getMetadataTopology(),legacy)));
+                    assertions.add("metadata-topology:" + framed(CanonicalMessageText.of(assertion.getMetadataTopology())));
                     break;
                 case LOG_VALUES:
-                    assertions.add("log-values:" + framed(LegacyDigestText.text(assertion.getLogValues(),legacy)));
+                    assertions.add("log-values:" + framed(CanonicalMessageText.of(assertion.getLogValues())));
                     break;
                 case TOPOLOGY_RECOVERY:
-                    assertions.add("topology-recovery:" + framed(LegacyDigestText.text(assertion.getTopologyRecovery(),legacy)));
+                    assertions.add("topology-recovery:" + framed(CanonicalMessageText.of(assertion.getTopologyRecovery())));
                     break;
                 case TRANSACTION_REQUEST:
-                    assertions.add("transaction-request:" + framed(LegacyDigestText.text(assertion.getTransactionRequest(),legacy)));
+                    assertions.add("transaction-request:" + framed(CanonicalMessageText.of(assertion.getTransactionRequest())));
                     break;
                 case COMPRESSION_RETRY:
-                    assertions.add("compression-retry:" + framed(LegacyDigestText.text(assertion.getCompressionRetry(),legacy)));
+                    assertions.add("compression-retry:" + framed(CanonicalMessageText.of(assertion.getCompressionRetry())));
                     break;
                 case PARTITIONED_OFFSET:
-                    assertions.add("partitioned-offset:"+framed(LegacyDigestText.text(assertion.getPartitionedOffset(),legacy)));break;
+                    assertions.add("partitioned-offset:"+framed(CanonicalMessageText.of(assertion.getPartitionedOffset())));break;
                 case BATCH_OFFSET_FETCH:
-                    assertions.add("batch-offset-fetch:"+framed(LegacyDigestText.text(assertion.getBatchOffsetFetch(),legacy)));break;
+                    assertions.add("batch-offset-fetch:"+framed(CanonicalMessageText.of(assertion.getBatchOffsetFetch())));break;
                 case GROUP_BINDING:
-                    assertions.add("group-binding:"+framed(LegacyDigestText.text(assertion.getGroupBinding(),legacy)));break;
+                    assertions.add("group-binding:"+framed(CanonicalMessageText.of(assertion.getGroupBinding())));break;
                 case COORDINATOR_LOOKUP:
-                    assertions.add("coordinator-lookup:"+framed(LegacyDigestText.text(assertion.getCoordinatorLookup(),legacy)));break;
+                    assertions.add("coordinator-lookup:"+framed(CanonicalMessageText.of(assertion.getCoordinatorLookup())));break;
                 case COORDINATOR_INIT:
-                    assertions.add("coordinator-init:"+framed(LegacyDigestText.text(assertion.getCoordinatorInit(),legacy)));break;
+                    assertions.add("coordinator-init:"+framed(CanonicalMessageText.of(assertion.getCoordinatorInit())));break;
                 case TRANSACTION_COORDINATOR_RECOVERY:
-                    assertions.add("transaction-coordinator-recovery:" + framed(LegacyDigestText.text(assertion.getTransactionCoordinatorRecovery(),legacy)));
+                    assertions.add("transaction-coordinator-recovery:" + framed(CanonicalMessageText.of(assertion.getTransactionCoordinatorRecovery())));
                     break;
                 case COORDINATOR_ROUTE:
-                    assertions.add("coordinator-route:" + framed(LegacyDigestText.text(assertion.getCoordinatorRoute(),legacy)));
+                    assertions.add("coordinator-route:" + framed(CanonicalMessageText.of(assertion.getCoordinatorRoute())));
                     break;
-                case CONTROLLER_CREATE: assertions.add("controller-create:"+framed(LegacyDigestText.text(assertion.getControllerCreate(),legacy)));break;
-                case NEGOTIATED_VERSIONS: assertions.add("negotiated-versions:"+framed(LegacyDigestText.text(assertion.getNegotiatedVersions(),legacy)));break;
-                case METADATA_PIPELINE: assertions.add("metadata-pipeline:"+framed(LegacyDigestText.text(assertion.getMetadataPipeline(),legacy)));break;
-                case MEMBER_REQUEST: assertions.add("member-request:"+framed(LegacyDigestText.text(assertion.getMemberRequest(),legacy)));break;
-                case HELD_MEMBER_RESPONSE: assertions.add("held-member-response:"+framed(LegacyDigestText.text(assertion.getHeldMemberResponse(),legacy)));break;
-                case SHARE_COORDINATOR: assertions.add("share-coordinator:"+framed(LegacyDigestText.text(assertion.getShareCoordinator(),legacy)));break;
-                case OVERLAPPING_INIT: assertions.add("overlapping-init:"+framed(LegacyDigestText.text(assertion.getOverlappingInit(),legacy)));break;
-                case DEPARTED_COMMIT: assertions.add("departed-commit:"+framed(LegacyDigestText.text(assertion.getDepartedCommit(),legacy)));break;
-                case TOPIC_ID_FETCH: assertions.add("topic-id-fetch:"+framed(LegacyDigestText.text(assertion.getTopicIdFetch(),legacy)));break;
-                case RAW_DISCONNECT: assertions.add("raw-disconnect:"+framed(LegacyDigestText.text(assertion.getRawDisconnect(),legacy)));break;
-                case WIRE_ACKS: assertions.add("wire-acks:"+framed(LegacyDigestText.text(assertion.getWireAcks(),legacy)));break;
-                case TRANSACTION_RESOLUTION: assertions.add("transaction-resolution:"+framed(LegacyDigestText.text(assertion.getTransactionResolution(),legacy)));break;
-                case GROUP_MOVE_TRIGGER: assertions.add("group-move-trigger:"+framed(LegacyDigestText.text(assertion.getGroupMoveTrigger(),legacy)));break;
-                case APPLIED_RESPONSE: assertions.add("applied-response:"+framed(LegacyDigestText.text(assertion.getAppliedResponse(),legacy)));break;
-                case BATCH_PRODUCE: assertions.add("batch-produce:"+framed(LegacyDigestText.text(assertion.getBatchProduce(),legacy)));break;
-                case KEYED_LOG: assertions.add("keyed-log:"+framed(LegacyDigestText.text(assertion.getKeyedLog(),legacy)));break;
-                case BROKER_LIFECYCLE: assertions.add("broker-lifecycle:"+framed(LegacyDigestText.text(assertion.getBrokerLifecycle(),legacy)));break;
-                case CONNECTION_REJECTION: assertions.add("connection-rejection:"+framed(LegacyDigestText.text(assertion.getConnectionRejection(),legacy)));break;
-                case FAULT_RESULT: assertions.add("fault-result:"+framed(LegacyDigestText.text(assertion.getFaultResult(),legacy)));break;
-                case GROUP_RESPONSE: assertions.add("group-response:"+framed(LegacyDigestText.text(assertion.getGroupResponse(),legacy)));break;
-                case GROUP_OUTAGE: assertions.add("group-outage:"+framed(LegacyDigestText.text(assertion.getGroupOutage(),legacy)));break;
+                case CONTROLLER_CREATE: assertions.add("controller-create:"+framed(CanonicalMessageText.of(assertion.getControllerCreate())));break;
+                case NEGOTIATED_VERSIONS: assertions.add("negotiated-versions:"+framed(CanonicalMessageText.of(assertion.getNegotiatedVersions())));break;
+                case METADATA_PIPELINE: assertions.add("metadata-pipeline:"+framed(CanonicalMessageText.of(assertion.getMetadataPipeline())));break;
+                case MEMBER_REQUEST: assertions.add("member-request:"+framed(CanonicalMessageText.of(assertion.getMemberRequest())));break;
+                case HELD_MEMBER_RESPONSE: assertions.add("held-member-response:"+framed(CanonicalMessageText.of(assertion.getHeldMemberResponse())));break;
+                case SHARE_COORDINATOR: assertions.add("share-coordinator:"+framed(CanonicalMessageText.of(assertion.getShareCoordinator())));break;
+                case OVERLAPPING_INIT: assertions.add("overlapping-init:"+framed(CanonicalMessageText.of(assertion.getOverlappingInit())));break;
+                case DEPARTED_COMMIT: assertions.add("departed-commit:"+framed(CanonicalMessageText.of(assertion.getDepartedCommit())));break;
+                case TOPIC_ID_FETCH: assertions.add("topic-id-fetch:"+framed(CanonicalMessageText.of(assertion.getTopicIdFetch())));break;
+                case RAW_DISCONNECT: assertions.add("raw-disconnect:"+framed(CanonicalMessageText.of(assertion.getRawDisconnect())));break;
+                case WIRE_ACKS: assertions.add("wire-acks:"+framed(CanonicalMessageText.of(assertion.getWireAcks())));break;
+                case TRANSACTION_RESOLUTION: assertions.add("transaction-resolution:"+framed(CanonicalMessageText.of(assertion.getTransactionResolution())));break;
+                case GROUP_MOVE_TRIGGER: assertions.add("group-move-trigger:"+framed(CanonicalMessageText.of(assertion.getGroupMoveTrigger())));break;
+                case APPLIED_RESPONSE: assertions.add("applied-response:"+framed(CanonicalMessageText.of(assertion.getAppliedResponse())));break;
+                case BATCH_PRODUCE: assertions.add("batch-produce:"+framed(CanonicalMessageText.of(assertion.getBatchProduce())));break;
+                case KEYED_LOG: assertions.add("keyed-log:"+framed(CanonicalMessageText.of(assertion.getKeyedLog())));break;
+                case BROKER_LIFECYCLE: assertions.add("broker-lifecycle:"+framed(CanonicalMessageText.of(assertion.getBrokerLifecycle())));break;
+                case CONNECTION_REJECTION: assertions.add("connection-rejection:"+framed(CanonicalMessageText.of(assertion.getConnectionRejection())));break;
+                case FAULT_RESULT: assertions.add("fault-result:"+framed(CanonicalMessageText.of(assertion.getFaultResult())));break;
+                case GROUP_RESPONSE: assertions.add("group-response:"+framed(CanonicalMessageText.of(assertion.getGroupResponse())));break;
+                case GROUP_OUTAGE: assertions.add("group-outage:"+framed(CanonicalMessageText.of(assertion.getGroupOutage())));break;
                 case LEADER_EPOCH_HISTORY:
-                    assertions.add("leader-epoch-history:"+framed(LegacyDigestText.text(assertion.getLeaderEpochHistory(),legacy)));break;
+                    assertions.add("leader-epoch-history:"+framed(CanonicalMessageText.of(assertion.getLeaderEpochHistory())));break;
                 case FETCH_FORGOTTEN:
-                    assertions.add("fetch-forgotten:"+framed(LegacyDigestText.text(assertion.getFetchForgotten(),legacy)));break;
+                    assertions.add("fetch-forgotten:"+framed(CanonicalMessageText.of(assertion.getFetchForgotten())));break;
                 case FETCH_SESSION_MOVE:
-                    assertions.add("fetch-session-move:"+framed(LegacyDigestText.text(assertion.getFetchSessionMove(),legacy)));break;
+                    assertions.add("fetch-session-move:"+framed(CanonicalMessageText.of(assertion.getFetchSessionMove())));break;
                 case FETCH_LEADER_TRANSITION:
-                    assertions.add("fetch-leader-transition:" + framed(LegacyDigestText.text(assertion.getFetchLeaderTransition(),legacy)));
+                    assertions.add("fetch-leader-transition:" + framed(CanonicalMessageText.of(assertion.getFetchLeaderTransition())));
                     break;
                 case NATIVE_PRODUCER_IDENTITY:
-                    assertions.add("native-producer-identity:" + framed(LegacyDigestText.text(assertion.getNativeProducerIdentity(),legacy)));
+                    assertions.add("native-producer-identity:" + framed(CanonicalMessageText.of(assertion.getNativeProducerIdentity())));
                     break;
                 case FETCH_SESSION_WINDOWS:
-                    assertions.add("fetch-session-windows:" + framed(LegacyDigestText.text(assertion.getFetchSessionWindows(),legacy)));
+                    assertions.add("fetch-session-windows:" + framed(CanonicalMessageText.of(assertion.getFetchSessionWindows())));
                     break;
                 case FETCH_SESSION:
-                    assertions.add("fetch-session:" + framed(LegacyDigestText.text(assertion.getFetchSession(),legacy)));
+                    assertions.add("fetch-session:" + framed(CanonicalMessageText.of(assertion.getFetchSession())));
                     break;
                 case PARTITION_RESPONSE_WINDOW:
-                    assertions.add("partition-response-window:" + framed(LegacyDigestText.text(assertion.getPartitionResponseWindow(),legacy)));
+                    assertions.add("partition-response-window:" + framed(CanonicalMessageText.of(assertion.getPartitionResponseWindow())));
                     break;
                 case PARTITION_TRAFFIC:
-                    assertions.add("partition-traffic:" + framed(LegacyDigestText.text(assertion.getPartitionTraffic(),legacy)));
+                    assertions.add("partition-traffic:" + framed(CanonicalMessageText.of(assertion.getPartitionTraffic())));
                     break;
                 case PRODUCER_REINITIALIZATION:
-                    assertions.add("producer-reinitialization:" + framed(LegacyDigestText.text(assertion.getProducerReinitialization(),legacy)));
+                    assertions.add("producer-reinitialization:" + framed(CanonicalMessageText.of(assertion.getProducerReinitialization())));
                     break;
                 case GROUP_RECOVERY:
-                    assertions.add("group-recovery:" + framed(LegacyDigestText.text(assertion.getGroupRecovery(),legacy)));
+                    assertions.add("group-recovery:" + framed(CanonicalMessageText.of(assertion.getGroupRecovery())));
                     break;
                 case TRANSACTION_VISIBILITY:
-                    assertions.add("transaction-visibility:" + framed(LegacyDigestText.text(assertion.getTransactionVisibility(),legacy)));
+                    assertions.add("transaction-visibility:" + framed(CanonicalMessageText.of(assertion.getTransactionVisibility())));
                     break;
                 default:
                     assertions.add("unset");
@@ -231,7 +225,7 @@ public final class DefinitionDigests {
         field(canonical, "assertions", framedAll(assertions));
         // No maps or unknown fields in the actor-plan vocabulary; preserve action order and oneof presence.
         if (definition.getWorkload().getKindCase() == RemoteProto.WorkloadContract.KindCase.ACTOR_PLAN)
-            field(canonical,"actor-workload/v1",LegacyDigestText.text(ActorWorkloadCodec.encode(ActorWorkloadCodec.decode(definition.getWorkload().getActorPlan())),legacy));
+            field(canonical,"actor-workload/v1",CanonicalMessageText.of(ActorWorkloadCodec.encode(ActorWorkloadCodec.decode(definition.getWorkload().getActorPlan()))));
         // A set: order and repetition are not meaning. Absent when empty, so a definition that states none keeps its digest.
         if (definition.getStatedCapabilityIdsCount() > 0)
             field(canonical, "stated-capabilities/v1", framedAll(new java.util.TreeSet<>(definition.getStatedCapabilityIdsList()).stream().toList()));
@@ -409,13 +403,13 @@ public final class DefinitionDigests {
                 field(one, "phase", Integer.toString(rule.getPhaseValue()));
                 field(one, "action", actionKind(rule.getAction()));
                 break;
-            case PLACE_GROUP_AWAY_FROM_SHARE: one.append("place-group-away-from-share\n");field(one,"key",step.getPlaceGroupAwayFromShare().toString());break;
+            case PLACE_GROUP_AWAY_FROM_SHARE: one.append("place-group-away-from-share\n");field(one,"key",CanonicalMessageText.of(step.getPlaceGroupAwayFromShare()));break;
             case PLACE_TRANSACTION_COORDINATOR:
                 one.append("place-transaction-coordinator\n");field(one,"transactional-id",step.getPlaceTransactionCoordinator().getTransactionalId());field(one,"broker",step.getPlaceTransactionCoordinator().hasBroker()?Integer.toString(step.getPlaceTransactionCoordinator().getBroker()):"unset");break;
             case PLACE_GROUP_COORDINATOR:
                 one.append("place-group-coordinator\n");field(one,"group",step.getPlaceGroupCoordinator().getGroup());field(one,"broker",step.getPlaceGroupCoordinator().hasBroker()?Integer.toString(step.getPlaceGroupCoordinator().getBroker()):"unset");break;
-            case AWAIT_PARTITION_PROGRESS: one.append("await-partition-progress\n");field(one,"parameters",step.getAwaitPartitionProgress().toString());break;
-            case AWAIT_CONNECTION_REJECTION: one.append("await-connection-rejection\n");field(one,"parameters",step.getAwaitConnectionRejection().toString());break;
+            case AWAIT_PARTITION_PROGRESS: one.append("await-partition-progress\n");field(one,"parameters",CanonicalMessageText.of(step.getAwaitPartitionProgress()));break;
+            case AWAIT_CONNECTION_REJECTION: one.append("await-connection-rejection\n");field(one,"parameters",CanonicalMessageText.of(step.getAwaitConnectionRejection()));break;
             case AWAIT_GROUP_EMPTY:
                 one.append("await-group-empty\n");field(one,"name",step.getAwaitGroupEmpty().getName());field(one,"prior",step.getAwaitGroupEmpty().getPriorWitness());field(one,"group",step.getAwaitGroupEmpty().getGroup());field(one,"timeout",Integer.toString(step.getAwaitGroupEmpty().getTimeoutMillis()));break;
             case AWAIT_TRANSACTION_EXPIRY:
@@ -501,17 +495,16 @@ public final class DefinitionDigests {
                 step.getWitness().getPartitionsList().forEach(partition -> partitions.add(framed(partition.getTopic()) + partition.getPartition()));
                 java.util.Collections.sort(partitions);
                 field(one, "partitions", framedAll(partitions));
-                // The text form of a message is deterministic (fields in number order, maps by key, presence kept).
-                field(one, "query", step.getWitness().hasQuery() ? step.getWitness().getQuery().toString() : "-");
+                field(one, "query", step.getWitness().hasQuery() ? CanonicalMessageText.of(step.getWitness().getQuery()) : "-");
                 field(one, "minimum", Integer.toString(step.getWitness().getMinimumValue()));
                 break;
             case MUTATE:
                 one.append("mutate\n");
-                field(one, "mutation", step.getMutate().toString());
+                field(one, "mutation", CanonicalMessageText.of(step.getMutate()));
                 break;
             case MUTATE_DURING_WORKLOAD:
                 one.append("mutate-during-workload\n");
-                field(one, "mutation", step.getMutateDuringWorkload().toString());
+                field(one, "mutation", CanonicalMessageText.of(step.getMutateDuringWorkload()));
                 break;
             default:
                 one.append("unset\n");

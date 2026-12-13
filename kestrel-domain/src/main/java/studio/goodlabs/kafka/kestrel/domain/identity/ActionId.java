@@ -14,7 +14,7 @@ import java.util.regex.Pattern;
  * actions were once identified by position.
  *
  * <p>The legacy form is reserved: {@link #named} refuses it, so an author can never write one. It is created by
- * {@link studio.goodlabs.kafka.kestrel.domain.scenario.PlanBuilder#addLegacy}, by decoding the legacy-ordinal wire form and by freezing a legacy plan. In a plan that also has named
+ * {@link studio.goodlabs.kafka.kestrel.domain.scenario.PlanBuilder#addLegacy}, by stating the frozen id of a catalogue position and by freezing a plan. In a plan that also has named
  * ids a {@code #<n>} id is an opaque literal: it no longer says anything about position, which is why a reference to it keeps resolving after
  * an action is inserted.
  */
@@ -45,7 +45,7 @@ public record ActionId(String value) {
 
     public boolean isLegacy() { return value.startsWith("#"); }
 
-    /** The ordinal a legacy id was frozen from. Only meaningful for the legacy-ordinal wire form, where it equals the plan position. */
+    /** The ordinal a legacy id was frozen from. Only meaningful for a plan of frozen ids, where it equals the plan position. */
     public int legacyOrdinal() {
         if (!isLegacy()) throw new IllegalStateException("not a legacy action id: " + value);
         return Integer.parseInt(value.substring(1));

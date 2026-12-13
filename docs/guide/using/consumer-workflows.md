@@ -106,7 +106,7 @@ When your code must own the sequence (a product loop KESTREL cannot invoke opera
 A typed plan names its actions. Write the name once, keep the reference `PlanBuilder.add` returns, and hand it to every later action and
 assertion that refers to the action: a reference never says where the action is, so adding an action later cannot re-point it, a
 reference to an action of the wrong kind is refused when the plan is built, and the same definition means the same thing to Java and to a
-remote client (the id form of the wire carries the names).
+remote client (the wire carries the ids).
 
 ```java
 --8<-- "kestrel-tests/kfake-backend/src/test/java/studio/goodlabs/kafka/kestrel/tests/kfake/AuthoredPlanWorkflowTest.java:author-ids"

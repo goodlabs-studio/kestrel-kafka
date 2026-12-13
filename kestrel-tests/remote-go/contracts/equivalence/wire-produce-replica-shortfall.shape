@@ -1,5 +1,5 @@
 experiment produce.after-append-replica-shortfall 7
-digest sha-256:68406c61d4cd79e7fb5e0649a2c66dcf7a9858e942e8665ec9cf4832d5d20b13
+digest sha-256:b5f85241d941dcce3a4da42591fad8ddfe5a7fa8e02feb2b43ec9be2152b021d
 outcome PASSED
 assertion exact-log:records true
 assertion fault-applied:raw-fault=1 true

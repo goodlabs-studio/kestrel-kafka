@@ -34,22 +34,21 @@ public final class ActorWorkloadCodec {
             actor.producerProfile().ifPresent(p->actorBuilder.setProducerProfile(RemoteProto.ProducerProfile.newBuilder().setDeliveryMillis(p.deliveryMillis()).setRequestMillis(p.requestMillis()).setOverheadMillis(p.overheadMillis()).setRecordRetries(p.recordRetries())));
             b.addActors(actorBuilder);
         }
-        var form=ActionRefs.formOf(plan.actions());
-        for(var planned:plan.actions()) b.addActions(action(planned,form));
+        for(var planned:plan.actions()) b.addActions(action(planned));
         return b.build();
     }
-    /** One planned action in the given wire form: an id-form action carries its id, a legacy-ordinal one none. */
-    public static RemoteProto.ActorAction action(studio.goodlabs.kafka.kestrel.domain.scenario.PlannedAction planned,ActionRefs.Form form) {
+    /** One planned action: it states its id. */
+    public static RemoteProto.ActorAction action(studio.goodlabs.kafka.kestrel.domain.scenario.PlannedAction planned) {
         {
             var action=planned.action();
             var w=RemoteProto.ActorAction.newBuilder();
-            if(form==ActionRefs.Form.ID) w.setId(planned.id().value());
+            w.setId(planned.id().value());
             if(action instanceof Open a) w.setOpen(ref(a.actor()));
             else if(action instanceof OpenSubscription a) w.setOpenSubscription(RemoteProto.ActorOpenSubscription.newBuilder().setActor(a.actor()).addAllTopics(a.topics()).setMetadataMinAgeMillis(a.metadataMinAgeMillis()).setMetadataMaxAgeMillis(a.metadataMaxAgeMillis()).setFetchMaxWaitMillis(a.fetchMaxWaitMillis()));
             else if(action instanceof PollTopicRecords a) w.setPollTopicRecords(RemoteProto.ActorPollTopicRecords.newBuilder().setActor(a.actor()).setStopAfterRecords(a.records()).setTolerateErrors(a.tolerateErrors()).setTimeoutMillis(a.timeoutMillis()));
             else if(action instanceof CheckConsumerErrors a){var c=RemoteProto.ActorCheckConsumerErrors.newBuilder().setActor(a.actor()).setUntilNonRetriable(a.untilNonRetriable()).setTimeoutMillis(a.timeoutMillis());a.untilError().ifPresent(c::setUntilError);w.setCheckConsumerErrors(c);}
-            else if(action instanceof CaptureLeaderEpoch a){var c=RemoteProto.ActorCaptureLeaderEpoch.newBuilder().setActor(a.actor()).setPartition(a.partition()).setIncrement(a.increment()).setTimeoutMillis(a.timeoutMillis());a.prior().ifPresent(x->c.setPrior(ActionRefs.encode(x,form)));w.setCaptureLeaderEpoch(c);}
-            else if(action instanceof EpochEndOffset a) w.setEpochEndOffset(RemoteProto.ActorEpochEndOffset.newBuilder().setActor(a.actor()).setPartition(a.partition()).setCurrent(ActionRefs.encode(a.current(),form)).setRequested(ActionRefs.encode(a.requested(),form)).setTimeoutMillis(a.timeoutMillis()));
+            else if(action instanceof CaptureLeaderEpoch a){var c=RemoteProto.ActorCaptureLeaderEpoch.newBuilder().setActor(a.actor()).setPartition(a.partition()).setIncrement(a.increment()).setTimeoutMillis(a.timeoutMillis());a.prior().ifPresent(x->c.setPrior(ActionRefs.encode(x)));w.setCaptureLeaderEpoch(c);}
+            else if(action instanceof EpochEndOffset a) w.setEpochEndOffset(RemoteProto.ActorEpochEndOffset.newBuilder().setActor(a.actor()).setPartition(a.partition()).setCurrent(ActionRefs.encode(a.current())).setRequested(ActionRefs.encode(a.requested())).setTimeoutMillis(a.timeoutMillis()));
             else if(action instanceof SetFetchPaused a) w.setSetFetchPaused(RemoteProto.ActorSetFetchPaused.newBuilder().setActor(a.actor()).addAllPartitions(a.partitions()).setPaused(a.paused()));
             else if(action instanceof WaitInterval a) w.setWaitInterval(RemoteProto.ActorWaitInterval.newBuilder().setDurationMillis(a.durationMillis()));
             else if(action instanceof OpenDiscovery a) {
@@ -58,7 +57,7 @@ public final class ActorWorkloadCodec {
             else if(action instanceof OpenGroupConsumer a) w.setOpenGroupConsumer(RemoteProto.ActorOpenGroupConsumer.newBuilder().setActor(a.actor()).setReset(RemoteProto.DirectResetPolicy.valueOf("DIRECT_RESET_POLICY_"+a.reset().name())).setMetadataMinAgeMillis(a.metadataMinAgeMillis()).setMetadataMaxAgeMillis(a.metadataMaxAgeMillis()));
             else if(action instanceof OpenKeyedProducer a)w.setOpenKeyedProducer(RemoteProto.ActorOpenKeyedProducer.newBuilder().setActor(a.actor()).setMetadataMinAgeMillis(a.metadataMinAgeMillis()).setMetadataMaxAgeMillis(a.metadataMaxAgeMillis()));
             else if(action instanceof ProduceKeyed a){var keyed=RemoteProto.ActorProduceKeyed.newBuilder().setActor(a.actor()).setBatchSize(a.batchSize()).setPartitionLimit(a.partitionLimit()).addAllUntilPartitions(a.untilPartitions()).setTimeoutMillis(a.timeoutMillis());a.records().forEach(r->keyed.addRecords(RemoteProto.KeyedInputRecord.newBuilder().setKey(r.key()).setValue(r.value())));w.setProduceKeyed(keyed);}
-            else if(action instanceof PollProduced a)w.setPollProduced(RemoteProto.ActorPollProduced.newBuilder().setActor(a.actor()).setProducer(a.producer()).setProduce(ActionRefs.encode(a.produce(),form)).setTimeoutMillis(a.timeoutMillis()));
+            else if(action instanceof PollProduced a)w.setPollProduced(RemoteProto.ActorPollProduced.newBuilder().setActor(a.actor()).setProducer(a.producer()).setProduce(ActionRefs.encode(a.produce())).setTimeoutMillis(a.timeoutMillis()));
             else if(action instanceof CommitRecord a) w.setCommitRecord(RemoteProto.ActorCommitRecord.newBuilder().setActor(a.actor()).setPartition(a.partition()).setOffset(a.offset()).setTimeoutMillis(a.timeoutMillis()));
             else if(action instanceof PollNative a) w.setPollNative(RemoteProto.ActorPollNative.newBuilder().setActor(a.actor()).setMode(RemoteProto.ActorPollMode.valueOf("ACTOR_POLL_MODE_"+a.mode().name())).setValue(a.value()).setTolerateErrors(a.tolerateErrors()).setTimeoutMillis(a.timeoutMillis()));
             else if(action instanceof CommitConsumed a) w.setCommitConsumed(waitFor(a.actor(),a.timeoutMillis()));
@@ -73,11 +72,11 @@ public final class ActorWorkloadCodec {
                 w.setPollRecords(RemoteProto.ActorPollRecords.newBuilder().setActor(a.actor()).setStopAfterRecords(a.records()).setUntilError(a.untilError()).setTolerateErrors(a.tolerateErrors()).setTimeoutMillis(a.timeoutMillis()));
             } else if(action instanceof EstablishRouting a) w.setEstablishRouting(RemoteProto.ActorEstablishRouting.newBuilder().setActor(a.actor()).setGroup(a.group()).setTransactionalId(a.transactionalId()).setTimeoutMillis(a.timeoutMillis()));
             else if(action instanceof MemberRequest a) w.setMemberRequest(RemoteProto.ActorMemberRequest.newBuilder().setActor(a.actor()).setOperation(RemoteProto.MemberOperation.valueOf("MEMBER_OPERATION_"+a.operation().name())).setMemberActor(a.memberActor()).setGenerationActor(a.generationActor()).setOutstanding(a.outstanding()).setTimeoutMillis(a.timeoutMillis()));
-            else if(action instanceof AwaitMemberRequest a) w.setAwaitMemberRequest(RemoteProto.ActorRequestReference.newBuilder().setActor(a.actor()).setStart(ActionRefs.encode(a.start(),form)));
+            else if(action instanceof AwaitMemberRequest a) w.setAwaitMemberRequest(RemoteProto.ActorRequestReference.newBuilder().setActor(a.actor()).setStart(ActionRefs.encode(a.start())));
             else if(action instanceof OpenRawProducer a) w.setOpenRawProducer(RemoteProto.ActorRef.newBuilder().setActor(a.actor()));
             else if(action instanceof StartRawProduce a) w.setStartRawProduce(RemoteProto.ActorStartRawProduce.newBuilder().setActor(a.actor()).setPartition(a.partition()).setValue(a.value()).setRequestMillis(a.requestMillis()).setTimeoutMillis(a.timeoutMillis()));
-            else if(action instanceof AwaitRawProduce a) w.setAwaitRawProduce(RemoteProto.ActorAwaitRawProduce.newBuilder().setActor(a.actor()).setStart(ActionRefs.encode(a.start(),form)).setDisconnectWitnessMillis(a.disconnectWitnessMillis()));
-            else if(action instanceof CheckRawConnection a) w.setCheckRawConnection(RemoteProto.ActorRequestReference.newBuilder().setActor(a.actor()).setStart(ActionRefs.encode(a.start(),form)));
+            else if(action instanceof AwaitRawProduce a) w.setAwaitRawProduce(RemoteProto.ActorAwaitRawProduce.newBuilder().setActor(a.actor()).setStart(ActionRefs.encode(a.start())).setDisconnectWitnessMillis(a.disconnectWitnessMillis()));
+            else if(action instanceof CheckRawConnection a) w.setCheckRawConnection(RemoteProto.ActorRequestReference.newBuilder().setActor(a.actor()).setStart(ActionRefs.encode(a.start())));
             else if(action instanceof ControllerExchange a) w.setControllerExchange(RemoteProto.ActorControllerExchange.newBuilder().setActor(a.actor()).setCreate(a.create()).setBroker(a.broker()).setTopicPrefix(a.topicPrefix()).setAttempts(a.attempts()).setRefresh(a.refresh()).setTimeoutMillis(a.timeoutMillis()));
             else if(action instanceof TopicAdmin a) {
                 var c=RemoteProto.ActorTopicAdmin.newBuilder().setActor(a.actor()).setOperation(RemoteProto.TopicAdminKind.valueOf("TOPIC_ADMIN_KIND_"+a.kind().name())).setTimeoutMillis(a.timeoutMillis()).setValidateOnly(a.validateOnly()).setRoute((a.route()==AdminRoute.NATIVE?RemoteProto.AdminRoute.ADMIN_ROUTE_UNSPECIFIED:RemoteProto.AdminRoute.valueOf("ADMIN_ROUTE_"+a.route().name())));
@@ -90,12 +89,12 @@ public final class ActorWorkloadCodec {
             else if(action instanceof PartitionedOffsetCommit a) w.setPartitionedOffsetCommit(RemoteProto.ActorPartitionedOffsetCommit.newBuilder().setActor(a.actor()).setTimeoutMillis(a.timeoutMillis()).addAllOffsets(a.offsets().stream().map(o->RemoteProto.ActorCommitOffset.newBuilder().setPartition(o.partition()).setOffset(o.offset()).build()).toList()));
             else if(action instanceof PartitionedOffsetFetch a) w.setPartitionedOffsetFetch(RemoteProto.ActorPartitionedOffsetFetch.newBuilder().setActor(a.actor()).setTimeoutMillis(a.timeoutMillis()).addAllPartitions(a.partitions()));
             else if(action instanceof BatchOffsetFetch a) w.setBatchOffsetFetch(RemoteProto.ActorBatchOffsetFetch.newBuilder().setActor(a.actor()).setPartition(a.partition()).setTimeoutMillis(a.timeoutMillis()).addAllGroupNames(a.groups()));
-            else if(action instanceof BindGroupCoordinator a) w.setBindGroupCoordinator(RemoteProto.ActorBindGroupCoordinator.newBuilder().setActor(a.actor()).setLookupActor(a.lookupActor()).setLookup(ActionRefs.encode(a.lookup(),form)).setTimeoutMillis(a.timeoutMillis()));
+            else if(action instanceof BindGroupCoordinator a) w.setBindGroupCoordinator(RemoteProto.ActorBindGroupCoordinator.newBuilder().setActor(a.actor()).setLookupActor(a.lookupActor()).setLookup(ActionRefs.encode(a.lookup())).setTimeoutMillis(a.timeoutMillis()));
             else if(action instanceof LookupCoordinator a) {
                 var x=RemoteProto.ActorLookupCoordinator.newBuilder().setActor(a.actor()).setKind(RemoteProto.CoordinatorKind.valueOf("COORDINATOR_KIND_"+a.kind().name())).setVersion(a.version()).setRetryRetriable(a.retryRetriable()).setTimeoutMillis(a.timeoutMillis());
                 x.addAllKeyNames(a.keys());w.setLookupCoordinator(x);
             }
-            else if(action instanceof InitAtCoordinator a)w.setInitAtCoordinator(RemoteProto.ActorInitAtCoordinator.newBuilder().setActor(a.actor()).setLookup(ActionRefs.encode(a.lookup(),form)).setKey(a.key()).setRoute(RemoteProto.CoordinatorRoute.valueOf("COORDINATOR_ROUTE_"+a.route().name())).setTimeoutMillis(a.timeoutMillis()));
+            else if(action instanceof InitAtCoordinator a)w.setInitAtCoordinator(RemoteProto.ActorInitAtCoordinator.newBuilder().setActor(a.actor()).setLookup(ActionRefs.encode(a.lookup())).setKey(a.key()).setRoute(RemoteProto.CoordinatorRoute.valueOf("COORDINATOR_ROUTE_"+a.route().name())).setTimeoutMillis(a.timeoutMillis()));
             else if(action instanceof NativeListOffset a) w.setNativeListOffset(RemoteProto.ActorNativeListOffset.newBuilder().setActor(a.actor()).setPartition(a.partition()).setTimestamp(a.timestamp()).setTimeoutMillis(a.timeoutMillis()));
             else if(action instanceof WireListOffset a) w.setWireListOffset(RemoteProto.ActorWireListOffset.newBuilder().setActor(a.actor()).setPartition(a.partition()).setVersion(a.version()).setTimestamp(a.timestamp()).setTimeoutMillis(a.timeoutMillis()).setTopic(a.topic().wire()));
             else if(action instanceof Close a) w.setClose(ref(a.actor()));
@@ -125,8 +124,8 @@ public final class ActorWorkloadCodec {
             else if(action instanceof BeginTransaction a) w.setBeginTransaction(ref(a.actor()));
             else if(action instanceof WireAcksProduce a)w.setWireAcksProduce(RemoteProto.ActorWireAcksProduce.newBuilder().setActor(a.actor()).setPartition(a.partition()).setVersion(a.version()).setAcks(a.acks()).setValue(a.value()).setFreshConnection(a.freshConnection()).setTimeoutMillis(a.timeoutMillis()).setTopic(a.topic().wire()));
             else if(action instanceof ResolveTransaction a){var c=RemoteProto.ActorResolveTransaction.newBuilder().setActor(a.actor()).setProduceMillis(a.produceMillis()).setProduceRetryMillis(a.produceRetryMillis()).setCommitMillis(a.commitMillis()).setRetryCommit(a.retryCommit()).setAbortMillis(a.abortMillis());a.lastRecord().ifPresent(r->c.setLastRecord(record(r)));w.setResolveTransaction(c);}
-            else if(action instanceof SettleTransaction a)w.setSettleTransaction(RemoteProto.ActorSettleTransaction.newBuilder().setActor(a.actor()).setPrior(ActionRefs.encode(a.prior(),form)));
-            else if(action instanceof RecoverTransaction a){var c=RemoteProto.ActorRecoverTransaction.newBuilder().setActor(a.actor()).setPriorActor(a.priorActor()).setPrior(ActionRefs.encode(a.prior(),form)).setInput(a.input()).setOutput(a.output()).setTimeoutMillis(a.timeoutMillis());a.record().ifPresent(r->c.setRecord(record(r)));w.setRecoverTransaction(c);}
+            else if(action instanceof SettleTransaction a)w.setSettleTransaction(RemoteProto.ActorSettleTransaction.newBuilder().setActor(a.actor()).setPrior(ActionRefs.encode(a.prior())));
+            else if(action instanceof RecoverTransaction a){var c=RemoteProto.ActorRecoverTransaction.newBuilder().setActor(a.actor()).setPriorActor(a.priorActor()).setPrior(ActionRefs.encode(a.prior())).setInput(a.input()).setOutput(a.output()).setTimeoutMillis(a.timeoutMillis());a.record().ifPresent(r->c.setRecord(record(r)));w.setRecoverTransaction(c);}
             else if(action instanceof EndTransaction a) w.setEndTransaction(RemoteProto.ActorEndTransaction.newBuilder().setActor(a.actor()).setCommit(a.commit()).setTimeoutMillis(a.timeoutMillis()).setRetryMillis(a.retryMillis()));
             else if(action instanceof SeedRecord a) w.setSeedRecord(RemoteProto.ActorSeedRecord.newBuilder().setTopic(a.topic()).setPartition(a.partition()).setValue(a.value()).setTimeoutMillis(a.timeoutMillis()));
             else if(action instanceof ProcessOne a) w.setProcessOne(RemoteProto.ActorProcessOne.newBuilder().setActor(a.actor()).setOutput(a.output()).setTimeoutMillis(a.timeoutMillis()));
@@ -149,15 +148,15 @@ public final class ActorWorkloadCodec {
             else if(action instanceof ScopedTopicExchange a) w.setScopedTopicExchange(RemoteProto.ActorScopedTopicExchange.newBuilder().setActor(a.actor()).putAllValues(new java.util.TreeMap<>(a.values())).setMetadataTimeoutMillis(a.metadataTimeoutMillis()).setTimeoutMillis(a.timeoutMillis()));
             else if(action instanceof ShareCoordinatorLookup a) w.setShareCoordinatorLookup(RemoteProto.ActorShareCoordinatorLookup.newBuilder().setActor(a.actor()).setKey(StateQueryCodec.shareKey(a.key())).setTimeoutMillis(a.timeoutMillis()));
             else if(action instanceof StartTransactionInit a) w.setStartTransactionInit(RemoteProto.ActorStartTransactionInit.newBuilder().setActor(a.actor()).setTimeoutMillis(a.timeoutMillis()));
-            else if(action instanceof AwaitTransactionInit a) w.setAwaitTransactionInit(RemoteProto.ActorAwaitTransactionInit.newBuilder().setActor(a.actor()).setStart(ActionRefs.encode(a.start(),form)));
+            else if(action instanceof AwaitTransactionInit a) w.setAwaitTransactionInit(RemoteProto.ActorAwaitTransactionInit.newBuilder().setActor(a.actor()).setStart(ActionRefs.encode(a.start())));
             else if(action instanceof ProbeSupersededTransaction a) w.setProbeSupersededTransaction(RemoteProto.ActorProbeSupersededTransaction.newBuilder().setActor(a.actor()).setPeerActor(a.peerActor()).setValue(a.value()).setTimeoutMillis(a.timeoutMillis()));
-            else if(action instanceof OffsetRequest a){var q=RemoteProto.ActorOffsetRequest.newBuilder().setActor(a.actor()).setGroup(a.group()).setMode(RemoteProto.OffsetMode.valueOf("OFFSET_MODE_"+a.mode().name())).setTimeoutMillis(a.timeoutMillis());a.start().ifPresent(x->q.setStart(ActionRefs.encode(x,form)));a.offset().ifPresent(q::setOffset);w.setOffsetRequest(q);}
+            else if(action instanceof OffsetRequest a){var q=RemoteProto.ActorOffsetRequest.newBuilder().setActor(a.actor()).setGroup(a.group()).setMode(RemoteProto.OffsetMode.valueOf("OFFSET_MODE_"+a.mode().name())).setTimeoutMillis(a.timeoutMillis());a.start().ifPresent(x->q.setStart(ActionRefs.encode(x)));a.offset().ifPresent(q::setOffset);w.setOffsetRequest(q);}
             else if(action instanceof GroupExchange a) {
                 var g=RemoteProto.ActorGroupExchange.newBuilder().setActor(a.actor()).setOperation(RemoteProto.ClassicGroupOperation.valueOf("CLASSIC_GROUP_OPERATION_"+a.operation().name())).setMemberless(a.memberless()).setTimeoutMillis(a.timeoutMillis()).setCoordinatorWitness(a.coordinatorWitness());
                 a.offset().ifPresent(g::setOffset); w.setGroupExchange(g);
             }
             else if(action instanceof WireConnect a) w.setWireConnect(RemoteProto.ActorWireConnect.newBuilder().setActor(a.actor()).setPartition(a.partition()).setTimeoutMillis(a.timeoutMillis()).setRouteTopic(a.routeTopic()));
-            else if(action instanceof WirePartitionRead a) {var r=RemoteProto.ActorWirePartitionRead.newBuilder().setActor(a.actor()).setPartition(a.partition()).setOperation(RemoteProto.PartitionReadOperation.valueOf("PARTITION_READ_OPERATION_"+a.operation().name())).setVersion(a.version()).setCurrentEpoch(a.currentEpoch()).setTimeoutMillis(a.timeoutMillis()).setFetchOffset(a.fetchOffset()).setTopic(a.topic().wire());a.metadata().ifPresent(x->r.setMetadata(ActionRefs.encode(x,form)));w.setWirePartitionRead(r);}
+            else if(action instanceof WirePartitionRead a) {var r=RemoteProto.ActorWirePartitionRead.newBuilder().setActor(a.actor()).setPartition(a.partition()).setOperation(RemoteProto.PartitionReadOperation.valueOf("PARTITION_READ_OPERATION_"+a.operation().name())).setVersion(a.version()).setCurrentEpoch(a.currentEpoch()).setTimeoutMillis(a.timeoutMillis()).setFetchOffset(a.fetchOffset()).setTopic(a.topic().wire());a.metadata().ifPresent(x->r.setMetadata(ActionRefs.encode(x)));w.setWirePartitionRead(r);}
             else if(action instanceof WireThrottleProbe a){var c=RemoteProto.ActorWireThrottleProbe.newBuilder().setActor(a.actor()).setApi(RemoteProto.ThrottleApi.valueOf("THROTTLE_API_"+a.api().name())).setPartition(a.partition()).setVersion(a.version()).setValue(a.value()).setTimeoutMillis(a.timeoutMillis());w.setWireThrottleProbe(c);}
             else if(action instanceof NativeTimedProduce a){var c=RemoteProto.ActorNativeTimedProduce.newBuilder().setActor(a.actor()).setPartition(a.partition()).setValue(a.value()).setTimeoutMillis(a.timeoutMillis());w.setNativeTimedProduce(c);}
             else if(action instanceof WireBatchProduce a){var c=RemoteProto.ActorWireBatchProduce.newBuilder().setActor(a.actor()).setVersion(a.version()).setAcks(a.acks()).setTimeoutMillis(a.timeoutMillis());a.entities().forEach(e->c.addTargets(RemoteProto.ProduceEntity.newBuilder().setPartition(RemoteProto.TopicPartitionRef.newBuilder().setTopic(e.partition().topic()).setPartition(e.partition().partition())).setValue(e.value())));w.setWireBatchProduce(c);}
@@ -182,7 +181,7 @@ public final class ActorWorkloadCodec {
     }
     public static ActorWorkload decode(RemoteProto.ActorWorkload wire) {
         rejectUnknown(wire);
-        var form=ActionRefs.formOf(wire);
+        ActionRefs.requireIds(wire);
         var actors=wire.getActorsList().stream().map(a->new Actor(a.getId(),switch(a.getRole()) {
             case WORKLOAD_ACTOR_ROLE_PRODUCER -> Role.PRODUCER;
             case WORKLOAD_ACTOR_ROLE_CONSUMER -> Role.CONSUMER;
@@ -198,28 +197,28 @@ public final class ActorWorkloadCodec {
             case WORKLOAD_ACTOR_ROLE_MANUAL_GROUP_CONSUMER -> Role.MANUAL_GROUP_CONSUMER;
             default -> throw new IllegalArgumentException("unknown actor role");
         },a.getGroup(),a.getCooperative(),a.getMaxInflight(),a.getTransactionalId(),a.getInputTopic(),a.getCompression(),a.getInstanceId(),a.getSessionTimeoutMillis(),a.getHeartbeatMillis(),a.hasProducerProfile()?java.util.Optional.of(new ProducerProfile(a.getProducerProfile().getDeliveryMillis(),a.getProducerProfile().getRequestMillis(),a.getProducerProfile().getOverheadMillis(),a.getProducerProfile().getRecordRetries())):java.util.Optional.empty(),a.getMetadataMinAgeMillis(),a.getTransactionTimeoutMillis(),a.getIdempotentDeliveryMillis(),a.getRetryFirstReadEof(),a.getMetadataMaxAgeMillis())).toList();
-        return new ActorWorkload(wire.getTopic(),actors,planned(wire,form),wire.getInterventionCheckpointsList(),wire.getInitiallyAbsentPartitions());
+        return new ActorWorkload(wire.getTopic(),actors,planned(wire),wire.getInterventionCheckpointsList(),wire.getInitiallyAbsentPartitions());
     }
-    private static List<studio.goodlabs.kafka.kestrel.domain.scenario.PlannedAction> planned(RemoteProto.ActorWorkload wire,ActionRefs.Form form) {
+    private static List<studio.goodlabs.kafka.kestrel.domain.scenario.PlannedAction> planned(RemoteProto.ActorWorkload wire) {
         var all=new java.util.ArrayList<studio.goodlabs.kafka.kestrel.domain.scenario.PlannedAction>();
         int position=0;
         for(var w:wire.getActionsList()) {
             position++;
-            var id=form==ActionRefs.Form.ID?studio.goodlabs.kafka.kestrel.domain.identity.ActionId.parse(w.getId()):studio.goodlabs.kafka.kestrel.domain.identity.ActionId.legacy(position);
-            all.add(new studio.goodlabs.kafka.kestrel.domain.scenario.PlannedAction(id,action(w,form)));
+            var id=studio.goodlabs.kafka.kestrel.domain.identity.ActionId.parse(w.getId());
+            all.add(new studio.goodlabs.kafka.kestrel.domain.scenario.PlannedAction(id,action(w)));
         }
         return all;
     }
     /** One action, with every reference it holds read in the given form. */
-    public static Action action(RemoteProto.ActorAction w,ActionRefs.Form form) {
+    public static Action action(RemoteProto.ActorAction w) {
         return switch(w.getKindCase()) {
             case OPEN -> new Open(w.getOpen().getActor());
             case POLL_NATIVE -> { var a=w.getPollNative(); if(a.getMode()==RemoteProto.ActorPollMode.ACTOR_POLL_MODE_UNSPECIFIED || a.getMode()==RemoteProto.ActorPollMode.UNRECOGNIZED) throw new IllegalArgumentException("missing native poll mode"); yield new PollNative(a.getActor(),PollMode.valueOf(a.getMode().name().substring("ACTOR_POLL_MODE_".length())),a.getValue(),a.getTolerateErrors(),a.getTimeoutMillis()); }
             case OPEN_SUBSCRIPTION -> {var a=w.getOpenSubscription();yield new OpenSubscription(a.getActor(),a.getTopicsList(),a.getMetadataMinAgeMillis(),a.getMetadataMaxAgeMillis(),a.getFetchMaxWaitMillis());}
             case POLL_TOPIC_RECORDS -> {var a=w.getPollTopicRecords();yield new PollTopicRecords(a.getActor(),a.getStopAfterRecords(),a.getTolerateErrors(),a.getTimeoutMillis());}
             case CHECK_CONSUMER_ERRORS -> {var a=w.getCheckConsumerErrors();yield new CheckConsumerErrors(a.getActor(),a.hasUntilError()?java.util.OptionalInt.of(a.getUntilError()):java.util.OptionalInt.empty(),a.getUntilNonRetriable(),a.getTimeoutMillis());}
-            case CAPTURE_LEADER_EPOCH -> {var a=w.getCaptureLeaderEpoch();yield new CaptureLeaderEpoch(a.getActor(),a.getPartition(),ActionRefs.decodeOptional(a.hasPrior(),a.getPrior(),form),a.getIncrement(),a.getTimeoutMillis());}
-            case EPOCH_END_OFFSET -> {var a=w.getEpochEndOffset();yield new EpochEndOffset(a.getActor(),a.getPartition(),ActionRefs.decode(a.getCurrent(),form),ActionRefs.decode(a.getRequested(),form),a.getTimeoutMillis());}
+            case CAPTURE_LEADER_EPOCH -> {var a=w.getCaptureLeaderEpoch();yield new CaptureLeaderEpoch(a.getActor(),a.getPartition(),ActionRefs.decodeOptional(a.hasPrior(),a.getPrior()),a.getIncrement(),a.getTimeoutMillis());}
+            case EPOCH_END_OFFSET -> {var a=w.getEpochEndOffset();yield new EpochEndOffset(a.getActor(),a.getPartition(),ActionRefs.decode(a.getCurrent()),ActionRefs.decode(a.getRequested()),a.getTimeoutMillis());}
             case SET_FETCH_PAUSED -> {var a=w.getSetFetchPaused();yield new SetFetchPaused(a.getActor(),a.getPartitionsList(),a.getPaused());}
             case WAIT_INTERVAL -> new WaitInterval(w.getWaitInterval().getDurationMillis());
             case OPEN_DISCOVERY -> {var a=w.getOpenDiscovery();yield new OpenDiscovery(a.getActor(),a.getAllowAutoCreation(),a.hasUnknownTopicRetries()?java.util.OptionalInt.of(a.getUnknownTopicRetries()):java.util.OptionalInt.empty(),a.getDeliveryMillis(),a.getMetadataMinAgeMillis(),a.getMetadataMaxAgeMillis());}
@@ -227,7 +226,7 @@ public final class ActorWorkloadCodec {
             case OPEN_GROUP_CONSUMER -> { var a=w.getOpenGroupConsumer(); yield new OpenGroupConsumer(a.getActor(),switch (a.getReset()) { case DIRECT_RESET_POLICY_EARLIEST -> ResetPolicy.EARLIEST; case DIRECT_RESET_POLICY_LATEST -> ResetPolicy.LATEST; case DIRECT_RESET_POLICY_NONE -> ResetPolicy.NONE; default -> throw new IllegalArgumentException("explicit group reset policy required"); },a.getMetadataMinAgeMillis(),a.getMetadataMaxAgeMillis()); }
             case OPEN_KEYED_PRODUCER -> {var a=w.getOpenKeyedProducer();yield new OpenKeyedProducer(a.getActor(),a.getMetadataMinAgeMillis(),a.getMetadataMaxAgeMillis());}
             case PRODUCE_KEYED -> {var a=w.getProduceKeyed();yield new ProduceKeyed(a.getActor(),a.getRecordsList().stream().map(r->new KeyedRecord(r.getKey(),r.getValue())).toList(),a.getBatchSize(),a.getPartitionLimit(),a.getUntilPartitionsList(),a.getTimeoutMillis());}
-            case POLL_PRODUCED -> {var a=w.getPollProduced();yield new PollProduced(a.getActor(),a.getProducer(),ActionRefs.decode(a.getProduce(),form),a.getTimeoutMillis());}
+            case POLL_PRODUCED -> {var a=w.getPollProduced();yield new PollProduced(a.getActor(),a.getProducer(),ActionRefs.decode(a.getProduce()),a.getTimeoutMillis());}
             case COMMIT_RECORD -> { var a=w.getCommitRecord(); if(!a.hasOffset()) throw new IllegalArgumentException("commit offset missing"); yield new CommitRecord(a.getActor(),a.getPartition(),a.getOffset(),a.getTimeoutMillis()); }
             case COMMIT_CONSUMED -> new CommitConsumed(w.getCommitConsumed().getActor(),w.getCommitConsumed().getTimeoutMillis());
             case OPEN_ABANDONABLE_POLL -> new OpenAbandonablePoll(w.getOpenAbandonablePoll().getActor(),w.getOpenAbandonablePoll().getFetchMaxWaitMillis());
@@ -246,11 +245,11 @@ public final class ActorWorkloadCodec {
             }
             case ESTABLISH_ROUTING -> { var a=w.getEstablishRouting(); yield new EstablishRouting(a.getActor(),a.getGroup(),a.getTransactionalId(),a.getTimeoutMillis()); }
             case MEMBER_REQUEST -> {var a=w.getMemberRequest();if(a.getOperation()==RemoteProto.MemberOperation.MEMBER_OPERATION_UNSPECIFIED || a.getOperation()==RemoteProto.MemberOperation.UNRECOGNIZED)throw new IllegalArgumentException("missing member operation");yield new MemberRequest(a.getActor(),MemberOperation.valueOf(a.getOperation().name().substring("MEMBER_OPERATION_".length())),a.getMemberActor(),a.getGenerationActor(),a.getOutstanding(),a.getTimeoutMillis());}
-            case AWAIT_MEMBER_REQUEST -> {var a=w.getAwaitMemberRequest();yield new AwaitMemberRequest(a.getActor(),ActionRefs.decode(a.getStart(),form));}
+            case AWAIT_MEMBER_REQUEST -> {var a=w.getAwaitMemberRequest();yield new AwaitMemberRequest(a.getActor(),ActionRefs.decode(a.getStart()));}
             case OPEN_RAW_PRODUCER -> new OpenRawProducer(w.getOpenRawProducer().getActor());
             case START_RAW_PRODUCE -> {var a=w.getStartRawProduce();yield new StartRawProduce(a.getActor(),a.getPartition(),a.getValue(),a.getRequestMillis(),a.getTimeoutMillis());}
-            case AWAIT_RAW_PRODUCE -> {var a=w.getAwaitRawProduce();yield new AwaitRawProduce(a.getActor(),ActionRefs.decode(a.getStart(),form),a.getDisconnectWitnessMillis());}
-            case CHECK_RAW_CONNECTION -> {var a=w.getCheckRawConnection();yield new CheckRawConnection(a.getActor(),ActionRefs.decode(a.getStart(),form));}
+            case AWAIT_RAW_PRODUCE -> {var a=w.getAwaitRawProduce();yield new AwaitRawProduce(a.getActor(),ActionRefs.decode(a.getStart()),a.getDisconnectWitnessMillis());}
+            case CHECK_RAW_CONNECTION -> {var a=w.getCheckRawConnection();yield new CheckRawConnection(a.getActor(),ActionRefs.decode(a.getStart()));}
             case CONTROLLER_EXCHANGE -> {var a=w.getControllerExchange();if(!a.hasBroker())throw new IllegalArgumentException("missing controller broker");yield new ControllerExchange(a.getActor(),a.getCreate(),a.getBroker(),a.getTopicPrefix(),a.getAttempts(),a.getRefresh(),a.getTimeoutMillis());}
             case TOPIC_ADMIN -> { var a=w.getTopicAdmin(); yield new TopicAdmin(a.getActor(),TopicAdminKind.valueOf(a.getOperation().name().substring("TOPIC_ADMIN_KIND_".length())),a.getResourcesList().stream().map(t->new TopicAdminResource(t.getTopic(),t.getPartitions(),t.getConfigKey(),t.getConfigValue())).toList(),a.getTimeoutMillis(),a.getValidateOnly(),(a.getRoute()==RemoteProto.AdminRoute.ADMIN_ROUTE_UNSPECIFIED?AdminRoute.NATIVE:AdminRoute.valueOf(a.getRoute().name().substring("ADMIN_ROUTE_".length()))),a.hasVersion()?java.util.OptionalInt.of(a.getVersion()):java.util.OptionalInt.empty()); }
             case CREATE_TOPICS -> { var a=w.getCreateTopics(); yield new CreateTopics(a.getActor(),a.getTopicsList().stream().map(t->new TopicCreation(t.getTopic(),t.getPartitions())).toList(),a.getValidateOnly(),a.getTimeoutMillis()); }
@@ -261,9 +260,9 @@ public final class ActorWorkloadCodec {
             case PARTITIONED_OFFSET_COMMIT -> {var a=w.getPartitionedOffsetCommit();yield new PartitionedOffsetCommit(a.getActor(),a.getOffsetsList().stream().map(o->new CommitOffset(o.getPartition(),o.getOffset())).toList(),a.getTimeoutMillis());}
             case PARTITIONED_OFFSET_FETCH -> {var a=w.getPartitionedOffsetFetch();yield new PartitionedOffsetFetch(a.getActor(),a.getPartitionsList(),a.getTimeoutMillis());}
             case BATCH_OFFSET_FETCH -> {var a=w.getBatchOffsetFetch();yield new BatchOffsetFetch(a.getActor(),a.getPartition(),a.getGroupNamesList(),a.getTimeoutMillis());}
-            case BIND_GROUP_COORDINATOR -> {var a=w.getBindGroupCoordinator();yield new BindGroupCoordinator(a.getActor(),a.getLookupActor(),ActionRefs.decode(a.getLookup(),form),a.getTimeoutMillis());}
+            case BIND_GROUP_COORDINATOR -> {var a=w.getBindGroupCoordinator();yield new BindGroupCoordinator(a.getActor(),a.getLookupActor(),ActionRefs.decode(a.getLookup()),a.getTimeoutMillis());}
             case LOOKUP_COORDINATOR -> {var a=w.getLookupCoordinator();yield new LookupCoordinator(a.getActor(),coordinatorKind(a.getKind()),a.getVersion(),a.getKeyNamesList(),a.getRetryRetriable(),a.getTimeoutMillis());}
-            case INIT_AT_COORDINATOR -> {var a=w.getInitAtCoordinator();yield new InitAtCoordinator(a.getActor(),ActionRefs.decode(a.getLookup(),form),a.getKey(),coordinatorRoute(a.getRoute()),a.getTimeoutMillis());}
+            case INIT_AT_COORDINATOR -> {var a=w.getInitAtCoordinator();yield new InitAtCoordinator(a.getActor(),ActionRefs.decode(a.getLookup()),a.getKey(),coordinatorRoute(a.getRoute()),a.getTimeoutMillis());}
             case NATIVE_LIST_OFFSET -> {var a=w.getNativeListOffset();if(!a.hasTimestamp())throw new IllegalArgumentException("native ListOffsets timestamp missing");yield new NativeListOffset(a.getActor(),a.getPartition(),a.getTimestamp(),a.getTimeoutMillis());}
             case WIRE_LIST_OFFSET -> {
                 var a=w.getWireListOffset(); if(!a.hasTimestamp()) throw new IllegalArgumentException("ListOffsets timestamp missing");
@@ -298,8 +297,8 @@ public final class ActorWorkloadCodec {
             case BEGIN_TRANSACTION -> new BeginTransaction(w.getBeginTransaction().getActor());
             case WIRE_ACKS_PRODUCE -> {var a=w.getWireAcksProduce();if(!a.hasAcks())throw new IllegalArgumentException("missing acknowledgment mode");yield new WireAcksProduce(a.getActor(),a.getPartition(),a.getVersion(),a.getAcks(),a.getValue(),a.getFreshConnection(),a.getTimeoutMillis(),TopicRef.fromWire(a.getTopic()));}
             case RESOLVE_TRANSACTION -> {var a=w.getResolveTransaction();if(!a.hasRetryCommit())throw new IllegalArgumentException("missing resolution policy");yield new ResolveTransaction(a.getActor(),a.hasLastRecord()?Optional.of(record(a.getLastRecord())):Optional.empty(),a.getProduceMillis(),a.getProduceRetryMillis(),a.getCommitMillis(),a.getRetryCommit(),a.getAbortMillis());}
-            case SETTLE_TRANSACTION -> new SettleTransaction(w.getSettleTransaction().getActor(),ActionRefs.decode(w.getSettleTransaction().getPrior(),form));
-            case RECOVER_TRANSACTION -> {var a=w.getRecoverTransaction();yield new RecoverTransaction(a.getActor(),a.getPriorActor(),ActionRefs.decode(a.getPrior(),form),a.hasRecord()?Optional.of(record(a.getRecord())):Optional.empty(),a.getInput(),a.getOutput(),a.getTimeoutMillis());}
+            case SETTLE_TRANSACTION -> new SettleTransaction(w.getSettleTransaction().getActor(),ActionRefs.decode(w.getSettleTransaction().getPrior()));
+            case RECOVER_TRANSACTION -> {var a=w.getRecoverTransaction();yield new RecoverTransaction(a.getActor(),a.getPriorActor(),ActionRefs.decode(a.getPrior()),a.hasRecord()?Optional.of(record(a.getRecord())):Optional.empty(),a.getInput(),a.getOutput(),a.getTimeoutMillis());}
             case END_TRANSACTION -> {
                 var end=w.getEndTransaction();
                 if(!end.hasCommit()) throw new IllegalArgumentException("transaction outcome must be explicit");
@@ -331,9 +330,9 @@ public final class ActorWorkloadCodec {
             case SCOPED_TOPIC_EXCHANGE -> {var x=w.getScopedTopicExchange();yield new ScopedTopicExchange(x.getActor(),x.getValuesMap(),x.getMetadataTimeoutMillis(),x.getTimeoutMillis());}
             case SHARE_COORDINATOR_LOOKUP -> {var x=w.getShareCoordinatorLookup();if(!x.hasKey())throw new IllegalArgumentException("missing share key");yield new ShareCoordinatorLookup(x.getActor(),StateQueryCodec.shareKey(x.getKey()),x.getTimeoutMillis());}
             case START_TRANSACTION_INIT -> new StartTransactionInit(w.getStartTransactionInit().getActor(),w.getStartTransactionInit().getTimeoutMillis());
-            case AWAIT_TRANSACTION_INIT -> new AwaitTransactionInit(w.getAwaitTransactionInit().getActor(),ActionRefs.decode(w.getAwaitTransactionInit().getStart(),form));
+            case AWAIT_TRANSACTION_INIT -> new AwaitTransactionInit(w.getAwaitTransactionInit().getActor(),ActionRefs.decode(w.getAwaitTransactionInit().getStart()));
             case PROBE_SUPERSEDED_TRANSACTION -> new ProbeSupersededTransaction(w.getProbeSupersededTransaction().getActor(),w.getProbeSupersededTransaction().getPeerActor(),w.getProbeSupersededTransaction().getValue(),w.getProbeSupersededTransaction().getTimeoutMillis());
-            case OFFSET_REQUEST -> {var a=w.getOffsetRequest();if(a.getModeValue()<1 || a.getModeValue()>4)throw new IllegalArgumentException("invalid offset request");yield new OffsetRequest(a.getActor(),a.getGroup(),OffsetMode.valueOf(a.getMode().name().substring("OFFSET_MODE_".length())),a.hasOffset()?OptionalLong.of(a.getOffset()):OptionalLong.empty(),ActionRefs.decodeOptional(a.hasStart(),a.getStart(),form),a.getTimeoutMillis());}
+            case OFFSET_REQUEST -> {var a=w.getOffsetRequest();if(a.getModeValue()<1 || a.getModeValue()>4)throw new IllegalArgumentException("invalid offset request");yield new OffsetRequest(a.getActor(),a.getGroup(),OffsetMode.valueOf(a.getMode().name().substring("OFFSET_MODE_".length())),a.hasOffset()?OptionalLong.of(a.getOffset()):OptionalLong.empty(),ActionRefs.decodeOptional(a.hasStart(),a.getStart()),a.getTimeoutMillis());}
             case GROUP_EXCHANGE -> {
                 var g=w.getGroupExchange(); if(g.getOperation()==RemoteProto.ClassicGroupOperation.CLASSIC_GROUP_OPERATION_UNSPECIFIED || g.getOperation()==RemoteProto.ClassicGroupOperation.UNRECOGNIZED) throw new IllegalArgumentException("missing group exchange operation");
                 yield new GroupExchange(g.getActor(),GroupOperation.valueOf(g.getOperation().name().substring("CLASSIC_GROUP_OPERATION_".length())),g.hasOffset()?java.util.OptionalLong.of(g.getOffset()):java.util.OptionalLong.empty(),g.getMemberless(),g.getTimeoutMillis(),g.getCoordinatorWitness());
@@ -348,7 +347,7 @@ public final class ActorWorkloadCodec {
                     case PARTITION_READ_OPERATION_FETCH -> PartitionReadOperation.FETCH;
                     case PARTITION_READ_OPERATION_LIST_OFFSETS -> PartitionReadOperation.LIST_OFFSETS;
                     default -> throw new IllegalArgumentException("unknown partition read operation");
-                },a.getVersion(),a.getCurrentEpoch(),a.getTimeoutMillis(),ActionRefs.decodeOptional(a.hasMetadata(),a.getMetadata(),form),a.getFetchOffset(),TopicRef.fromWire(a.getTopic()));
+                },a.getVersion(),a.getCurrentEpoch(),a.getTimeoutMillis(),ActionRefs.decodeOptional(a.hasMetadata(),a.getMetadata()),a.getFetchOffset(),TopicRef.fromWire(a.getTopic()));
             }
             case WIRE_PRODUCE -> {
                 var p=w.getWireProduce();

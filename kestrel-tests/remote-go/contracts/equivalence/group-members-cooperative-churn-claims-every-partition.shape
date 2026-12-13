@@ -1,5 +1,5 @@
 experiment consumer.cooperative-member-churn 3
-digest sha-256:e1bdd663bbc158756e65aa01114b73af8d33ed50e5bd6015df50cab956e03df1
+digest sha-256:46f8fc52ae2fc3f9285497a95ea2ae2bf49ac1fc19a921b76ecb7b6c4020a4c9
 outcome INVALID
 lane arrived:before-join
 lane resumed:before-join

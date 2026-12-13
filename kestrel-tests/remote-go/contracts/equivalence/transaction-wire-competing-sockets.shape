@@ -1,5 +1,5 @@
 experiment transaction.wire-competing-sockets 5
-digest sha-256:2f2565b46dc588a52e0eb08b1a3409b8f1e82a2bba949a0ba5862b619844229d
+digest sha-256:2a13c14be4feb848dd1d22e9914a263e735ac998f2975b8cb0c5e22ce67a81d3
 outcome PASSED
 assertion complete log values at visible-log true
 assertion required actor reads true

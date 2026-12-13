@@ -53,24 +53,24 @@ class TopicAddressingWireTest {
 
     @Test void everyAddressingActionCarriesItsNamedTopicAcrossTheWireAndBack() {
         for (var action : addressed(AUDIT)) {
-            var wire = ActorWorkloadCodec.action(new PlannedAction(ActionId.named("a"), action), ActionRefs.Form.ID);
+            var wire = ActorWorkloadCodec.action(new PlannedAction(ActionId.named("a"), action));
             assertThat(wire.toString()).as(action.getClass().getSimpleName()).contains("topic: \"audit\"");
-            assertThat(ActorWorkloadCodec.action(wire, ActionRefs.Form.ID)).as(action.getClass().getSimpleName()).isEqualTo(action);
+            assertThat(ActorWorkloadCodec.action(wire)).as(action.getClass().getSimpleName()).isEqualTo(action);
         }
     }
 
     @Test void thePrimaryTopicIsNeverWrittenSoItsDefinitionKeepsItsBytes() {
         for (var action : addressed(TopicRef.primary())) {
-            var wire = ActorWorkloadCodec.action(new PlannedAction(ActionId.named("a"), action), ActionRefs.Form.ID);
+            var wire = ActorWorkloadCodec.action(new PlannedAction(ActionId.named("a"), action));
             assertThat(wire.toString()).as(action.getClass().getSimpleName()).doesNotContain("topic");
-            assertThat(ActorWorkloadCodec.action(wire, ActionRefs.Form.ID)).isEqualTo(action);
+            assertThat(ActorWorkloadCodec.action(wire)).isEqualTo(action);
         }
     }
 
     @Test void aNamedTopicIsPartOfTheDefinitionsIdentity() {
         for (int i = 0; i < addressed(AUDIT).size(); i++) {
-            var named = ActorWorkloadCodec.action(new PlannedAction(ActionId.named("a"), addressed(AUDIT).get(i)), ActionRefs.Form.ID);
-            var primary = ActorWorkloadCodec.action(new PlannedAction(ActionId.named("a"), addressed(TopicRef.primary()).get(i)), ActionRefs.Form.ID);
+            var named = ActorWorkloadCodec.action(new PlannedAction(ActionId.named("a"), addressed(AUDIT).get(i)));
+            var primary = ActorWorkloadCodec.action(new PlannedAction(ActionId.named("a"), addressed(TopicRef.primary()).get(i)));
             assertThat(named.toByteArray()).as("action %d", i).isNotEqualTo(primary.toByteArray());
         }
     }
@@ -78,7 +78,7 @@ class TopicAddressingWireTest {
     @Test void aQueuedProduceAddressesThePrimaryTopicOnlyAndAWireNamingAnotherIsRefused() {
         var queued = RemoteProto.ActorAction.newBuilder().setId("q").setQueueProduce(RemoteProto.ActorProduce.newBuilder().setActor("p")
                 .addRecords(RemoteProto.ActorRecordInput.newBuilder().setPartition(RemoteProto.WorkloadPartition.newBuilder().setFixed(0)).setValue("v")).setTopic("audit")).build();
-        assertThatThrownBy(() -> ActorWorkloadCodec.action(queued, ActionRefs.Form.ID)).isInstanceOf(IllegalArgumentException.class).hasMessageContaining("primary topic");
+        assertThatThrownBy(() -> ActorWorkloadCodec.action(queued)).isInstanceOf(IllegalArgumentException.class).hasMessageContaining("primary topic");
     }
 
     private static PortableScenario definition(TopicRef second) {

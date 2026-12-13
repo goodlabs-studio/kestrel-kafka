@@ -39,7 +39,7 @@
 
 - **C3 inputs, not expectations.** The final invocation contract carries operation inputs only. Before S21 the engine retains embedded `expected*` fields, clears them from what an executor receives and judges the executor's *actual* receipt against them; after S21 no action embeds an expectation (R2) and the action is the input (section 10, S21).
 - **C5 slots and steps.** An insertion slot is an explicit contract declared by the definition's author and supported by executable fixtures; it is **not a proof of noninterference** for arbitrary consumer implementations. The same noninterference rule applies to inserted **steps**, not only to actions (3.7, R10).
-- **C4 digests.** The legacy digest projection preserves the original serialized field representation, and the golden baseline covers the entire definition including the `WorkloadContract` union (section 8; consolidation 5.4).
+- **C4 digests.** One canonical encoding hashes every definition, and the golden baseline covers the entire definition including the `WorkloadContract` union (section 8; consolidation 5.4).
 - **C6 final gate.** S22 depends on every required slice S1 to S21, including S13 to S21 here, and reruns the final acceptance of S11 and S15 against the completed API and algebra (section 10).
 - **C2 legacy phases.** Legacy phase recipes migrate to typed actor plans in S7c, so the receipt families of this document, not a second vocabulary, carry them (consolidation 8.4).
 
@@ -640,7 +640,7 @@ The inventory, the findings and rules R1 to R10 are a design record. The work th
 | F1 `Produce`, `SeedRecord` ordinal-only; `Metadata` verdict-bearing observations | S13 | typed receipts admitted; skipped operation is `Invalid`; every `Metadata` use audited, receipt added where a verdict reads it, otherwise ordinal-only-by-design recorded with a reason |
 | F1 `BeginTransaction`, `EndTransaction`, `AbandonTransaction` | S14 | typed state-transition receipts; skipped or reordered action is `Invalid` |
 | F7 `WaitInterval` and the observation intervals | S16 | engine-measured elapsed time with an injected clock; early completion refused |
-| F4 one primary topic | S17 | optional `TopicRef` on every data-addressing action; legacy digests unchanged against the golden baseline; fixture 2 executable |
+| F4 one primary topic | S17 | optional `TopicRef` on every data-addressing action; digests unchanged against the golden baseline; fixture 2 executable |
 | F8 generic-oracle gap | S18 | the facts of the four specialised coordinator/transaction oracles and the group oracle are expressible as `StateInvariant`s, each with an equivalence fixture |
 | P4 / R8 `compose` and `generalize` merges | S19 | each merge lands only with its equivalence fixture and unchanged digests; no merge target |
 | F6 version legality in constructors | S20 | legality from the verified compatibility registry at preflight; no version literal in a constructor; fixture 6 executable |
