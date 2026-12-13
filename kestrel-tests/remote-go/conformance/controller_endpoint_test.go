@@ -28,7 +28,7 @@ func directController(name string) *remotev1.ScenarioDefinition {
 			{Id: "close-admin", Kind: &remotev1.ActorAction_Close{Close: &remotev1.ActorRef{Actor: "admin"}}},
 		}})
 	d.Assertions = []*remotev1.ScenarioAssertion{{Kind: &remotev1.ScenarioAssertion_ActionAnswer{ActionAnswer: &remotev1.ActionAnswerAssertion{
-		Answers: []*remotev1.ActionAnswer{{Action: &remotev1.ActionRef{Ref: &remotev1.ActionRef_Id{Id: "create"}}, Answer: &remotev1.ActionAnswer_TopicVerdicts{
+		Answers: []*remotev1.ActionAnswer{{Action: named("create"), Answer: &remotev1.ActionAnswer_TopicVerdicts{
 			TopicVerdicts: &remotev1.TopicVerdictsAnswer{Verdicts: []*remotev1.TopicVerdictAnswer{{Topic: "fresh"}}}}}}}}}}
 	return d
 }
