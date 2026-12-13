@@ -351,9 +351,21 @@ public final class Catalogue {
             "transaction.implicit-protocol-order",
             "transaction.init-response-loss",
             "transaction.leader-crash-atomicity");
+    /**
+     * The entries whose raw-Produce awaits, transaction initialization awaits, acknowledgment probes, resolutions and keyed Produces no longer embed what they must show and whose definitions state it instead (#525, S21, fourth tranche) are registered only as the revision that does, one revision after the one whose request or admission judged it; the earlier revision is retired.
+     */
+    private static final Set<String> SEPARATED_OUTCOME_IDS = Set.of(
+            "metadata.partition-growth-live-clients",
+            "produce.acknowledgment-modes",
+            "produce.inflight-backend-disconnect",
+            "transaction.coordinator-restart-atomicity",
+            "transaction.group-coordinator-move-atomicity",
+            "transaction.leader-crash-atomicity",
+            "transaction.overlapping-init-fencing",
+            "transaction.unknown-producer-recovery");
     private static int enforcements(String id) {
         return (ACTOR_READ_IDS.contains(id) ? 1 : 0) + (ACTOR_WIRE_IDS.contains(id) ? 1 : 0) + (ACTOR_SEND_IDS.contains(id) ? 1 : 0) + (ACTOR_TRANSACTION_IDS.contains(id) ? 1 : 0)
-                + (STATE_FACT_IDS.contains(id) ? 1 : 0) + (EXPECTATION_IDS.contains(id) ? 1 : 0) + (ACTION_ANSWER_IDS.contains(id) ? 1 : 0) + (MANDATORY_JUDGMENT_IDS.contains(id) ? 1 : 0) + (READ_INPUT_IDS.contains(id) ? 1 : 0) + (OUTCOME_ANSWER_IDS.contains(id) ? 1 : 0);
+                + (STATE_FACT_IDS.contains(id) ? 1 : 0) + (EXPECTATION_IDS.contains(id) ? 1 : 0) + (ACTION_ANSWER_IDS.contains(id) ? 1 : 0) + (MANDATORY_JUDGMENT_IDS.contains(id) ? 1 : 0) + (READ_INPUT_IDS.contains(id) ? 1 : 0) + (OUTCOME_ANSWER_IDS.contains(id) ? 1 : 0) + (SEPARATED_OUTCOME_IDS.contains(id) ? 1 : 0);
     }
     private static String enforcedRevision(String id, String recipeRevision) {
         return Integer.toString(Integer.parseInt(recipeRevision) + enforcements(id));

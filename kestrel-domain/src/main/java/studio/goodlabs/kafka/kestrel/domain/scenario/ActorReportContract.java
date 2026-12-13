@@ -45,13 +45,10 @@ public final class ActorReportContract {
                 ? receipt.attempts()<1 || receipt.attempts()>attempts || !receipt.createdTopic().equals(prefix+"-"+receipt.attempts())
                 : receipt.attempts()!=0 || !receipt.createdTopic().isEmpty())) throw new IllegalArgumentException("controller receipt differs");
     }
-    public static void validateAcks(String actor, AcksMode mode, WireAcksReport.Receipt receipt) {
-        boolean valid = switch(mode) {
-            case ACKED, RECOVERED -> receipt.sent() && receipt.transport().isEmpty() && receipt.error().orElse(-1)==0;
-            case SEND_ONLY -> receipt.sent() && receipt.error().isEmpty() && receipt.transport().isEmpty();
-            case UNAVAILABLE -> receipt.error().orElse(0)>0 || !receipt.transport().isEmpty();
-        };
-        if (!actor.equals(receipt.actor()) || !valid) throw new IllegalArgumentException("wrong acknowledgment outcome");
+    /** The receipt is the actor's and reports what happened to the one request; whether the outcome is the one the experiment requires is the definition's {@code WireAcksOracle}. */
+    public static void validateAcks(String actor, WireAcksReport.Receipt receipt) {
+        boolean valid = receipt.error().orElse(0) >= 0 && (receipt.sent() || !receipt.transport().isEmpty() || receipt.error().isEmpty());
+        if (!actor.equals(receipt.actor()) || !valid) throw new IllegalArgumentException("malformed acknowledgment receipt");
     }
     public static void validateBatchProduce(String actor, List<ProduceEntity> entities, BatchProduceReport.Receipt receipt) {
         // The receipt answers exactly the entities of the request; what each was answered is the definition's statement (ActionAnswerOracle.BatchProduce).
@@ -245,7 +242,7 @@ public final class ActorReportContract {
             else if (action instanceof ProtocolProbePair p && receipt instanceof ProtocolProbeReport.Receipt x) validateProbe(p,x);
             else if (action instanceof ShareCoordinatorLookup s && receipt instanceof ShareCoordinatorReport.Receipt x) validateShare(s.actor(),s.key(),x);
             else if (action instanceof ControllerExchange c && receipt instanceof ControllerExchangeReport.Receipt x) validateController(c.actor(),c.create(),c.broker(),c.topicPrefix(),c.attempts(),x);
-            else if (action instanceof WireAcksProduce w && receipt instanceof WireAcksReport.Receipt x) validateAcks(w.actor(),w.mode(),x);
+            else if (action instanceof WireAcksProduce w && receipt instanceof WireAcksReport.Receipt x) validateAcks(w.actor(),x);
             else if (action instanceof WireBatchProduce b && receipt instanceof BatchProduceReport.Receipt x) validateBatchProduce(b.actor(),b.entities(),x);
             else if ((action instanceof Open || action instanceof Close || action instanceof Checkpoint || action instanceof WireConnect || additional(action)) && receipt==null) { /* completion only */ }
             else throw new IllegalArgumentException("missing or foreign receipt for action '"+planned.id()+"'");

@@ -83,7 +83,7 @@ public final class ActorReceiptFamilies {
         for(var entry:new LinkedHashMap<>(actions).entrySet()) {
             var ordinal=entry.getKey();var action=entry.getValue();
             if(action instanceof AwaitTransactionInit a) {
-                var r=init.remove(ordinal);require(r!=null && a.actor().equals(r.actor()) && a.start().id().equals(r.start()) && (!a.requireSuccess() || r.error()==0),"invalid overlapping init receipt");last.put(a.actor(),r);
+                var r=init.remove(ordinal);require(r!=null && a.actor().equals(r.actor()) && a.start().id().equals(r.start()),"invalid overlapping init receipt");last.put(a.actor(),r);
             } else if(action instanceof ProbeSupersededTransaction a) {
                 var r=probe.remove(ordinal);var prior=last.get(a.actor());require(r!=null && a.actor().equals(r.actor()) && prior!=null && (prior.error()==0)==!r.codes().isEmpty(),"retired probe branch disagrees with init");
             }
@@ -97,11 +97,12 @@ public final class ActorReceiptFamilies {
             if(action instanceof ProduceKeyed a) {
                 var actual=remaining.remove(ordinal);require(actual!=null && actual.actor().equals(a.actor()),"missing keyed Produce receipt");
                 var records=actual.records();int n=records.size(),batch=a.batchSize();
-                require(n%batch==0 && n<=a.records().size() && (!a.requiredPartitions().isEmpty() || n==a.records().size()),"keyed batch length differs");
+                require(n%batch==0 && n<=a.records().size() && (!a.untilPartitions().isEmpty() || n==a.records().size()),"keyed batch length differs");
                 var visited=new HashSet<Integer>();
                 for(int j=0;j<n;j++) {var r=records.get(j);var e=a.records().get(j);require(r.partition()<a.partitionLimit() && r.key().equals(e.key()) && r.value().equals(e.value()),"keyed record differs");visited.add(r.partition());
-                    require(a.requiredPartitions().isEmpty() || (j+1)%batch!=0 || j+1==n || !visited.containsAll(a.requiredPartitions()),"continued after completing keyed coverage");}
-                require(visited.containsAll(a.requiredPartitions()),"missing required keyed destinations");produced.put(ordinal,actual);
+                    require(a.untilPartitions().isEmpty() || (j+1)%batch!=0 || j+1==n || !visited.containsAll(a.untilPartitions()),"continued after completing keyed coverage");}
+                // whether the destinations the request sent until were reached is the definition's statement (ActionAnswerOracle.KeyedDestinations)
+                produced.put(ordinal,actual);
             } else if(action instanceof PollProduced a) {
                 var actual=remaining.remove(ordinal);var prior=produced.get(a.produce().id());
                 require(actual!=null && prior!=null && actual.actor().equals(a.actor()) && prior.actor().equals(a.producer()) && new HashSet<>(actual.records()).equals(new HashSet<>(prior.records())),"consumer keyed delivery differs from prior actual acknowledgements");
@@ -164,7 +165,7 @@ public final class ActorReceiptFamilies {
         var awaits=new HashMap<ActionId,AwaitRawProduce>();
         for(var a:actions.values())if(a instanceof AwaitRawProduce w)require(awaits.putIfAbsent(w.start().id(),w)==null,"duplicate native raw await");
         each(actions,StartRawProduce.class,raw,OutstandingRequestReport.Raw::action,StartRawProduce::actor,OutstandingRequestReport.Raw::actor,(a,r)->{
-            var w=awaits.remove(r.action());require(w!=null && w.actor().equals(r.actor()) && r.elapsedMillis()<a.timeoutMillis() && (r.peerClosed() || r.responseError().orElse(-1)==w.responseError()),"raw result differs from bounded outcome policy");
+            var w=awaits.remove(r.action());require(w!=null && w.actor().equals(r.actor()) && r.elapsedMillis()<a.timeoutMillis(),"raw result differs from bounded outcome policy");
         });
         require(awaits.isEmpty(),"missing raw request receipt");
     }
@@ -173,7 +174,7 @@ public final class ActorReceiptFamilies {
         for(var e:actions.entrySet())if(e.getValue() instanceof SettleTransaction a)require(settlement.putIfAbsent(a.prior().id(),e.getKey())==null,"duplicate settlement");
         each(actions,ResolveTransaction.class,resolutions,TransactionResolutionReport.Resolution::action,ResolveTransaction::actor,TransactionResolutionReport.Resolution::actor,(a,r)->{
             boolean nativeProducer=a.abortMillis()!=0;
-            require(r.produced()==a.lastRecord().isPresent() && r.settlement().equals(Optional.ofNullable(settlement.get(r.action()))) && nativeProducer==r.settlement().isPresent() && r.abortAttempted()==(nativeProducer && !r.committed()) && (!a.requireAbort() || r.abortError().isEmpty()) && (!nativeProducer || !r.commitAttempted() || r.committed() || !r.commitError().isBlank()),"contradictory resolution policy or settlement");
+            require(r.produced()==a.lastRecord().isPresent() && r.settlement().equals(Optional.ofNullable(settlement.get(r.action()))) && nativeProducer==r.settlement().isPresent() && r.abortAttempted()==(nativeProducer && !r.committed()) && (!nativeProducer || !r.commitAttempted() || r.committed() || !r.commitError().isBlank()),"contradictory resolution policy or settlement");
         });
         each(actions,RecoverTransaction.class,recoveries,TransactionResolutionReport.Recovery::action,RecoverTransaction::actor,TransactionResolutionReport.Recovery::actor,(a,r)->{
             var p=prior.get(r.prior());require(r.prior().equals(a.prior().id()) && p!=null && a.priorActor().equals(p.actor()) && r.skipped()==p.committed(),"recovery branch disagrees with prior resolution");

@@ -50,7 +50,7 @@ class ExactWireVersionsTest {
         var derived = ExactWireVersions.of(plan(
                 new ActorWorkload.WireProduce("w", 0, 7, "a", 20_000),
                 new ActorWorkload.WireProduce("w", 0, 7, "b", 20_000),
-                new ActorWorkload.WireAcksProduce("w", 0, 3, 1, "c", ActorWorkload.AcksMode.ACKED, 20_000)));
+                new ActorWorkload.WireAcksProduce("w", 0, 3, 1, "c", false, 20_000)));
         assertEquals(List.of(exactly(KnownKafkaIds.PRODUCE, 7), exactly(KnownKafkaIds.PRODUCE, 3)), derived);
     }
 
@@ -65,7 +65,7 @@ class ExactWireVersionsTest {
         assertDoesNotThrow(() -> new ActorWorkload.WireListOffset("w", 0, 9, -1, 20_000));
         assertDoesNotThrow(() -> new ActorWorkload.WireInitProducerId("w", 6, 20_000));
         assertDoesNotThrow(() -> new ActorWorkload.WireBatchProduce("w", 9, 1, List.of(new ActorWorkload.ProduceEntity(new studio.goodlabs.kafka.kestrel.domain.kafka.TopicPartition("orders", 0),"v")), 20_000));
-        assertDoesNotThrow(() -> new ActorWorkload.WireAcksProduce("w", 0, 9, 1, "v", ActorWorkload.AcksMode.ACKED, 20_000));
+        assertDoesNotThrow(() -> new ActorWorkload.WireAcksProduce("w", 0, 9, 1, "v", false, 20_000));
         assertDoesNotThrow(() -> new ActorWorkload.WirePartitionRead("w", 0, ActorWorkload.PartitionReadOperation.FETCH, 17, -1, 20_000));
     }
 

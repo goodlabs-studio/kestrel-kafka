@@ -60,7 +60,7 @@ final class OutstandingRequestCatalogue {
         actors.add(Actor.producer("writer",1));steps.add(new Step.StartWorkload());actions.add(new OpenRawProducer("writer"));actions.add(new Produce("writer",List.of(record("prime")),20000));
         var rule=new RuleId("disconnect");at("arm",false,offset("before"),new Step.Inject(new FaultRule(rule,RequestSelector.of(KafkaApiKey.of(0),topic,0,new Occurrence(1,OccurrenceScope.CLUSTER)),RequestPhase.BEFORE_APPLY,new RuleAction.DisconnectConnection())));
         actions.add(new StartRawProduce("writer",0,"A",2000,5000));int ordinal=actions.size();at("disconnect",true,new Step.AwaitFaultApplied(rule,Duration.ofSeconds(30)));
-        actions.add(new AwaitRawProduce("writer",ActionRef.legacy(ordinal),7,10000));at("completed",false,offset("completed"));
+        actions.add(new AwaitRawProduce("writer",ActionRef.legacy(ordinal),10000));at("completed",false,offset("completed"));
         actions.add(new Produce("writer",List.of(record("B")),20000));actions.add(new CheckRawConnection("writer",ActionRef.legacy(ordinal)));actions.add(new Close("writer"));at("recovered",false,offset("after"));
         actions.add(new ReadValuesWindow(0,ReadIsolation.READ_UNCOMMITTED,20000,"final-log"));at("log",false,new Step.Witness("final-log",StateRequest.unordered(new StateQuery.LogRead(partition,8,ReadIsolation.READ_UNCOMMITTED)),Step.WitnessTiming.WHEN_REACHED));steps.add(new Step.AwaitWorkload());
         assertions.add(new RawDisconnectOracle(rule,"writer",ActionRef.legacy(ordinal),partition,"before","completed","after",7,5000));assertions.add(new LogValuesOracle("final-log",partition,List.of("prime","B"),Set.of("A")));

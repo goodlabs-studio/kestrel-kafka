@@ -20,13 +20,13 @@ final class PartitionGrowthCatalogue {
         var topic=Fragment.binding(List.of(TOPIC),args).apply("${topic}");var actors=List.of(Actor.producer("writer",1),Actor.manualGroupConsumer("reader",topic+"-group"),Actor.wire("admin"),Actor.wire("probe"));
         var a=new ArrayList<Action>();var s=new ArrayList<Step>();var checks=new ArrayList<Assertion>();var answers=new ActionAnswers();
         s.add(new Step.StartWorkload());a.add(new OpenKeyedProducer("writer",200,2000));a.add(new OpenGroupConsumer("reader",ResetPolicy.EARLIEST,200,2000));a.add(new Open("admin"));a.add(new Open("probe"));
-        a.add(new ProduceKeyed("writer",records("before",20),20,2,List.of(),60000));int before=a.size();a.add(new PollProduced("reader","writer",ActionRef.legacy(before),60000));
+        a.add(new ProduceKeyed("writer",records("before",20),20,2,List.of(),60000));int before=a.size();answers.keyedDestinations(ActionRef.legacy(before),List.of());a.add(new PollProduced("reader","writer",ActionRef.legacy(before),60000));
         mark(a,s,"before",topology(topic,"old-layout"));
         a.add(new TopicAdmin("admin",TopicAdminKind.EXPAND,List.of(new TopicAdminResource(topic,4,"","")),30000,false,AdminRoute.DIRECT_CONTROLLER,OptionalInt.of(3)));answers.topics(ActionRef.legacy(a.size()),ActionAnswers.verdict(topic,0));
         var p2=new TopicPartition(topic,2);var p3=new TopicPartition(topic,3);
         mark(a,s,"expanded",topology(topic,"new-layout"),offsets("grown-offsets",p2,p3));
         a.add(new WireMetadata("probe",topic,12,10000));int metadata=a.size();answers.metadata(ActionRef.legacy(metadata),0,IntStream.range(0,4).mapToObj(p->new ActionAnswerOracle.MetadataPartition(p,0,OptionalInt.empty(),List.of(),List.of())).toList(),List.of());
-        a.add(new ProduceKeyed("writer",records("after",120),10,4,List.of(2,3),90000));int after=a.size();a.add(new PollProduced("reader","writer",ActionRef.legacy(after),90000));
+        a.add(new ProduceKeyed("writer",records("after",120),10,4,List.of(2,3),90000));int after=a.size();answers.keyedDestinations(ActionRef.legacy(after),List.of(2,3));a.add(new PollProduced("reader","writer",ActionRef.legacy(after),90000));
         mark(a,s,"delivered",offsets("end-offsets",p2,p3));
         a.add(new Close("probe"));a.add(new Close("admin"));a.add(new Close("reader"));a.add(new Close("writer"));s.add(new Step.AwaitWorkload());
         var names=IntStream.range(0,4).mapToObj(p->"log-"+p).toList();for(int p=0;p<4;p++)s.add(new Step.Witness(names.get(p),new StateRequest(new StateQuery.LogRead(new TopicPartition(topic,p),256,ReadIsolation.READ_UNCOMMITTED),ConsistencyGuarantee.UNORDERED),Step.WitnessTiming.AFTER_WORKLOAD));

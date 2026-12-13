@@ -104,14 +104,9 @@ class OperationVocabularyClassificationTest {
             "TopicOffsetValue",
             "PollTopicRecords",
             "ExternalFinish",
-            "AwaitRawProduce",
             "Assignment",
             "AwaitAssignment",
             "AwaitValues",
             "CheckRevocations",
-            "ResolveTransaction",
-            "AwaitTransactionInit",
-            "ProcessOne",
-            "ProduceKeyed",
-            "WireAcksProduce"));
+            "ProcessOne"));
 }

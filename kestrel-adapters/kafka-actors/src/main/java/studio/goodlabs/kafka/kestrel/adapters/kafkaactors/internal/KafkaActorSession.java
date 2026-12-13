@@ -669,7 +669,6 @@ public final class KafkaActorSession implements OperationBinding.Session {
         state.abortAttempted = true;
         try { w.producer.abortTransaction(); w.inTransaction = false; w.failed = false; if (w.input != null) w.input.ended(false); }
         catch (KafkaException failure) { state.abortError = failure.getClass().getName(); }
-        require(!state.policy.requireAbort() || state.abortError.isEmpty(), "the required abort failed: " + state.abortError);
     }
     /** A fresh producer reuses the original transaction ID only when the original did not commit; a committed original is skipped. */
     private void recoverTransaction(ActionId ordinal, RecoverTransaction a) throws Exception {
@@ -721,7 +720,6 @@ public final class KafkaActorSession implements OperationBinding.Session {
                 error == 0 ? OptionalLong.of(wire.producerId()) : OptionalLong.empty(), error == 0 ? OptionalInt.of(wire.epoch()) : OptionalInt.empty());
         initReceipts.add(receipt);
         lastInit.put(a.actor(), receipt);
-        require(!a.requireSuccess() || error == 0, "the required initialization answered error " + error);
     }
     /** With only the identity an older initialization actually returned, probe enrol, Produce and commit; a rejected initialization sends nothing. */
     private void probeSuperseded(ActionId ordinal, ProbeSupersededTransaction a) throws Exception {
@@ -1067,7 +1065,7 @@ public final class KafkaActorSession implements OperationBinding.Session {
      */
     private void wireAcksProduce(ActionId ordinal, WireAcksProduce a) throws Exception {
         var current = wire(a.actor());
-        boolean fresh = a.mode() == AcksMode.UNAVAILABLE || a.mode() == AcksMode.RECOVERED;
+        boolean fresh = a.freshConnection();
         WireConnection socket = current;
         boolean sent = false;
         java.util.OptionalInt error = java.util.OptionalInt.empty();
@@ -1077,13 +1075,13 @@ public final class KafkaActorSession implements OperationBinding.Session {
             sent = true;
             error = WireOperations.produceWithAcks(socket, addressed(a.topic()), a.partition(), a.version(), a.acks(), a.value(), a.timeoutMillis());
         } catch (java.io.IOException failure) {
-            if (a.mode() != AcksMode.UNAVAILABLE) throw failure;
+            // a refused or failed connection is what the receipt reports (whether the experiment required it is the definition's statement)
             transport = failure.getClass().getSimpleName() + ": " + failure.getMessage();
         } finally {
             if (fresh && socket != null && socket != current) socket.close();
         }
         var receipt = new WireAcksReport.Receipt(a.actor(), ordinal, sent, error, transport);
-        ActorReportContract.validateAcks(a.actor(), a.mode(), receipt);
+        ActorReportContract.validateAcks(a.actor(), receipt);
         acknowledgments.add(receipt);
     }
     private void openDirect(OpenDirectConsumer d) {

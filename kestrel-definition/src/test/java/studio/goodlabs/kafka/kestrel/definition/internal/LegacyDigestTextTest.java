@@ -31,8 +31,9 @@ class LegacyDigestTextTest {
         var message = RemoteProto.ActorSettleTransaction.newBuilder().setActor("writer").setPrior(ordinal(3)).build();
         assertThat(LegacyDigestText.print(message)).isEqualTo("actor: \"writer\"\nprior_ordinal: 3\n");
         // ActorAwaitRawProduce was { string actor = 1; uint32 start_ordinal = 2; optional int32 response_error = 3; uint32 disconnect_witness_millis = 4; }
-        var raw = RemoteProto.ActorAwaitRawProduce.newBuilder().setActor("p").setStart(ordinal(2)).setResponseError(6).setDisconnectWitnessMillis(100).build();
-        assertThat(LegacyDigestText.print(raw)).isEqualTo("actor: \"p\"\nstart_ordinal: 2\nresponse_error: 6\ndisconnect_witness_millis: 100\n");
+        // (its response_error is reserved: the response it must have is the definition's RawDisconnectAssertion)
+        var raw = RemoteProto.ActorAwaitRawProduce.newBuilder().setActor("p").setStart(ordinal(2)).setDisconnectWitnessMillis(100).build();
+        assertThat(LegacyDigestText.print(raw)).isEqualTo("actor: \"p\"\nstart_ordinal: 2\ndisconnect_witness_millis: 100\n");
     }
 
     @Test void aReferenceIsPrintedInsideANestedMessageAtTheDepthOfItsParent() {

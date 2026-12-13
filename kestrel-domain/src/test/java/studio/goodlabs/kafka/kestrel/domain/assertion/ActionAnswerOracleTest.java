@@ -112,6 +112,21 @@ class ActionAnswerOracleTest {
         assertFalse(passes(answer, report.apply(800_000_000L, List.of(1000))), "the stated throttle was not observed");
     }
 
+    @Test void aResolutionThatMustAbortCleanlyFailsOnAnAbortError() {
+        BiFunction<Boolean, String, TransactionResolutionReport> report = (aborted, error) -> new TransactionResolutionReport(
+                List.of(new TransactionResolutionReport.Resolution("w", ID, false, "", true, false, "TimeoutException", aborted, error, Optional.empty())), List.of());
+        assertTrue(passes(new ActionAnswerOracle.ResolutionAbort(A, true), report.apply(true, "")));
+        assertFalse(passes(new ActionAnswerOracle.ResolutionAbort(A, true), report.apply(true, "ProducerFencedException")));
+        assertTrue(passes(new ActionAnswerOracle.ResolutionAbort(A, false), report.apply(true, "ProducerFencedException")), "an observed abort is not judged");
+    }
+
+    @Test void keyedRecordsMustHaveReachedTheStatedPartitions() {
+        var report = new KeyedBatchReport(List.of(new KeyedBatchReport.Receipt("w", ID, List.of(new KeyedBatchReport.Record(2, 0, "a", "a"), new KeyedBatchReport.Record(3, 0, "b", "b")))));
+        assertTrue(passes(new ActionAnswerOracle.KeyedDestinations(A, List.of(2, 3)), report));
+        assertTrue(passes(new ActionAnswerOracle.KeyedDestinations(A, List.of()), report));
+        assertFalse(passes(new ActionAnswerOracle.KeyedDestinations(A, List.of(1, 2)), report), "partition 1 was never reached");
+    }
+
     @Test void aStableOffsetFetchMustAnswerTheStatedErrorAndOffset() {
         var ok = new ProducerOutcomeReport(List.of(new ProducerOutcomeReport.StableOffset("g", ID, 0, 0, OptionalLong.of(6), 2)));
         var unstable = new ProducerOutcomeReport(List.of(new ProducerOutcomeReport.StableOffset("g", ID, 0, 88, OptionalLong.empty(), 1)));

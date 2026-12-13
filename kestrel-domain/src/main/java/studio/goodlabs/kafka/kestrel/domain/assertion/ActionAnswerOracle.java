@@ -30,7 +30,7 @@ public record ActionAnswerOracle(List<Answer> answers) implements EvidenceAssert
 
     /** The answer the experiment requires of one operation. */
     public sealed interface Answer permits ListOffset, EpochEndOffset, MemberError, OffsetCommit, OffsetFetch, CommitAttempt, ConsumerErrors,
-            Throttle, TopicVerdicts, Metadata, ProduceAttempt, BatchProduce, AllAcknowledged, NoCompletion, OffsetStaged, PipelineQuiet, FeatureLevel, TimedProduce, StableOffset, Observed {
+            Throttle, TopicVerdicts, Metadata, ProduceAttempt, BatchProduce, AllAcknowledged, NoCompletion, OffsetStaged, PipelineQuiet, FeatureLevel, TimedProduce, StableOffset, ResolutionAbort, KeyedDestinations, Observed {
         ActionRef action();
     }
 
@@ -70,6 +70,20 @@ public record ActionAnswerOracle(List<Answer> answers) implements EvidenceAssert
             Objects.requireNonNull(throttleMillis, "throttleMillis");
             if (minimumMillis < 0 || maximumExclusiveMillis.isPresent() && maximumExclusiveMillis.getAsInt() <= minimumMillis || throttleMillis.isPresent() && throttleMillis.getAsInt() <= 0)
                 throw new IllegalArgumentException("invalid timed Produce obligation");
+        }
+    }
+
+    /** Whether the abort of a transaction resolution had to succeed: with {@code mustAbortCleanly} the abort the client attempted must have raised no error; without it the abort is observed only. */
+    public record ResolutionAbort(ActionRef action, boolean mustAbortCleanly) implements Answer {
+        public ResolutionAbort { Objects.requireNonNull(action, "action"); }
+    }
+
+    /** The partitions the acknowledged keyed records of a native Produce must have reached (at least these). */
+    public record KeyedDestinations(ActionRef action, List<Integer> partitions) implements Answer {
+        public KeyedDestinations {
+            Objects.requireNonNull(action, "action");
+            partitions = List.copyOf(partitions);
+            if (partitions.size() > 256 || partitions.stream().anyMatch(p -> p < 0) || new HashSet<>(partitions).size() != partitions.size()) throw new IllegalArgumentException("invalid keyed destinations");
         }
     }
 
@@ -403,6 +417,17 @@ public record ActionAnswerOracle(List<Answer> answers) implements EvidenceAssert
             if (seen.topError() != 0) return "the offset fetch was answered top-level error " + seen.topError() + ", where success was required";
             if (seen.partitionError() != a.partitionError()) return "the partition was answered error " + seen.partitionError() + ", not the required " + a.partitionError();
             return seen.offset().equals(a.offset()) ? null : "the partition answered offset " + (seen.offset().isPresent() ? seen.offset().getAsLong() : "none") + ", not the required " + (a.offset().isPresent() ? a.offset().getAsLong() : "none");
+        }
+        if (answer instanceof ResolutionAbort a) {
+            var seen = evidence.workload(TransactionResolutionReport.class).resolutions().stream().filter(r -> r.action().equals(id)).findFirst().orElseThrow(() -> missing(answer, "transaction resolution"));
+            return !a.mustAbortCleanly() || seen.abortError().isEmpty() ? null : "the abort of the resolution failed (" + seen.abortError() + "), where a clean abort was required";
+        }
+        if (answer instanceof KeyedDestinations a) {
+            var seen = evidence.workload(KeyedBatchReport.class).receipts().stream().filter(r -> r.action().equals(id)).findFirst().orElseThrow(() -> missing(answer, "keyed Produce"));
+            var reached = new HashSet<Integer>();
+            for (var r : seen.records()) reached.add(r.partition());
+            for (var p : a.partitions()) if (!reached.contains(p)) return "the acknowledged keyed records never reached partition " + p + " (reached " + new java.util.TreeSet<>(reached) + ")";
+            return null;
         }
         var a = (BatchProduce) answer;
         var seen = evidence.workload(BatchProduceReport.class).receipts().stream().filter(r -> r.action().equals(id)).findFirst().orElseThrow(() -> missing(answer, "batched Produce answer"));

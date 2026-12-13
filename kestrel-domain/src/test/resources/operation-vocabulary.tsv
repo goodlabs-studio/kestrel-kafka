@@ -39,10 +39,8 @@ AwaitMemberRequest.actor	INPUT
 AwaitMemberRequest.start	COORDINATION	the outstanding request awaited
 AwaitRawProduce.actor	INPUT	
 AwaitRawProduce.disconnectWitnessMillis	BOUND	budget
-AwaitRawProduce.responseError	EXPECTATION	the error the raw Produce must be answered with
 AwaitRawProduce.start	COORDINATION	the outstanding Produce awaited
 AwaitTransactionInit.actor	INPUT	
-AwaitTransactionInit.requireSuccess	EXPECTATION	whether the InitProducerId must have been accepted
 AwaitTransactionInit.start	COORDINATION	the outstanding init awaited
 AwaitValues.actor	INPUT	
 AwaitValues.exact	EXPECTATION	matching mode (exact or containing, no errors)
@@ -262,8 +260,8 @@ ProduceKeyed.actor	INPUT
 ProduceKeyed.batchSize	INPUT	
 ProduceKeyed.partitionLimit	INPUT	
 ProduceKeyed.records	INPUT	
-ProduceKeyed.requiredPartitions	EXPECTATION	the partitions the keyed records must reach
 ProduceKeyed.timeoutMillis	BOUND	
+ProduceKeyed.untilPartitions	COORDINATION	the stop condition: batches are sent until the records have reached these partitions
 ProducerProfile.deliveryMillis	ACTOR_CONFIG	
 ProducerProfile.overheadMillis	ACTOR_CONFIG	
 ProducerProfile.recordRetries	ACTOR_CONFIG	
@@ -310,7 +308,6 @@ ResolveTransaction.commitMillis	BOUND	budget
 ResolveTransaction.lastRecord	INPUT	
 ResolveTransaction.produceMillis	BOUND	budget
 ResolveTransaction.produceRetryMillis	BOUND	budget
-ResolveTransaction.requireAbort	EXPECTATION	the resolution must have aborted without an abort error: an outcome
 ResolveTransaction.retryCommit	INPUT	
 ScopedTopicExchange.actor	INPUT	
 ScopedTopicExchange.metadataTimeoutMillis	BOUND	budget
@@ -374,7 +371,7 @@ TransactionExchange.version	INPUT
 WaitInterval.durationMillis	BOUND	observation duration
 WireAcksProduce.acks	INPUT	
 WireAcksProduce.actor	INPUT	
-WireAcksProduce.mode	EXPECTATION	ACKED and RECOVERED require an answer of 0 and UNAVAILABLE a refusal, judged at admission; only the fresh connection is an input
+WireAcksProduce.freshConnection	INPUT	
 WireAcksProduce.partition	INPUT	
 WireAcksProduce.timeoutMillis	BOUND	
 WireAcksProduce.topic	INPUT	

@@ -133,9 +133,9 @@ public record ActorWorkload(String topic, List<Actor> actors, List<PlannedAction
     }
     public record KeyedRecord(String key,String value){public KeyedRecord{if(key.isEmpty() || value.isEmpty())throw new IllegalArgumentException("empty keyed record");}}
     /** Complete declared batches in order until required destinations have acknowledged. Never replay a failed send. */
-    public record ProduceKeyed(String actor,List<KeyedRecord> records,int batchSize,int partitionLimit,List<Integer> requiredPartitions,int timeoutMillis) implements Action {
-        public ProduceKeyed {name(actor);timeout(timeoutMillis);records=nonempty(records);requiredPartitions=List.copyOf(requiredPartitions);
-            if(batchSize<1 || records.size()>256 || records.size()%batchSize!=0 || partitionLimit<1 || partitionLimit>256 || requiredPartitions.size()!=new HashSet<>(requiredPartitions).size() || requiredPartitions.stream().anyMatch(p->p<0 || p>=partitionLimit) || records.stream().map(KeyedRecord::value).distinct().count()!=records.size() || requiredPartitions.isEmpty() && batchSize!=records.size())throw new IllegalArgumentException("invalid keyed batch");}
+    public record ProduceKeyed(String actor,List<KeyedRecord> records,int batchSize,int partitionLimit,List<Integer> untilPartitions,int timeoutMillis) implements Action {
+        public ProduceKeyed {name(actor);timeout(timeoutMillis);records=nonempty(records);untilPartitions=List.copyOf(untilPartitions);
+            if(batchSize<1 || records.size()>256 || records.size()%batchSize!=0 || partitionLimit<1 || partitionLimit>256 || untilPartitions.size()!=new HashSet<>(untilPartitions).size() || untilPartitions.stream().anyMatch(p->p<0 || p>=partitionLimit) || records.stream().map(KeyedRecord::value).distinct().count()!=records.size() || untilPartitions.isEmpty() && batchSize!=records.size())throw new IllegalArgumentException("invalid keyed batch");}
     }
     /** Exact partition/offset/value deliveries of a preceding keyed batch on the same live group client. */
     public record PollProduced(String actor,String producer,ActionRef produce,int timeoutMillis) implements Action {
@@ -304,9 +304,9 @@ public record ActorWorkload(String topic, List<Actor> actors, List<PlannedAction
     public record StartRawProduce(String actor,int partition,String value,int requestMillis,int timeoutMillis) implements Action {
         public StartRawProduce {name(actor);Objects.requireNonNull(value);timeout(requestMillis);timeout(timeoutMillis);if(partition<0 || value.isEmpty() || requestMillis>=timeoutMillis)throw new IllegalArgumentException("invalid raw Produce");}
     }
-    public record AwaitRawProduce(String actor,ActionRef start,int responseError,int disconnectWitnessMillis) implements Action {
+    public record AwaitRawProduce(String actor,ActionRef start,int disconnectWitnessMillis) implements Action {
         @Override public List<Reference> references(){return List.of(new Reference(start,StartRawProduce.class));}
-        public AwaitRawProduce {name(actor);timeout(disconnectWitnessMillis);Objects.requireNonNull(start);if(responseError<=0 || responseError>Short.MAX_VALUE)throw new IllegalArgumentException("invalid raw outcome expectation");}
+        public AwaitRawProduce {name(actor);timeout(disconnectWitnessMillis);Objects.requireNonNull(start);}
     }
     /** Verify the response branch did not also close the client connection during the recovery interval. */
     public record CheckRawConnection(String actor,ActionRef start) implements Action {public CheckRawConnection {name(actor);Objects.requireNonNull(start);}
@@ -451,11 +451,11 @@ public record ActorWorkload(String topic, List<Actor> actors, List<PlannedAction
     /** Finish a native transaction, retaining the actual client verdict. A final Produce is optional;
      * a completed error prevents the commit attempt. Caller cancellation or deadline is never a verdict.
      * Session actors own their own abort; native producer actors have an explicit bounded abort policy. */
-    public record ResolveTransaction(String actor,Optional<Record> lastRecord,int produceMillis,int produceRetryMillis,int commitMillis,boolean retryCommit,int abortMillis,boolean requireAbort) implements Action {
+    public record ResolveTransaction(String actor,Optional<Record> lastRecord,int produceMillis,int produceRetryMillis,int commitMillis,boolean retryCommit,int abortMillis) implements Action {
         public ResolveTransaction {name(actor);Objects.requireNonNull(lastRecord);timeout(commitMillis);
             if(lastRecord.isPresent()){timeout(produceMillis);if(!(lastRecord.get().partition() instanceof Fixed) || lastRecord.get().key()!=null)throw new IllegalArgumentException("resolution needs a fixed unkeyed final record");}
             else if(produceMillis!=0 || produceRetryMillis!=0)throw new IllegalArgumentException("unused final Produce policy");
-            if(produceRetryMillis<0 || produceRetryMillis>120000 || abortMillis<0 || abortMillis>120000 || requireAbort && abortMillis==0)throw new IllegalArgumentException("invalid resolution budget");
+            if(produceRetryMillis<0 || produceRetryMillis>120000 || abortMillis<0 || abortMillis>120000)throw new IllegalArgumentException("invalid resolution budget");
         }
     }
     /** Conditional native abort, after any declared broker restoration. A committed result is a no-op. */
@@ -494,11 +494,10 @@ public record ActorWorkload(String topic, List<Actor> actors, List<PlannedAction
     public record WireBatchProduce(String actor,int version,int acks,List<ProduceEntity> entities,int timeoutMillis) implements Action {
         public WireBatchProduce {name(actor);timeout(timeoutMillis);entities=List.copyOf(entities);if(!protocolVersion(version) || acks!=1 && acks!=-1 || entities.isEmpty() || entities.size()>64 || entities.stream().map(ProduceEntity::partition).distinct().count()!=entities.size())throw new IllegalArgumentException("invalid batched Produce");}
     }
-    public enum AcksMode { ACKED, SEND_ONLY, UNAVAILABLE, RECOVERED }
     /** Exact Produce, with no response read for acks=0; unavailable uses a new unhandshaken socket to the retained peer. */
-    public record WireAcksProduce(String actor,int partition,int version,int acks,String value,AcksMode mode,int timeoutMillis,TopicRef topic) implements Action {
-        public WireAcksProduce(String actor,int partition,int version,int acks,String value,AcksMode mode,int timeoutMillis){this(actor,partition,version,acks,value,mode,timeoutMillis,TopicRef.primary());}
-        public WireAcksProduce{Objects.requireNonNull(topic);name(actor);Objects.requireNonNull(value);Objects.requireNonNull(mode);timeout(timeoutMillis);if(partition<0 || !protocolVersion(version) || switch(mode){case ACKED->acks!=1 && acks!=-1;case SEND_ONLY->acks!=0;case UNAVAILABLE,RECOVERED->acks!=1;})throw new IllegalArgumentException("invalid exact acknowledgment policy");}
+    public record WireAcksProduce(String actor,int partition,int version,int acks,String value,boolean freshConnection,int timeoutMillis,TopicRef topic) implements Action {
+        public WireAcksProduce(String actor,int partition,int version,int acks,String value,boolean freshConnection,int timeoutMillis){this(actor,partition,version,acks,value,freshConnection,timeoutMillis,TopicRef.primary());}
+        public WireAcksProduce{Objects.requireNonNull(topic);name(actor);Objects.requireNonNull(value);timeout(timeoutMillis);if(partition<0 || !protocolVersion(version) || (freshConnection?acks!=1:acks!=1 && acks!=-1 && acks!=0))throw new IllegalArgumentException("invalid exact acknowledgment policy");}
     }
     public enum ThrottleApi { PRODUCE, FETCH, METADATA }
     /** Exact response-field observation on an existing connection. No sleeping or retry based on the response value. */
@@ -606,7 +605,7 @@ public record ActorWorkload(String topic, List<Actor> actors, List<PlannedAction
     /** Start one exact classic InitProducerID v3 with a fresh (-1/-1) identity. */
     public record StartTransactionInit(String actor,int timeoutMillis) implements Action { public StartTransactionInit{name(actor);timeout(timeoutMillis);} }
     /** Await the named outstanding operation; a rejected response adopts no identity. */
-    public record AwaitTransactionInit(String actor,ActionRef start,boolean requireSuccess) implements Action { public AwaitTransactionInit{name(actor);Objects.requireNonNull(start);}
+    public record AwaitTransactionInit(String actor,ActionRef start) implements Action { public AwaitTransactionInit{name(actor);Objects.requireNonNull(start);}
         @Override public List<Reference> references(){return List.of(new Reference(start,StartTransactionInit.class));} }
     /** If the old init succeeded, use only its actual tuple to probe enrol, Produce and commit. A rejected init must not send these operations. */
     public record ProbeSupersededTransaction(String actor,String peerActor,String value,int timeoutMillis) implements Action {public ProbeSupersededTransaction{name(actor);name(peerActor);timeout(timeoutMillis);if(actor.equals(peerActor)||value.isBlank())throw new IllegalArgumentException("invalid superseded transaction probe");}}
@@ -685,6 +684,8 @@ public record ActorWorkload(String topic, List<Actor> actors, List<PlannedAction
         Map<String,ExternalOpen> external=new HashMap<>();Map<String,Integer> externalSent=new HashMap<>();
         Map<String,ActionId> memberPending=new HashMap<>(), rawPending=new HashMap<>(),offsetPending=new HashMap<>();
         Map<String,ActionId> initPending=new HashMap<>(); Map<String,AwaitTransactionInit> completedInits=new HashMap<>(); Set<String> probedInits=new HashSet<>();
+        // an initialization that a later probe names is conditional: it may be accepted or rejected, and the actor holds no identity the plan may rely on (what each answered is the definition's statement)
+        Set<String> conditional=new HashSet<>(); for(var planned:actions) if(planned.action() instanceof ProbeSupersededTransaction p) conditional.add(p.actor());
         Set<String> rawActors=new HashSet<>();Map<ActionId,String> rawCompleted=new HashMap<>();Set<ActionId> rawChecked=new HashSet<>();
         Map<ActionId,Action> planById=new HashMap<>();Map<ActionId,Integer> position=new HashMap<>();
         int ordinal=0;
@@ -706,11 +707,11 @@ public record ActorWorkload(String topic, List<Actor> actors, List<PlannedAction
             } else if(action instanceof AwaitTransactionInit a){
                 active(declarations,opened,closed,a.actor(),Role.CLASSIC_TRANSACTION_WIRE);
                 if(!Objects.equals(initPending.remove(a.actor()),a.start().id()))throw new IllegalArgumentException("init await requires exact pending operation");
-                completedInits.put(a.actor(),a);if(a.requireSuccess())txnIdentities.add(a.actor());
+                completedInits.put(a.actor(),a);if(!conditional.contains(a.actor()))txnIdentities.add(a.actor());
             } else if(action instanceof ProbeSupersededTransaction a){
                 active(declarations,opened,closed,a.actor(),Role.CLASSIC_TRANSACTION_WIRE);active(declarations,opened,closed,a.peerActor(),Role.CLASSIC_TRANSACTION_WIRE);
                 var old=completedInits.get(a.actor());var peer=completedInits.get(a.peerActor());
-                if(old==null||old.requireSuccess()||peer==null||!peer.requireSuccess()||position.get(peer.start().id())<=position.get(old.start().id())||!declarations.get(a.actor()).transactionalId().equals(declarations.get(a.peerActor()).transactionalId())||!probedInits.add(a.actor()))throw new IllegalArgumentException("probe requires a completed conditional init and a later successful init of the same transaction");
+                if(old==null||peer==null||conditional.contains(a.peerActor())||position.get(peer.start().id())<=position.get(old.start().id())||!declarations.get(a.actor()).transactionalId().equals(declarations.get(a.peerActor()).transactionalId())||!probedInits.add(a.actor()))throw new IllegalArgumentException("probe requires a completed conditional init and a later successful init of the same transaction");
             } else if(action instanceof OffsetRequest a){
                 active(declarations,opened,closed,a.actor(),Role.CLASSIC_GROUP_WIRE);
                 if(!groupConnections.contains(a.actor()) || memberPending.containsKey(a.actor()))throw new IllegalArgumentException("offset request requires an idle bound coordinator connection");
@@ -962,7 +963,7 @@ public record ActorWorkload(String topic, List<Actor> actors, List<PlannedAction
                 if(pending.containsKey(a.actor()))throw new IllegalArgumentException("timed Produce cannot have queued operations");
             } else if(action instanceof WireAcksProduce a) {
                 active(declarations,opened,closed,a.actor(),Role.WIRE);
-                if(a.mode()==AcksMode.RECOVERED?wireRoutes.containsKey(a.actor()):!routedTo(a.actor(),wireRoutes,wireRouteTopics,a.topic().resolve(topic),a.partition()))throw new IllegalArgumentException("acknowledgment probe requires its declared route");
+                if(!routedTo(a.actor(),wireRoutes,wireRouteTopics,a.topic().resolve(topic),a.partition()) && (!a.freshConnection() || wireRoutes.containsKey(a.actor())))throw new IllegalArgumentException("acknowledgment probe requires its declared route");
             } else if(action instanceof WireBatchProduce a) {
                 active(declarations,opened,closed,a.actor(),Role.WIRE);
                 if(!wireRoutes.containsKey(a.actor()))throw new IllegalArgumentException("batched Produce requires retained route");
@@ -1014,7 +1015,7 @@ public record ActorWorkload(String topic, List<Actor> actors, List<PlannedAction
                 if(!groupConnections.contains(a.actor()))throw new IllegalArgumentException("stable offset fetch before discovery");
             } else if(action instanceof TransactionExchange a) {
                 active(declarations,opened,closed,a.actor(),Role.CLASSIC_TRANSACTION_WIRE);
-                if(initPending.containsKey(a.actor())||completedInits.containsKey(a.actor())&&!completedInits.get(a.actor()).requireSuccess())throw new IllegalArgumentException("transaction actor has an outstanding or conditional init");
+                if(initPending.containsKey(a.actor())||completedInits.containsKey(a.actor())&&conditional.contains(a.actor()))throw new IllegalArgumentException("transaction actor has an outstanding or conditional init");
                 if(a.operation()==TransactionOperation.INIT&&completedInits.containsKey(a.actor()))throw new IllegalArgumentException("cannot replace a bound overlapping init identity");
                 switch(a.operation()) {
                     case DISCOVER -> { if(!txnConnections.add(a.actor())) throw new IllegalArgumentException("transaction route already opened"); }
@@ -1040,7 +1041,7 @@ public record ActorWorkload(String topic, List<Actor> actors, List<PlannedAction
             } else throw new IllegalArgumentException("unknown actor action");
         }
         if(!checkpoints.containsAll(interventionCheckpoints)) throw new IllegalArgumentException("intervention must name a declared checkpoint");
-        if(!initPending.isEmpty() || completedInits.entrySet().stream().anyMatch(e->!e.getValue().requireSuccess()&&!probedInits.contains(e.getKey())))throw new IllegalArgumentException("unjoined or unprobed init");
+        if(!initPending.isEmpty() || completedInits.entrySet().stream().anyMatch(e->conditional.contains(e.getKey())&&!probedInits.contains(e.getKey())))throw new IllegalArgumentException("unjoined or unprobed init");
         if(!memberPending.isEmpty() || !offsetPending.isEmpty() || !rawPending.isEmpty() || !rawChecked.equals(rawCompleted.keySet()))throw new IllegalArgumentException("all outstanding requests must be joined and raw connection verdicts checked");
         if(!external.isEmpty())throw new IllegalArgumentException("external actor must finish explicitly");
         if(!closed.equals(declarations.keySet()) || !pending.isEmpty() || !polling.isEmpty() || !transactions.isEmpty() || !failedTransactions.isEmpty()) throw new IllegalArgumentException("every actor must open and close and every queued operation must complete");

@@ -4,7 +4,7 @@ AwaitAssignment	PENDING_SEPARATION	carries an expectation that its receipt famil
 AwaitDirectFetch	NOT_VERDICT_BEARING	coordination: starts, joins or awaits another operation, or binds a name; the operation it coordinates is the one that is judged
 AwaitDiscovery	NOT_VERDICT_BEARING	coordination: starts, joins or awaits another operation, or binds a name; the operation it coordinates is the one that is judged
 AwaitMemberRequest	NOT_VERDICT_BEARING	coordination: starts, joins or awaits another operation, or binds a name; the operation it coordinates is the one that is judged
-AwaitRawProduce	PENDING_SEPARATION	carries an expectation that its receipt family judges at admission (see operation-vocabulary.tsv): joins this contract when separated
+AwaitRawProduce	JUDGED_ELSEWHERE	its response is judged by the RawDisconnectOracle of the StartRawProduce it awaits
 AwaitTransactionInit	VERDICT_BEARING	stated by its own oracle over the client report and the backend evidence
 AwaitValues	PENDING_SEPARATION	carries an expectation that its receipt family judges at admission (see operation-vocabulary.tsv): joins this contract when separated
 BatchOffsetFetch	VERDICT_BEARING	stated by a BatchOffsetFetchOracle, or Observed
@@ -61,7 +61,7 @@ ProbeSupersededTransaction	VERDICT_BEARING	stated by its own oracle over the cli
 ProcessOne	PENDING_SEPARATION	carries an expectation that its receipt family judges at admission (see operation-vocabulary.tsv): joins this contract when separated
 Produce	VERDICT_BEARING	what the client did is stated by a ClientOperationOracle, or Observed
 ProduceAttempt	VERDICT_BEARING	its answer is stated by an ActionAnswerOracle answer of its kind, or Observed
-ProduceKeyed	VERDICT_BEARING	stated by its own oracle over the client report and the backend evidence
+ProduceKeyed	VERDICT_BEARING	the destinations are stated by an ActionAnswerOracle answer and the log by its own oracle over the client report and the backend evidence
 ProtocolProbePair	VERDICT_BEARING	stated by its own oracle over the client report and the backend evidence
 QueueProduce	NOT_VERDICT_BEARING	a request whose reported result no verdict reads (setup or a claim that independent evidence judges)
 ReadTopics	VERDICT_BEARING	a data read: its records are stated by an ActorReadOracle (a read has no observed-only form)
@@ -69,7 +69,7 @@ ReadValuesWindow	VERDICT_BEARING	a data read: its records are stated by an Actor
 Readback	VERDICT_BEARING	a data read: its records are stated by an ActorReadOracle (a read has no observed-only form)
 RecoverTransaction	NOT_VERDICT_BEARING	a request whose reported result no verdict reads (setup or a claim that independent evidence judges)
 ResetAbandonablePoll	NOT_VERDICT_BEARING	lifecycle or configuration of a client: it has no result to judge
-ResolveTransaction	JUDGED_ELSEWHERE	its receipt is judged by TransactionResolutionOracle, several of which may state one resolution (one per log), so exactly one statement cannot be required
+ResolveTransaction	VERDICT_BEARING	what its observation must show is stated by the definition (an ActionAnswerOracle answer, or Observed)
 ScopedTopicExchange	VERDICT_BEARING	stated by its own oracle over the client report and the backend evidence
 SeedRecord	VERDICT_BEARING	what the client did is stated by a ClientOperationOracle, or Observed
 SetFetchPaused	NOT_VERDICT_BEARING	a request whose reported result no verdict reads (setup or a claim that independent evidence judges)

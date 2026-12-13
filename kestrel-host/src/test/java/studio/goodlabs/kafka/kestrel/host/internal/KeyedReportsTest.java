@@ -8,7 +8,7 @@ import static org.junit.jupiter.api.Assertions.*;
 import static studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.*;
 class KeyedReportsTest {
     @Test void keyedReceiptsRequireActualDeclaredCoverageAndExactDelivery(){
-        var produce=ActorProduceKeyed.newBuilder().setActor("writer").setBatchSize(1).setPartitionLimit(4).addRequiredPartitions(2).addRequiredPartitions(3).setTimeoutMillis(1000)
+        var produce=ActorProduceKeyed.newBuilder().setActor("writer").setBatchSize(1).setPartitionLimit(4).addUntilPartitions(2).addUntilPartitions(3).setTimeoutMillis(1000)
                 .addRecords(KeyedInputRecord.newBuilder().setKey("a").setValue("a")).addRecords(KeyedInputRecord.newBuilder().setKey("b").setValue("b")).addRecords(KeyedInputRecord.newBuilder().setKey("c").setValue("c"));
         var plan=ActorWorkload.newBuilder().addActions(ActorAction.newBuilder().setProduceKeyed(produce)).addActions(ActorAction.newBuilder().setPollProduced(ActorPollProduced.newBuilder().setActor("reader").setProducer("writer").setProduce(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.ActionRef.newBuilder().setOrdinal(1)).setTimeoutMillis(1000))).build();
         var a=KeyedRecordObservation.newBuilder().setPartition(2).setOffset(0).setKey("a").setValue("a").build();

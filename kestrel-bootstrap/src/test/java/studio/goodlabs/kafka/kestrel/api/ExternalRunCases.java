@@ -134,7 +134,7 @@ final class ExternalRunCases {
         var controller=new ControllerExchangeReport.Receipt("wire",ActionId.legacy(1),1,"t-2",2);
         ActorReportContract.validateController("wire",true,1,"t",2,controller);reject(()->ActorReportContract.validateController("wire",true,0,"t",2,controller));
         var acks=new WireAcksReport.Receipt("wire",ActionId.legacy(1),true,OptionalInt.empty(),"");
-        ActorReportContract.validateAcks("wire",AcksMode.SEND_ONLY,acks);reject(()->ActorReportContract.validateAcks("wire",AcksMode.ACKED,acks));
+        ActorReportContract.validateAcks("wire",acks);reject(()->ActorReportContract.validateAcks("other",acks));
         var p=new TopicPartition("t",0);var q=new TopicPartition("u",0);var batch=new BatchProduceReport.Receipt("wire",ActionId.legacy(1),Map.of(p,0,q,6));
         var entities=List.of(new ProduceEntity(p,"x"),new ProduceEntity(q,"x"));
         ActorReportContract.validateBatchProduce("wire",entities,batch);// what each entity was answered is the definition's statement (ActionAnswerOracle.BatchProduce), so a different answer is admitted

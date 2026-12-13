@@ -51,6 +51,8 @@ public final class ActionAnswerAdmission {
         if (a instanceof FinalizedFeature) return ActionAnswerOracle.FeatureLevel.class;
         if (a instanceof NativeTimedProduce) return ActionAnswerOracle.TimedProduce.class;
         if (a instanceof StableOffsetFetch) return ActionAnswerOracle.StableOffset.class;
+        if (a instanceof ResolveTransaction) return ActionAnswerOracle.ResolutionAbort.class;
+        if (a instanceof ProduceKeyed) return ActionAnswerOracle.KeyedDestinations.class;
         return null;
     }
 
@@ -87,6 +89,10 @@ public final class ActionAnswerAdmission {
                     "the time an acknowledgment must take lies within the request's bound: action '" + id + "'");
         else if (action instanceof StableOffsetFetch f && answer instanceof ActionAnswerOracle.StableOffset s)
             require(!f.retryUnstable() || s.partitionError() == 0, "retrying unstable replies belongs to a fetch that must answer an offset: action '" + id + "'");
+        else if (action instanceof ResolveTransaction r && answer instanceof ActionAnswerOracle.ResolutionAbort a)
+            require(!a.mustAbortCleanly() || r.abortMillis() > 0, "a clean abort is required only of a resolution that attempts an abort: action '" + id + "'");
+        else if (action instanceof ProduceKeyed k && answer instanceof ActionAnswerOracle.KeyedDestinations d)
+            require(k.untilPartitions().equals(d.partitions()), "the destinations the keyed records must reach are those the request sends until: action '" + id + "'");
         else if (action instanceof WireBatchProduce b && answer instanceof ActionAnswerOracle.BatchProduce a)
             require(a.entities().stream().map(ActionAnswerOracle.EntityErrors::entity).collect(Collectors.toSet()).equals(b.entities().stream().map(ProduceEntity::partition).collect(Collectors.toSet())),
                     "the errors of action '" + id + "' name other entities than the request");

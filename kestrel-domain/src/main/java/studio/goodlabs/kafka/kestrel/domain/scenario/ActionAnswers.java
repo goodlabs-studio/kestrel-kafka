@@ -68,6 +68,12 @@ public final class ActionAnswers {
     public ActionAnswers timed(ActionRef action, int minimumMillis, OptionalInt maximumExclusiveMillis, OptionalInt throttleMillis) { return add(new ActionAnswerOracle.TimedProduce(action, minimumMillis, maximumExclusiveMillis, throttleMillis)); }
     public ActionAnswers stableOffset(ActionRef action, int partitionError, java.util.OptionalLong offset) { return add(new ActionAnswerOracle.StableOffset(action, partitionError, offset)); }
 
+    /** The abort the resolution attempted had to raise no error. */
+    public ActionAnswers resolutionAbortClean(ActionRef action) { return add(new ActionAnswerOracle.ResolutionAbort(action, true)); }
+    /** The abort of the resolution is observed only. */
+    public ActionAnswers resolutionAbortObserved(ActionRef action) { return add(new ActionAnswerOracle.ResolutionAbort(action, false)); }
+    public ActionAnswers keyedDestinations(ActionRef action, List<Integer> partitions) { return add(new ActionAnswerOracle.KeyedDestinations(action, partitions)); }
+
     /** The explicit statement that nothing is required of what this operation answered: it is performed and its receipt reported. */
     public ActionAnswers observed(ActionRef action) { return add(new ActionAnswerOracle.Observed(action)); }
 

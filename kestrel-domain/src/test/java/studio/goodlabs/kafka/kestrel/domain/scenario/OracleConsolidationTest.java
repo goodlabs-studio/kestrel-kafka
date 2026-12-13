@@ -49,8 +49,8 @@ class OracleConsolidationTest {
             Map.entry("consumer.group-capacity-retained", new String[] {"2", "5"}),
             Map.entry("consumer.late-join-after-removal", new String[] {"2", "5"}),
             Map.entry("consumer.retired-generation-late-heartbeat", new String[] {"2", "5"}),
-            Map.entry("transaction.leader-crash-atomicity", new String[] {"3", "6"}),
-            Map.entry("transaction.coordinator-restart-atomicity", new String[] {"3", "5"}),
+            Map.entry("transaction.leader-crash-atomicity", new String[] {"3", "7"}),
+            Map.entry("transaction.coordinator-restart-atomicity", new String[] {"3", "6"}),
             Map.entry("transaction.coordinator-restart-abort", new String[] {"4", "6"}),
             Map.entry("consumer.duplicate-static-fencing", new String[] {"2", "4"}),
             Map.entry("consumer.coordinator-outage-expiry", new String[] {"2", "3"})));

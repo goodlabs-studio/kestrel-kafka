@@ -182,6 +182,10 @@ public final class AssertionWireCodec {
                 x.maximumExclusiveMillis().ifPresent(c::setMaximumExclusiveMillis);
                 x.throttleMillis().ifPresent(c::setThrottleMillis);
                 a.setTimedProduce(c);
+            } else if (answer instanceof ActionAnswerOracle.ResolutionAbort x) {
+                a.setResolutionAbort(RemoteProto.ResolutionAbortAnswer.newBuilder().setMustAbortCleanly(x.mustAbortCleanly()));
+            } else if (answer instanceof ActionAnswerOracle.KeyedDestinations x) {
+                a.setKeyedDestinations(RemoteProto.KeyedDestinationsAnswer.newBuilder().addAllPartitions(x.partitions()));
             } else if (answer instanceof ActionAnswerOracle.StableOffset x) {
                 var c = RemoteProto.StableOffsetAnswer.newBuilder().setPartitionError(x.partitionError());
                 x.offset().ifPresent(c::setOffset);
@@ -247,6 +251,8 @@ public final class AssertionWireCodec {
                     yield new ActionAnswerOracle.TimedProduce(action, t.getMinimumMillis(), t.hasMaximumExclusiveMillis() ? java.util.OptionalInt.of(t.getMaximumExclusiveMillis()) : java.util.OptionalInt.empty(),
                             t.hasThrottleMillis() ? java.util.OptionalInt.of(t.getThrottleMillis()) : java.util.OptionalInt.empty());
                 }
+                case RESOLUTION_ABORT -> new ActionAnswerOracle.ResolutionAbort(action, a.getResolutionAbort().getMustAbortCleanly());
+                case KEYED_DESTINATIONS -> new ActionAnswerOracle.KeyedDestinations(action, a.getKeyedDestinations().getPartitionsList());
                 case STABLE_OFFSET -> new ActionAnswerOracle.StableOffset(action, a.getStableOffset().getPartitionError(),
                         a.getStableOffset().hasOffset() ? java.util.OptionalLong.of(a.getStableOffset().getOffset()) : java.util.OptionalLong.empty());
                 case BATCH_PRODUCE -> new ActionAnswerOracle.BatchProduce(action, a.getBatchProduce().getEntitiesList().stream().map(e -> {
