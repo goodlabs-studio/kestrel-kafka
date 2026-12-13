@@ -169,7 +169,7 @@ class ActorReportAdmitTest {
         assertTrue(ActorReportContract.admitsIncrementally(new ActorWorkload.StartPollWindow("r", 4000)));
         assertTrue(ActorReportContract.admitsIncrementally(new ActorWorkload.JoinPollWindow("r")));
         java.util.function.BiFunction<ActionId, Long, WorkloadObservations> window = (from, elapsed) -> new studio.goodlabs.kafka.kestrel.domain.assertion.NativeConsumerReport(List.of(
-                new studio.goodlabs.kafka.kestrel.domain.assertion.NativeConsumerReport.Window("r", join, from, elapsed, 3)), java.util.Map.of());
+                new studio.goodlabs.kafka.kestrel.domain.assertion.NativeConsumerReport.Window("r", join, from, elapsed, 3)));
         assertDoesNotThrow(() -> ActorReportContract.admit(plan, start, List.of()), "the start of a window has no receipt of its own");
         assertDoesNotThrow(() -> ActorReportContract.admit(plan, join, List.of(window.apply(start, 4000L))));
         assertThrows(IllegalArgumentException.class, () -> ActorReportContract.admit(plan, join, List.of()), "a window that was never joined");

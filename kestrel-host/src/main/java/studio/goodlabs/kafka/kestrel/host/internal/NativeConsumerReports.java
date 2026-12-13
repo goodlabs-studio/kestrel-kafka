@@ -46,9 +46,8 @@ final class NativeConsumerReports {
             for(var r:o.getResetPollsList())receipts.add(new Reset(id,ActionRefs.idOf(r.getAction()),r.getSocketsReset(),r.getPollPending(),r.getJoined()));
             for(var r:o.getDiscoveryList())receipts.add(new Discovery(id,ActionRefs.idOf(r.getAction()),r.getMetadataReads(),r.hasPendingProduce()?Optional.of(r.getPendingProduce()):Optional.empty()));
             for(var r:o.getConsumerErrorsList())receipts.add(new Errors(id,ActionRefs.idOf(r.getAction()),r.getErrorsList().stream().map(x->new NativeConsumerReport.Error(x.getMessage(),x.hasKafkaCode()?OptionalInt.of(x.getKafkaCode()):OptionalInt.empty(),x.hasRetriable()?Optional.of(x.getRetriable()):Optional.empty())).toList()));
-            if(o.getConsumerErrorsCount()!=0)terminal.put(id,o.getErrorsList());
         }
-        return receipts.isEmpty()?Optional.empty():Optional.of(new NativeConsumerReport(receipts,terminal));
+        return receipts.isEmpty()?Optional.empty():Optional.of(new NativeConsumerReport(receipts));
     }
     private static void present(boolean condition){if(!condition)throw new IllegalArgumentException("missing native consumer wire field");}
 }

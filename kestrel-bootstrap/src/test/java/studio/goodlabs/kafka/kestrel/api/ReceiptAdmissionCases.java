@@ -110,8 +110,8 @@ final class ReceiptAdmissionCases {
     }
     static void transaction(){
         var plan=actions(new ResolveTransaction("writer",Optional.empty(),0,0,BOUND,false,BOUND),new SettleTransaction("writer",ActionRef.legacy(1)),new RecoverTransaction("next","writer",ActionRef.legacy(1),Optional.of(new ActorWorkload.Record(new Fixed(0),"v")),"","",BOUND),new ReadValuesWindow(0,ReadIsolation.READ_COMMITTED,BOUND,"read"));
-        var committed=new TransactionResolutionReport.Resolution("writer",ActionId.legacy(1),false,"",true,true,"",false,"",Optional.of(ActionId.legacy(2)));
-        var failed=new TransactionResolutionReport.Resolution("writer",ActionId.legacy(1),false,"",true,false,"error",true,"",Optional.of(ActionId.legacy(2)));
+        var committed=new TransactionResolutionReport.Resolution("writer",ActionId.legacy(1),false,"",true,true,"",false,"");
+        var failed=new TransactionResolutionReport.Resolution("writer",ActionId.legacy(1),false,"",true,false,"error",true,"");
         var skipped=new TransactionResolutionReport.Recovery("next",ActionId.legacy(3),ActionId.legacy(1),true,false,"");var recovered=new TransactionResolutionReport.Recovery("next",ActionId.legacy(3),ActionId.legacy(1),false,true,"");
         pass(()->ActorReceiptFamilies.transactionResolution(plan,List.of(committed),List.of(skipped)));
         pass(()->ActorReceiptFamilies.transactionResolution(plan,List.of(failed),List.of(recovered)));
@@ -124,7 +124,7 @@ final class ReceiptAdmissionCases {
         reject(()->ActorReceiptFamilies.transactionResolution(reprocess,List.of(failed),List.of(new TransactionResolutionReport.Recovery("next",ActionId.legacy(3),ActionId.legacy(1),false,true,"other"))));
         reject(()->ActorReceiptFamilies.transactionResolution(reprocess,List.of(failed),List.of(new TransactionResolutionReport.Recovery("next",ActionId.legacy(3),ActionId.legacy(1),false,true,""))));
         // a failed abort is an honest observation: admitted, judged by ActionAnswerOracle.ResolutionAbort
-        pass(()->ActorReceiptFamilies.transactionResolution(plan,List.of(new TransactionResolutionReport.Resolution("writer",ActionId.legacy(1),false,"",true,false,"error",true,"abort failed",Optional.of(ActionId.legacy(2)))),List.of(recovered)));
+        pass(()->ActorReceiptFamilies.transactionResolution(plan,List.of(new TransactionResolutionReport.Resolution("writer",ActionId.legacy(1),false,"",true,false,"error",true,"abort failed")),List.of(recovered)));
     }
     static void catalogue(){
         var supported=Catalogue.list().stream().filter(e->e.actorWorkload().map(ActorReportContract::supportsJava).orElse(false)).toList();

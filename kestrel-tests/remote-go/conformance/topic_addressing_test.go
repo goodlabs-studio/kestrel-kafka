@@ -214,6 +214,74 @@ func TestC281_aRemoteBindingPerformsANativeProduceAttemptAndItsOutcomeIsAdmitted
 	hasOutcome(t, run("c281-skipped", func(i *remotev1.BindingInvoke) *remotev1.ActorCompletionReport { return nil }), remotev1.RunOutcomeKind_RUN_OUTCOME_KIND_INVALID)
 }
 
+// S21: the receipt of a first Fetch readiness and of an ApiVersions probe is admitted as it is reported, for that action alone: one for the other action or none at all is Invalid.
+func TestC282_theReceiptOfAFirstFetchReadinessAndOfAnApiVersionProbeIsAdmittedForThatActionAloneAndNeverAsAnotherActionsOrAsNoneAtAll(t *testing.T) {
+	f := newFixture(t)
+	d := scenarioDefinition("c282")
+	d.Workload = actorPlan(&remotev1.ActorWorkload{Topic: "t",
+		Actors: []*remotev1.WorkloadActor{
+			{Id: "reader", Role: remotev1.WorkloadActorRole_WORKLOAD_ACTOR_ROLE_DIRECT_CONSUMER},
+			{Id: "probe", Role: remotev1.WorkloadActorRole_WORKLOAD_ACTOR_ROLE_WIRE}},
+		Actions: []*remotev1.ActorAction{
+			{Kind: &remotev1.ActorAction_OpenDirectConsumer{OpenDirectConsumer: &remotev1.ActorOpenDirectConsumer{Actor: "reader",
+				Partitions: []*remotev1.DirectPartitionPosition{{Partition: 0, Offset: 0}}, Reset_: remotev1.DirectResetPolicy_DIRECT_RESET_POLICY_EARLIEST}}},
+			{Kind: &remotev1.ActorAction_AwaitDirectFetch{AwaitDirectFetch: &remotev1.ActorWait{Actor: "reader", TimeoutMillis: 30000}}},
+			{Kind: &remotev1.ActorAction_Open{Open: &remotev1.ActorRef{Actor: "probe"}}},
+			{Kind: &remotev1.ActorAction_ProbeApiVersions{ProbeApiVersions: &remotev1.ActorProbeApiVersions{Actor: "probe", Apis: []uint32{0}, TimeoutMillis: 30000}}},
+			{Kind: &remotev1.ActorAction_Close{Close: &remotev1.ActorRef{Actor: "probe"}}},
+			{Kind: &remotev1.ActorAction_Close{Close: &remotev1.ActorRef{Actor: "reader"}}},
+		}})
+	declaration := &remotev1.BindingDeclaration{Operations: []string{"open", "close", "open_direct_consumer", "await_direct_fetch", "probe_api_versions"}, ImplementationName: "readiness", ImplementationVersion: "1.0.0"}
+	run := func(key string, observe func(*remotev1.BindingInvoke) *remotev1.ActorCompletionReport) *remotev1.Run {
+		id := f.createBound(t, key, d, declaration)
+		consumer := f.attachBound(t, id, 1, "process-1")
+		consumer.openAndServe(t, true)
+		consumer.serve(t, map[string]int{}, observe)
+		return f.awaitTerminal(t, id)
+	}
+	observed := func(i *remotev1.BindingInvoke, receiptFor *remotev1.ActionRef) *remotev1.ActorCompletionReport {
+		named := receiptFor
+		if named == nil {
+			named = i.GetAction()
+		}
+		if i.GetRequest().GetAwaitDirectFetch() != nil {
+			return &remotev1.ActorCompletionReport{Actors: []*remotev1.ActorObservation{{Actor: "reader", FetchStarts: []*remotev1.ActorFetchStartObservation{{Action: named, Written: proto.Bool(true), PollCalls: 1}}}}}
+		}
+		if i.GetRequest().GetProbeApiVersions() != nil {
+			return &remotev1.ActorCompletionReport{Actors: []*remotev1.ActorObservation{{Actor: "probe", ApiVersions: []*remotev1.ActorApiVersionsObservation{{Action: named,
+				Ranges: []*remotev1.ApiVersionRangeObservation{{Api: 0, Minimum: proto.Int32(0), Maximum: proto.Int32(9)}}}}}}}
+		}
+		return nil
+	}
+	if passed := run("c282-honest", func(i *remotev1.BindingInvoke) *remotev1.ActorCompletionReport { return observed(i, nil) }); !isRunPass(passed) {
+		t.Fatalf("receipts that are their own actions' pass: %v", passed.GetOutcome())
+	}
+	hasOutcome(t, run("c282-fetch-misattributed", func(i *remotev1.BindingInvoke) *remotev1.ActorCompletionReport {
+		if i.GetRequest().GetAwaitDirectFetch() != nil {
+			return observed(i, ord(4))
+		}
+		return observed(i, nil)
+	}), remotev1.RunOutcomeKind_RUN_OUTCOME_KIND_INVALID)
+	hasOutcome(t, run("c282-probe-misattributed", func(i *remotev1.BindingInvoke) *remotev1.ActorCompletionReport {
+		if i.GetRequest().GetProbeApiVersions() != nil {
+			return observed(i, ord(2))
+		}
+		return observed(i, nil)
+	}), remotev1.RunOutcomeKind_RUN_OUTCOME_KIND_INVALID)
+	hasOutcome(t, run("c282-fetch-skipped", func(i *remotev1.BindingInvoke) *remotev1.ActorCompletionReport {
+		if i.GetRequest().GetAwaitDirectFetch() != nil {
+			return nil
+		}
+		return observed(i, nil)
+	}), remotev1.RunOutcomeKind_RUN_OUTCOME_KIND_INVALID)
+	hasOutcome(t, run("c282-probe-skipped", func(i *remotev1.BindingInvoke) *remotev1.ActorCompletionReport {
+		if i.GetRequest().GetProbeApiVersions() != nil {
+			return nil
+		}
+		return observed(i, nil)
+	}), remotev1.RunOutcomeKind_RUN_OUTCOME_KIND_INVALID)
+}
+
 // S21 consumer qualification: a remote binding is told the configuration of its actors as an in-process binding is, so that it commits for the group the plan
 // declares and holds the transactional identity it declares; the message carries configuration and no expectation.
 func TestC276_aRemoteBindingIsToldTheConfigurationOfTheActorsItPerformsForAsInputsAndNeverWhatTheExperimentExpects(t *testing.T) {

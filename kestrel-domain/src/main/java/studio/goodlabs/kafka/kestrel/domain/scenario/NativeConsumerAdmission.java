@@ -31,7 +31,7 @@ public final class NativeConsumerAdmission {
     public static void validate(Map<ActionId,Action> actions,Optional<NativeConsumerReport> report){validate(actions,report,true);}
     /**
      * As {@link #validate(Map,Optional)}; with {@code complete} false the actions are only a prefix of a plan whose receipts are admitted one action at a time
-     * (polls, commits and offset lookups), so a poll window still open and the terminal errors of the whole run are not yet judged.
+     * (polls, commits and offset lookups), so a poll window still open is not yet judged.
      */
     public static void validate(Map<ActionId,Action> actions,Optional<NativeConsumerReport> report,boolean complete){
         var remaining=new HashMap<ActionId,Receipt>();var ordered=report.map(NativeConsumerReport::receipts).orElse(List.of());for(var r:ordered)remaining.put(r.action(),r);
@@ -56,6 +56,5 @@ public final class NativeConsumerAdmission {
             else if(action instanceof CheckConsumerErrors a){var r=take(remaining,i,a.actor(),Errors.class);var previous=previousErrors.getOrDefault(a.actor(),List.of());require(r.errors().size()<=4096 && r.errors().size()>=previous.size() && r.errors().subList(0,previous.size()).equals(previous),"invalid consumer error receipt sequence");previousErrors.put(a.actor(),r.errors());}
         }
         require(remaining.isEmpty() && (!complete || starts.isEmpty()),"foreign native receipt or unfinished poll window");
-        if(complete)for(var e:previousErrors.entrySet()){var terminal=report.orElseThrow().terminalErrors().get(e.getKey());require(terminal!=null && terminal.size()>=e.getValue().size() && terminal.subList(0,e.getValue().size()).equals(e.getValue().stream().map(NativeConsumerReport.Error::message).toList()),"consumer error receipt contradicts terminal observation");}
     }
 }

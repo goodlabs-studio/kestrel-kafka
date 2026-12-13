@@ -30,7 +30,9 @@ public final class ProtocolExchangeAdmission {
         require(r.verdicts().stream().map(Verdict::topic).collect(java.util.stream.Collectors.toSet()).equals(new HashSet<>(topics)),"topic admin verdict names other topics than the request");
     }
     private static <T extends Receipt> T take(Map<ActionId,Receipt> receipts,ActionId i,String actor,Class<T> type){var r=receipts.remove(i);require(type.isInstance(r) && actor.equals(r.actor()),"missing or foreign protocol receipt "+i);return type.cast(r);}
-    public static void validate(Map<ActionId,Action> actions,Optional<ProtocolExchangeReport> report){
+    public static void validate(Map<ActionId,Action> actions,Optional<ProtocolExchangeReport> report){validate(actions,report,true);}
+    /** With {@code complete} false the actions are a prefix of a plan reported one action at a time, so a pipeline whose drain is not yet reached is not unfinished. */
+    public static void validate(Map<ActionId,Action> actions,Optional<ProtocolExchangeReport> report,boolean complete){
         var remaining=new HashMap<ActionId,Receipt>();for(var r:report.map(ProtocolExchangeReport::receipts).orElse(List.of()))remaining.put(r.action(),r);
         var pending=new HashMap<String,List<Integer>>();
         for(var entry:new LinkedHashMap<>(actions).entrySet()){
@@ -47,6 +49,6 @@ public final class ProtocolExchangeAdmission {
             else if(action instanceof NativeTimedProduce a){var r=take(remaining,i,a.actor(),TimedProduce.class);require(r.elapsedNanos()>=0 && r.elapsedNanos()<a.timeoutMillis()*1_000_000L && r.offset()>=0 && r.observedThrottles().size()<=64 && r.observedThrottles().stream().allMatch(x->x>0),"invalid native timing observation");}
             else if(action instanceof WireInitProducerId a){var r=take(remaining,i,a.actor(),InitIdentity.class);require(r.producerId()>=0 && r.version()==a.version(),"invalid producer identity observation");}
         }
-        require(remaining.isEmpty() && pending.isEmpty(),"foreign protocol receipt or unfinished pipeline");
+        require(remaining.isEmpty() && (!complete || pending.isEmpty()),"foreign protocol receipt or unfinished pipeline");
     }
 }

@@ -3093,7 +3093,7 @@ message ActorWireAcksObservation { ActionRef action = 101 [(legacy_ordinal) = {n
 message ActorResolveTransaction { string actor = 1; ActorRecordInput last_record = 2; uint32 produce_millis = 3; uint32 produce_retry_millis = 4; uint32 commit_millis = 5; optional bool retry_commit = 6; uint32 abort_millis = 7; reserved 8; reserved "require_abort"; /* whether the abort must have succeeded is the definition's ActionAnswerAssertion (resolution_abort) (#525, S21) */ }
 message ActorSettleTransaction { string actor = 1; ActionRef prior = 102 [(legacy_ordinal) = {name: "prior_ordinal" number: 2}];  reserved 2; reserved "prior_ordinal"; }
 message ActorRecoverTransaction { string actor = 1; string prior_actor = 2; ActionRef prior = 103 [(legacy_ordinal) = {name: "prior_ordinal" number: 3}]; ActorRecordInput record = 4; string input = 5; string output = 6; uint32 timeout_millis = 7;  reserved 3; reserved "prior_ordinal"; }
-message ActorTransactionResolutionObservation { ActionRef action = 101 [(legacy_ordinal) = {name: "action_ordinal" number: 1}]; optional bool produced = 2; string produce_error = 3; optional bool commit_attempted = 4; optional bool committed = 5; string commit_error = 6; optional bool abort_attempted = 7; string abort_error = 8; ActionRef settlement = 109 [(legacy_ordinal) = {name: "settlement_ordinal" number: 9}];  reserved 1, 9; reserved "action_ordinal", "settlement_ordinal"; }
+message ActorTransactionResolutionObservation { ActionRef action = 101 [(legacy_ordinal) = {name: "action_ordinal" number: 1}]; optional bool produced = 2; string produce_error = 3; optional bool commit_attempted = 4; optional bool committed = 5; string commit_error = 6; optional bool abort_attempted = 7; string abort_error = 8;  reserved 1, 9, 109; reserved "action_ordinal", "settlement_ordinal", "settlement"; /* the settling action is a fact of the plan and no observation; the receipt of a native resolution is reported at that settlement (#525, S21) */ }
 message ActorTransactionRecoveryObservation { ActionRef action = 101 [(legacy_ordinal) = {name: "action_ordinal" number: 1}]; ActionRef prior = 102 [(legacy_ordinal) = {name: "prior_ordinal" number: 2}]; optional bool skipped = 3; optional bool committed = 4; string consumed = 5; /* the value a reprocessing recovery consumed from its input topic, empty when it consumed none; the request names the input, and the performer never compares it (#525, S21) */ reserved 1, 2; reserved "action_ordinal", "prior_ordinal"; }
 enum MetadataPipelineMode { METADATA_PIPELINE_MODE_UNSPECIFIED = 0; METADATA_PIPELINE_MODE_SEND = 1; METADATA_PIPELINE_MODE_QUIET = 2; METADATA_PIPELINE_MODE_DRAIN = 3; }
 message ActorMetadataPipeline { string actor = 1; MetadataPipelineMode mode = 2; repeated string topics = 3; uint32 timeout_millis = 4; }
@@ -4823,7 +4823,7 @@ message ActorAckObservation {
   string error = 4;
 }
 message ActorRevocationObservation { repeated int32 partitions = 1; }
-message ActorProducerIdentity { int64 producer_id = 1; int32 producer_epoch = 2; uint32 version = 3; }
+message ActorProducerIdentity { int64 producer_id = 1; int32 producer_epoch = 2; uint32 version = 3; ActionRef action = 4; /* the WireInitProducerId action this identity answers: a receipt is attributed by the action it names and never by its position (#525, S21) */ }
 message ActorTopicVerdict { string topic = 1; optional int32 error_code = 2; optional string config_value = 3; }
 message ActorTopicAdminObservation { ActionRef action = 101 [(legacy_ordinal) = {name: "action_ordinal" number: 1}]; repeated ActorTopicVerdict verdicts = 2; optional uint32 wire_version = 3; AdminRoute route = 4;  reserved 1; reserved "action_ordinal"; }
 message ActorNativePollObservation { ActionRef action = 101 [(legacy_ordinal) = {name: "action_ordinal" number: 1}]; repeated ActorRecordObservation records = 2; repeated string errors = 3; repeated int32 kafka_error_codes = 4;  reserved 1; reserved "action_ordinal"; }
@@ -4942,7 +4942,7 @@ message ActorObservation {
   repeated ActorRecordObservation records = 3;
   repeated ActorAckObservation acknowledgements = 4;
   repeated ActorRevocationObservation revocations = 5;
-  repeated string errors = 6;
+  reserved 6; reserved "errors"; // the terminal error list of a consumer, which only cross-checked the receipt of a CheckConsumerErrors against itself: the receipt is the claim and the definition's statement judges it (#525, S21)
   repeated ActorProducerIdentity producer_identities = 7;
   repeated ActorTopicAdminObservation topic_admin_observations = 8;
   repeated ActorPollWindowObservation poll_windows = 9;

@@ -343,7 +343,7 @@ final class ConsumerClientBinding implements OperationBinding {
         @Override public List<WorkloadObservations> reports() {
             var reports = new ArrayList<WorkloadObservations>();
             if (!sends.isEmpty()) reports.add(new ClientOperationReport(sends));
-            if (!polls.isEmpty()) reports.add(new NativeConsumerReport(polls, Map.of()));
+            if (!polls.isEmpty()) reports.add(new NativeConsumerReport(polls));
             if (!control.isEmpty()) reports.add(new ControlLaneReport(control));
             if (!responses.isEmpty()) reports.add(new ActorWireReport(responses));
             if (!outcomes.isEmpty()) reports.add(new ProducerOutcomeReport(outcomes));

@@ -18,7 +18,7 @@ final class NativeReceiptAdmissionCases {
     private static void pass(Runnable body){body.run();checks.incrementAndGet();}
     private static void reject(Runnable body){try{body.run();}catch(IllegalArgumentException expected){checks.incrementAndGet();return;}throw new AssertionError("invalid report admitted");}
     private static Map<studio.goodlabs.kafka.kestrel.domain.identity.ActionId,Action> actions(Action... a){var all=new java.util.LinkedHashMap<studio.goodlabs.kafka.kestrel.domain.identity.ActionId,Action>();for(int i=0;i<a.length;i++)all.put(studio.goodlabs.kafka.kestrel.domain.identity.ActionId.legacy(i+1),a[i]);return all;}
-    private static void consumer(Map<studio.goodlabs.kafka.kestrel.domain.identity.ActionId,Action> a,NativeConsumerReport.Receipt... r){NativeConsumerAdmission.validate(a,Optional.of(new NativeConsumerReport(List.of(r),Map.of())));}
+    private static void consumer(Map<studio.goodlabs.kafka.kestrel.domain.identity.ActionId,Action> a,NativeConsumerReport.Receipt... r){NativeConsumerAdmission.validate(a,Optional.of(new NativeConsumerReport(List.of(r))));}
     private static void protocol(Map<studio.goodlabs.kafka.kestrel.domain.identity.ActionId,Action> a,ProtocolExchangeReport.Receipt... r){ProtocolExchangeAdmission.validate(a,Optional.of(new ProtocolExchangeReport(List.of(r))));}
     private static void producer(Map<studio.goodlabs.kafka.kestrel.domain.identity.ActionId,Action> a,ProducerOutcomeReport.Receipt... r){ProducerOutcomeAdmission.validate("topic",a,Optional.of(new ProducerOutcomeReport(List.of(r))),List.of());}
     static void polls(){
@@ -71,9 +71,11 @@ final class NativeReceiptAdmissionCases {
         reject(()->consumer(p,w,f,r,d));
         var e=actions(new CheckConsumerErrors("r",OptionalInt.empty(),false,BOUND),new CheckConsumerErrors("r",OptionalInt.of(29),true,BOUND));
         var auth=new NativeConsumerReport.Error("auth",OptionalInt.of(29),Optional.of(false));var initial=new NativeConsumerReport.Errors("r",ActionId.legacy(1),List.of());var finalErrors=new NativeConsumerReport.Errors("r",ActionId.legacy(2),List.of(auth));
-        pass(()->NativeConsumerAdmission.validate(e,Optional.of(new NativeConsumerReport(List.of(initial,finalErrors),Map.of("r",List.of("auth"))))));
-        reject(()->NativeConsumerAdmission.validate(e,Optional.of(new NativeConsumerReport(List.of(initial,finalErrors),Map.of("r",List.of("other"))))));
-        reject(()->NativeConsumerAdmission.validate(e,Optional.of(new NativeConsumerReport(List.of(finalErrors,initial),Map.of("r",List.of("auth"))))));
+        pass(()->NativeConsumerAdmission.validate(e,Optional.of(new NativeConsumerReport(List.of(initial,finalErrors)))));
+        // the receipts of one consumer's errors only grow: a later one that drops an error an earlier one reported is refused, and the terminal list is no part of the claim
+        var shrunk=new NativeConsumerReport.Errors("r",ActionId.legacy(2),List.of());var seen=new NativeConsumerReport.Errors("r",ActionId.legacy(1),List.of(auth));
+        reject(()->NativeConsumerAdmission.validate(e,Optional.of(new NativeConsumerReport(List.of(seen,shrunk)))));
+        reject(()->NativeConsumerAdmission.validate(e,Optional.of(new NativeConsumerReport(List.of(finalErrors,initial)))));
     }
     static void protocolExchanges(){
         var meta=new WireMetadata("wire","topic",12,BOUND,false,true);

@@ -160,7 +160,20 @@ public final class ActorReceiptFamilies {
             require(current!=null && requested!=null && current.actor().equals(r.actor()) && requested.actor().equals(r.actor()) && current.partition()==a.partition() && requested.partition()==a.partition() && current.topicId().equals(requested.topicId()) && r.currentEpoch()==current.epoch() && r.requestedEpoch()==requested.epoch(),"epoch lookup differs from captured epochs");
         });
     }
-    public static void outstanding(Map<ActionId,Action> actions,List<OutstandingRequestReport.Member> members,List<OutstandingRequestReport.Raw> raw) {
+    public static void outstanding(Map<ActionId,Action> actions,List<OutstandingRequestReport.Member> members,List<OutstandingRequestReport.Raw> raw) {outstanding(actions,members,raw,true);}
+    /**
+     * The receipt of a request that is outstanding is known only when its await joins it, so a later action reports it: the await names the start in its
+     * receipt. With {@code complete} false the actions are a prefix of the plan, and a start whose await is not yet in it has no receipt yet (a start that is not
+     * outstanding is performed where it stands, and reports at once).
+     */
+    public static void outstanding(Map<ActionId,Action> all,List<OutstandingRequestReport.Member> members,List<OutstandingRequestReport.Raw> raw,boolean complete) {
+        var actions=all;
+        if(!complete) {
+            var awaited=new HashSet<ActionId>();
+            for(var a:all.values()) { if(a instanceof AwaitMemberRequest w)awaited.add(w.start().id()); else if(a instanceof AwaitRawProduce w)awaited.add(w.start().id()); }
+            actions=new LinkedHashMap<>(all);
+            actions.entrySet().removeIf(e->e.getValue() instanceof MemberRequest m && m.outstanding() && !awaited.contains(e.getKey()) || e.getValue() instanceof StartRawProduce && !awaited.contains(e.getKey()));
+        }
         each(actions,MemberRequest.class,members,OutstandingRequestReport.Member::action,MemberRequest::actor,OutstandingRequestReport.Member::actor,(a,r)->require(r.generation().isPresent()==(a.operation()==MemberOperation.HEARTBEAT) && r.joinedGeneration().isPresent()==(a.operation()==MemberOperation.JOIN && r.error()==0),"member result differs from declared operation"));
         var awaits=new HashMap<ActionId,AwaitRawProduce>();
         for(var a:actions.values())if(a instanceof AwaitRawProduce w)require(awaits.putIfAbsent(w.start().id(),w)==null,"duplicate native raw await");
@@ -169,12 +182,24 @@ public final class ActorReceiptFamilies {
         });
         require(awaits.isEmpty(),"missing raw request receipt");
     }
-    public static void transactionResolution(Map<ActionId,Action> actions,List<TransactionResolutionReport.Resolution> resolutions,List<TransactionResolutionReport.Recovery> recoveries) {
-        var prior=receipts(resolutions,TransactionResolutionReport.Resolution::action);var settlement=new HashMap<ActionId,ActionId>();
-        for(var e:actions.entrySet())if(e.getValue() instanceof SettleTransaction a)require(settlement.putIfAbsent(a.prior().id(),e.getKey())==null,"duplicate settlement");
+    public static void transactionResolution(Map<ActionId,Action> actions,List<TransactionResolutionReport.Resolution> resolutions,List<TransactionResolutionReport.Recovery> recoveries) {transactionResolution(actions,resolutions,recoveries,true);}
+    /**
+     * A resolution that a settlement completes (a native producer: the abort the settlement may attempt is part of what it observed) is reported by that settlement, and
+     * the settling action is a fact of the plan the receipt does not name; a resolution that nothing settles reports where it stands. With {@code complete} false the
+     * actions are a prefix of the plan, and a resolution whose settlement is not yet in it has no receipt yet.
+     */
+    public static void transactionResolution(Map<ActionId,Action> all,List<TransactionResolutionReport.Resolution> resolutions,List<TransactionResolutionReport.Recovery> recoveries,boolean complete) {
+        var prior=receipts(resolutions,TransactionResolutionReport.Resolution::action);
+        var actions=all;
+        if(!complete) {
+            var settled=new HashSet<ActionId>();
+            for(var a:all.values())if(a instanceof SettleTransaction s)settled.add(s.prior().id());
+            actions=new LinkedHashMap<>(all);
+            actions.entrySet().removeIf(e->e.getValue() instanceof ResolveTransaction r && r.abortMillis()!=0 && !settled.contains(e.getKey()));
+        }
         each(actions,ResolveTransaction.class,resolutions,TransactionResolutionReport.Resolution::action,ResolveTransaction::actor,TransactionResolutionReport.Resolution::actor,(a,r)->{
             boolean nativeProducer=a.abortMillis()!=0;
-            require(r.produced()==a.lastRecord().isPresent() && r.settlement().equals(Optional.ofNullable(settlement.get(r.action()))) && nativeProducer==r.settlement().isPresent() && r.abortAttempted()==(nativeProducer && !r.committed()) && (!nativeProducer || !r.commitAttempted() || r.committed() || !r.commitError().isBlank()),"contradictory resolution policy or settlement");
+            require(r.produced()==a.lastRecord().isPresent() && r.abortAttempted()==(nativeProducer && !r.committed()) && (!nativeProducer || !r.commitAttempted() || r.committed() || !r.commitError().isBlank()),"contradictory resolution policy");
         });
         each(actions,RecoverTransaction.class,recoveries,TransactionResolutionReport.Recovery::action,RecoverTransaction::actor,TransactionResolutionReport.Recovery::actor,(a,r)->{
             var p=prior.get(r.prior());require(r.prior().equals(a.prior().id()) && p!=null && a.priorActor().equals(p.actor()) && r.skipped()==p.committed(),"recovery branch disagrees with prior resolution");

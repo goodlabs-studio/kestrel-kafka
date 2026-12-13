@@ -162,8 +162,6 @@ final class ManagedCompletions {
                         actor(actors, errors.actor()).addConsumerErrors(wire);
                     } else throw unsupported(receipt);
                 }
-                // The terminal observation the typed error receipts must agree with, by actor.
-                consumer.terminalErrors().forEach((id, messages) -> actor(actors, id).addAllErrors(messages));
             } else if (claim instanceof ProtocolExchangeReport exchanges) {
                 for (var receipt : exchanges.receipts()) {
                     if (receipt instanceof ProtocolExchangeReport.Metadata metadata) {
@@ -175,7 +173,7 @@ final class ManagedCompletions {
                         actor(actors, metadata.actor()).addWireMetadata(wire);
                     } else if (receipt instanceof ProtocolExchangeReport.InitIdentity identity) {
                         actor(actors, identity.actor()).addProducerIdentities(ActorProducerIdentity.newBuilder().setProducerId(identity.producerId())
-                                .setProducerEpoch(identity.producerEpoch()).setVersion(identity.version()));
+                                .setProducerEpoch(identity.producerEpoch()).setVersion(identity.version()).setAction(ActionRefs.encode(identity.action(), form)));
                     } else if (receipt instanceof ProtocolExchangeReport.Pipeline pipeline) {
                         var wire = studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.ActorMetadataPipelineObservation.newBuilder()
                                 .setAction(ActionRefs.encode(pipeline.action(), form)).addAllSentCorrelations(pipeline.sent());
@@ -235,9 +233,9 @@ final class ManagedCompletions {
                 for (var o : identities.observations()) actor(actors, o.actor()).addNativeProducerIdentities(NativeProducerIdentityObservation.newBuilder()
                         .setAction(ActionRefs.encode(o.action(), form)).setProducerId(o.producerId()).setProducerEpoch(o.producerEpoch()));
             } else if (claim instanceof studio.goodlabs.kafka.kestrel.domain.assertion.TransactionResolutionReport resolution) {
-                for (var r : resolution.resolutions()) actor(actors, r.actor()).addTransactionResolutions(settled(ActorTransactionResolutionObservation.newBuilder()
+                for (var r : resolution.resolutions()) actor(actors, r.actor()).addTransactionResolutions(ActorTransactionResolutionObservation.newBuilder()
                         .setAction(ActionRefs.encode(r.action(), form)).setProduced(r.produced()).setProduceError(r.produceError()).setCommitAttempted(r.commitAttempted())
-                        .setCommitted(r.committed()).setCommitError(r.commitError()).setAbortAttempted(r.abortAttempted()).setAbortError(r.abortError()), r.settlement(), form));
+                        .setCommitted(r.committed()).setCommitError(r.commitError()).setAbortAttempted(r.abortAttempted()).setAbortError(r.abortError()));
                 for (var r : resolution.recoveries()) actor(actors, r.actor()).addTransactionRecoveries(ActorTransactionRecoveryObservation.newBuilder()
                         .setAction(ActionRefs.encode(r.action(), form)).setPrior(ActionRefs.encode(r.prior(), form)).setSkipped(r.skipped()).setCommitted(r.committed()).setConsumed(r.consumed()));
             } else if (claim instanceof studio.goodlabs.kafka.kestrel.domain.assertion.PartitionedOffsetReport partitioned) {
@@ -305,12 +303,6 @@ final class ManagedCompletions {
         var found = actors.get(id);
         if (found == null) throw new IllegalStateException("a receipt names an actor the plan does not declare: " + id);
         return found;
-    }
-
-    private static ActorTransactionResolutionObservation.Builder settled(ActorTransactionResolutionObservation.Builder wire,
-            java.util.Optional<studio.goodlabs.kafka.kestrel.domain.identity.ActionId> settlement, ActionRefs.Form form) {
-        settlement.ifPresent(id -> wire.setSettlement(ActionRefs.encode(id, form)));
-        return wire;
     }
 
     private static ActorControlReceipt.Builder control(ControlLaneReport.Receipt receipt, ActionRefs.Form form) {
