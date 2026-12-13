@@ -204,7 +204,32 @@ func shapeOf(experiment reference, run *remotev1.Run, events []*remotev1.RunEven
 			fmt.Fprintf(&out, "acknowledged %s [%s]\n", refText(receipt.GetAction()), strings.Join(acks, " "))
 		case *remotev1.ActorControlReceipt_Quiet:
 			fmt.Fprintf(&out, "quiet %s completions=%d\n", refText(receipt.GetAction()), o.Quiet.GetCompletions())
+		case *remotev1.ActorControlReceipt_Values:
+			fmt.Fprintf(&out, "values %s [%s] errors=%d\n", refText(receipt.GetAction()), strings.Join(o.Values.GetValues(), " "), len(o.Values.GetErrors()))
 		}
+	}
+	// What the consumer reports it polled and committed, record by record (a read across partitions promises no order between them).
+	var consumed []string
+	for _, actor := range report.GetActors() {
+		for _, poll := range actor.GetNativePolls() {
+			var records []string
+			for _, r := range poll.GetRecords() {
+				records = append(records, fmt.Sprintf("%d@%d=%s", r.GetPartition(), r.GetOffset(), r.GetValue()))
+			}
+			sort.Strings(records)
+			var codes []string
+			for _, c := range poll.GetKafkaErrorCodes() {
+				codes = append(codes, fmt.Sprintf("%d", c))
+			}
+			consumed = append(consumed, fmt.Sprintf("poll %s [%s] errors=[%s]", refText(poll.GetAction()), strings.Join(records, " "), strings.Join(codes, ", ")))
+		}
+		for _, commit := range actor.GetCompletedCommit() {
+			consumed = append(consumed, fmt.Sprintf("commit %s", refText(commit)))
+		}
+	}
+	sort.Strings(consumed)
+	for _, line := range consumed {
+		fmt.Fprintln(&out, line)
 	}
 	return out.String()
 }
@@ -237,9 +262,35 @@ var groupEquivalents = []groupEquivalent{
 	{"partial-offset-commit-another-offset", partialOffsetCommit, rb.CommitsAnotherOffset},
 }
 
+// consumerEquivalent is a recipe of the read, poll and commit families performed by the Go consumer application: the honest consumer, its negative controls and
+// the consumer that performs everything and reports nothing.
+type consumerEquivalent struct {
+	file       string
+	ref        reference
+	defect     rb.ConsumerDefect
+	unreported bool
+}
+
+var consumerEquivalents = []consumerEquivalent{
+	{"direct-consumer-retention", directRetention, rb.ConsumerHonest, false},
+	{"direct-consumer-retention-unreported", directRetention, rb.ConsumerHonest, true},
+	{"direct-consumer-retention-skips-the-poll", directRetention, rb.SkipsThePoll, false},
+	{"direct-consumer-retention-shifted-offsets", directRetention, rb.ReportsShiftedOffsets, false},
+	{"group-member-lifecycle", groupMemberLifecycle, rb.ConsumerHonest, false},
+	{"group-member-lifecycle-unreported", groupMemberLifecycle, rb.ConsumerHonest, true},
+	// the exact Produce request over raw protocol frames, beside the application's own publisher and a read of the log
+	{"wire-produce-replica-shortfall", replicaShortfall, rb.ConsumerHonest, false},
+	{"wire-produce-replica-shortfall-unreported", replicaShortfall, rb.ConsumerHonest, true},
+	{"wire-produce-duplicate-sequence", duplicateSequence, rb.ConsumerHonest, false},
+	{"wire-produce-duplicate-sequence-unreported", duplicateSequence, rb.ConsumerHonest, true},
+	{"wire-produce-replica-shortfall-accepts-every-produce", replicaShortfall, rb.AcceptsEveryProduce, false},
+	{"wire-produce-duplicate-sequence-accepts-every-produce", duplicateSequence, rb.AcceptsEveryProduce, false},
+}
+
 // laneStoryNotCompared are the runs of a consumer that reports nothing of what it did (the lane story before the same INVALID verdict differs by a checkpoint).
 var laneStoryNotCompared = map[string]bool{"coordinator-discovery-unreported": true, "acknowledged-durability-unreported": true, "metadata-produce-fetch-roundtrip-unreported": true,
-	"request-triggered-leader-move-unreported": true, "leader-move-retry-unreported": true}
+	"request-triggered-leader-move-unreported": true, "leader-move-retry-unreported": true, "direct-consumer-retention-unreported": true, "group-member-lifecycle-unreported": true,
+	"wire-produce-replica-shortfall-unreported": true, "wire-produce-duplicate-sequence-unreported": true}
 
 func TestEquivalence_TheGoRemoteBindingIsJudgedLikeTheJavaLocalBinding(t *testing.T) {
 	s := connect(t)
@@ -274,6 +325,13 @@ func TestEquivalence_TheGoRemoteBindingIsJudgedLikeTheJavaLocalBinding(t *testin
 	}
 	for _, experiment := range groupEquivalents {
 		cases = append(cases, bound{experiment.file, experiment.ref, rb.NewGroupClient(experiment.defect).Binding(), "group-client", ""})
+	}
+	for _, experiment := range consumerEquivalents {
+		binding := rb.NewConsumerClient(experiment.defect).Binding()
+		if experiment.unreported {
+			binding = rb.Unreported(binding)
+		}
+		cases = append(cases, bound{experiment.file, experiment.ref, binding, "consumer-client", ""})
 	}
 	for i, experiment := range cases {
 		binding := experiment.binding

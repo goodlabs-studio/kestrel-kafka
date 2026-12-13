@@ -60,19 +60,6 @@ final class RemotePreflight {
     }
 
     /**
-     * A plan the canonical contract admits and this host cannot export: the executor part is refused, and the target is not asked.
-     * The one judgement the host adds to the Java admission, because it is a limit of this host and not of the plan.
-     */
-    static Preflight refuseExecutor(Preflight admitted, ScenarioOutcome.Unsupported refusal, Preflight.Depth depth) {
-        var notEvaluated = new Preflight.Diagnostic(Preflight.Severity.NOTICE, "not-evaluated", "an earlier part of the request is refused", java.util.Set.of());
-        return new Preflight(depth, Preflight.Status.REFUSED, admitted.definition(), admitted.binding(),
-                new Preflight.Check(Preflight.Part.EXECUTOR, Preflight.Status.REFUSED, java.util.List.of(
-                        new Preflight.Diagnostic(Preflight.Severity.ERROR, "executor.host-export", refusal.detail(), refusal.missing()))),
-                new Preflight.Check(Preflight.Part.TARGET, Preflight.Status.UNDETERMINABLE, java.util.List.of(notEvaluated)),
-                admitted.requirements(), admitted.requiredRemoteFeatures(), admitted.definitionDigest(), java.util.Optional.of(refusal));
-    }
-
-    /**
      * A definition with no typed actor plan (an untyped external workload) judged for a remote binding: its definition and the
      * declaration are well formed, and there is no remote binding for it, so the executor part is refused Unsupported at PREFLIGHT and the target is not asked.
      */

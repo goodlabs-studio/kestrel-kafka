@@ -42,6 +42,11 @@ var (
 	offsetCommitMove     = reference{"consumer.offset-commit-after-apply-timeout", "10"}
 	coordinatorDiscovery = reference{"consumer.find-group-coordinator", "3"}
 	partialOffsetCommit  = reference{"consumer.partial-offset-commit", "4"}
+	// the read, poll and commit families performed by a team's consumer application (consumer-bound qualification, S21)
+	directRetention      = reference{"fetch.retention-reset-policy", "5"}
+	groupMemberLifecycle = reference{"consumer.native-classic-lifecycle", "3"}
+	replicaShortfall     = reference{"produce.after-append-replica-shortfall", "6"}
+	duplicateSequence    = reference{"produce.duplicate-sequence-relay", "4"}
 	unknownProducer     = reference{"produce.unknown-producer-recovery", "2"}
 	leaderMove          = reference{"produce.existing-client-leader-move", "4"}
 	// An experiment that demands what the product does not do: it is idempotent, and this one asks for a producer that is not.

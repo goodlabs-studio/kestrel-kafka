@@ -40,7 +40,7 @@ class GroupInputTest {
         try (var input = new GroupInput(consumer("a")); var producer = producer()) {
             producer.initTransactions();
             producer.beginTransaction();
-            var record = input.consume("a", new KafkaActorSession.Deadline(5000));
+            var record = input.consume(new KafkaActorSession.Deadline(5000));
             assertThat(record.offset()).isZero();
             assertThat(input.holdsRecord()).isTrue();
             input.stage(producer);
@@ -52,29 +52,30 @@ class GroupInputTest {
         }
     }
 
-    @Test void aRecordWithAnotherValueFailsExplicitlyAndStagesNothing() {
+    /** What the record carries is reported for the request's input and the definition to judge; the consuming half never compares it, so no value ends the session (#525, S21). */
+    @Test void aConsumerReturnsWhatItConsumedWhateverTheValueAndLeavesJudgingItToAdmissionAndTheDefinition() throws Exception {
         try (var input = new GroupInput(consumer("other")); var producer = producer()) {
             producer.initTransactions();
             producer.beginTransaction();
-            assertThatThrownBy(() -> input.consume("a", new KafkaActorSession.Deadline(5000)))
-                    .isInstanceOf(IllegalStateException.class).hasMessageContaining("differs from the expected input");
+            var record = input.consume(new KafkaActorSession.Deadline(5000));
+            assertThat(new String(record.value(), StandardCharsets.UTF_8)).isEqualTo("other");
             input.stage(producer);
             producer.commitTransaction();
-            assertThat(producer.consumerGroupOffsetsHistory()).isEmpty();
+            assertThat(producer.consumerGroupOffsetsHistory()).hasSize(1);
         }
     }
 
     @Test void twoRecordsDeliveredToASingleRecordTransactionFailExplicitly() {
         try (var input = new GroupInput(consumer("a", "b"))) {
-            assertThatThrownBy(() -> input.consume("a", new KafkaActorSession.Deadline(5000)))
+            assertThatThrownBy(() -> input.consume(new KafkaActorSession.Deadline(5000)))
                     .isInstanceOf(IllegalStateException.class).hasMessageContaining("more than one record");
         }
     }
 
     @Test void aSecondConsumeInTheSameTransactionIsRefused() throws Exception {
         try (var input = new GroupInput(consumer("a"))) {
-            input.consume("a", new KafkaActorSession.Deadline(5000));
-            assertThatThrownBy(() -> input.consume("b", new KafkaActorSession.Deadline(5000)))
+            input.consume(new KafkaActorSession.Deadline(5000));
+            assertThatThrownBy(() -> input.consume(new KafkaActorSession.Deadline(5000)))
                     .isInstanceOf(IllegalStateException.class).hasMessageContaining("already staged");
         }
     }
@@ -82,14 +83,14 @@ class GroupInputTest {
     @Test void anAbortedTransactionRewindsItsPositionAndACommittedOneKeepsIt() throws Exception {
         var consumer = consumer("a");
         try (var input = new GroupInput(consumer)) {
-            input.consume("a", new KafkaActorSession.Deadline(5000));
+            input.consume(new KafkaActorSession.Deadline(5000));
             assertThat(consumer.position(INPUT)).isEqualTo(1);
             input.ended(false);
             assertThat(input.holdsRecord()).isFalse();
             assertThat(consumer.position(INPUT)).as("the aborted record is read again").isZero();
             consumer.seek(INPUT, 1);
             consumer.addRecord(new ConsumerRecord<>("in", 0, 1L, null, "b".getBytes(StandardCharsets.UTF_8)));
-            input.consume("b", new KafkaActorSession.Deadline(5000));
+            input.consume(new KafkaActorSession.Deadline(5000));
             input.ended(true);
             assertThat(consumer.position(INPUT)).as("a committed record is not rewound").isEqualTo(2);
         }

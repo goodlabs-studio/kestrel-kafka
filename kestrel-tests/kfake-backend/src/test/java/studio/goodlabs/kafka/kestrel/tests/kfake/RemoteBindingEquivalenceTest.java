@@ -105,7 +105,24 @@ class RemoteBindingEquivalenceTest {
             new Case("coordinator-discovery-wrong-coordinator", new Catalogue.Reference(Catalogue.DISCOVERY, "3"), group(GroupClientBinding.Defect.NAMES_THE_WRONG_COORDINATOR)),
             new Case("coordinator-discovery-unreported", new Catalogue.Reference(Catalogue.DISCOVERY, "3"), group(GroupClientBinding.Defect.FORGETS_TO_REPORT_EXCHANGES)),
             new Case("partial-offset-commit", new Catalogue.Reference(Catalogue.PARTIAL_COMMIT, "4"), group(GroupClientBinding.Defect.NONE)),
-            new Case("partial-offset-commit-another-offset", new Catalogue.Reference(Catalogue.PARTIAL_COMMIT, "4"), group(GroupClientBinding.Defect.COMMITS_ANOTHER_OFFSET)));
+            new Case("partial-offset-commit-another-offset", new Catalogue.Reference(Catalogue.PARTIAL_COMMIT, "4"), group(GroupClientBinding.Defect.COMMITS_ANOTHER_OFFSET)),
+            // The read, poll and commit families, performed by a team's consumer application (consumer-bound qualification, S21): a directly assigned consumer that resets by a
+            // policy and asks a broker for the offsets of the log, and a member of a consumer group that consumes, commits and leaves.
+            new Case("direct-consumer-retention", ConsumerBindingWorkflowTest.RETENTION, consumer(ConsumerClientBinding.Defect.NONE)),
+            new Case("direct-consumer-retention-unreported", ConsumerBindingWorkflowTest.RETENTION, () -> new UnreportingBinding(new ConsumerClientBinding(ConsumerClientBinding.Defect.NONE))),
+            new Case("direct-consumer-retention-skips-the-poll", ConsumerBindingWorkflowTest.RETENTION, consumer(ConsumerClientBinding.Defect.SKIPS_THE_POLL)),
+            new Case("direct-consumer-retention-shifted-offsets", ConsumerBindingWorkflowTest.RETENTION, consumer(ConsumerClientBinding.Defect.REPORTS_SHIFTED_OFFSETS)),
+            new Case("group-member-lifecycle", ConsumerBindingWorkflowTest.LIFECYCLE, consumer(ConsumerClientBinding.Defect.NONE)),
+            new Case("group-member-lifecycle-unreported", ConsumerBindingWorkflowTest.LIFECYCLE, () -> new UnreportingBinding(new ConsumerClientBinding(ConsumerClientBinding.Defect.NONE))),
+            // The exact Produce request over raw protocol frames on the connection to the leader, beside the application's own publisher and a read of the log.
+            new Case("wire-produce-replica-shortfall", ConsumerBindingWorkflowTest.SHORTFALL, consumer(ConsumerClientBinding.Defect.NONE)),
+            new Case("wire-produce-replica-shortfall-unreported", ConsumerBindingWorkflowTest.SHORTFALL, () -> new UnreportingBinding(new ConsumerClientBinding(ConsumerClientBinding.Defect.NONE))),
+            new Case("wire-produce-duplicate-sequence", ConsumerBindingWorkflowTest.DUPLICATE, consumer(ConsumerClientBinding.Defect.NONE)),
+            new Case("wire-produce-replica-shortfall-accepts-every-produce", ConsumerBindingWorkflowTest.SHORTFALL, consumer(ConsumerClientBinding.Defect.ACCEPTS_EVERY_PRODUCE)),
+            new Case("wire-produce-duplicate-sequence-accepts-every-produce", ConsumerBindingWorkflowTest.DUPLICATE, consumer(ConsumerClientBinding.Defect.ACCEPTS_EVERY_PRODUCE)),
+            new Case("wire-produce-duplicate-sequence-unreported", ConsumerBindingWorkflowTest.DUPLICATE, () -> new UnreportingBinding(new ConsumerClientBinding(ConsumerClientBinding.Defect.NONE))));
+
+    private static java.util.function.Supplier<studio.goodlabs.kafka.kestrel.api.OperationBinding> consumer(ConsumerClientBinding.Defect defect) { return () -> new ConsumerClientBinding(defect); }
 
     private static java.util.function.Supplier<studio.goodlabs.kafka.kestrel.api.OperationBinding> group(GroupClientBinding.Defect defect) { return () -> new GroupClientBinding(defect); }
 
@@ -115,7 +132,8 @@ class RemoteBindingEquivalenceTest {
      * receipts are compared; the story is not, and the difference is recorded in the design notes rather than hidden.
      */
     private static final java.util.Set<String> LANE_STORY_NOT_COMPARED = java.util.Set.of("coordinator-discovery-unreported", "acknowledged-durability-unreported",
-            "metadata-produce-fetch-roundtrip-unreported", "request-triggered-leader-move-unreported", "leader-move-retry-unreported");
+            "metadata-produce-fetch-roundtrip-unreported", "request-triggered-leader-move-unreported", "leader-move-retry-unreported",
+            "direct-consumer-retention-unreported", "group-member-lifecycle-unreported", "wire-produce-replica-shortfall-unreported", "wire-produce-duplicate-sequence-unreported");
 
     private static String partitionOffsetValue(int partition, long offset, String value) { return partition + "@" + offset + "=" + value; }
 
@@ -198,10 +216,27 @@ class RemoteBindingEquivalenceTest {
                         out.append("acknowledged ").append(acknowledged.action().value()).append(" [").append(String.join(" ", acks)).append("]\n");
                     } else if (receipt instanceof ControlLaneReport.Quiet quiet) {
                         out.append("quiet ").append(quiet.action().value()).append(" completions=").append(quiet.completions()).append('\n');
+                    } else if (receipt instanceof ControlLaneReport.Values values) {
+                        out.append("values ").append(values.action().value()).append(" [").append(String.join(" ", values.values())).append("] errors=").append(values.errors().size()).append('\n');
                     }
                 }
             }
         }
+        // What the consumer reports it polled and committed, record by record (a read across partitions promises no order between them).
+        var consumed = new ArrayList<String>();
+        for (var report : reports) {
+            if (report instanceof studio.goodlabs.kafka.kestrel.domain.assertion.NativeConsumerReport polls) {
+                for (var receipt : polls.receipts()) {
+                    if (receipt instanceof studio.goodlabs.kafka.kestrel.domain.assertion.NativeConsumerReport.Poll poll) {
+                        consumed.add("poll " + poll.action().value() + " [" + String.join(" ", poll.records().stream().map(r -> partitionOffsetValue(r.partition(), r.offset(), r.value())).sorted().toList())
+                                + "] errors=" + poll.kafkaCodes());
+                    } else if (receipt instanceof studio.goodlabs.kafka.kestrel.domain.assertion.NativeConsumerReport.Commit commit) {
+                        consumed.add("commit " + commit.action().value());
+                    }
+                }
+            }
+        }
+        consumed.stream().sorted().forEach(line -> out.append(line).append('\n'));
         return out.toString();
     }
 

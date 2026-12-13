@@ -37,8 +37,8 @@ class ActionAnswerOracleTest {
 
     @Test void aNativeOffsetLookupMustAnswerTheStatedOffset() {
         var answer = new ActionAnswerOracle.ListOffset(A, 5);
-        assertTrue(passes(answer, new NativeConsumerReport(List.of(new NativeConsumerReport.ListOffset("r", ID, 0, 5)), Map.of())));
-        assertFalse(passes(answer, new NativeConsumerReport(List.of(new NativeConsumerReport.ListOffset("r", ID, 0, 6)), Map.of())));
+        assertTrue(passes(answer, new NativeConsumerReport(List.of(new NativeConsumerReport.ListOffset("r", ID, 0, 5)))));
+        assertFalse(passes(answer, new NativeConsumerReport(List.of(new NativeConsumerReport.ListOffset("r", ID, 0, 6)))));
     }
 
     @Test void aMemberRequestMustBeAnsweredWithTheStatedError() {
@@ -114,7 +114,7 @@ class ActionAnswerOracleTest {
 
     @Test void aResolutionThatMustAbortCleanlyFailsOnAnAbortError() {
         BiFunction<Boolean, String, TransactionResolutionReport> report = (aborted, error) -> new TransactionResolutionReport(
-                List.of(new TransactionResolutionReport.Resolution("w", ID, false, "", true, false, "TimeoutException", aborted, error, Optional.empty())), List.of());
+                List.of(new TransactionResolutionReport.Resolution("w", ID, false, "", true, false, "TimeoutException", aborted, error)), List.of());
         assertTrue(passes(new ActionAnswerOracle.ResolutionAbort(A, true), report.apply(true, "")));
         assertFalse(passes(new ActionAnswerOracle.ResolutionAbort(A, true), report.apply(true, "ProducerFencedException")));
         assertTrue(passes(new ActionAnswerOracle.ResolutionAbort(A, false), report.apply(true, "ProducerFencedException")), "an observed abort is not judged");
@@ -145,7 +145,7 @@ class ActionAnswerOracleTest {
 
     @Test void anAnswerWhoseReceiptWasNeverReportedIsMissingEvidenceNeverAPass() {
         var oracle = new ActionAnswerOracle(List.of(new ActionAnswerOracle.ListOffset(A, 5)));
-        var other = new NativeConsumerReport(List.of(new NativeConsumerReport.ListOffset("r", ActionId.legacy(2), 0, 5)), Map.of());
+        var other = new NativeConsumerReport(List.of(new NativeConsumerReport.ListOffset("r", ActionId.legacy(2), 0, 5)));
         assertThrows(AssertionEvidenceException.class, () -> oracle.evaluate(with(other)));
         assertThrows(AssertionEvidenceException.class, () -> oracle.evaluate(new Evidence(List.of(), Map.of(), Optional.empty())));
     }
@@ -156,8 +156,8 @@ class ActionAnswerOracleTest {
     }
 
     @Test void aConsumerErrorAnswerWithoutACodeRequiresThatNoneWasObserved() {
-        var none = new NativeConsumerReport(List.of(new NativeConsumerReport.Errors("m", ID, List.of())), Map.of("m", List.of()));
-        var some = new NativeConsumerReport(List.of(new NativeConsumerReport.Errors("m", ID, List.of(new NativeConsumerReport.Error("fenced", OptionalInt.of(82), Optional.of(false))))), Map.of("m", List.of("fenced")));
+        var none = new NativeConsumerReport(List.of(new NativeConsumerReport.Errors("m", ID, List.of())));
+        var some = new NativeConsumerReport(List.of(new NativeConsumerReport.Errors("m", ID, List.of(new NativeConsumerReport.Error("fenced", OptionalInt.of(82), Optional.of(false))))));
         var noneRequired = new ActionAnswerOracle.ConsumerErrors(A, OptionalInt.empty(), false);
         assertTrue(passes(noneRequired, none));
         assertFalse(passes(noneRequired, some));
@@ -192,7 +192,7 @@ class ActionAnswerOracleTest {
     // ---- the observations that poll or wait (#525, S21, fifth tranche): the request says when to stop, the statement what must have been seen ----------------
 
     private static NativeConsumerReport polled(List<NativeConsumerReport.Record> records, List<String> errors, List<Integer> codes) {
-        return new NativeConsumerReport(List.of(new NativeConsumerReport.Poll("r", ID, records, errors, codes)), Map.of());
+        return new NativeConsumerReport(List.of(new NativeConsumerReport.Poll("r", ID, records, errors, codes)));
     }
 
     private static NativeConsumerReport.Record rec(int partition, long offset, String value) { return new NativeConsumerReport.Record(partition, offset, value); }
@@ -271,7 +271,7 @@ class ActionAnswerOracleTest {
         var x = new NativeConsumerReport.TopicRecord("x", 0, 0, "a");
         var y = new NativeConsumerReport.TopicRecord("y", 0, 0, "b");
         java.util.function.BiFunction<List<NativeConsumerReport.TopicRecord>, List<String>, NativeConsumerReport> poll = (records, errors) ->
-                new NativeConsumerReport(List.of(new NativeConsumerReport.TopicPoll("r", ID, records, errors)), Map.of());
+                new NativeConsumerReport(List.of(new NativeConsumerReport.TopicPoll("r", ID, records, errors)));
         assertTrue(passes(answer, poll.apply(List.of(y, x), List.of())), "topics interleave");
         assertFalse(passes(answer, poll.apply(List.of(x, x), List.of())), "the same record twice");
         assertFalse(passes(answer, poll.apply(List.of(x), List.of())), "a record fewer");

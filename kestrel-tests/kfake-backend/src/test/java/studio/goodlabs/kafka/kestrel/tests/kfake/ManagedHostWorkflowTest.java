@@ -286,11 +286,11 @@ class ManagedHostWorkflowTest {
         };
     }
 
-    @Test void aPlanWhoseCompletionTheHostCannotExportIsRefusedBeforeProvisioningAndTheCanonicalAdmissionIsNotNarrowed() throws Exception {
+    @Test void theHostRefusesNoPlanTheCanonicalAdmissionAdmitsBecauseOfTheCompletionItWouldHaveToExport() throws Exception {
         withHost(List.of(permissive()), wire -> {
             var executor = RemoteProto.ManagedExecutorReference.newBuilder().setId("permissive-test").setRevision("1").build();
             var listed = wire.catalogue().listScenarioDescriptors(RemoteProto.ListScenarioDescriptorsRequest.newBuilder().addRequiredFeatures("scenario.workload-contract.v1").addAllRequiredFeatures(wire.features()).build());
-            int refused = 0, admitted = 0;
+            int admitted = 0;
             for (var entry : listed.getDescriptorsList()) {
                 var known = studio.goodlabs.kafka.kestrel.domain.scenario.Catalogue.list().stream()
                         .filter(e -> e.id().equals(entry.getId()) && e.revision().equals(entry.getRevision())).findFirst().orElseThrow();
@@ -302,21 +302,10 @@ class ManagedHostWorkflowTest {
                         permissive().create());
                 if (canonical.isPresent()) continue; // not admitted by the canonical Java contract either
                 var response = wire.scenarios().preflightRun(request);
-                if (response.getStatus() == RemoteProto.PreflightStatus.PREFLIGHT_STATUS_REFUSED) {
-                    refused++;
-                    assertThat(response.getRefusal().getStage()).isEqualTo(RemoteProto.UnsupportedStage.UNSUPPORTED_STAGE_PREFLIGHT);
-                    assertThat(response.getRefusal().getDetail()).contains("cannot export");
-                    // Creating the run is the same refusal as a terminal UNSUPPORTED run: nothing provisioned, nothing opened.
-                    var created = wire.scenarios().createManagedRun(RemoteProto.CreateManagedRunRequest.newBuilder()
-                            .setIdempotencyKey("refused-" + entry.getId() + "@" + entry.getRevision()).setDefinition(request.getDefinition()).addRequiredFeatures("scenario.workload-contract.v1").setTarget(target())
-                            .setExecutor(executor).addAllRequiredFeatures(wire.features()).build());
-                    var done = await(wire, created.getCreateRun().getRunId(), r -> r.getState() == RemoteProto.RunState.RUN_STATE_TERMINAL);
-                    assertThat(done.getOutcome().getKind()).isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_UNSUPPORTED);
-                    assertThat(done.getBootstrapServersList()).isEmpty();
-                    assertThat(done.hasActorReport()).as("no evidence was invented").isFalse();
-                } else admitted++;
+                assertThat(response.getStatus()).as("%s@%s: the host exports every receipt family, so it adds no refusal of its own", entry.getId(), entry.getRevision())
+                        .isNotEqualTo(RemoteProto.PreflightStatus.PREFLIGHT_STATUS_REFUSED);
+                admitted++;
             }
-            assertThat(refused).as("the catalogue has plans the Java contract admits but this host cannot export").isPositive();
             assertThat(admitted).as("exportable plans stay admitted").isPositive();
         });
     }

@@ -18,7 +18,7 @@ public record LeaderEpochReport(List<Capture> captures, List<Query> queries) imp
     public LeaderEpochReport {
         captures=List.copyOf(captures); queries=List.copyOf(queries);
         var ordinals=new HashSet<ActionId>();
-        if(captures.isEmpty() || captures.stream().anyMatch(c->!ordinals.add(c.action())) || queries.stream().anyMatch(q->!ordinals.add(q.action())))throw new IllegalArgumentException("invalid epoch report");
+        if(captures.isEmpty() && queries.isEmpty() || captures.stream().anyMatch(c->!ordinals.add(c.action())) || queries.stream().anyMatch(q->!ordinals.add(q.action())))throw new IllegalArgumentException("invalid epoch report");
     }
     public Capture capture(String actor,ActionRef action){return captures.stream().filter(x->x.actor().equals(actor) && x.action().equals(action.id())).findFirst().orElseThrow(()->new AssertionEvidenceException("missing epoch capture"));}
 }

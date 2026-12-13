@@ -73,6 +73,17 @@ func (o Opened) Group(actor string) string {
 	return ""
 }
 
+// Role is the kind of client the plan declares the actor to be (a producer, a member of a consumer group, a directly assigned consumer, an exact-wire
+// connection); unspecified when the host sent no configuration of it.
+func (o Opened) Role(actor string) remotev1.WorkloadActorRole {
+	for _, a := range o.Actors {
+		if a.GetId() == actor {
+			return a.GetRole()
+		}
+	}
+	return remotev1.WorkloadActorRole_WORKLOAD_ACTOR_ROLE_UNSPECIFIED
+}
+
 // Call is one invocation: the closed typed action with its inputs, and the reference its receipt answers to.
 type Call struct {
 	Invocation string

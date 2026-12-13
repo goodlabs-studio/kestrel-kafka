@@ -71,7 +71,13 @@ class ManagedQualificationTest {
     /** One Kestrel and the real provider for the whole inventory; each run opens its own session on the shared sidecar. */
     @TestFactory Stream<DynamicTest> everyRegisteredRevisionIsPassedOrRefusedAtPreflightWithItsBlocker() {
         var registry = BackendRegistry.of(List.of(new KfakeBackendProvider()));
-        var kestrel = kestrel(registry, new KafkaActorExecutorProvider());
+        // The real executor, its final reports replayed through the incremental admission before the engine reads them: every recipe it runs also proves that the receipts
+        // an honest executor gives are admitted one action at a time, which is what a consumer's own binding is held to (#525, S21).
+        var real = new KafkaActorExecutorProvider();
+        var kestrel = kestrel(registry, new ActorExecutorProvider() {
+            @Override public Descriptor descriptor() { return real.descriptor(); }
+            @Override public OperationBinding create() { return ReceiptReplay.replaying(real.create()); }
+        });
         var seen = new ConcurrentLinkedQueue<ManagedQualification.Established>();
         var tests = ManagedQualification.inventory(kestrel, target(), policy(), KafkaActorExecutorProvider.REFERENCE, RUN, seen::add);
         // The last generated test accounts for the inventory and tears the shared instance down.

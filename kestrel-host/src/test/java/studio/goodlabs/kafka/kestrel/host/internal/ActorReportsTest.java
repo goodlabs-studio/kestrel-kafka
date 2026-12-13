@@ -13,19 +13,19 @@ import static studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.*;
 class ActorReportsTest {
     @Test void conditionalResolutionRequiresActualBranchAndSettlement(){
         var w=ActorWorkload.newBuilder().setTopic("t").addActions(ActorAction.newBuilder().setResolveTransaction(ActorResolveTransaction.newBuilder().setActor("writer").setCommitMillis(1000).setRetryCommit(false).setAbortMillis(1000))).addActions(ActorAction.newBuilder().setSettleTransaction(ActorSettleTransaction.newBuilder().setActor("writer").setPrior(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.ActionRef.newBuilder().setOrdinal(1)))).addActions(ActorAction.newBuilder().setRecoverTransaction(ActorRecoverTransaction.newBuilder().setActor("replacement").setPriorActor("writer").setPrior(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.ActionRef.newBuilder().setOrdinal(1)).setInput("input").setOutput("output").setTimeoutMillis(1000))).build();
-        var resolved=ActorTransactionResolutionObservation.newBuilder().setAction(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.ActionRef.newBuilder().setOrdinal(1)).setProduced(false).setCommitAttempted(true).setCommitted(true).setAbortAttempted(false).setSettlement(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.ActionRef.newBuilder().setOrdinal(2)).build();
+        var resolved=ActorTransactionResolutionObservation.newBuilder().setAction(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.ActionRef.newBuilder().setOrdinal(1)).setProduced(false).setCommitAttempted(true).setCommitted(true).setAbortAttempted(false).build();
         var recovered=ActorTransactionRecoveryObservation.newBuilder().setAction(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.ActionRef.newBuilder().setOrdinal(3)).setPrior(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.ActionRef.newBuilder().setOrdinal(1)).setSkipped(true).setCommitted(false).build();
         var a=ActorObservation.newBuilder().setActor("writer").addTransactionResolutions(resolved).build();var b=ActorObservation.newBuilder().setActor("replacement").addTransactionRecoveries(recovered).build();var report=ActorCompletionReport.newBuilder().addActors(a).addActors(b).build();
         assertDoesNotThrow(()->TransactionResolutionReports.validate(w,report));
         var projected=TransactionResolutionReports.domain(report).orElseThrow();
-        assertEquals(java.util.Optional.of(studio.goodlabs.kafka.kestrel.domain.identity.ActionId.legacy(2)),projected.resolutions().get(0).settlement());
         assertEquals(studio.goodlabs.kafka.kestrel.domain.identity.ActionId.legacy(1),projected.recoveries().get(0).prior());
         assertTrue(projected.recoveries().get(0).skipped());
         assertThrows(RuntimeException.class,()->TransactionResolutionReports.validate(w,report.toBuilder().setActors(0,a.toBuilder().clearTransactionResolutions()).build()));
         assertThrows(RuntimeException.class,()->TransactionResolutionReports.validate(w,report.toBuilder().setActors(0,a.toBuilder().setTransactionResolutions(0,resolved.toBuilder().clearCommitted())).build()));
-        assertThrows(RuntimeException.class,()->TransactionResolutionReports.validate(w,report.toBuilder().setActors(0,a.toBuilder().setTransactionResolutions(0,resolved.toBuilder().setSettlement(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.ActionRef.newBuilder().setOrdinal(0)))).build()));
         assertThrows(RuntimeException.class,()->TransactionResolutionReports.validate(w,report.toBuilder().setActors(1,b.toBuilder().setTransactionRecoveries(0,recovered.toBuilder().setSkipped(false).setCommitted(true))).build()));
-        var failed=resolved.toBuilder().setCommitted(false).setCommitError("refused").setAbortAttempted(true).build();var retry=recovered.toBuilder().setSkipped(false).setCommitted(true).build();var failure=report.toBuilder().setActors(0,a.toBuilder().setTransactionResolutions(0,failed)).setActors(1,b.toBuilder().setTransactionRecoveries(0,retry)).build();assertDoesNotThrow(()->TransactionResolutionReports.validate(w,failure));
+        var failed=resolved.toBuilder().setCommitted(false).setCommitError("refused").setAbortAttempted(true).build();var retry=recovered.toBuilder().setSkipped(false).setCommitted(true).setConsumed("input").build();var failure=report.toBuilder().setActors(0,a.toBuilder().setTransactionResolutions(0,failed)).setActors(1,b.toBuilder().setTransactionRecoveries(0,retry)).build();assertDoesNotThrow(()->TransactionResolutionReports.validate(w,failure));
+        // a recovery reports the record it consumed: the request names the input, and another value is an invalid report, never the performer failing
+        assertThrows(RuntimeException.class,()->TransactionResolutionReports.validate(w,failure.toBuilder().setActors(1,b.toBuilder().setTransactionRecoveries(0,retry.toBuilder().setConsumed("other"))).build()));
         // what the observation must show is the definition's statement (S21), so an honest observation of another outcome is admitted
         assertDoesNotThrow(()->TransactionResolutionReports.validate(w,failure.toBuilder().setActors(0,a.toBuilder().setTransactionResolutions(0,failed.toBuilder().setAbortError("failed"))).build()));
     }
@@ -55,15 +55,14 @@ class ActorReportsTest {
         assertThrows(RuntimeException.class,()->BatchProduceReports.validate(w,obs.toBuilder().setBatchProduces(0,r.toBuilder().setEntities(1,r.getEntities(0))).build()));
         assertThrows(RuntimeException.class,()->BatchProduceReports.validate(w,obs.toBuilder().setBatchProduces(0,r.toBuilder().setEntities(1,r.getEntities(1).toBuilder().clearErrorCode())).build()));
     }
-    @Test void nativeConsumerErrorReceiptsMustBeOrderedTypedAndTerminalConsistent(){
+    @Test void nativeConsumerErrorReceiptsMustBeOrderedAndTyped(){
         var check=ActorCheckConsumerErrors.newBuilder().setActor("member").setUntilError(82).setUntilNonRetriable(true).setTimeoutMillis(1000);
         var w=ActorWorkload.newBuilder().setTopic("t").addActions(ActorAction.newBuilder().setCheckConsumerErrors(check)).build();
         var e=ActorConsumerError.newBuilder().setMessage("fenced").setKafkaCode(82).setRetriable(false).build();
         var receipt=ActorConsumerErrorObservation.newBuilder().setAction(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.ActionRef.newBuilder().setOrdinal(1)).addErrors(e).build();
-        var obs=ActorObservation.newBuilder().setActor("member").addErrors("fenced").addConsumerErrors(receipt).build();
+        var obs=ActorObservation.newBuilder().setActor("member").addConsumerErrors(receipt).build();
         assertDoesNotThrow(()->NativeConsumerReports.validate(w,obs));
         assertThrows(RuntimeException.class,()->NativeConsumerReports.validate(w,obs.toBuilder().clearConsumerErrors().build()));
-        assertThrows(RuntimeException.class,()->NativeConsumerReports.validate(w,obs.toBuilder().clearErrors().build()));
         assertThrows(RuntimeException.class,()->NativeConsumerReports.validate(w,obs.toBuilder().setConsumerErrors(0,receipt.toBuilder().setErrors(0,e.toBuilder().clearRetriable())).build()));
         assertThrows(RuntimeException.class,()->NativeConsumerReports.validate(w,obs.toBuilder().addConsumerErrors(receipt).build()));
     }
@@ -192,13 +191,15 @@ class ActorReportsTest {
         assertDoesNotThrow(()->ActorReports.report(w,report.toBuilder().setActors(1,group.clone().setStableOffsets(1,stable.clone().setOffset(5))).build()));
     }
     @Test void completenessAndExactVersionAreRequired() {
-        var identity=ActorProducerIdentity.newBuilder().setProducerId(12).setVersion(5);
+        var identity=ActorProducerIdentity.newBuilder().setProducerId(12).setVersion(5).setAction(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.ActionRef.newBuilder().setOrdinal(1));
         var observation=ActorObservation.newBuilder().setActor("wire").addProducerIdentities(identity);
         var report=ActorCompletionReport.newBuilder().addCompleted(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.ActionRef.newBuilder().setOrdinal(1)).addActors(observation).build();
         assertDoesNotThrow(()->ActorReports.report(workload(),report));
         assertThrows(RuntimeException.class,()->ActorReports.report(workload(),report.toBuilder().clearCompleted().build()));
         assertThrows(RuntimeException.class,()->ActorReports.report(workload(),report.toBuilder().addActors(observation).build()));
         assertThrows(RuntimeException.class,()->ActorReports.report(workload(),report.toBuilder().setActors(0,observation.clearProducerIdentities()).build()));
+        // an identity is attributed by the action it names, never by its position: one that names none is refused
+        assertThrows(RuntimeException.class,()->ActorReports.report(workload(),report.toBuilder().setActors(0,ActorObservation.newBuilder().setActor("wire").addProducerIdentities(identity.clone().clearAction())).build()));
         assertThrows(RuntimeException.class,()->ActorReports.report(workload(),report.toBuilder().setActors(0,observation.addProducerIdentities(identity.setVersion(4))).build()));
     }
     @Test void anAcknowledgementWithoutAnOffsetIsCompletionButNotBelowUnknown() {

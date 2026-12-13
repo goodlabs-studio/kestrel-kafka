@@ -161,15 +161,6 @@ public final class ManagedActorExecution {
             return unsupported("executor.receipt-vocabulary", "Java typed receipt vocabulary does not cover this actor plan", before);
         var refusal = binding.unsupported(OperationRequest.of(definition, target.security().orElse(definition.scenario().cluster().security())), target);
         if (refusal.isPresent()) return unsupported("executor.unsupported", refusal.orElseThrow(), before);
-        if (hosting.consumerOwned()) {
-            // A consumer's binding reports one action at a time: a plan whose receipts can only be admitted with the whole completion cannot be driven through it.
-            var notIncremental = plan.actions().stream()
-                    .filter(p -> !(p.action() instanceof ActorWorkload.Checkpoint) && !ElapsedIntervals.enginePerformed(p.action()) && !ActorReportContract.admitsIncrementally(p.action()))
-                    .map(p -> p.id().value() + " (" + p.action().getClass().getSimpleName() + ")").toList();
-            if (!notIncremental.isEmpty())
-                return unsupported("executor.receipt-not-incremental", "actions " + notIncremental
-                        + " have receipts that are admitted only with the whole completion, so a consumer's binding, which reports one action at a time, cannot be handed them yet", before);
-        }
         var executed = new Preflight.Part[] {Preflight.Part.DEFINITION, Preflight.Part.BINDING, Preflight.Part.EXECUTOR};
         final Scenario bound;
         try { bound = definition.bindTarget(target.bind(definition.scenario().cluster())); }

@@ -10,7 +10,7 @@ import studio.goodlabs.kafka.kestrel.domain.identity.ActionId;
 import java.util.*;
 
 /** Actual client operation claims; offsets, timing and errors are retained, not backend witnesses. */
-public record NativeConsumerReport(List<Receipt> receipts, Map<String,List<String>> terminalErrors) implements WorkloadObservations {
+public record NativeConsumerReport(List<Receipt> receipts) implements WorkloadObservations {
     public sealed interface Receipt permits Poll, TopicPoll, Commit, SelectedCommit, ListOffset, Window, FetchStart, Reset, Discovery, Errors {
         String actor(); ActionId action();
     }
@@ -40,10 +40,7 @@ public record NativeConsumerReport(List<Receipt> receipts, Map<String,List<Strin
     public record Errors(String actor,ActionId action,List<Error> errors) implements Receipt { public Errors { errors=List.copyOf(errors); } }
     public NativeConsumerReport {
         receipts=List.copyOf(receipts);
-        var copied=new LinkedHashMap<String,List<String>>();terminalErrors.forEach((actor,errors)->copied.put(actor,List.copyOf(errors)));terminalErrors=Map.copyOf(copied);
         var ordinals=new HashSet<ActionId>();
         if(receipts.isEmpty() || receipts.stream().anyMatch(r->r.actor().isBlank() || !ordinals.add(r.action())))throw new IllegalArgumentException("empty, invalid or duplicate native consumer receipt");
-        var actors=new HashSet<String>();for(var r:receipts)if(r instanceof Errors)actors.add(r.actor());
-        if(!actors.equals(terminalErrors.keySet()))throw new IllegalArgumentException("missing or foreign terminal error observations");
     }
 }

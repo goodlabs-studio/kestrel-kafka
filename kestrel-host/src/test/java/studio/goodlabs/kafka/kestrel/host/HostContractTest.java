@@ -11242,6 +11242,88 @@ class HostContractTest {
     }
 
     @Test
+    void c281_aRemoteBindingPerformsANativeProduceAttemptAndItsOutcomeIsAdmittedForThatAttemptAloneAndNeverAsAnotherAttemptsOrAsNoneAtAll() {
+        var declaration = RemoteProto.BindingDeclaration.newBuilder().addOperations("open").addOperations("produce_attempt").addOperations("close")
+                .setImplementationName("attempter").setImplementationVersion("1.0.0");
+        var partitionZero = RemoteProto.WorkloadPartition.newBuilder().setFixed(0);
+        var plan = RemoteProto.ActorWorkload.newBuilder().setTopic("t")
+                .addActors(RemoteProto.WorkloadActor.newBuilder().setId("writer").setRole(RemoteProto.WorkloadActorRole.WORKLOAD_ACTOR_ROLE_PRODUCER).setMaxInflight(1))
+                .addActions(RemoteProto.ActorAction.newBuilder().setOpen(RemoteProto.ActorRef.newBuilder().setActor("writer")))
+                .addActions(RemoteProto.ActorAction.newBuilder().setProduceAttempt(RemoteProto.ActorProduceAttempt.newBuilder().setActor("writer")
+                        .setRecord(RemoteProto.ActorRecordInput.newBuilder().setValue("a").setPartition(partitionZero)).setTimeoutMillis(30000)))
+                .addActions(RemoteProto.ActorAction.newBuilder().setClose(RemoteProto.ActorRef.newBuilder().setActor("writer")));
+        var attempted = RemoteProto.ScenarioAssertion.newBuilder().setActionAnswer(RemoteProto.ActionAnswerAssertion.newBuilder().addAnswers(RemoteProto.ActionAnswer.newBuilder()
+                .setAction(ordinalRef(2)).setProduceAttempt(RemoteProto.ProduceAttemptAnswer.newBuilder().setOutcome(RemoteProto.ProducerAttemptOutcome.PRODUCER_ATTEMPT_OUTCOME_SUCCESS)))).build();
+        var definition = definition("c281").addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep())
+                .setWorkload(RemoteProto.WorkloadContract.newBuilder().setActorPlan(plan)).addAssertions(attempted).build();
+        java.util.function.Function<java.util.function.Function<RemoteProto.BindingInvoke, RemoteProto.ActorCompletionReport>, RemoteProto.Run> run = observe -> {
+            String id = createBound("attempt-" + java.util.UUID.randomUUID(), definition, declaration);
+            serve(attach(id, 1, "process-1"), new java.util.HashMap<>(), observe);
+            return awaitTerminal(id);
+        };
+        java.util.function.BiFunction<RemoteProto.BindingInvoke, String, RemoteProto.ActorCompletionReport> observed = (invoke, outcomeFor) -> {
+            if (!invoke.getRequest().hasProduceAttempt()) return null;
+            var attempt = RemoteProto.ActorProduceAttemptObservation.newBuilder().setAction(outcomeFor == null ? invoke.getAction() : ordinalRef(1)).setTopic("t").setPartition(0).setSucceeded(true);
+            return RemoteProto.ActorCompletionReport.newBuilder().addActors(RemoteProto.ActorObservation.newBuilder().setActor("writer").addProduceAttempts(attempt)).build();
+        };
+        // the attempt is handed as a request (the record to send, never what became of it) and its outcome, for that attempt, passes
+        var passed = run.apply(invoke -> observed.apply(invoke, null));
+        assertThat(RUNS.isRunPass(passed)).as(passed.toString()).isTrue();
+        assertThat(RemoteProto.ActorProduceAttempt.getDescriptor().getFields()).extracting(com.google.protobuf.Descriptors.FieldDescriptor::getName)
+                .as("the request holds no outcome or error code the attempt must end with").doesNotContain("outcome", "error_codes");
+        // an outcome that answers another action than the attempt it was reported for is misattributed: refused, and the run is Invalid
+        assertThat(run.apply(invoke -> observed.apply(invoke, "another")).getOutcome().getKind()).isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_INVALID);
+        // no outcome for the attempt is an attempt that was skipped, whatever the rest says
+        assertThat(run.apply(invoke -> null).getOutcome().getKind()).isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_INVALID);
+    }
+
+    @Test
+    void c282_theReceiptOfAFirstFetchReadinessAndOfAnApiVersionProbeIsAdmittedForThatActionAloneAndNeverAsAnotherActionsOrAsNoneAtAll() {
+        // readiness of a first Fetch (one of the windows and readiness receipts admitted one action at a time) and an exact ApiVersions probe (a family that used to be held for the whole completion)
+        var declaration = RemoteProto.BindingDeclaration.newBuilder().addOperations("open").addOperations("close").addOperations("open_direct_consumer").addOperations("await_direct_fetch")
+                .addOperations("probe_api_versions").setImplementationName("readiness").setImplementationVersion("1.0.0");
+        var plan = RemoteProto.ActorWorkload.newBuilder().setTopic("t")
+                .addActors(RemoteProto.WorkloadActor.newBuilder().setId("reader").setRole(RemoteProto.WorkloadActorRole.WORKLOAD_ACTOR_ROLE_DIRECT_CONSUMER))
+                .addActors(RemoteProto.WorkloadActor.newBuilder().setId("probe").setRole(RemoteProto.WorkloadActorRole.WORKLOAD_ACTOR_ROLE_WIRE))
+                .addActions(RemoteProto.ActorAction.newBuilder().setOpenDirectConsumer(RemoteProto.ActorOpenDirectConsumer.newBuilder().setActor("reader")
+                        .addPartitions(RemoteProto.DirectPartitionPosition.newBuilder().setPartition(0).setOffset(0)).setReset(RemoteProto.DirectResetPolicy.DIRECT_RESET_POLICY_EARLIEST)))
+                .addActions(RemoteProto.ActorAction.newBuilder().setAwaitDirectFetch(RemoteProto.ActorWait.newBuilder().setActor("reader").setTimeoutMillis(30000)))
+                .addActions(RemoteProto.ActorAction.newBuilder().setOpen(RemoteProto.ActorRef.newBuilder().setActor("probe")))
+                .addActions(RemoteProto.ActorAction.newBuilder().setProbeApiVersions(RemoteProto.ActorProbeApiVersions.newBuilder().setActor("probe").addApis(0).setTimeoutMillis(30000)))
+                .addActions(RemoteProto.ActorAction.newBuilder().setClose(RemoteProto.ActorRef.newBuilder().setActor("probe")))
+                .addActions(RemoteProto.ActorAction.newBuilder().setClose(RemoteProto.ActorRef.newBuilder().setActor("reader")));
+        var definition = definition("c282").addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep())
+                .setWorkload(RemoteProto.WorkloadContract.newBuilder().setActorPlan(plan)).build();
+        java.util.function.Function<java.util.function.Function<RemoteProto.BindingInvoke, RemoteProto.ActorCompletionReport>, RemoteProto.Run> run = observe -> {
+            String id = createBound("readiness-" + java.util.UUID.randomUUID(), definition, declaration);
+            serve(attach(id, 1, "process-1"), new java.util.HashMap<>(), observe);
+            return awaitTerminal(id);
+        };
+        // receiptFor names the action a receipt answers: null is the invoked action itself, otherwise the ordinal given
+        java.util.function.BiFunction<RemoteProto.BindingInvoke, Integer, RemoteProto.ActorCompletionReport> observed = (invoke, receiptFor) -> {
+            var named = receiptFor == null ? invoke.getAction() : ordinalRef(receiptFor);
+            if (invoke.getRequest().hasAwaitDirectFetch())
+                return RemoteProto.ActorCompletionReport.newBuilder().addActors(RemoteProto.ActorObservation.newBuilder().setActor("reader")
+                        .addFetchStarts(RemoteProto.ActorFetchStartObservation.newBuilder().setAction(named).setWritten(true).setPollCalls(1))).build();
+            if (invoke.getRequest().hasProbeApiVersions())
+                return RemoteProto.ActorCompletionReport.newBuilder().addActors(RemoteProto.ActorObservation.newBuilder().setActor("probe")
+                        .addApiVersions(RemoteProto.ActorApiVersionsObservation.newBuilder().setAction(named)
+                                .addRanges(RemoteProto.ApiVersionRangeObservation.newBuilder().setApi(0).setMinimum(0).setMaximum(9)))).build();
+            return null;
+        };
+        var passed = run.apply(invoke -> observed.apply(invoke, null));
+        assertThat(RUNS.isRunPass(passed)).as(passed.toString()).isTrue();
+        // each receipt reported for the other action is misattributed: refused, and the run is Invalid
+        assertThat(run.apply(invoke -> invoke.getRequest().hasAwaitDirectFetch() ? observed.apply(invoke, 4) : observed.apply(invoke, null)).getOutcome().getKind())
+                .isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_INVALID);
+        assertThat(run.apply(invoke -> invoke.getRequest().hasProbeApiVersions() ? observed.apply(invoke, 2) : observed.apply(invoke, null)).getOutcome().getKind())
+                .isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_INVALID);
+        // an action with no receipt is an action that was skipped
+        assertThat(run.apply(invoke -> invoke.getRequest().hasAwaitDirectFetch() ? null : observed.apply(invoke, null)).getOutcome().getKind()).isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_INVALID);
+        assertThat(run.apply(invoke -> invoke.getRequest().hasProbeApiVersions() ? null : observed.apply(invoke, null)).getOutcome().getKind()).isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_INVALID);
+    }
+
+    @Test
     void c276_aRemoteBindingIsToldTheConfigurationOfTheActorsItPerformsForAsInputsAndNeverWhatTheExperimentExpects() {
         var declaration = RemoteProto.BindingDeclaration.newBuilder().addOperations("open").addOperations("produce").addOperations("close")
                 .setImplementationName("group-client").setImplementationVersion("1.0.0");
@@ -11267,8 +11349,41 @@ class HostContractTest {
         consumer.opened(open.getOpenId());
         // the message carries configuration only: no field of it states an answer, a record or an offset the experiment expects
         assertThat(RemoteProto.BindingActor.getDescriptor().getFields()).extracting(com.google.protobuf.Descriptors.FieldDescriptor::getName)
-                .containsExactlyInAnyOrder("id", "group", "transactional_id", "input_topic", "instance_id");
+                .containsExactlyInAnyOrder("id", "group", "transactional_id", "input_topic", "instance_id", "role");
         // the run is performed to its end by a consumer that acknowledges what it was handed, so the open is not left dangling
+        serve(consumer, new java.util.HashMap<>(), invoke -> {
+            if (!invoke.getRequest().hasProduce()) return null;
+            var produce = invoke.getRequest().getProduce();
+            boolean second = produce.getRecords(0).getValue().equals("b");
+            var record = second ? sent("audit", 1, 0, null, "b") : sent("t", 0, 0, null, "a");
+            return RemoteProto.ActorCompletionReport.newBuilder().addOperationReceipts(producedReceipt(0, "writer", record).setAction(invoke.getAction())).build();
+        });
+        assertThat(RUNS.isRunPass(awaitTerminal(id))).isTrue();
+    }
+
+    @Test
+    void c280_aRemoteBindingIsToldWhichKindOfClientEachActorIsSoThatOpenAndCloseNameNothingItMustGuess() {
+        var declaration = RemoteProto.BindingDeclaration.newBuilder().addOperations("open").addOperations("produce").addOperations("close")
+                .setImplementationName("consumer-client").setImplementationVersion("1.0.0");
+        var definition = multiTopicDefinition("c280", "audit");
+        var plan = definition.getWorkloadBuilder().getActorPlanBuilder();
+        plan.addActors(RemoteProto.WorkloadActor.newBuilder().setId("member").setRole(RemoteProto.WorkloadActorRole.WORKLOAD_ACTOR_ROLE_CONSUMER).setGroup("billing"));
+        plan.addActors(RemoteProto.WorkloadActor.newBuilder().setId("lookup").setRole(RemoteProto.WorkloadActorRole.WORKLOAD_ACTOR_ROLE_WIRE));
+        for (var other : List.of("member", "lookup")) {
+            plan.addActions(RemoteProto.ActorAction.newBuilder().setOpen(RemoteProto.ActorRef.newBuilder().setActor(other)));
+            plan.addActions(RemoteProto.ActorAction.newBuilder().setClose(RemoteProto.ActorRef.newBuilder().setActor(other)));
+        }
+        String id = createBound("roles-" + java.util.UUID.randomUUID(), definition.build(), declaration);
+        var consumer = attach(id, 1, "process-1");
+        consumer.next(RemoteProto.BindingHostMessage.BodyCase.ATTACHED);
+        var open = consumer.next(RemoteProto.BindingHostMessage.BodyCase.OPEN).getOpen();
+        // the kind of client the definition declares for each actor, in the plan's order: the writer the fixture declares, then the two added here
+        assertThat(open.getActorsList()).extracting(RemoteProto.BindingActor::getId).containsExactly("writer", "member", "lookup");
+        assertThat(open.getActorsList()).extracting(RemoteProto.BindingActor::getRole).containsExactly(RemoteProto.WorkloadActorRole.WORKLOAD_ACTOR_ROLE_PRODUCER,
+                RemoteProto.WorkloadActorRole.WORKLOAD_ACTOR_ROLE_CONSUMER, RemoteProto.WorkloadActorRole.WORKLOAD_ACTOR_ROLE_WIRE);
+        consumer.ack(open.getOpenId(), 1);
+        backend.last().request();
+        consumer.opened(open.getOpenId());
         serve(consumer, new java.util.HashMap<>(), invoke -> {
             if (!invoke.getRequest().hasProduce()) return null;
             var produce = invoke.getRequest().getProduce();
