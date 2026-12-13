@@ -1,0 +1,14 @@
+experiment consumer.explicit-member-leave 3
+digest sha-256:f027a34a95d2c98367459ea641682f09faaa1579eb48837dd4662dc855c8fb5e
+outcome PASSED
+assertion group orders-group retains coordinator and surviving member true
+assertion required action answers true
+assertion required client operation outcomes true
+lane arrived:split
+lane resumed:split
+lane arrived:recovered
+lane resumed:recovered
+sent #9 [0@0=after-leave-0 1@0=after-leave-1]
+assignment #5 [first=[0] second=[1]]
+assignment #8 [first=[0 1]]
+values #10 [after-leave-0 after-leave-1] errors=0

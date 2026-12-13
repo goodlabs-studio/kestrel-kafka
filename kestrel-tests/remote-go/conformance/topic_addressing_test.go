@@ -311,7 +311,7 @@ func TestC276_aRemoteBindingIsToldTheConfigurationOfTheActorsItPerformsForAsInpu
 	for i := 0; i < actors[1].ProtoReflect().Descriptor().Fields().Len(); i++ {
 		fields = append(fields, string(actors[1].ProtoReflect().Descriptor().Fields().Get(i).Name()))
 	}
-	if strings.Join(fields, ",") != "id,group,transactional_id,input_topic,instance_id,role" {
+	if strings.Join(fields, ",") != "id,group,transactional_id,input_topic,instance_id,role,cooperative" {
 		t.Fatalf("a configuration message holds no expectation: %v", fields)
 	}
 	consumer.serve(t, map[string]int{}, func(i *remotev1.BindingInvoke) *remotev1.ActorCompletionReport {
@@ -367,6 +367,45 @@ func TestC280_aRemoteBindingIsToldWhichKindOfClientEachActorIsSoThatOpenAndClose
 	})
 	if run := f.awaitTerminal(t, id); !isRunPass(run) {
 		t.Fatalf("a run whose actors are configured passes: %v", run.GetOutcome())
+	}
+}
+
+// S21 consumer qualification: a member of a consumer group that rebalances cooperatively gives up only the partitions that move, one that does not gives up every
+// partition, so a consumer is told which the plan declares for each member and never has to guess it.
+func TestC283_aRemoteBindingIsToldWhetherEachMemberRebalancesCooperativelySoThatItCreatesTheMemberThePlanDeclares(t *testing.T) {
+	f := newFixture(t)
+	d := multiTopicDefinition("c283", "audit")
+	plan := d.GetWorkload().GetActorPlan()
+	plan.Actors = append(plan.Actors,
+		&remotev1.WorkloadActor{Id: "eager", Role: remotev1.WorkloadActorRole_WORKLOAD_ACTOR_ROLE_CONSUMER, Group: "billing"},
+		&remotev1.WorkloadActor{Id: "cooperative", Role: remotev1.WorkloadActorRole_WORKLOAD_ACTOR_ROLE_CONSUMER, Group: "billing", Cooperative: true})
+	for _, other := range []string{"eager", "cooperative"} {
+		plan.Actions = append(plan.Actions, &remotev1.ActorAction{Kind: &remotev1.ActorAction_Open{Open: &remotev1.ActorRef{Actor: other}}},
+			&remotev1.ActorAction{Kind: &remotev1.ActorAction_Close{Close: &remotev1.ActorRef{Actor: other}}})
+	}
+	declaration := &remotev1.BindingDeclaration{Operations: []string{"open", "produce", "close"}, ImplementationName: "consumer-client", ImplementationVersion: "1.0.0"}
+	id := f.createBound(t, "c283-cooperative", d, declaration)
+	consumer := f.attachBound(t, id, 1, "process-1")
+	open := consumer.openAndServe(t, true)
+	var cooperative []bool
+	for _, a := range open.GetActors() {
+		cooperative = append(cooperative, a.GetCooperative())
+	}
+	if len(cooperative) != 3 || cooperative[0] || cooperative[1] || !cooperative[2] {
+		t.Fatalf("each actor is handed whether the definition declares it cooperative, in the plan's order: %v", cooperative)
+	}
+	consumer.serve(t, map[string]int{}, func(i *remotev1.BindingInvoke) *remotev1.ActorCompletionReport {
+		if i.GetRequest().GetProduce() == nil {
+			return nil
+		}
+		record := sentOn("t", 0, 0, "a")
+		if i.GetRequest().GetProduce().GetRecords()[0].GetValue() == "b" {
+			record = sentOn("audit", 1, 0, "b")
+		}
+		return &remotev1.ActorCompletionReport{OperationReceipts: []*remotev1.ActorClientOperationReceipt{producedReceipt(i.GetAction(), "writer", record)}}
+	})
+	if run := f.awaitTerminal(t, id); !isRunPass(run) {
+		t.Fatalf("a run whose members are configured passes: %v", run.GetOutcome())
 	}
 }
 

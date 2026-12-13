@@ -73,6 +73,16 @@ func (o Opened) Group(actor string) string {
 	return ""
 }
 
+// Cooperative says whether the plan declares the actor a member that rebalances cooperatively.
+func (o Opened) Cooperative(actor string) bool {
+	for _, a := range o.Actors {
+		if a.GetId() == actor {
+			return a.GetCooperative()
+		}
+	}
+	return false
+}
+
 // TransactionalID is the transactional identity the plan declares for the actor, empty when it declares none or the host sent no configuration.
 func (o Opened) TransactionalID(actor string) string {
 	for _, a := range o.Actors {

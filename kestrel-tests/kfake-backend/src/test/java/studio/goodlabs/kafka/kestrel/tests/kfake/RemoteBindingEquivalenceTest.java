@@ -138,6 +138,14 @@ class RemoteBindingEquivalenceTest {
             new Case("topic-admin-expand", ConsumerBindingWorkflowTest.EXPAND_TOPIC, consumer(ConsumerClientBinding.Defect.NONE)),
             new Case("topic-admin-expand-unreported", ConsumerBindingWorkflowTest.EXPAND_TOPIC, () -> new UnreportingBinding(new ConsumerClientBinding(ConsumerClientBinding.Defect.NONE))),
             new Case("topic-admin-expand-sends-nothing", ConsumerBindingWorkflowTest.EXPAND_TOPIC, consumer(ConsumerClientBinding.Defect.SKIPS_THE_ADMIN_REQUEST)),
+            // Two members of one consumer group: the cooperative rebalance that revokes one partition of one member, and the explicit leave.
+            new Case("group-members-cooperative-churn", ConsumerBindingWorkflowTest.COOPERATIVE_CHURN, consumer(ConsumerClientBinding.Defect.NONE)),
+            new Case("group-members-cooperative-churn-unreported", ConsumerBindingWorkflowTest.COOPERATIVE_CHURN, () -> new UnreportingBinding(new ConsumerClientBinding(ConsumerClientBinding.Defect.NONE))),
+            new Case("group-members-cooperative-churn-claims-every-partition", ConsumerBindingWorkflowTest.COOPERATIVE_CHURN, consumer(ConsumerClientBinding.Defect.CLAIMS_EVERY_PARTITION)),
+            new Case("group-members-cooperative-churn-hides-the-revocations", ConsumerBindingWorkflowTest.COOPERATIVE_CHURN, consumer(ConsumerClientBinding.Defect.HIDES_THE_REVOCATIONS)),
+            new Case("group-members-explicit-leave", ConsumerBindingWorkflowTest.MEMBER_LEAVE, consumer(ConsumerClientBinding.Defect.NONE)),
+            new Case("group-members-explicit-leave-unreported", ConsumerBindingWorkflowTest.MEMBER_LEAVE, () -> new UnreportingBinding(new ConsumerClientBinding(ConsumerClientBinding.Defect.NONE))),
+            new Case("group-members-explicit-leave-claims-every-partition", ConsumerBindingWorkflowTest.MEMBER_LEAVE, consumer(ConsumerClientBinding.Defect.CLAIMS_EVERY_PARTITION)),
             // A classic transactional writer that speaks the transaction protocol itself (consumer-bound qualification, S21).
             new Case("transaction-wire-continuity", ConsumerBindingWorkflowTest.TXN_CONTINUITY, consumer(ConsumerClientBinding.Defect.NONE)),
             new Case("transaction-wire-continuity-unreported", ConsumerBindingWorkflowTest.TXN_CONTINUITY, () -> new UnreportingBinding(new ConsumerClientBinding(ConsumerClientBinding.Defect.NONE))),
@@ -175,10 +183,13 @@ class RemoteBindingEquivalenceTest {
     private static final java.util.Set<String> LANE_STORY_NOT_COMPARED = java.util.Set.of("coordinator-discovery-unreported", "acknowledged-durability-unreported",
             "metadata-produce-fetch-roundtrip-unreported", "request-triggered-leader-move-unreported", "leader-move-retry-unreported",
             "direct-consumer-retention-unreported", "group-member-lifecycle-unreported", "wire-produce-replica-shortfall-unreported", "wire-produce-duplicate-sequence-unreported",
-            "partition-read-fenced-epoch-unreported", "partition-read-future-epoch-unreported", "topic-admin-delete-unreported", "topic-admin-expand-unreported",
+            "partition-read-fenced-epoch-unreported", "partition-read-future-epoch-unreported", "topic-admin-delete-unreported", "topic-admin-expand-unreported", "group-members-cooperative-churn-unreported", "group-members-explicit-leave-unreported", "group-members-cooperative-churn-claims-every-partition", "group-members-explicit-leave-claims-every-partition",
             "transaction-wire-continuity-unreported", "transaction-wire-repeated-abort-unreported", "transaction-wire-competing-sockets-unreported", "transaction-wire-unknown-producer-reinit-unreported", "transaction-wire-wrong-epoch-recovery-unreported", "transaction-wire-fenced-end-relay-unreported", "wire-produce-v10-replica-shortfall-unreported");
 
     private static String partitionOffsetValue(int partition, long offset, String value) { return partition + "@" + offset + "=" + value; }
+
+    /** Partitions as the Go side prints them: space separated in brackets. */
+    private static String partitionsText(List<Integer> partitions) { return "[" + String.join(" ", partitions.stream().map(String::valueOf).toList()) + "]"; }
 
     private static String shapeOf(Case c, RunHandle<?> run, RunHandle.Result<?> result) {
         var out = new StringBuilder();
@@ -265,7 +276,14 @@ class RemoteBindingEquivalenceTest {
                     } else if (receipt instanceof ControlLaneReport.Quiet quiet) {
                         out.append("quiet ").append(quiet.action().value()).append(" completions=").append(quiet.completions()).append('\n');
                     } else if (receipt instanceof ControlLaneReport.Values values) {
-                        out.append("values ").append(values.action().value()).append(" [").append(String.join(" ", values.values())).append("] errors=").append(values.errors().size()).append('\n');
+                        // a member of a group that consumes two partitions is promised no order between them
+                        out.append("values ").append(values.action().value()).append(" [").append(String.join(" ", values.values().stream().sorted().toList())).append("] errors=").append(values.errors().size()).append('\n');
+                    } else if (receipt instanceof ControlLaneReport.Assignment assignment) {
+                        out.append("assignment ").append(assignment.action().value()).append(" [").append(String.join(" ", assignment.members().stream().map(m -> m.actor() + "=" + partitionsText(m.partitions())).toList())).append("]\n");
+                    } else if (receipt instanceof ControlLaneReport.PartitionBinding binding) {
+                        out.append("bound ").append(binding.action().value()).append(' ').append(binding.actor()).append(" as ").append(binding.name()).append(" owning ").append(partitionsText(binding.owned())).append('\n');
+                    } else if (receipt instanceof ControlLaneReport.Revocations revocations) {
+                        out.append("revocations ").append(revocations.action().value()).append(' ').append(revocations.actor()).append(" [").append(String.join(" ", revocations.events().stream().map(RemoteBindingEquivalenceTest::partitionsText).toList())).append("]\n");
                     }
                 }
             }

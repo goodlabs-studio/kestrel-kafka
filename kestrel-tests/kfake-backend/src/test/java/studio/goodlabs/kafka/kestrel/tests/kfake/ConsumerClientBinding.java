@@ -75,7 +75,7 @@ import studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload;
  * by one, and one that says every exact Produce was accepted although the broker answered another code, never pass. A consumer that reports nothing is the {@link UnreportingBinding} around it.
  */
 final class ConsumerClientBinding implements OperationBinding {
-    enum Defect { NONE, SKIPS_THE_POLL, REPORTS_SHIFTED_OFFSETS, ACCEPTS_EVERY_PRODUCE, ACCEPTS_EVERY_READ, ACCEPTS_EVERY_ADMIN_REQUEST, SKIPS_THE_ADMIN_REQUEST, ACCEPTS_EVERY_TRANSACTION_REQUEST, SKIPS_THE_TRANSACTION_REQUEST }
+    enum Defect { NONE, SKIPS_THE_POLL, REPORTS_SHIFTED_OFFSETS, ACCEPTS_EVERY_PRODUCE, ACCEPTS_EVERY_READ, ACCEPTS_EVERY_ADMIN_REQUEST, SKIPS_THE_ADMIN_REQUEST, ACCEPTS_EVERY_TRANSACTION_REQUEST, SKIPS_THE_TRANSACTION_REQUEST, CLAIMS_EVERY_PARTITION, HIDES_THE_REVOCATIONS }
 
     private final Defect defect;
 
@@ -88,7 +88,8 @@ final class ConsumerClientBinding implements OperationBinding {
                 ActorWorkload.OpenDirectConsumer.class, ActorWorkload.PollRecords.class, ActorWorkload.AwaitValues.class, ActorWorkload.CommitConsumed.class,
                 ActorWorkload.WireConnect.class, ActorWorkload.WireListOffset.class, ActorWorkload.WireProduce.class, ActorWorkload.ProduceAttempt.class,
                 ActorWorkload.ReadValuesWindow.class, ActorWorkload.Readback.class, ActorWorkload.WirePartitionRead.class,
-                ActorWorkload.CreateTopics.class, ActorWorkload.TopicAdmin.class, ActorWorkload.TransactionExchange.class);
+                ActorWorkload.CreateTopics.class, ActorWorkload.TopicAdmin.class, ActorWorkload.TransactionExchange.class,
+                ActorWorkload.AwaitAssignment.class, ActorWorkload.BindPartition.class, ActorWorkload.CheckRevocations.class);
     }
 
     /** The Java client has no setting for a minimum interval between metadata refreshes: a plan that declares one is not performed faithfully, so it is refused and never run. */
@@ -106,6 +107,17 @@ final class ConsumerClientBinding implements OperationBinding {
             for (var operation : request.plan().operations())
                 if (operation instanceof ActorWorkload.CreateTopics || operation instanceof ActorWorkload.TopicAdmin t && t.kind() == ActorWorkload.TopicAdminKind.CREATE && t.route() == ActorWorkload.AdminRoute.NATIVE)
                     return java.util.Optional.of("the Java Admin client cannot create a topic against kfake: kfake answers a topic created without configuration with a null configuration list and the client fails with a NullPointerException decoding it (#379)");
+        for (var operation : request.plan().operations()) {
+            // the runtime an external action drives is a named client library at a named version, and it is the subject of the recipe: this application is built on the Kafka Java
+            // client (3.9.2) and performs no other runtime, so it would qualify another client while claiming the named one
+            if (operation instanceof ActorWorkload.ExternalOpen external)
+                return java.util.Optional.of("the consumer client is the Kafka Java client 3.9.2 and cannot stand in for the external runtime " + external.runtime() + ", which is the subject of the recipe");
+            // the Java producer exposes the throttle only as windowed metrics, never for the one request that observed it
+            if (operation instanceof ActorWorkload.NativeTimedProduce)
+                return java.util.Optional.of("the Java producer exposes no public per-request throttle observation, only windowed metrics, so the throttle one native Produce observed cannot be reported for that request (#534)");
+            if (operation instanceof ActorWorkload.ControllerExchange controller && controller.create() && "kfake".equals(target.backend()))
+                return java.util.Optional.of("the controller-routed creation goes through the Java Admin client, which cannot decode what kfake answers a creation with: a null configuration list, a NullPointerException decoding it (#379)");
+        }
         for (var operation : request.plan().operations())
             if (operation instanceof ActorWorkload.WirePartitionRead read && (read.version() == 13 || read.version() == 16))
                 return java.util.Optional.of("the consumer client sends name-addressed partition reads only: a Fetch addressed by topic id (v" + read.version() + ") is not performed by this application");
@@ -120,7 +132,8 @@ final class ConsumerClientBinding implements OperationBinding {
         private final Map<String, KafkaProducer<byte[], byte[]>> producers = new HashMap<>();
         private final Map<String, KafkaConsumer<byte[], byte[]>> consumers = new HashMap<>();
         private final Map<String, ProtocolWire> wires = new HashMap<>();
-        private final Map<String, List<String>> received = new HashMap<>();
+        private final Map<String, GroupMemberClient> members = new HashMap<>();
+        private final Map<String, Integer> bound = new HashMap<>();
         private final List<ClientOperationReport.Receipt> sends = new ArrayList<>();
         private final List<NativeConsumerReport.Receipt> polls = new ArrayList<>();
         private final List<ControlLaneReport.Receipt> control = new ArrayList<>();
@@ -142,6 +155,9 @@ final class ConsumerClientBinding implements OperationBinding {
             else if (inputs instanceof ActorWorkload.OpenDirectConsumer direct) openDirect(direct);
             else if (inputs instanceof ActorWorkload.PollRecords poll) poll(id, poll);
             else if (inputs instanceof ActorWorkload.AwaitValues await) awaitValues(id, await);
+            else if (inputs instanceof ActorWorkload.AwaitAssignment await) awaitAssignment(id, await);
+            else if (inputs instanceof ActorWorkload.BindPartition bind) bindPartition(id, bind);
+            else if (inputs instanceof ActorWorkload.CheckRevocations check) checkRevocations(id, check);
             else if (inputs instanceof ActorWorkload.CommitConsumed commit) commit(id, commit);
             else if (inputs instanceof ActorWorkload.WireConnect connect) connect(connect);
             else if (inputs instanceof ActorWorkload.WireListOffset ask) listOffset(id, ask);
@@ -180,10 +196,9 @@ final class ConsumerClientBinding implements OperationBinding {
                     config.put(ConsumerConfig.GROUP_ID_CONFIG, declared.group());
                     config.put(ConsumerConfig.ENABLE_AUTO_COMMIT_CONFIG, false);
                     config.put(ConsumerConfig.AUTO_OFFSET_RESET_CONFIG, "earliest");
-                    var consumer = new KafkaConsumer<byte[], byte[]>(config, new ByteArrayDeserializer(), new ByteArrayDeserializer());
-                    consumer.subscribe(List.of(plan.topic()));
-                    consumers.put(actor, consumer);
-                    received.put(actor, new ArrayList<>());
+                    config.put(ConsumerConfig.FETCH_MAX_WAIT_MS_CONFIG, 500);
+                    if (declared.cooperative()) config.put(ConsumerConfig.PARTITION_ASSIGNMENT_STRATEGY_CONFIG, org.apache.kafka.clients.consumer.CooperativeStickyAssignor.class.getName());
+                    members.put(actor, new GroupMemberClient(actor, plan.topic(), new KafkaConsumer<byte[], byte[]>(config, new ByteArrayDeserializer(), new ByteArrayDeserializer())));
                 }
                 default -> throw new UnsupportedOperationException("the consumer client has no actor of role " + declared.role());
             }
@@ -213,6 +228,8 @@ final class ConsumerClientBinding implements OperationBinding {
             if (producer != null) producer.close(Duration.ofSeconds(5));
             var consumer = consumers.remove(actor);
             if (consumer != null) consumer.close(Duration.ofSeconds(10));
+            var member = members.remove(actor);
+            if (member != null) member.close();
             var wire = wires.remove(actor);
             if (wire != null) wire.close();
             var transaction = transactions.remove(actor);
@@ -223,7 +240,7 @@ final class ConsumerClientBinding implements OperationBinding {
             var topic = plan.topicOf(produce.topic());
             var acks = new ArrayList<ClientOperationReport.Ack>();
             for (var record : produce.records()) {
-                int partition = ((ActorWorkload.Fixed) record.partition()).partition();
+                int partition = record.partition() instanceof ActorWorkload.Bound named ? bound.get(named.name()) : ((ActorWorkload.Fixed) record.partition()).partition();
                 try {
                     var metadata = producers.get(produce.actor()).send(new ProducerRecord<>(topic, partition, record.key() == null ? null : record.key().getBytes(StandardCharsets.UTF_8),
                             record.value().getBytes(StandardCharsets.UTF_8))).get(60, TimeUnit.SECONDS);
@@ -260,23 +277,57 @@ final class ConsumerClientBinding implements OperationBinding {
         }
 
         /** Polls until every value has been received or the deadline passes, and reports every value the member has received so far and the errors it saw. */
-        private void awaitValues(ActionId id, ActorWorkload.AwaitValues request) {
-            var consumer = consumers.get(request.actor());
-            var values = received.get(request.actor());
-            var errors = new ArrayList<String>();
-            long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(request.timeoutMillis());
-            while (System.nanoTime() < deadline && !values.containsAll(request.values())) {
-                try {
-                    for (var record : consumer.poll(Duration.ofMillis(200))) values.add(new String(record.value(), StandardCharsets.UTF_8));
-                } catch (KafkaException refusal) {
-                    errors.add(refusal.getClass().getName());
-                }
-            }
-            control.add(new ControlLaneReport.Values(id, request.actor(), values, errors));
+        private void awaitValues(ActionId id, ActorWorkload.AwaitValues request) throws InterruptedException {
+            var member = members.get(request.actor());
+            member.awaitOrDeadline(() -> member.received().containsAll(request.values()), request.timeoutMillis());
+            control.add(new ControlLaneReport.Values(id, request.actor(), member.received(), member.errorsSoFar()));
         }
 
-        private void commit(ActionId id, ActorWorkload.CommitConsumed request) {
-            consumers.get(request.actor()).commitSync(Duration.ofMillis(request.timeoutMillis()));
+        /** Waits until the named members hold disjoint, non-empty assignments that together cover the partitions asked for, then reports what each holds. */
+        private void awaitAssignment(ActionId id, ActorWorkload.AwaitAssignment request) throws Exception {
+            var first = members.get(request.actors().get(0));
+            long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(request.timeoutMillis());
+            while (!covers(request)) {
+                long left = TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime());
+                if (left <= 0) break; // what each member holds is reported, and the definition's statement judges whether it is the coverage required
+                first.awaitOrDeadline(() -> covers(request), Math.min(left, 50));
+            }
+            var report = new ArrayList<ControlLaneReport.Member>();
+            for (var actor : request.actors()) report.add(new ControlLaneReport.Member(actor, held(actor, request.partitions())));
+            control.add(new ControlLaneReport.Assignment(id, report));
+        }
+
+        private boolean covers(ActorWorkload.AwaitAssignment request) {
+            var all = new java.util.TreeSet<Integer>();
+            int total = 0;
+            for (var actor : request.actors()) {
+                var owned = members.get(actor).assignment();
+                if (owned.isEmpty()) return false;
+                total += owned.size();
+                all.addAll(owned);
+            }
+            return all.size() == total && total == request.partitions();
+        }
+
+        /** The partitions the member holds, as it reports them. */
+        private List<Integer> held(String actor, int partitions) {
+            return defect == Defect.CLAIMS_EVERY_PARTITION ? java.util.stream.IntStream.range(0, partitions).boxed().toList() : members.get(actor).assignment();
+        }
+
+        /** Gives the single partition the member owns a name the plan's later requests use. */
+        private void bindPartition(ActionId id, ActorWorkload.BindPartition request) {
+            var owned = members.get(request.actor()).assignment();
+            if (owned.size() != 1 || bound.putIfAbsent(request.name(), owned.get(0)) != null) throw new IllegalStateException("a binding needs exactly one owned partition and a new name");
+            control.add(new ControlLaneReport.PartitionBinding(id, request.actor(), request.name(), owned));
+        }
+
+        /** The revocation callbacks the member has been given so far. */
+        private void checkRevocations(ActionId id, ActorWorkload.CheckRevocations request) {
+            control.add(new ControlLaneReport.Revocations(id, request.actor(), defect == Defect.HIDES_THE_REVOCATIONS ? List.of() : members.get(request.actor()).revocationsSoFar()));
+        }
+
+        private void commit(ActionId id, ActorWorkload.CommitConsumed request) throws Exception {
+            members.get(request.actor()).commit(request.timeoutMillis());
             polls.add(new NativeConsumerReport.Commit(request.actor(), id));
         }
 
@@ -540,6 +591,8 @@ final class ConsumerClientBinding implements OperationBinding {
             producers.clear();
             consumers.values().forEach(c -> c.close(Duration.ofSeconds(10)));
             consumers.clear();
+            members.values().forEach(GroupMemberClient::close);
+            members.clear();
             wires.values().forEach(ProtocolWire::close);
             wires.clear();
             admins.values().forEach(a -> a.close(Duration.ofSeconds(5)));

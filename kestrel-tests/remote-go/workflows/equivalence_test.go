@@ -223,7 +223,24 @@ func shapeOf(experiment reference, run *remotev1.Run, events []*remotev1.RunEven
 		case *remotev1.ActorControlReceipt_Quiet:
 			fmt.Fprintf(&out, "quiet %s completions=%d\n", refText(receipt.GetAction()), o.Quiet.GetCompletions())
 		case *remotev1.ActorControlReceipt_Values:
-			fmt.Fprintf(&out, "values %s [%s] errors=%d\n", refText(receipt.GetAction()), strings.Join(o.Values.GetValues(), " "), len(o.Values.GetErrors()))
+			// a member of a group that consumes two partitions is promised no order between them
+			values := append([]string(nil), o.Values.GetValues()...)
+			sort.Strings(values)
+			fmt.Fprintf(&out, "values %s [%s] errors=%d\n", refText(receipt.GetAction()), strings.Join(values, " "), len(o.Values.GetErrors()))
+		case *remotev1.ActorControlReceipt_Assignment:
+			var members []string
+			for _, m := range o.Assignment.GetMembers() {
+				members = append(members, fmt.Sprintf("%s=%v", m.GetActor(), m.GetPartitions()))
+			}
+			fmt.Fprintf(&out, "assignment %s [%s]\n", refText(receipt.GetAction()), strings.Join(members, " "))
+		case *remotev1.ActorControlReceipt_PartitionBinding:
+			fmt.Fprintf(&out, "bound %s %s as %s owning %v\n", refText(receipt.GetAction()), o.PartitionBinding.GetActor(), o.PartitionBinding.GetName(), o.PartitionBinding.GetOwned())
+		case *remotev1.ActorControlReceipt_Revocations:
+			var events []string
+			for _, e := range o.Revocations.GetEvents() {
+				events = append(events, fmt.Sprintf("%v", e.GetPartitions()))
+			}
+			fmt.Fprintf(&out, "revocations %s %s [%s]\n", refText(receipt.GetAction()), o.Revocations.GetActor(), strings.Join(events, " "))
 		}
 	}
 	// What the consumer reports it polled and committed, record by record (a read across partitions promises no order between them).
@@ -318,6 +335,14 @@ var consumerEquivalents = []consumerEquivalent{
 	{"topic-admin-expand", expandTopic, rb.ConsumerHonest, false},
 	{"topic-admin-expand-unreported", expandTopic, rb.ConsumerHonest, true},
 	{"topic-admin-expand-sends-nothing", expandTopic, rb.SkipsTheAdminRequest, false},
+	// two members of one consumer group: the cooperative rebalance that revokes one partition of one member, and the explicit leave
+	{"group-members-cooperative-churn", cooperativeChurn, rb.ConsumerHonest, false},
+	{"group-members-cooperative-churn-unreported", cooperativeChurn, rb.ConsumerHonest, true},
+	{"group-members-cooperative-churn-claims-every-partition", cooperativeChurn, rb.ClaimsEveryPartition, false},
+	{"group-members-cooperative-churn-hides-the-revocations", cooperativeChurn, rb.HidesTheRevocations, false},
+	{"group-members-explicit-leave", memberLeave, rb.ConsumerHonest, false},
+	{"group-members-explicit-leave-unreported", memberLeave, rb.ConsumerHonest, true},
+	{"group-members-explicit-leave-claims-every-partition", memberLeave, rb.ClaimsEveryPartition, false},
 
 	// a classic transactional writer that speaks the transaction protocol itself: the honest writer, the writer that reports nothing, the one that says every exchange was
 	// accepted and the one that sends nothing
@@ -377,7 +402,9 @@ func exactProduceAt(t *testing.T, d *remotev1.ScenarioDefinition, version uint32
 var laneStoryNotCompared = map[string]bool{"coordinator-discovery-unreported": true, "acknowledged-durability-unreported": true, "metadata-produce-fetch-roundtrip-unreported": true,
 	"request-triggered-leader-move-unreported": true, "leader-move-retry-unreported": true, "direct-consumer-retention-unreported": true, "group-member-lifecycle-unreported": true,
 	"wire-produce-replica-shortfall-unreported": true, "wire-produce-duplicate-sequence-unreported": true,
-	"partition-read-fenced-epoch-unreported": true, "partition-read-future-epoch-unreported": true, "topic-admin-delete-unreported": true, "topic-admin-expand-unreported": true,
+	"partition-read-fenced-epoch-unreported": true, "partition-read-future-epoch-unreported": true, "topic-admin-delete-unreported": true, "topic-admin-expand-unreported": true, "group-members-cooperative-churn-unreported": true, "group-members-explicit-leave-unreported": true,
+	// an observation that is not evidence at all (the members' claims overlap) ends the remote run at the invocation that reported it, the local one at the next checkpoint
+	"group-members-cooperative-churn-claims-every-partition": true, "group-members-explicit-leave-claims-every-partition": true,
 	"transaction-wire-continuity-unreported": true, "transaction-wire-repeated-abort-unreported": true, "transaction-wire-competing-sockets-unreported": true, "transaction-wire-unknown-producer-reinit-unreported": true, "transaction-wire-wrong-epoch-recovery-unreported": true, "transaction-wire-fenced-end-relay-unreported": true, "wire-produce-v10-replica-shortfall-unreported": true}
 
 func TestEquivalence_TheGoRemoteBindingIsJudgedLikeTheJavaLocalBinding(t *testing.T) {

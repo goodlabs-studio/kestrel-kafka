@@ -4626,6 +4626,9 @@ message BindingActor {
   // What kind of client the plan declares the actor to be: a producer, a member of a consumer group, a directly assigned consumer, an exact-wire connection.
   // Open and Close address an actor by id only, and a consumer must know which client to create for it. Configuration only, like the rest.
   WorkloadActorRole role = 6;
+  // Whether a member of a consumer group rebalances cooperatively (the cooperative-sticky assignor) rather than eagerly: a member created without it would give up every
+  // partition at each rebalance, which is another behaviour from the one the plan declares. Configuration only, like the rest.
+  bool cooperative = 7;
 }
 
 // Perform ONE operation. `request` is the closed typed ActorAction with its INPUTS only: every embedded expectation is cleared, and a consumer is

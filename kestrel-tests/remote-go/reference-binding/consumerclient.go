@@ -43,6 +43,10 @@ const (
 	AcceptsEveryTransactionRequest
 	// SkipsTheTransactionRequest sends no transaction request and reports every one accepted, with an identity of its own making.
 	SkipsTheTransactionRequest
+	// ClaimsEveryPartition reports that every member of the group holds every partition, whatever it was assigned.
+	ClaimsEveryPartition
+	// HidesTheRevocations reports that no partition was ever revoked from a member.
+	HidesTheRevocations
 )
 
 // ConsumerClient is a team's consumer application: the order publisher (a publisher on franz-go), a directly assigned consumer that resets by a policy, a
@@ -59,11 +63,12 @@ type ConsumerClient struct {
 	wires     map[string]*groupWire
 	admins    map[string]*kgo.Client
 	txns      map[string]*txnWriter
+	members   map[string]*groupMember
 }
 
 // NewConsumerClient is the application; the defect is its negative control.
 func NewConsumerClient(defect ConsumerDefect) *ConsumerClient {
-	return &ConsumerClient{publisher: NewOrderPublisher(true), defect: defect, consumers: map[string]*kgo.Client{}, received: map[string][]string{}, wires: map[string]*groupWire{}, admins: map[string]*kgo.Client{}, txns: map[string]*txnWriter{}}
+	return &ConsumerClient{publisher: NewOrderPublisher(true), defect: defect, consumers: map[string]*kgo.Client{}, received: map[string][]string{}, wires: map[string]*groupWire{}, admins: map[string]*kgo.Client{}, txns: map[string]*txnWriter{}, members: map[string]*groupMember{}}
 }
 
 // Binding registers the publisher's operations and the consumer's.
@@ -84,6 +89,9 @@ func (c *ConsumerClient) Binding() *Binding {
 	binding.Operations["topic_admin"] = c.topicAdmin
 	binding.Operations["transaction_exchange"] = c.transactionExchange
 	binding.Operations["read_values_window"] = c.readValuesWindow
+	binding.Operations["await_assignment"] = c.awaitAssignment
+	binding.Operations["bind_partition"] = c.bindPartition
+	binding.Operations["check_revocations"] = c.checkRevocations
 	return binding
 }
 
@@ -118,6 +126,10 @@ func (c *ConsumerClient) releaseClients() {
 		t.close()
 		delete(c.txns, actor)
 	}
+	for actor, m := range c.members {
+		m.close()
+		delete(c.members, actor)
+	}
 }
 
 func (c *ConsumerClient) open(ctx context.Context, call *Call) (*remotev1.ActorCompletionReport, error) {
@@ -125,14 +137,17 @@ func (c *ConsumerClient) open(ctx context.Context, call *Call) (*remotev1.ActorC
 	switch call.Opened.Role(actor) {
 	case remotev1.WorkloadActorRole_WORKLOAD_ACTOR_ROLE_CONSUMER:
 		// a member of the group the plan declares for it: it joins as it polls and keeps its membership by the client's own heartbeat
-		client, err := kgo.NewClient(kgo.SeedBrokers(call.Opened.BootstrapServers...), kgo.ClientID(call.Opened.ClientIDPrefix+"."+actor), kgo.ConsumerGroup(call.Opened.Group(actor)),
-			kgo.ConsumeTopics(call.Opened.Topic), kgo.ConsumeResetOffset(kgo.NewOffset().AtStart()), kgo.DisableAutoCommit())
+		opts := []kgo.Opt{kgo.SeedBrokers(call.Opened.BootstrapServers...), kgo.ClientID(call.Opened.ClientIDPrefix + "." + actor), kgo.ConsumerGroup(call.Opened.Group(actor)),
+			kgo.ConsumeTopics(call.Opened.Topic), kgo.ConsumeResetOffset(kgo.NewOffset().AtStart()), kgo.DisableAutoCommit(), kgo.FetchMaxWait(500 * time.Millisecond)}
+		if call.Opened.Cooperative(actor) {
+			opts = append(opts, kgo.Balancers(kgo.CooperativeStickyBalancer()))
+		}
+		member, err := newGroupMember(opts)
 		if err != nil {
 			return nil, err
 		}
 		c.mu.Lock()
-		c.consumers[actor] = client
-		c.received[actor] = nil
+		c.members[actor] = member
 		c.mu.Unlock()
 		return nil, nil
 	case remotev1.WorkloadActorRole_WORKLOAD_ACTOR_ROLE_WIRE:
@@ -173,7 +188,12 @@ func (c *ConsumerClient) close(ctx context.Context, call *Call) (*remotev1.Actor
 		t.close()
 		delete(c.txns, actor)
 	}
+	member, hasMember := c.members[actor]
+	delete(c.members, actor)
 	c.mu.Unlock()
+	if hasMember {
+		member.close() // leaves the group
+	}
 	return c.publisher.closePublisher(ctx, call)
 }
 
@@ -281,34 +301,29 @@ func (c *ConsumerClient) pollRecords(ctx context.Context, call *Call) (*remotev1
 // awaitValues polls until every value has been received or the deadline passes, and reports every value the member has received so far and the errors it saw.
 func (c *ConsumerClient) awaitValues(ctx context.Context, call *Call) (*remotev1.ActorCompletionReport, error) {
 	action := call.Action.GetAwaitValues()
-	client, err := c.consumerOf(action.GetActor())
+	member, err := c.memberOf(action.GetActor())
 	if err != nil {
 		return nil, err
 	}
-	var failures []string
-	deadline := time.Now().Add(millis(action.GetTimeoutMillis()))
-	for time.Now().Before(deadline) && !c.hasAll(action.GetActor(), action.GetValues()) {
-		slice, cancel := context.WithTimeout(ctx, 200*time.Millisecond)
-		fetches := client.PollFetches(slice)
-		cancel()
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
+	wanted := action.GetValues()
+	if _, err := member.await(ctx, func() bool {
+		have := map[string]bool{}
+		for _, v := range member.values {
+			have[v] = true
 		}
-		for _, failure := range fetches.Errors() {
-			if errors.Is(failure.Err, context.DeadlineExceeded) || errors.Is(failure.Err, context.Canceled) {
-				continue
+		for _, v := range wanted {
+			if !have[v] {
+				return false
 			}
-			failures = append(failures, failure.Err.Error())
 		}
-		fetches.EachRecord(func(r *kgo.Record) {
-			c.mu.Lock()
-			c.received[action.GetActor()] = append(c.received[action.GetActor()], string(r.Value))
-			c.mu.Unlock()
-		})
+		return true
+	}, millis(action.GetTimeoutMillis())); err != nil {
+		return nil, err
 	}
-	c.mu.Lock()
-	values := append([]string(nil), c.received[action.GetActor()]...)
-	c.mu.Unlock()
+	member.mu.Lock()
+	values := append([]string(nil), member.values...)
+	failures := append([]string(nil), member.errors...)
+	member.mu.Unlock()
 	return &remotev1.ActorCompletionReport{ControlReceipts: []*remotev1.ActorControlReceipt{{Action: call.Ref,
 		Observation: &remotev1.ActorControlReceipt_Values{Values: &remotev1.ActorValuesSnapshot{Actor: action.GetActor(), Values: values, Errors: failures}}}}}, nil
 }
@@ -331,10 +346,11 @@ func (c *ConsumerClient) hasAll(actor string, values []string) bool {
 // commitConsumed commits the position of everything the member has consumed, and reports that it did.
 func (c *ConsumerClient) commitConsumed(ctx context.Context, call *Call) (*remotev1.ActorCompletionReport, error) {
 	action := call.Action.GetCommitConsumed()
-	client, err := c.consumerOf(action.GetActor())
+	member, err := c.memberOf(action.GetActor())
 	if err != nil {
 		return nil, err
 	}
+	client := member.client
 	bound, cancel := context.WithTimeout(ctx, millis(action.GetTimeoutMillis()))
 	defer cancel()
 	if err := client.CommitUncommittedOffsets(bound); err != nil {

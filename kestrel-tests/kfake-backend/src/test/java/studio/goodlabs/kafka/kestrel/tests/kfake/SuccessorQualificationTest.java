@@ -97,6 +97,23 @@ class SuccessorQualificationTest {
      */
     private static final Map<Recorded, String> DERIVED = Map.of(new Recorded(ConsumerBindingWorkflowTest.SHORTFALL, "every exact Produce at v10"), "the exact Produce at version 10");
 
+    /** The experiments the team's order publisher performs beside the successors of the retired phase recipes (the first catalogue the equivalence fixtures were recorded for). */
+    private static final List<Catalogue.Reference> PUBLISHER_BOUND = List.of(new Catalogue.Reference("produce.before-apply-disconnect-idempotent", "4"),
+            new Catalogue.Reference("produce.held-head-pipeline", "5"), new Catalogue.Reference("produce.unknown-producer-recovery", "2"),
+            new Catalogue.Reference("produce.existing-client-leader-move", "4"));
+
+    /**
+     * The ledger is exact: the experiments the fixtures record are the successors, the recipes the consumer application performs and the ones the order publisher performs, and
+     * no other. A fixture for an experiment that no list claims, or a claim that no fixture backs, is a ledger that says more or less than what ran.
+     */
+    @Test void theExperimentsTheFixturesRecordAreExactlyTheOnesClaimedQualifiedAndNoOther() throws IOException {
+        var claimed = new java.util.TreeSet<String>();
+        for (var list : List.of(SUCCESSORS, CONSUMER_BOUND, PUBLISHER_BOUND)) list.forEach(r -> claimed.add(r.id() + " " + r.revision()));
+        var recorded = new java.util.TreeSet<String>();
+        recordedRuns().keySet().forEach(r -> recorded.add(r.id() + " " + r.revision()));
+        assertThat(recorded).as("the experiments with a recorded run").isEqualTo(claimed);
+    }
+
     @Test void everyDerivedExperimentIsQualifiedByARecordedPositiveAndNegativeRunOnBothSurfaces() throws IOException {
         var runs = recordedRuns(true);
         assertThat(runs.keySet()).as("a derived fixture is qualified here or it claims nothing: the derived experiments the fixtures record are exactly those listed").isEqualTo(DERIVED.keySet());

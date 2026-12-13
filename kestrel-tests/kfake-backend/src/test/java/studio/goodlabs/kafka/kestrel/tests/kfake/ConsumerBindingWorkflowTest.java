@@ -58,6 +58,9 @@ class ConsumerBindingWorkflowTest {
     static final Catalogue.Reference DELETE_TOPICS = new Catalogue.Reference("admin.multi-resource-delete-topics", "2");
     static final Catalogue.Reference EXPAND_TOPIC = new Catalogue.Reference("admin.expand-alter-topic", "2");
     static final Catalogue.Reference NOT_CONTROLLER = new Catalogue.Reference("admin.not-controller-recovery", "3");
+    /** Two members of one consumer group: the cooperative rebalance that revokes one partition of one member, and the explicit leave that hands every partition to the one that stays. */
+    static final Catalogue.Reference COOPERATIVE_CHURN = new Catalogue.Reference("consumer.cooperative-member-churn", "3");
+    static final Catalogue.Reference MEMBER_LEAVE = new Catalogue.Reference("consumer.explicit-member-leave", "3");
     /** A classic transactional writer that speaks the transaction protocol itself: the commit and the abort on one identity, the refusals the broker gives a stale or a competing writer, and the recovery. */
     static final Catalogue.Reference TXN_CONTINUITY = new Catalogue.Reference("transaction.wire-commit-abort-continuity", "5");
     static final Catalogue.Reference TXN_REPEATED_ABORT = new Catalogue.Reference("transaction.wire-repeated-abort", "5");
@@ -68,7 +71,7 @@ class ConsumerBindingWorkflowTest {
     static final List<Catalogue.Reference> TRANSACTION_RECIPES = List.of(TXN_CONTINUITY, TXN_REPEATED_ABORT, TXN_COMPETING, TXN_REINIT, TXN_WRONG_EPOCH, TXN_FENCED_END);
     /** Exactly the recipes the Java consumer application performs in this suite, and so the ones whose qualification {@link SuccessorQualificationTest} holds to recorded runs. */
     static final List<Catalogue.Reference> RECIPES = java.util.stream.Stream.concat(
-            List.of(RETENTION, LIFECYCLE, SHORTFALL, DUPLICATE, FENCED_EPOCH, FUTURE_EPOCH, DELETE_TOPICS, EXPAND_TOPIC).stream(), TRANSACTION_RECIPES.stream()).toList();
+            List.of(RETENTION, LIFECYCLE, SHORTFALL, DUPLICATE, FENCED_EPOCH, FUTURE_EPOCH, DELETE_TOPICS, EXPAND_TOPIC, COOPERATIVE_CHURN, MEMBER_LEAVE).stream(), TRANSACTION_RECIPES.stream()).toList();
 
     private static ExecutionTarget target(SidecarProcess sidecar) { return new ExecutionTarget("kfake", Map.of("address", sidecar.address())); }
 
@@ -162,6 +165,20 @@ class ConsumerBindingWorkflowTest {
         }
     }
 
+    @Test void aGroupMemberThatClaimsPartitionsItDoesNotHoldOrHidesTheRevocationsItWasGivenIsFailedNeverAPass() throws Exception {
+        try (var sidecar = new SidecarProcess(0);
+                var registry = BackendRegistry.of(List.of(new KfakeBackendProvider()));
+                var kestrel = Kestrel.builder().sharedRegistry(registry).build()) {
+            for (var recipe : List.of(COOPERATIVE_CHURN, MEMBER_LEAVE)) {
+                var outcome = bound(kestrel, sidecar, recipe, new ConsumerClientBinding(ConsumerClientBinding.Defect.CLAIMS_EVERY_PARTITION));
+                // every member claiming every partition is not an assignment at all (the claims overlap): the run is Invalid, never a pass
+                assertThat(outcome).as("an assignment that is not the one the member held, %s: %s", recipe, outcome).isInstanceOfAny(ScenarioOutcome.Failed.class, ScenarioOutcome.Invalid.class);
+            }
+            var hidden = bound(kestrel, sidecar, COOPERATIVE_CHURN, new ConsumerClientBinding(ConsumerClientBinding.Defect.HIDES_THE_REVOCATIONS));
+            assertThat(hidden).as("a revocation the member was given and did not report: %s", hidden).isInstanceOf(ScenarioOutcome.Failed.class);
+        }
+    }
+
     @Test void aTransactionalWriterThatSaysEveryExchangeSucceededOrThatSendsNothingIsFailedOnTheBrokersOwnEvidenceNeverAPass() throws Exception {
         try (var sidecar = new SidecarProcess(0);
                 var registry = BackendRegistry.of(List.of(new KfakeBackendProvider()));
@@ -185,12 +202,18 @@ class ConsumerBindingWorkflowTest {
      * a gap in the admission of receipts. The Java client has no ungrouped topic subscription and no setting for a minimum interval between metadata refreshes; its Admin client cannot decode
      * what kfake answers a creation with; the exact controller routes of the administration exchange need a socket to the controller that a binding is not given.
      */
-    private static final Map<String, String> REFUSED = Map.of(
-            "consumer.subscription-all-partitions", "ungrouped subscription",
-            "produce.replica-shortfall-before-apply", "minimum metadata refresh age",
-            "admin.multi-resource-create-topics", "NullPointerException decoding it",
-            "admin.not-controller-recovery", "NullPointerException decoding it",
-            "admin.validate-only", "needs a socket to the controller");
+    private static final Map<String, String> REFUSED = Map.ofEntries(
+            Map.entry("consumer.subscription-all-partitions", "ungrouped subscription"),
+            Map.entry("produce.replica-shortfall-before-apply", "minimum metadata refresh age"),
+            Map.entry("admin.multi-resource-create-topics", "NullPointerException decoding it"),
+            Map.entry("admin.not-controller-recovery", "NullPointerException decoding it"),
+            Map.entry("admin.validate-only", "needs a socket to the controller"),
+            Map.entry("metadata.controller-advertisement-follow", "NullPointerException decoding it"),
+            Map.entry("client.throttle-response-and-recovery", "per-request throttle observation"),
+            Map.entry("client.java4-broker-roll", "apache-kafka-java:4.1.2"),
+            Map.entry("client.java37-broker-roll", "apache-kafka-java:3.7.0"),
+            Map.entry("client.librdkafka-broker-roll", "librdkafka-kcat:1.7.1"),
+            Map.entry("client.sarama-broker-roll", "sarama:3.6-profile"));
 
     @Test void aRecipeThatTheJavaClientCannotPerformFaithfullyIsRefusedAtPreflightWithTheBlockerNamed() throws Exception {
         try (var sidecar = new SidecarProcess(0);

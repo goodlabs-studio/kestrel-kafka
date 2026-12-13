@@ -53,6 +53,9 @@ var (
 	// the native administration client
 	deleteTopics = reference{"admin.multi-resource-delete-topics", "2"}
 	expandTopic  = reference{"admin.expand-alter-topic", "2"}
+	// two members of one consumer group
+	cooperativeChurn = reference{"consumer.cooperative-member-churn", "3"}
+	memberLeave      = reference{"consumer.explicit-member-leave", "3"}
 	// a classic transactional writer that speaks the transaction protocol itself
 	txnContinuity = reference{"transaction.wire-commit-abort-continuity", "5"}
 	txnRepeatedAbort = reference{"transaction.wire-repeated-abort", "5"}
