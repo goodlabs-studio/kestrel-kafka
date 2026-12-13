@@ -34,6 +34,7 @@ public final class ActionInputs {
                 // answer in their own receipts, which are admitted with the whole completion, so they are not handed to a binding.
                 || action instanceof ActorWorkload.WireConnect || action instanceof ActorWorkload.WireProduce || action instanceof ActorWorkload.WireListOffset
                 || action instanceof ActorWorkload.PartitionedOffsetCommit || action instanceof ActorWorkload.PartitionedOffsetFetch
+                || action instanceof ActorWorkload.LookupCoordinator || action instanceof ActorWorkload.InitAtCoordinator || action instanceof ActorWorkload.BindGroupCoordinator || action instanceof ActorWorkload.BatchOffsetFetch
                 || action instanceof ActorWorkload.GroupExchange || action instanceof ActorWorkload.TransactionExchange || action instanceof ActorWorkload.EstablishRouting
                 || action instanceof ActorWorkload.WirePartitionRead && !TopicIdFetchAdmission.typed(action);
     }

@@ -23,7 +23,7 @@ final class ReceiptAdmissionCases {
     private static Map<studio.goodlabs.kafka.kestrel.domain.identity.ActionId,Action> actions(Action... values){var all=new java.util.LinkedHashMap<studio.goodlabs.kafka.kestrel.domain.identity.ActionId,Action>();for(int i=0;i<values.length;i++)all.put(studio.goodlabs.kafka.kestrel.domain.identity.ActionId.legacy(i+1),values[i]);return all;}
     static void batchAndDeparture(){
         var a=new GroupOffsetResult("g",0,OptionalLong.of(10));var b=new GroupOffsetResult("h",14,OptionalLong.empty());
-        var plan=actions(new BatchOffsetFetch("wire",0,List.of(a,b),BOUND));
+        var plan=actions(new BatchOffsetFetch("wire",0,List.of(a.group(),b.group()),BOUND));
         var r=new BatchOffsetFetchReport.Receipt("wire",ActionId.legacy(1),List.of(a,b));
         pass(()->ActorReceiptFamilies.batchOffsets(plan,List.of(r)));
         reject(()->ActorReceiptFamilies.batchOffsets(plan,List.of()));
@@ -62,7 +62,7 @@ final class ReceiptAdmissionCases {
         reject(()->ActorReceiptFamilies.keyed(plan,List.of(p,new KeyedBatchReport.Receipt("reader",ActionId.legacy(2),List.of(a,new KeyedBatchReport.Record(3,0,"wrong","b"))))));
     }
     static void coordinator(){
-        var plan=actions(new LookupCoordinator("probe",CoordinatorKind.GROUP,4,List.of(new CoordinatorKey("g",0)),false,BOUND),new BindGroupCoordinator("member","probe",ActionRef.legacy(1),BOUND),new LookupCoordinator("probe",CoordinatorKind.TRANSACTION,3,List.of(new CoordinatorKey("txn",0)),false,BOUND),new InitAtCoordinator("probe",ActionRef.legacy(3),"txn",CoordinatorRoute.OTHER,16,BOUND));
+        var plan=actions(new LookupCoordinator("probe",CoordinatorKind.GROUP,4,List.of("g"),false,BOUND),new BindGroupCoordinator("member","probe",ActionRef.legacy(1),BOUND),new LookupCoordinator("probe",CoordinatorKind.TRANSACTION,3,List.of("txn"),false,BOUND),new InitAtCoordinator("probe",ActionRef.legacy(3),"txn",CoordinatorRoute.OTHER,BOUND));
         var g=new CoordinatorDiscoveryReport.Lookup("probe",ActionId.legacy(1),CoordinatorKind.GROUP,4,1,List.of(),List.of(new CoordinatorDiscoveryReport.Key("g",0,0,"zero:9092")));
         var t=new CoordinatorDiscoveryReport.Lookup("probe",ActionId.legacy(3),CoordinatorKind.TRANSACTION,3,1,List.of(),List.of(new CoordinatorDiscoveryReport.Key("txn",0,0,"zero:9092")));
         var init=new CoordinatorDiscoveryReport.Init("probe",ActionId.legacy(4),ActionId.legacy(3),"txn",1,16,"one:9092");

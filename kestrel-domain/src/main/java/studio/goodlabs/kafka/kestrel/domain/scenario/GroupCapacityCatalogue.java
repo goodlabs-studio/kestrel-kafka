@@ -32,7 +32,7 @@ final class GroupCapacityCatalogue {
         actions.add(new Open("lookup"));actions.add(new Open("first"));actions.add(new Open("second"));
         at("before-lookup",topology("before-lookup"));
         int ordinal=actions.size()+1;var keys=List.of(new CoordinatorKey(group,0));
-        actions.add(new LookupCoordinator("lookup",CoordinatorKind.GROUP,3,keys,false,20000));
+        actions.add(new LookupCoordinator("lookup",CoordinatorKind.GROUP,3,keyNames(keys),false,20000));
         at("after-lookup",topology("after-lookup"));
         assertions.add(new CoordinatorLookupOracle("lookup",ActionRef.legacy(ordinal),"before-lookup","after-lookup",CoordinatorKind.GROUP,3,keys,Optional.empty()));
         actions.add(new BindGroupCoordinator("first","lookup",ActionRef.legacy(ordinal),20000));

@@ -3037,9 +3037,10 @@ message ActorLookupCoordinator {
   string actor = 1;
   CoordinatorKind kind = 2;
   uint32 version = 3;
-  repeated CoordinatorKeyExpectation keys = 4;
+  reserved 4; reserved "keys"; // what each key must answer is the definition's CoordinatorLookupAssertion (#525, S21)
   bool retry_retriable = 5;
   uint32 timeout_millis = 6;
+  repeated string key_names = 7;
 }
 message ActorBindGroupCoordinator { string actor = 1; string lookup_actor = 2; ActionRef lookup = 103 [(legacy_ordinal) = {name: "lookup_ordinal" number: 3}]; uint32 timeout_millis = 4;  reserved 3; reserved "lookup_ordinal"; }
 message ActorInitAtCoordinator {
@@ -3047,13 +3048,13 @@ message ActorInitAtCoordinator {
   ActionRef lookup = 102 [(legacy_ordinal) = {name: "lookup_ordinal" number: 2}];
   string key = 3;
   CoordinatorRoute route = 4;
-  optional int32 expected_error = 5;
+  reserved 5; reserved "expected_error"; // the answer it must give is the definition's CoordinatorInitAssertion (#525, S21)
   uint32 timeout_millis = 6;
   reserved 2; reserved "lookup_ordinal";
 }
 // One exact OffsetFetch v8 on an existing group connection. Success carries one offset; group errors carry none.
 message GroupOffsetResult { string group = 1; optional int32 error_code = 2; optional int64 offset = 3; }
-message ActorBatchOffsetFetch { string actor = 1; uint32 partition = 2; repeated GroupOffsetResult groups = 3; uint32 timeout_millis = 4; }
+message ActorBatchOffsetFetch { string actor = 1; uint32 partition = 2; reserved 3; reserved "groups"; uint32 timeout_millis = 4; repeated string group_names = 5; }
 message ActorBatchOffsetObservation { ActionRef action = 101 [(legacy_ordinal) = {name: "action_ordinal" number: 1}]; repeated GroupOffsetResult groups = 2;  reserved 1; reserved "action_ordinal"; }
 // What one partition of a multi-partition group offset request answers: its own Kafka error code and the committed offset. `offset` is unset for a
 // partition that has no commit (a fetch answering no offset, with no error) and for a partition whose answer was an error.

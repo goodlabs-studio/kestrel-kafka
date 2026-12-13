@@ -176,7 +176,7 @@ class ActorWorkloadCodecTest {
     }
 
     @Test void coordinatorLookupAndBoundInitRoundTripAndAreDigestBound() {
-        var entry=Catalogue.instantiate("transaction.coordinator-discovery","3",Map.of());
+        var entry=Catalogue.instantiate("transaction.coordinator-discovery","4",Map.of());
         var d=DefinitionEncoder.definition(entry);
         assertEquals(entry.actorWorkload().orElseThrow(),ActorWorkloadCodec.decode(d.getWorkload().getActorPlan()));
         assertDoesNotThrow(()->RemoteScenarios.toPlan(d,true));

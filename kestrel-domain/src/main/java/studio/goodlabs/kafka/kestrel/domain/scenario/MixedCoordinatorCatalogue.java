@@ -30,7 +30,7 @@ final class MixedCoordinatorCatalogue {
         var fault=new RuleId("mixed-coordinator-answer");
         at(actions,steps,"before",topology("before",groups),new Step.Inject(new FaultRule(fault,new RequestSelector(KafkaApiKey.of(10),Optional.empty(),Optional.empty(),new Occurrence(1,OccurrenceScope.CLUSTER)),RequestPhase.BEFORE_SEND,new RuleAction.PatchResponse(List.of(new ResponsePatch.SetCoordinatorError(b,KafkaErrorCode.of(15)))))));
         var keys=List.of(new CoordinatorKey(a,0),new CoordinatorKey(b,15),new CoordinatorKey(c,0));int first=actions.size()+1;
-        actions.add(new LookupCoordinator("probe",CoordinatorKind.GROUP,4,keys,false,20000));
+        actions.add(new LookupCoordinator("probe",CoordinatorKind.GROUP,4,keyNames(keys),false,20000));
         at(actions,steps,"mixed",topology("mixed",groups));
         assertions.add(new CoordinatorLookupOracle("probe",ActionRef.legacy(first),"before","mixed",CoordinatorKind.GROUP,4,keys,Optional.of(fault)));
         var wire=new WireExpectations();
@@ -39,7 +39,7 @@ final class MixedCoordinatorCatalogue {
         // Check the first member again after the second has joined, as in the original test.
         steps.add(steps.size()-1,witness("both-members-a",new StateQuery.GroupState(a)));
         assertions.add(StateFacts.members(a,"both-members-a",1,"joined-a-membership",StateInvariant.MembershipRelation.SAME,""));
-        int retry=actions.size()+1;var retryKeys=List.of(new CoordinatorKey(b,0));actions.add(new LookupCoordinator("probe",CoordinatorKind.GROUP,4,retryKeys,false,20000));
+        int retry=actions.size()+1;var retryKeys=List.of(new CoordinatorKey(b,0));actions.add(new LookupCoordinator("probe",CoordinatorKind.GROUP,4,keyNames(retryKeys),false,20000));
         at(actions,steps,"recovered",topology("recovered",groups));
         assertions.add(new CoordinatorLookupOracle("probe",ActionRef.legacy(retry),"joined-c","recovered",CoordinatorKind.GROUP,4,retryKeys,Optional.empty()));
         // B was deliberately failed and must later name broker 1; use an explicit placement verdict on the successful retry.

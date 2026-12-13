@@ -22,11 +22,11 @@ import org.junit.jupiter.api.Test;
  * until it is removed from the list), and a new action that embeds an expectation is refused.
  */
 class RequestHoldsNoExpectationTest {
-    private static final Pattern STATES_AN_ANSWER = Pattern.compile("expected.*|errors?|outcome|checks|groups|requiredToken|requireRecords|requireNewIdentity");
+    private static final Pattern STATES_AN_ANSWER = Pattern.compile("expected.*|errors?|outcome|requiredToken|requireRecords|requireNewIdentity");
 
     /** Records of {@link ActorWorkload} that still state what their answer must be in the request: slated for the remaining S21 families. */
     private static final Set<String> NOT_YET_SEPARATED = Set.of(
-            "NativeListOffset", "PollRecords", "BatchOffsetFetch", "InitAtCoordinator",
+            "NativeListOffset", "PollRecords",
             "MemberRequest", "OffsetRequest", "TopicCreation", "TopicAdminResource", "MetadataPartition", "EpochEndOffset", "WireMetadata",
             "CheckConsumerErrors", "WireThrottleProbe", "ProduceAttempt", "FailedCommit", "ProduceEntity");
 

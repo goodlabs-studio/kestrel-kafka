@@ -403,7 +403,7 @@ public final class KafkaActorSession implements OperationBinding.Session {
                 .setKeyType(a.kind() == studio.goodlabs.kafka.kestrel.domain.kafka.CoordinatorKind.GROUP
                         ? org.apache.kafka.common.requests.FindCoordinatorRequest.CoordinatorType.GROUP.id()
                         : org.apache.kafka.common.requests.FindCoordinatorRequest.CoordinatorType.TRANSACTION.id())
-                .setCoordinatorKeys(a.keys().stream().map(studio.goodlabs.kafka.kestrel.domain.kafka.CoordinatorKey::key).toList());
+                .setCoordinatorKeys(a.keys());
         var response = wire.call(org.apache.kafka.common.requests.FindCoordinatorResponse.class,
                 org.apache.kafka.common.protocol.ApiKeys.FIND_COORDINATOR, (short) 4,
                 new org.apache.kafka.common.requests.FindCoordinatorRequest.Builder(data), "kestrel-wire", a.timeoutMillis());
@@ -413,9 +413,7 @@ public final class KafkaActorSession implements OperationBinding.Session {
         for (int i = 0; i < answers.size(); i++) {
             var want = a.keys().get(i);
             var got = answers.get(i);
-            require(got.key().equals(want.key()), "coordinator answers are not in request order");
-            require(got.errorCode() == want.expectedError(), "coordinator key " + want.key() + " answered error " + got.errorCode()
-                    + ", expected " + want.expectedError());
+            require(got.key().equals(want), "coordinator answers are not in request order");
             keys.add(got.errorCode() == 0
                     ? new CoordinatorDiscoveryReport.Key(got.key(), 0, got.nodeId(), got.host() + ":" + got.port())
                     : new CoordinatorDiscoveryReport.Key(got.key(), got.errorCode(), -1, ""));
@@ -531,7 +529,7 @@ public final class KafkaActorSession implements OperationBinding.Session {
                     .setKeyType(a.kind() == studio.goodlabs.kafka.kestrel.domain.kafka.CoordinatorKind.GROUP
                             ? org.apache.kafka.common.requests.FindCoordinatorRequest.CoordinatorType.GROUP.id()
                             : org.apache.kafka.common.requests.FindCoordinatorRequest.CoordinatorType.TRANSACTION.id())
-                    .setKey(want.key());
+                    .setKey(want);
             var response = wire.call(org.apache.kafka.common.requests.FindCoordinatorResponse.class,
                     org.apache.kafka.common.protocol.ApiKeys.FIND_COORDINATOR, (short) 3,
                     new org.apache.kafka.common.requests.FindCoordinatorRequest.Builder(data), "kestrel-wire", deadline.millis());
@@ -542,10 +540,9 @@ public final class KafkaActorSession implements OperationBinding.Session {
                 Thread.sleep(100);
                 continue;
             }
-            require(error == want.expectedError(), "coordinator key " + want.key() + " answered error " + error + ", expected " + want.expectedError());
             var key = error == 0
-                    ? new CoordinatorDiscoveryReport.Key(want.key(), 0, response.data().nodeId(), response.data().host() + ":" + response.data().port())
-                    : new CoordinatorDiscoveryReport.Key(want.key(), error, -1, "");
+                    ? new CoordinatorDiscoveryReport.Key(want, 0, response.data().nodeId(), response.data().host() + ":" + response.data().port())
+                    : new CoordinatorDiscoveryReport.Key(want, error, -1, "");
             lookups.add(new CoordinatorDiscoveryReport.Lookup(a.actor(), ordinal, a.kind(), 3, preceding.size() + 1, preceding, List.of(key)));
             return;
         }
@@ -573,7 +570,6 @@ public final class KafkaActorSession implements OperationBinding.Session {
         }
         int error;
         try (var fresh = WireConnection.open(endpoint, deadline.millis())) { error = WireOperations.initAt(fresh, a.key(), deadline.millis()); }
-        require(error == a.expectedError(), "InitProducerId at " + endpoint + " answered error " + error + ", expected " + a.expectedError());
         inits.add(new CoordinatorDiscoveryReport.Init(a.actor(), ordinal, a.lookup().id(), a.key(), node, error, endpoint));
     }
     /** Move a group member's socket to the coordinator another actor's lookup advertised. */
@@ -591,9 +587,8 @@ public final class KafkaActorSession implements OperationBinding.Session {
     }
     /** An exact batched OffsetFetch on the coordinator connection of a bound group member; the answers are the receipt, in the declared order. */
     private void batchOffsetFetch(ActionId ordinal, BatchOffsetFetch a) throws Exception {
-        var results = groupWire(a.actor()).batchFetch(a.groups().stream().map(studio.goodlabs.kafka.kestrel.domain.kafka.GroupOffsetResult::group).toList(),
+        var results = groupWire(a.actor()).batchFetch(a.groups(),
                 plan.topic(), a.partition(), a.timeoutMillis());
-        require(results.equals(a.groups()), "batched OffsetFetch answered " + results + ", expected " + a.groups());
         batchOffsets.add(new BatchOffsetFetchReport.Receipt(a.actor(), ordinal, results));
     }
     /**

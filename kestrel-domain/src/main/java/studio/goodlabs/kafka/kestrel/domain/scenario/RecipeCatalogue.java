@@ -37,7 +37,7 @@ final class RecipeCatalogue {
             new Catalogue.Reference(Catalogue.PRODUCE, "10"), new Catalogue.Reference(Catalogue.TRANSACTION, "7"),
             new Catalogue.Reference(Catalogue.OFFSET, "7"), new Catalogue.Reference(Catalogue.OFFSET, "8"),
             new Catalogue.Reference(Catalogue.LEADER, "4"), new Catalogue.Reference(Catalogue.DURABILITY, "3"),
-            new Catalogue.Reference(Catalogue.ROUNDTRIP, "4"), new Catalogue.Reference(Catalogue.DISCOVERY, "2"),
+            new Catalogue.Reference(Catalogue.ROUNDTRIP, "4"), new Catalogue.Reference(Catalogue.DISCOVERY, "3"),
             new Catalogue.Reference(Catalogue.METADATA_ISOLATION, "2"), new Catalogue.Reference(Catalogue.TRIGGERED_LEADER, "3"),
             new Catalogue.Reference(Catalogue.PARTIAL_COMMIT, "3"), new Catalogue.Reference(Catalogue.APPLIED_TIMEOUT, "4"));
 
@@ -336,13 +336,13 @@ final class RecipeCatalogue {
         r.checkpoint("ready", witness("before", topology, ConsistencyGuarantee.AT_LEAST_FRONTIER, Step.WitnessTiming.WHEN_REACHED));
         r.act(new Metadata("writer"));
         var keys = List.of(new CoordinatorKey(group, 0));
-        var lookup = r.act(new LookupCoordinator("probe", CoordinatorKind.GROUP, 3, keys, true, 20000));
+        var lookup = r.act(new LookupCoordinator("probe", CoordinatorKind.GROUP, 3, ActorWorkload.keyNames(keys), true, 20000));
         r.checkpoint("lookup", witness("lookup", topology, ConsistencyGuarantee.AT_LEAST_FRONTIER, Step.WitnessTiming.WHEN_REACHED));
         r.act(new Close("probe")); r.act(new Close("writer"));
         r.steps.add(new Step.AwaitWorkload());
         r.assertions.addAll(List.of(new RequestObservedAssertion(Optional.of(KafkaApiKey.of(10)), 1),
                 new CoordinatorLookupOracle("probe", lookup, "before", "lookup", CoordinatorKind.GROUP, 3, keys, Optional.empty())));
-        return entry(Catalogue.DISCOVERY, "2", "After named-topic Metadata, group coordinator discovery succeeds; only load-in-progress may be retried, as a typed plan.",
+        return entry(Catalogue.DISCOVERY, "3", "After named-topic Metadata, group coordinator discovery succeeds; only load-in-progress may be retried, as a typed plan.",
                 params, args, topic, group, 2, 1, r, List.of(Actor.producer("writer", 1), Actor.wire("probe")));
     }
 

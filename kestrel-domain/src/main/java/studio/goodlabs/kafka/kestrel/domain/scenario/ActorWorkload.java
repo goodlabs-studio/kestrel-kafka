@@ -163,12 +163,16 @@ public record ActorWorkload(String topic, List<Actor> actors, List<PlannedAction
         }
     }
     private static boolean contiguous(List<OffsetValue> records){for(int i=0;i<records.size();i++)if(records.get(i).offset()!=i)return false;return true;}
-    public record LookupCoordinator(String actor,CoordinatorKind kind,int version,List<CoordinatorKey> keys,boolean retryRetriable,int timeoutMillis) implements Action {
+    /** The request: which coordinators of which kind to ask for, at which FindCoordinator version. What each key must answer is the definition's {@code CoordinatorLookupOracle}. */
+    public record LookupCoordinator(String actor,CoordinatorKind kind,int version,List<String> keys,boolean retryRetriable,int timeoutMillis) implements Action {
         public LookupCoordinator {
             name(actor);Objects.requireNonNull(kind);timeout(timeoutMillis);keys=nonempty(keys);
-            if(version!=3 && version!=4 || version==3 && keys.size()!=1 || keys.size()>64 || keys.stream().map(CoordinatorKey::key).distinct().count()!=keys.size() || retryRetriable && (version!=3 || keys.get(0).expectedError()!=0))throw new IllegalArgumentException("invalid coordinator lookup");
+            if(version!=3 && version!=4 || version==3 && keys.size()!=1 || keys.size()>64 || keys.stream().anyMatch(String::isBlank) || keys.stream().distinct().count()!=keys.size() || retryRetriable && version!=3)throw new IllegalArgumentException("invalid coordinator lookup");
         }
     }
+    /** The names of the keys a recipe states (with their expected answers, in the definition\'s assertion) as the request names them. */
+    public static List<String> keyNames(List<CoordinatorKey> keys){return keys.stream().map(CoordinatorKey::key).toList();}
+    public static List<String> groupNames(List<GroupOffsetResult> groups){return groups.stream().map(GroupOffsetResult::group).toList();}
     private static void distinctPartitions(List<Integer> partitions) {
         if(partitions.isEmpty() || partitions.size()>64 || partitions.stream().distinct().count()!=partitions.size() || partitions.stream().anyMatch(p->p<0)) throw new IllegalArgumentException("partition offsets must be nonempty and distinct");
     }
@@ -188,19 +192,19 @@ public record ActorWorkload(String topic, List<Actor> actors, List<PlannedAction
     /** Bind a classic group actor to a prior successful lookup for its own group. */
     /** Ordered result of an OffsetFetch v8 group; a successful group has one successful partition offset. */
     /** One exact batch on an already-bound classic group connection, without rediscovery or retry. */
-    public record BatchOffsetFetch(String actor,int partition,List<GroupOffsetResult> groups,int timeoutMillis) implements Action {
-        public BatchOffsetFetch {name(actor);timeout(timeoutMillis);groups=List.copyOf(groups);if(partition<0 || groups.isEmpty() || groups.size()>64 || groups.stream().map(GroupOffsetResult::group).distinct().count()!=groups.size())throw new IllegalArgumentException("invalid batch offset fetch");}
+    public record BatchOffsetFetch(String actor,int partition,List<String> groups,int timeoutMillis) implements Action {
+        public BatchOffsetFetch {name(actor);timeout(timeoutMillis);groups=List.copyOf(groups);if(partition<0 || groups.isEmpty() || groups.size()>64 || groups.stream().anyMatch(String::isBlank) || groups.stream().distinct().count()!=groups.size())throw new IllegalArgumentException("invalid batch offset fetch");}
     }
     public record BindGroupCoordinator(String actor,String lookupActor,ActionRef lookup,int timeoutMillis) implements Action {
         @Override public List<Reference> references(){return List.of(new Reference(lookup,LookupCoordinator.class));}
         public BindGroupCoordinator {name(actor);name(lookupActor);timeout(timeoutMillis);Objects.requireNonNull(lookup);if(actor.equals(lookupActor))throw new IllegalArgumentException("invalid group coordinator binding");}
     }
     /** Exact InitProducerID v1. The other route is only unambiguous in a two-broker directory. */
-    public record InitAtCoordinator(String actor,ActionRef lookup,String key,CoordinatorRoute route,int expectedError,int timeoutMillis) implements Action {
+    public record InitAtCoordinator(String actor,ActionRef lookup,String key,CoordinatorRoute route,int timeoutMillis) implements Action {
         @Override public List<Reference> references(){return List.of(new Reference(lookup,LookupCoordinator.class));}
         public InitAtCoordinator {
             name(actor);Objects.requireNonNull(route);timeout(timeoutMillis);
-            Objects.requireNonNull(lookup);if(key.isBlank() || expectedError<0 || expectedError>Short.MAX_VALUE)throw new IllegalArgumentException("invalid coordinator-bound InitProducerID");
+            Objects.requireNonNull(lookup);if(key.isBlank())throw new IllegalArgumentException("invalid coordinator-bound InitProducerID");
         }
     }
     /** Exact ListOffsets request, with explicit earliest/latest timestamp. What it must answer is the definition's {@link studio.goodlabs.kafka.kestrel.domain.assertion.ActorWireOracle}, not the request. */
@@ -818,12 +822,12 @@ public record ActorWorkload(String topic, List<Actor> actors, List<PlannedAction
                 active(declarations,opened,closed,a.actor(),Role.CLASSIC_GROUP_WIRE);
                 active(declarations,opened,closed,a.lookupActor(),Role.WIRE);
                 var lookup=lookups.get(a.lookup().id());var group=declarations.get(a.actor()).group();
-                if(lookup==null || !lookup.actor().equals(a.lookupActor()) || lookup.kind()!=CoordinatorKind.GROUP || lookup.keys().stream().noneMatch(key->key.key().equals(group) && key.expectedError()==0))throw new IllegalArgumentException("group binding requires a preceding successful lookup for the actor group");
+                if(lookup==null || !lookup.actor().equals(a.lookupActor()) || lookup.kind()!=CoordinatorKind.GROUP || !lookup.keys().contains(group))throw new IllegalArgumentException("group binding requires a preceding successful lookup for the actor group");
                 if(!groupConnections.add(a.actor()))throw new IllegalArgumentException("group binding requires an unbound actor");
             } else if(action instanceof InitAtCoordinator a) {
                 active(declarations,opened,closed,a.actor(),Role.WIRE);
                 var lookup=lookups.get(a.lookup().id());
-                if(lookup==null || !lookup.actor().equals(a.actor()) || lookup.kind()!=CoordinatorKind.TRANSACTION || lookup.keys().stream().noneMatch(key->key.key().equals(a.key()) && key.expectedError()==0))throw new IllegalArgumentException("InitProducerID requires a preceding successful transaction coordinator binding on the same actor");
+                if(lookup==null || !lookup.actor().equals(a.actor()) || lookup.kind()!=CoordinatorKind.TRANSACTION || !lookup.keys().contains(a.key()))throw new IllegalArgumentException("InitProducerID requires a preceding successful transaction coordinator binding on the same actor");
             } else if(action instanceof CaptureLeaderEpoch a) {
                 active(declarations,opened,closed,a.actor(),Role.WIRE);
                 if(a.prior().isPresent()){var prior=epochCaptures.get(a.prior().get().id());if(prior==null || !prior.actor().equals(a.actor()) || prior.partition()!=a.partition())throw new IllegalArgumentException("epoch capture requires preceding same actor and partition");}

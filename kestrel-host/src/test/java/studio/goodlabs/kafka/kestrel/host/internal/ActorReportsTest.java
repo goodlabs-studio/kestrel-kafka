@@ -129,14 +129,15 @@ class ActorReportsTest {
     @Test void batchOffsetReceiptsMustPreserveEveryOrderedGroupAndOffset(){
         var a=GroupOffsetResult.newBuilder().setGroup("a").setErrorCode(0).setOffset(10).build();
         var b=GroupOffsetResult.newBuilder().setGroup("b").setErrorCode(14).build();
-        var action=ActorBatchOffsetFetch.newBuilder().setActor("reader").setPartition(0).setTimeoutMillis(1000).addGroups(a).addGroups(b);
+        var action=ActorBatchOffsetFetch.newBuilder().setActor("reader").setPartition(0).setTimeoutMillis(1000).addGroupNames("a").addGroupNames("b");
         var w=ActorWorkload.newBuilder().setTopic("orders").addActions(ActorAction.newBuilder().setBatchOffsetFetch(action)).build();
         var result=ActorBatchOffsetObservation.newBuilder().setAction(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.ActionRef.newBuilder().setOrdinal(1)).addGroups(a).addGroups(b).build();
         var obs=ActorObservation.newBuilder().setActor("reader").addBatchOffsets(result).build();
         assertDoesNotThrow(()->BatchOffsetReports.validate(w,obs));
         assertThrows(RuntimeException.class,()->BatchOffsetReports.validate(w,obs.toBuilder().clearBatchOffsets().build()));
         assertThrows(RuntimeException.class,()->BatchOffsetReports.validate(w,obs.toBuilder().addBatchOffsets(result).build()));
-        assertThrows(RuntimeException.class,()->BatchOffsetReports.validate(w,obs.toBuilder().setBatchOffsets(0,result.toBuilder().setGroups(0,a.toBuilder().setOffset(11))).build()));
+        // what a group answered is the assertion's to judge (#525, S21), so a different offset is admitted
+        assertDoesNotThrow(()->BatchOffsetReports.validate(w,obs.toBuilder().setBatchOffsets(0,result.toBuilder().setGroups(0,a.toBuilder().setOffset(11))).build()));
         assertThrows(RuntimeException.class,()->BatchOffsetReports.validate(w,obs.toBuilder().setBatchOffsets(0,result.toBuilder().clearGroups().addGroups(b).addGroups(a)).build()));
         assertThrows(RuntimeException.class,()->BatchOffsetReports.validate(w,obs.toBuilder().setBatchOffsets(0,result.toBuilder().setGroups(1,b.toBuilder().setOffset(0))).build()));
         assertThrows(RuntimeException.class,()->BatchOffsetReports.validate(w,obs.toBuilder().setBatchOffsets(0,result.toBuilder().setGroups(1,b.toBuilder().clearErrorCode())).build()));
@@ -147,8 +148,8 @@ class ActorReportsTest {
 
     @Test void coordinatorReceiptsRequireExplicitKeysAndActualBoundRoute() {
         var w=ActorWorkload.newBuilder().setTopic("orders").addActors(WorkloadActor.newBuilder().setId("wire"))
-            .addActions(ActorAction.newBuilder().setLookupCoordinator(ActorLookupCoordinator.newBuilder().setActor("wire").setKind(CoordinatorKind.COORDINATOR_KIND_TRANSACTION).setVersion(3).addKeys(CoordinatorKeyExpectation.newBuilder().setKey("txn").setExpectedError(0)).setTimeoutMillis(1000)))
-            .addActions(ActorAction.newBuilder().setInitAtCoordinator(ActorInitAtCoordinator.newBuilder().setActor("wire").setLookup(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.ActionRef.newBuilder().setOrdinal(1)).setKey("txn").setRoute(CoordinatorRoute.COORDINATOR_ROUTE_ADVERTISED).setExpectedError(0).setTimeoutMillis(1000))).build();
+            .addActions(ActorAction.newBuilder().setLookupCoordinator(ActorLookupCoordinator.newBuilder().setActor("wire").setKind(CoordinatorKind.COORDINATOR_KIND_TRANSACTION).setVersion(3).addKeyNames("txn").setTimeoutMillis(1000)))
+            .addActions(ActorAction.newBuilder().setInitAtCoordinator(ActorInitAtCoordinator.newBuilder().setActor("wire").setLookup(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.ActionRef.newBuilder().setOrdinal(1)).setKey("txn").setRoute(CoordinatorRoute.COORDINATOR_ROUTE_ADVERTISED).setTimeoutMillis(1000))).build();
         var key=CoordinatorKeyObservation.newBuilder().setKey("txn").setNode(1).setErrorCode(0).setEndpoint("localhost:9092");
         var lookup=ActorCoordinatorLookupObservation.newBuilder().setAction(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.ActionRef.newBuilder().setOrdinal(1)).setKind(CoordinatorKind.COORDINATOR_KIND_TRANSACTION).setVersion(3).setAttempts(1).addKeys(key);
         var init=ActorCoordinatorInitObservation.newBuilder().setAction(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.ActionRef.newBuilder().setOrdinal(2)).setLookup(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.ActionRef.newBuilder().setOrdinal(1)).setKey("txn").setNode(1).setErrorCode(0).setEndpoint("localhost:9092");
@@ -163,7 +164,7 @@ class ActorReportsTest {
 
     @Test void groupBindingMustReferenceTheActualSuccessfulBatchEntry(){
         var w=ActorWorkload.newBuilder().setTopic("orders").addActors(WorkloadActor.newBuilder().setId("probe")).addActors(WorkloadActor.newBuilder().setId("member").setGroup("a"))
-            .addActions(ActorAction.newBuilder().setLookupCoordinator(ActorLookupCoordinator.newBuilder().setActor("probe").setKind(CoordinatorKind.COORDINATOR_KIND_GROUP).setVersion(4).addKeys(CoordinatorKeyExpectation.newBuilder().setKey("a").setExpectedError(0)).setTimeoutMillis(1000)))
+            .addActions(ActorAction.newBuilder().setLookupCoordinator(ActorLookupCoordinator.newBuilder().setActor("probe").setKind(CoordinatorKind.COORDINATOR_KIND_GROUP).setVersion(4).addKeyNames("a").setTimeoutMillis(1000)))
             .addActions(ActorAction.newBuilder().setBindGroupCoordinator(ActorBindGroupCoordinator.newBuilder().setActor("member").setLookupActor("probe").setLookup(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.ActionRef.newBuilder().setOrdinal(1)).setTimeoutMillis(1000))).build();
         var key=CoordinatorKeyObservation.newBuilder().setKey("a").setNode(0).setErrorCode(0).setEndpoint("broker:9000");
         var lookup=ActorCoordinatorLookupObservation.newBuilder().setAction(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.ActionRef.newBuilder().setOrdinal(1)).setKind(CoordinatorKind.COORDINATOR_KIND_GROUP).setVersion(4).setAttempts(1).addKeys(key);

@@ -137,12 +137,14 @@ public final class ActorReportContract {
         return a instanceof Open || a instanceof Close || a instanceof Metadata || a instanceof Produce || a instanceof SeedRecord || a instanceof QueueProduce
                 || a instanceof AwaitAcks || a instanceof NoAcks || a instanceof Readback || a instanceof WireMetadata
                 || a instanceof BeginTransaction || a instanceof EndTransaction || a instanceof AbandonTransaction
-                || a instanceof WireConnect || ActorWireAdmission.supports(a) || a instanceof PartitionedOffsetCommit || a instanceof PartitionedOffsetFetch;
+                || a instanceof WireConnect || ActorWireAdmission.supports(a) || a instanceof PartitionedOffsetCommit || a instanceof PartitionedOffsetFetch
+                || a instanceof LookupCoordinator || a instanceof InitAtCoordinator || a instanceof BindGroupCoordinator || a instanceof BatchOffsetFetch;
     }
 
     private static boolean receiptRequired(Action a) {
         return a instanceof AwaitAcks || a instanceof NoAcks || a instanceof Readback || a instanceof WireMetadata || ClientOperationAdmission.supports(a)
-                || ActorWireAdmission.supports(a) || a instanceof PartitionedOffsetCommit || a instanceof PartitionedOffsetFetch;
+                || ActorWireAdmission.supports(a) || a instanceof PartitionedOffsetCommit || a instanceof PartitionedOffsetFetch
+                || a instanceof LookupCoordinator || a instanceof InitAtCoordinator || a instanceof BindGroupCoordinator || a instanceof BatchOffsetFetch;
     }
 
     /**
@@ -170,8 +172,16 @@ public final class ActorReportContract {
         var operations = new ArrayList<ClientOperationReport.Receipt>();
         var exchanges = new ArrayList<ProtocolExchangeReport.Receipt>();
         var wires = new ArrayList<ActorWireReport.Response>();
+        var groupsOf = new HashMap<String, String>();
+        for (var actor : plan.actors()) groupsOf.put(actor.id(), actor.group());
         var offsets = new ArrayList<PartitionedOffsetReport.Receipt>();
+        var lookups = new ArrayList<CoordinatorDiscoveryReport.Lookup>();
+        var inits = new ArrayList<CoordinatorDiscoveryReport.Init>();
+        var bindings = new ArrayList<CoordinatorDiscoveryReport.GroupBinding>();
+        var batches = new ArrayList<BatchOffsetFetchReport.Receipt>();
         for (var report : reports) {
+            if (report instanceof CoordinatorDiscoveryReport c) { lookups.addAll(c.lookups()); inits.addAll(c.inits()); bindings.addAll(c.groupBindings()); continue; }
+            if (report instanceof BatchOffsetFetchReport b) { batches.addAll(b.receipts()); continue; }
             if (report instanceof PartitionedOffsetReport p) { offsets.addAll(p.receipts()); continue; }
             if (report instanceof ActorWireReport w) wires.addAll(w.responses());
             else if (report instanceof ProtocolExchangeReport x) exchanges.addAll(x.receipts());
@@ -191,9 +201,18 @@ public final class ActorReportContract {
         ActorWireAdmission.validate(actions, wires);
         for (var receipt : offsets) if (!actions.containsKey(receipt.action())) throw new IllegalArgumentException("a partitioned offset receipt for '" + receipt.action() + "', which is not yet reached");
         ActorReceiptFamilies.partitionedOffsets(actions, offsets);
+        for (var l : lookups) if (!actions.containsKey(l.action())) throw new IllegalArgumentException("a coordinator lookup receipt for '" + l.action() + "', which is not yet reached");
+        for (var i : inits) if (!actions.containsKey(i.action())) throw new IllegalArgumentException("a coordinator Init receipt for '" + i.action() + "', which is not yet reached");
+        for (var g : bindings) if (!actions.containsKey(g.action())) throw new IllegalArgumentException("a group binding receipt for '" + g.action() + "', which is not yet reached");
+        for (var b : batches) if (!actions.containsKey(b.action())) throw new IllegalArgumentException("a batched offset receipt for '" + b.action() + "', which is not yet reached");
+        ActorReceiptFamilies.coordinator(actions, lookups, inits);
+        ActorReceiptFamilies.groupBindings(actions, groupsOf, lookups, bindings);
+        ActorReceiptFamilies.batchOffsets(actions, batches);
         ProtocolExchangeAdmission.validate(actions, exchanges.isEmpty() ? Optional.empty() : Optional.of(new ProtocolExchangeReport(exchanges)));
         boolean has = exchanges.stream().anyMatch(r -> r.action().equals(action)) || control.stream().anyMatch(r -> r.action().equals(action)) || reads.stream().anyMatch(r -> r.action().equals(action))
-                || operations.stream().anyMatch(r -> r.action().equals(action)) || wires.stream().anyMatch(r -> r.action().equals(action)) || offsets.stream().anyMatch(r -> r.action().equals(action));
+                || operations.stream().anyMatch(r -> r.action().equals(action)) || wires.stream().anyMatch(r -> r.action().equals(action)) || offsets.stream().anyMatch(r -> r.action().equals(action))
+                || lookups.stream().anyMatch(r -> r.action().equals(action)) || inits.stream().anyMatch(r -> r.action().equals(action))
+                || bindings.stream().anyMatch(r -> r.action().equals(action)) || batches.stream().anyMatch(r -> r.action().equals(action));
         if (receiptRequired(current.action()) && !has) throw new IllegalArgumentException("missing receipt for action '" + action + "'");
         if (!receiptRequired(current.action()) && has) throw new IllegalArgumentException("action '" + action + "' has no receipt family, yet a receipt was reported for it");
     }

@@ -42,7 +42,7 @@ public final class ActorReceiptFamilies {
     }
     public static void batchOffsets(Map<ActionId,Action> actions,List<BatchOffsetFetchReport.Receipt> values) {
         each(actions,BatchOffsetFetch.class,values,BatchOffsetFetchReport.Receipt::action,BatchOffsetFetch::actor,BatchOffsetFetchReport.Receipt::actor,
-                (a,r)->require(a.groups().equals(r.groups()),"ordered batched OffsetFetch receipt differs"));
+                (a,r)->require(a.groups().equals(r.groups().stream().map(studio.goodlabs.kafka.kestrel.domain.kafka.GroupOffsetResult::group).toList()),"ordered batched OffsetFetch receipt differs"));
     }
     /** Exactly one receipt per partitioned offset request, naming the partitions the request named, in order; what the partitions answered is the oracle's verdict. */
     public static void partitionedOffsets(Map<ActionId,Action> actions,List<PartitionedOffsetReport.Receipt> values) {
@@ -119,10 +119,10 @@ public final class ActorReceiptFamilies {
         var byOrdinal=receipts(lookups,CoordinatorDiscoveryReport.Lookup::action);
         each(actions,LookupCoordinator.class,lookups,CoordinatorDiscoveryReport.Lookup::action,LookupCoordinator::actor,CoordinatorDiscoveryReport.Lookup::actor,(a,r)->{
             require(r.kind()==a.kind() && r.version()==a.version() && r.keys().size()==a.keys().size() && (a.retryRetriable() || r.attempts()==1),"invalid coordinator lookup receipt");
-            for(int i=0;i<a.keys().size();i++){var want=a.keys().get(i);var got=r.keys().get(i);require(got.key().equals(want.key()) && got.error()==want.expectedError() && (got.error()!=0 || endpoint(got.endpoint())),"invalid coordinator key receipt");}
+            for(int i=0;i<a.keys().size();i++){var got=r.keys().get(i);require(got.key().equals(a.keys().get(i)) && (got.error()!=0 || endpoint(got.endpoint())),"invalid coordinator key receipt");}
         });
         each(actions,InitAtCoordinator.class,inits,CoordinatorDiscoveryReport.Init::action,InitAtCoordinator::actor,CoordinatorDiscoveryReport.Init::actor,(a,r)->{
-            require(r.error()==a.expectedError() && r.lookup().equals(a.lookup().id()) && r.key().equals(a.key()) && endpoint(r.endpoint()),"invalid coordinator Init receipt");
+            require(r.lookup().equals(a.lookup().id()) && r.key().equals(a.key()) && endpoint(r.endpoint()),"invalid coordinator Init receipt");
             var key=successful(byOrdinal.get(r.lookup()),r.actor(),r.key());
             require(a.route()==CoordinatorRoute.ADVERTISED ? r.node()==key.node() && r.endpoint().equals(key.endpoint()) : r.node()!=key.node() && !r.endpoint().equals(key.endpoint()),"Init route contradicts lookup");
         });

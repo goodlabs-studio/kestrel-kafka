@@ -260,6 +260,7 @@ public final class Catalogue {
      * like {@link #STATE_FACT_IDS} this adds no obligation: it records that the definition, and with it its digest, changed, and the earlier revision is retired.
      */
     private static final Set<String> EXPECTATION_IDS = Set.of(
+            "coordinator.ordered-directory-batches", "transaction.coordinator-discovery",
             "produce.after-append-replica-shortfall", "produce.duplicate-sequence-relay", "consumer.coordinator-move-join",
             "consumer.coordinator-move-sync", "consumer.coordinator-move-commit", "consumer.coordinator-move-fetch",
             "consumer.coordinator-move-leave", "consumer.classic-wire-lifecycle", "consumer.coordinator-loading-retained",
