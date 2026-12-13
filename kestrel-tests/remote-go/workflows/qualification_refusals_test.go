@@ -31,6 +31,11 @@ var unperformable = []struct {
 	{reference{"client.sarama-broker-roll", "2"}, "ExternalOpen"},
 	{reference{"client.throttle-response-and-recovery", "4"}, "NativeTimedProduce"},
 	{reference{"metadata.controller-advertisement-follow", "1"}, "ControllerExchange"},
+	// the recipes whose operations the application does not perform at all, refused with the operation it lacks (the exact reason is the operation's)
+	{reference{"metadata.topic-incarnation", "5"}, "intervention checkpoints"},
+	{reference{"fetch.triggered-leader-move", "4"}, "PollNative"},
+	{reference{"transaction.overlapping-init-fencing", "6"}, "StartTransactionInit"},
+	{reference{"consumer.transactional-offset-stability", "4"}, "StageTransactionalOffset"},
 }
 
 func TestQualification_aRecipeTheConsumerApplicationCannotPerformWithItsClientIsRefusedAtPreflightNamingTheOperationItLacks(t *testing.T) {

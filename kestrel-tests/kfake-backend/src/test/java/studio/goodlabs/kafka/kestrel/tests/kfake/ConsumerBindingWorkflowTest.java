@@ -208,7 +208,12 @@ class ConsumerBindingWorkflowTest {
             Map.entry("client.java4-broker-roll", "apache-kafka-java:4.1.2"),
             Map.entry("client.java37-broker-roll", "apache-kafka-java:3.7.0"),
             Map.entry("client.librdkafka-broker-roll", "librdkafka-kcat:1.7.1"),
-            Map.entry("client.sarama-broker-roll", "sarama:3.6-profile"));
+            Map.entry("client.sarama-broker-roll", "sarama:3.6-profile"),
+            // the recipes this application does not perform, refused with the operation it lacks (the exact reason is the operation's: nothing here is worked around)
+            Map.entry("metadata.topic-incarnation", "intervention checkpoints"),
+            Map.entry("fetch.triggered-leader-move", "ungrouped subscription"),
+            Map.entry("transaction.overlapping-init-fencing", "StartTransactionInit"),
+            Map.entry("consumer.transactional-offset-stability", "StageTransactionalOffset"));
 
     @Test void aRecipeThatTheJavaClientCannotPerformFaithfullyIsRefusedAtPreflightWithTheBlockerNamed() throws Exception {
         try (var sidecar = new SidecarProcess(0);
