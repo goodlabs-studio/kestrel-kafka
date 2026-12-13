@@ -15,6 +15,7 @@ import java.util.Optional;
 import java.util.OptionalInt;
 import java.util.OptionalLong;
 import java.util.Set;
+import java.util.function.BiFunction;
 import org.junit.jupiter.api.Test;
 import studio.goodlabs.kafka.kestrel.domain.identity.ActionId;
 import studio.goodlabs.kafka.kestrel.domain.identity.ActionRef;
@@ -66,6 +67,58 @@ class ActionAnswerOracleTest {
         assertFalse(passes(new ActionAnswerOracle.ProduceAttempt(A, ActionAnswerOracle.AttemptOutcome.SUCCESS, Set.of()), coded));
         assertTrue(passes(new ActionAnswerOracle.ProduceAttempt(A, ActionAnswerOracle.AttemptOutcome.ERROR_CODES, Set.of(47, 90)), coded));
         assertFalse(passes(new ActionAnswerOracle.ProduceAttempt(A, ActionAnswerOracle.AttemptOutcome.ERROR_CODES, Set.of(90)), coded));
+    }
+
+    @Test void everyCallbackOfAnAwaitedSendMustHaveBeenAnAcknowledgment() {
+        var answer = new ActionAnswerOracle.AllAcknowledged(A);
+        assertTrue(passes(answer, new ControlLaneReport(List.of(new ControlLaneReport.Acknowledged(ID, "w", List.of(new ControlLaneReport.Ack(0, 1, "v", "")))))));
+        assertFalse(passes(answer, new ControlLaneReport(List.of(new ControlLaneReport.Acknowledged(ID, "w", List.of(new ControlLaneReport.Ack(0, -1, "v", "TimeoutException")))))), "a failed callback is judged, not admitted as an acknowledgment");
+        assertThrows(AssertionEvidenceException.class, () -> passes(answer, new ControlLaneReport(List.of(new ControlLaneReport.Quiet(ActionId.legacy(2), "w", 1, 0)))), "a missing receipt is missing evidence");
+    }
+
+    @Test void aQuietIntervalMustHaveSeenNoCompletion() {
+        var answer = new ActionAnswerOracle.NoCompletion(A);
+        assertTrue(passes(answer, new ControlLaneReport(List.of(new ControlLaneReport.Quiet(ID, "w", 100_000_000, 0)))));
+        assertFalse(passes(answer, new ControlLaneReport(List.of(new ControlLaneReport.Quiet(ID, "w", 100_000_000, 1)))));
+        assertThrows(AssertionEvidenceException.class, () -> passes(answer, new ControlLaneReport(List.of(new ControlLaneReport.Quiet(ActionId.legacy(2), "w", 1, 0)))));
+    }
+
+    @Test void aStagedOffsetMustHaveBeenAnsweredWithoutError() {
+        var answer = new ActionAnswerOracle.OffsetStaged(A);
+        assertTrue(passes(answer, new ProducerOutcomeReport(List.of(new ProducerOutcomeReport.StagedOffset("t", ID, "g", 1, 0, 0, 0)))));
+        assertFalse(passes(answer, new ProducerOutcomeReport(List.of(new ProducerOutcomeReport.StagedOffset("t", ID, "g", 1, 0, 47, 0)))));
+        assertFalse(passes(answer, new ProducerOutcomeReport(List.of(new ProducerOutcomeReport.StagedOffset("t", ID, "g", 1, 0, 0, 25)))));
+    }
+
+    @Test void aPipelineQuietStepMustHaveSeenNoResponse() {
+        var answer = new ActionAnswerOracle.PipelineQuiet(A);
+        assertTrue(passes(answer, new ProtocolExchangeReport(List.of(new ProtocolExchangeReport.Pipeline("w", ID, List.of(), List.of(), Optional.of(true))))));
+        assertFalse(passes(answer, new ProtocolExchangeReport(List.of(new ProtocolExchangeReport.Pipeline("w", ID, List.of(), List.of(), Optional.of(false))))));
+        assertFalse(passes(answer, new ProtocolExchangeReport(List.of(new ProtocolExchangeReport.Pipeline("w", ID, List.of(), List.of(), Optional.empty())))), "a step that reports no quiet verdict does not pass");
+    }
+
+    @Test void aFinalizedFeatureMustBeAtTheStatedLevel() {
+        var answer = new ActionAnswerOracle.FeatureLevel(A, 2);
+        assertTrue(passes(answer, new ControlLaneReport(List.of(new ControlLaneReport.Feature(ID, "transaction.version", 2)))));
+        assertFalse(passes(answer, new ControlLaneReport(List.of(new ControlLaneReport.Feature(ID, "transaction.version", 1)))));
+    }
+
+    @Test void aTimedProduceMustTakeTheStatedTimeAndObserveTheStatedThrottle() {
+        var answer = new ActionAnswerOracle.TimedProduce(A, 700, OptionalInt.of(2000), OptionalInt.of(1500));
+        BiFunction<Long, List<Integer>, ProtocolExchangeReport> report = (nanos, throttles) -> new ProtocolExchangeReport(List.of(new ProtocolExchangeReport.TimedProduce("w", ID, nanos, 0, throttles)));
+        assertTrue(passes(answer, report.apply(800_000_000L, List.of(1500))));
+        assertFalse(passes(answer, report.apply(600_000_000L, List.of(1500))), "faster than required");
+        assertFalse(passes(answer, report.apply(2_000_000_000L, List.of(1500))), "not below the exclusive maximum");
+        assertFalse(passes(answer, report.apply(800_000_000L, List.of(1000))), "the stated throttle was not observed");
+    }
+
+    @Test void aStableOffsetFetchMustAnswerTheStatedErrorAndOffset() {
+        var ok = new ProducerOutcomeReport(List.of(new ProducerOutcomeReport.StableOffset("g", ID, 0, 0, OptionalLong.of(6), 2)));
+        var unstable = new ProducerOutcomeReport(List.of(new ProducerOutcomeReport.StableOffset("g", ID, 0, 88, OptionalLong.empty(), 1)));
+        assertTrue(passes(new ActionAnswerOracle.StableOffset(A, 0, OptionalLong.of(6)), ok));
+        assertFalse(passes(new ActionAnswerOracle.StableOffset(A, 0, OptionalLong.of(7)), ok));
+        assertFalse(passes(new ActionAnswerOracle.StableOffset(A, 88, OptionalLong.empty()), ok));
+        assertTrue(passes(new ActionAnswerOracle.StableOffset(A, 88, OptionalLong.empty()), unstable));
     }
 
     @Test void aBatchedProduceMustAnswerEachEntityWithOneOfItsStatedErrors() {

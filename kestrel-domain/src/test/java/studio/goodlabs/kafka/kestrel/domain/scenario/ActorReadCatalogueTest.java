@@ -35,7 +35,8 @@ class ActorReadCatalogueTest {
             assertFalse(Catalogue.contains(id, "1"), id);
             assertFalse(Catalogue.contains(id, "2"), id + ": the revision that judged the reads but not the sends is retired too");
             assertFalse(Catalogue.contains(id, "3"), id + ": the revision whose requests stated the records they expect is retired too (#525, S21)");
-            assertTrue(Catalogue.contains(id, "4"), id);
+            assertFalse(Catalogue.contains(id, "4"), id + ": the revision whose admission judged the sends is retired too (#525, S21)");
+            assertTrue(Catalogue.contains(id, "5"), id);
             assertThrows(IllegalArgumentException.class, () -> Catalogue.instantiate(id, "1", Map.of()), id);
         }
         assertFalse(Catalogue.contains("produce.acknowledgment-modes", "2"));
@@ -52,7 +53,7 @@ class ActorReadCatalogueTest {
     }
 
     @Test void aRunCompletedWithoutItsReadsIsNeverAPassOnBackendEvidenceAlone() {
-        var entry = Catalogue.instantiate("produce.held-head-pipeline", "4", Map.of());
+        var entry = Catalogue.instantiate("produce.held-head-pipeline", "5", Map.of());
         Catalogue.verify(entry);
         var oracle = entry.scenario().assertions().stream().filter(ActorReadOracle.class::isInstance).map(ActorReadOracle.class::cast).findFirst().orElseThrow();
         assertThrows(AssertionEvidenceException.class, () -> oracle.evaluate(new Evidence(List.of(), Map.of(), Optional.empty())));

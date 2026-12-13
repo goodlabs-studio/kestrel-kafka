@@ -25,7 +25,6 @@ ActorWorkload.interventionCheckpoints	COORDINATION	where the control lane stops
 ActorWorkload.topic	INPUT	
 Assignment.actor	EXPECTATION	the ownership the group must reach
 Assignment.count	EXPECTATION	the ownership the group must reach
-AwaitAcks#outcome	EXPECTATION	admission requires every queued callback to be an acknowledgment without error
 AwaitAcks.actor	INPUT	
 AwaitAcks.timeoutMillis	BOUND	
 AwaitAssignment.assignments	EXPECTATION	the ownership the group must reach
@@ -125,7 +124,6 @@ ExternalSend.requireAcknowledgments	COORDINATION	whether the send waits for the 
 ExternalSend.timeoutMillis	BOUND	
 ExternalSend.values	INPUT	
 FinalizedFeature.feature	INPUT	
-FinalizedFeature.level	EXPECTATION	the level the finalized feature must be at
 FinalizedFeature.timeoutMillis	BOUND	
 Fixed.partition	INPUT	
 GroupExchange.actor	INPUT	
@@ -155,7 +153,6 @@ MemberRequest.operation	INPUT
 MemberRequest.outstanding	COORDINATION	leaves the request outstanding until awaited
 MemberRequest.timeoutMillis	BOUND	
 Metadata.actor	INPUT	
-MetadataPipeline#quiet	EXPECTATION	admission requires the QUIET step to report no response: absence
 MetadataPipeline.actor	INPUT	
 MetadataPipeline.mode	INPUT	
 MetadataPipeline.timeoutMillis	BOUND	
@@ -165,13 +162,9 @@ NativeListOffset.partition	INPUT
 NativeListOffset.timeoutMillis	BOUND	
 NativeListOffset.timestamp	INPUT	
 NativeTimedProduce.actor	INPUT	
-NativeTimedProduce.maximumExclusiveMillis	EXPECTATION	the elapsed time it must stay under
-NativeTimedProduce.minimumMillis	EXPECTATION	the elapsed time the acknowledgment must take at least
-NativeTimedProduce.observedThrottleMillis	EXPECTATION	the throttle the client must have observed
 NativeTimedProduce.partition	INPUT	
 NativeTimedProduce.timeoutMillis	BOUND	
 NativeTimedProduce.value	INPUT	
-NoAcks#outcome	EXPECTATION	admission requires no completion in the interval: absence
 NoAcks.actor	INPUT	
 NoAcks.durationMillis	BOUND	observation duration
 NoCommittedRecords.durationMillis	BOUND	observation duration
@@ -336,11 +329,8 @@ ShareCoordinatorLookup.actor	INPUT
 ShareCoordinatorLookup.key	INPUT	
 ShareCoordinatorLookup.timeoutMillis	BOUND	
 StableOffsetFetch.actor	INPUT	
-StableOffsetFetch.offset	EXPECTATION	the offset the partition must answer
-StableOffsetFetch.partitionError	EXPECTATION	the error the partition must answer
 StableOffsetFetch.retryUnstable	INPUT	
 StableOffsetFetch.timeoutMillis	BOUND	
-StageTransactionalOffset#outcome	EXPECTATION	admission requires both staging errors to be zero
 StageTransactionalOffset.groupActor	INPUT	
 StageTransactionalOffset.offset	INPUT	
 StageTransactionalOffset.timeoutMillis	BOUND	

@@ -74,8 +74,8 @@ class ActorReportAdmitTest {
         var plan = plan();
         assertThrows(IllegalArgumentException.class, () -> ActorReportContract.admit(plan, ACKS, List.of(acknowledged("not-what-was-queued", ""))),
                 "an acknowledgment of a value that was never queued");
-        assertThrows(IllegalArgumentException.class, () -> ActorReportContract.admit(plan, ACKS, List.of(acknowledged("a", "boom"))),
-                "an acknowledgment carrying an error is not the acknowledgment of the send");
+        assertDoesNotThrow(() -> ActorReportContract.admit(plan, ACKS, List.of(acknowledged("a", "boom"))),
+                "a callback that failed is an honest observation of the send: admitted, and judged by the definition (ActionAnswerOracle.AllAcknowledged)");
         // A read at another isolation than the action's is another action's receipt shape: still a read for this action
         assertDoesNotThrow(() -> ActorReportContract.admit(plan, READ, List.of(acknowledged("a", ""), read(ReadIsolation.READ_COMMITTED, "a"))),
                 "the isolation of a read is judged by the oracle on its records, not by admission");

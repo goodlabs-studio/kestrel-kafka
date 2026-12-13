@@ -26,13 +26,13 @@ final class TransactionProtocolCatalogue {
         var p=new TopicPartition(topic,0);var in=new TopicPartition(input,0);
         var topics=eos?List.of(new TopicSpec(topic,1),new TopicSpec(input,1)):List.of(new TopicSpec(topic,1));
         var actors=List.of(eos?Actor.groupTransaction("writer",group,txn,input):Actor.transactionalProducer("writer",txn));
-        var actions=new ArrayList<Action>();var steps=new ArrayList<Step>();var assertions=new ArrayList<Assertion>();var reads=new ReadExpectations();
+        var actions=new ArrayList<Action>();var steps=new ArrayList<Step>();var assertions=new ArrayList<Assertion>();var reads=new ReadExpectations();var answers=new ActionAnswers();
         if(classicEos) {
             steps.add(new Step.Mutate(new ClusterMutation.MoveLeader(in,new BrokerId(1))));
             steps.add(new Step.Mutate(new ClusterMutation.MoveLeader(p,new BrokerId(0))));
         }
         steps.add(new Step.StartWorkload());
-        if(implicit) actions.add(new FinalizedFeature("transaction.version",2,20000));
+        if(implicit) {actions.add(new FinalizedFeature("transaction.version",20000));answers.featureLevel(ActionRef.legacy(actions.size()),2);}
         if(eos) actions.add(new SeedRecord(input,0,"in-1",45000));
         if(classicEos) {
             at(actions,steps,"start",new Step.Witness("initial-routes",new StateRequest(new StateQuery.Topology(Set.of(topic,input),Set.of(group),Set.of(txn)),ConsistencyGuarantee.AT_LEAST_FRONTIER),Step.WitnessTiming.WHEN_REACHED),offset("start",p),offset("input-start",in));
@@ -73,6 +73,7 @@ final class TransactionProtocolCatalogue {
         actions.add(new Close("writer"));actions.add(new ReadValuesWindow(0,READ_COMMITTED,4000));reads.window(ActionRef.legacy(actions.size()),READ_COMMITTED,"",0,List.of(kept)); steps.add(new Step.AwaitWorkload());
         String description=classicEos?"Classic consume-process-produce routes group, transaction and partition requests to their respective brokers; output and consumed offset commit together.":eos?"KIP-890 native consume-process-produce commits output and input offset atomically; abort changes neither.":"Native transaction commit and abort follow the declared protocol order and only committed records are visible.";
         reads.oracle(topic).ifPresent(assertions::add);
+        answers.oracle().ifPresent(assertions::add);
         var scenario=new Scenario(id,new ClusterSpecification(2,topics,implicit?KafkaTarget.of(4,1):KafkaTarget.of(3,7)),Set.of(),steps,assertions,Duration.ofMinutes(6));
         return new Catalogue.Entry(id,"1",description,scenario,List.of(TOPIC),Map.of("topic",topic),topic,"",List.of(description),Optional.of(PlanBuilder.legacy(topic,actors,actions)));
     }

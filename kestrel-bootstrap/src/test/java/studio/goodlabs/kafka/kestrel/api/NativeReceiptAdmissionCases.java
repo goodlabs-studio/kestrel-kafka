@@ -94,16 +94,18 @@ final class NativeReceiptAdmissionCases {
         var drain=new ProtocolExchangeReport.Pipeline("wire",ActionId.legacy(3),List.of(),List.of(new ProtocolExchangeReport.Response(1,"a"),new ProtocolExchangeReport.Response(2,"b")),Optional.empty());
         pass(()->protocol(pipeline,sent,quiet,drain));
         reject(()->protocol(pipeline,sent,quiet,new ProtocolExchangeReport.Pipeline("wire",ActionId.legacy(3),List.of(),List.of(new ProtocolExchangeReport.Response(2,"b"),new ProtocolExchangeReport.Response(1,"a")),Optional.empty())));
-        reject(()->protocol(pipeline,sent,new ProtocolExchangeReport.Pipeline("wire",ActionId.legacy(2),List.of(),List.of(),Optional.of(false)),drain));
-        var timing=actions(new WireThrottleProbe("wire",ThrottleApi.PRODUCE,0,7,"v",BOUND),new NativeTimedProduce("p",0,"v",10,OptionalInt.of(100),OptionalInt.of(10),BOUND),new WireInitProducerId("wire",4,BOUND));
+        // a response during the quiet interval is an honest observation: admitted, judged by the definition (ActionAnswerOracle.PipelineQuiet)
+        pass(()->protocol(pipeline,sent,new ProtocolExchangeReport.Pipeline("wire",ActionId.legacy(2),List.of(),List.of(),Optional.of(false)),drain));
+        var timing=actions(new WireThrottleProbe("wire",ThrottleApi.PRODUCE,0,7,"v",BOUND),new NativeTimedProduce("p",0,"v",BOUND),new WireInitProducerId("wire",4,BOUND));
         var t=new ProtocolExchangeReport.Throttle("wire",ActionId.legacy(1),10);var timed=new ProtocolExchangeReport.TimedProduce("p",ActionId.legacy(2),20_000_000,0,List.of(10));var init=new ProtocolExchangeReport.InitIdentity("wire",ActionId.legacy(3),123,1,4);
         pass(()->protocol(timing,t,timed,init));
-        reject(()->protocol(timing,t,new ProtocolExchangeReport.TimedProduce("p",ActionId.legacy(2),100_000_000,0,List.of(10)),init));
-        reject(()->protocol(timing,t,new ProtocolExchangeReport.TimedProduce("p",ActionId.legacy(2),20_000_000,0,List.of(9)),init));
+        // how long the acknowledgment took and which throttle the client saw are judged by the definition (ActionAnswerOracle.TimedProduce), not admitted or refused here
+        pass(()->protocol(timing,t,new ProtocolExchangeReport.TimedProduce("p",ActionId.legacy(2),100_000_000,0,List.of(10)),init));
+        pass(()->protocol(timing,t,new ProtocolExchangeReport.TimedProduce("p",ActionId.legacy(2),20_000_000,0,List.of(9)),init));
         reject(()->protocol(timing,t,timed,new ProtocolExchangeReport.InitIdentity("wire",ActionId.legacy(3),123,1,3)));
     }
     static void producerOutcomes(){
-        var p=actions(new ProduceAttempt("p",new ActorWorkload.Record(new Fixed(0),"v"),BOUND,0),new ActorWorkload.CommitAttempt("p",BOUND),new StageTransactionalOffset("p","g",3,BOUND),new StableOffsetFetch("g",0,OptionalLong.of(3),BOUND,true));
+        var p=actions(new ProduceAttempt("p",new ActorWorkload.Record(new Fixed(0),"v"),BOUND,0),new ActorWorkload.CommitAttempt("p",BOUND),new StageTransactionalOffset("p","g",3,BOUND),new StableOffsetFetch("g",BOUND,true));
         var a=new ProducerOutcomeReport.Attempt("p",ActionId.legacy(1),"topic",0,false,"not leader",OptionalInt.of(6),false);var c=new ProducerOutcomeReport.CommitAttempt("p",ActionId.legacy(2),"fenced",OptionalInt.of(47),true);var s=new ProducerOutcomeReport.StagedOffset("p",ActionId.legacy(3),"g",12,2,0,0);var f=new ProducerOutcomeReport.StableOffset("g",ActionId.legacy(4),0,0,OptionalLong.of(3),2);
         pass(()->producer(p,a,c,s,f));
         reject(()->producer(p,c,s,f));

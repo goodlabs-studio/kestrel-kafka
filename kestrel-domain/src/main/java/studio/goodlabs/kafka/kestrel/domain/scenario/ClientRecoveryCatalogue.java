@@ -13,12 +13,13 @@ import studio.goodlabs.kafka.kestrel.domain.event.*;
 import studio.goodlabs.kafka.kestrel.domain.fault.*;
 import studio.goodlabs.kafka.kestrel.domain.kafka.*;
 import studio.goodlabs.kafka.kestrel.domain.state.*;
+import studio.goodlabs.kafka.kestrel.domain.identity.ActionRef;
 import static studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload.*;
 final class ClientRecoveryCatalogue {
     static final String ROLL="client.native-version-broker-roll",TRUNCATION="fetch.truncation-reset-policy",COLD="produce.first-init-loss-unknown-id";
     static final List<String> IDS=List.of(ROLL,TRUNCATION,COLD);
     private static final Fragment.Parameter TOPIC=Fragment.Parameter.string("topic","[A-Za-z][A-Za-z0-9_-]{0,63}",Optional.of("orders"));
-    private final String topic;private final TopicPartition p;private final List<Actor> actors=new ArrayList<>();private final List<Action> actions=new ArrayList<>();private final List<Step> steps=new ArrayList<>();private final List<Assertion> assertions=new ArrayList<>();private final List<String> values=new ArrayList<>();
+    private final String topic;private final TopicPartition p;private final List<Actor> actors=new ArrayList<>();private final List<Action> actions=new ArrayList<>();private final List<Step> steps=new ArrayList<>();private final List<Assertion> assertions=new ArrayList<>();private final List<String> values=new ArrayList<>();private final ActionAnswers answers=new ActionAnswers();
     private ClientRecoveryCatalogue(String topic){this.topic=topic;p=new TopicPartition(topic,0);}
     static Catalogue.Entry instantiate(String id,Map<String,String> args){return new ClientRecoveryCatalogue(Fragment.binding(List.of(TOPIC),args).apply("${topic}")).build(id);}
     private Catalogue.Entry build(String id){
@@ -31,7 +32,7 @@ final class ClientRecoveryCatalogue {
             steps.add(offset("before"));steps.add(new Step.Inject(new FaultRule(held,new RequestSelector(KafkaApiKey.of(22),Optional.empty(),Optional.empty(),new Occurrence(1,OccurrenceScope.CLUSTER)),RequestPhase.BEFORE_SEND,new RuleAction.WithholdResponse(Optional.empty()))));
             steps.add(new Step.StartWorkload());actions.add(new Open("writer"));actions.add(new QueueProduce("writer",List.of(record("first"))));values.add("first");
             at("held",true,new Step.AwaitHold(held,Optional.of(Duration.ofSeconds(30))),new Step.Inject(new FaultRule(unknown,RequestSelector.of(KafkaApiKey.of(0),topic,0,new Occurrence(1,OccurrenceScope.CLUSTER)),RequestPhase.BEFORE_APPLY,new RuleAction.ReturnError(KafkaErrorCode.of(59)))),new Step.Mutate(new ClusterMutation.CloseBrokerConnections(new BrokerId(0)),Step.MutationTiming.DURING_WORKLOAD),new Step.Mutate(new ClusterMutation.CloseBrokerConnections(new BrokerId(1)),Step.MutationTiming.DURING_WORKLOAD),new Step.ReleaseHold(held));
-            actions.add(new AwaitAcks("writer",90000));at("first-ack",false,offset("recovered"));
+            actions.add(new AwaitAcks("writer",90000));answers.allAcknowledged(ActionRef.legacy(actions.size()));at("first-ack",false,offset("recovered"));
             write("second",45000);assertions.add(new FaultResultOracle(held,KafkaApiKey.of(22),RequestPhase.BEFORE_SEND,Optional.empty(),OptionalInt.empty()));assertions.add(new ProducerReinitializationOracle(p,unknown,"before","recovered",Integer.MAX_VALUE,true));
             description="The first InitProducerID answer is genuinely withheld after application and discarded when connections are severed. UNKNOWN_PRODUCER_ID is armed before severance, applied to the first Produce, and the same producer with first-read EOF retry acknowledges both records with exactly-once durable log.";
         }else if(roll){
@@ -53,6 +54,7 @@ final class ClientRecoveryCatalogue {
             description="A native direct consumer reads offsets 3 and 4; next actual matched Fetch is patched at before-send with OFFSET_OUT_OF_RANGE, HWM/LSO 1, start 0 and no records. Produce r5 after match, wait actual application, then the same client resets to earliest and reads exact offsets 0..5, tolerating only its own data-loss notice. The actual log was not truncated.";
         }
         if(!cold)actions.add(new Close("reader"));actions.add(new Close("writer"));steps.add(new Step.AwaitWorkload());steps.add(new Step.Witness("log",new StateRequest(new StateQuery.LogRead(p,values.size()+1,ReadIsolation.READ_UNCOMMITTED),ConsistencyGuarantee.UNORDERED),Step.WitnessTiming.AFTER_WORKLOAD));steps.add(new Step.Witness("end",new StateRequest(new StateQuery.PartitionOffsets(Set.of(p)),ConsistencyGuarantee.AT_LEAST_FRONTIER),Step.WitnessTiming.AFTER_WORKLOAD));assertions.add(new LogValuesOracle("log",p,values,Set.of()));assertions.add(new StateInvariantOracle("exact end offset",List.of(new StateInvariant.EndOffset("end",p,Comparison.EXACTLY,values.size()))));
+        answers.oracle().ifPresent(assertions::add);
         var scenario=new Scenario(id,new ClusterSpecification(2,List.of(new TopicSpec(topic,1)),KafkaTarget.of(3,7)),Set.of(),steps,assertions,Duration.ofMinutes(8));return new Catalogue.Entry(id,"1",description,scenario,List.of(TOPIC),Map.of("topic",topic),topic,"",List.of(description),Optional.of(PlanBuilder.legacy(topic,actors,actions)));
     }
     private ActorWorkload.Record record(String v){return new ActorWorkload.Record(new Fixed(0),v);}

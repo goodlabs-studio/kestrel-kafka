@@ -97,9 +97,21 @@ class OperationVocabularyClassificationTest {
     }
 
     /** The types that still carry an expectation, as the inventory classifies them: a list that can only shrink. */
-    static final Set<String> EXPECTATION_CARRIERS = new TreeSet<>(Set.of(
-            "PollRecords", "OffsetValue", "PollNative", "TopicOffsetValue", "PollTopicRecords", "ExternalFinish", "AwaitRawProduce", "Assignment", "AwaitAssignment",
-            "AwaitValues", "CheckRevocations", "ResolveTransaction", "NativeTimedProduce", "AwaitTransactionInit",
-            "StableOffsetFetch", "ProcessOne", "FinalizedFeature", "ProduceKeyed", "WireAcksProduce", "AwaitAcks", "NoAcks",
-            "StageTransactionalOffset", "MetadataPipeline"));
+    static final Set<String> EXPECTATION_CARRIERS = new TreeSet<>(Set.<String>of(
+            "PollRecords",
+            "OffsetValue",
+            "PollNative",
+            "TopicOffsetValue",
+            "PollTopicRecords",
+            "ExternalFinish",
+            "AwaitRawProduce",
+            "Assignment",
+            "AwaitAssignment",
+            "AwaitValues",
+            "CheckRevocations",
+            "ResolveTransaction",
+            "AwaitTransactionInit",
+            "ProcessOne",
+            "ProduceKeyed",
+            "WireAcksProduce"));
 }

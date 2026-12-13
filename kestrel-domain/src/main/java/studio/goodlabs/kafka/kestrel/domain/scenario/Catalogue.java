@@ -328,9 +328,32 @@ public final class Catalogue {
      * only as the revision that does, one revision after the revision that left the operation unjudged; the earlier revision is retired.
      */
     private static final Set<String> MANDATORY_JUDGMENT_IDS = Set.of("consumer.group-capacity-retained");
+    /**
+     * The entries whose awaits, quiet intervals, staged offsets, finalized features, timed Produces and stable offset fetches no longer embed or imply what they must show and whose definitions state it as an action answer instead (#525, S21, fourth tranche) are registered only as the revision that does, one revision after the one whose admission judged it; the earlier revision is retired.
+     */
+    private static final Set<String> OUTCOME_ANSWER_IDS = Set.of(
+            "client.throttle-response-and-recovery",
+            "consumer.transactional-offset-stability",
+            "metadata.concurrent-auto-create",
+            "metadata.create-after-discovery",
+            "metadata.pipeline-fifo",
+            "produce.acks-all-idempotent-rolls",
+            "produce.acks-all-plain-rolls",
+            "produce.crash-after-apply-election",
+            "produce.first-init-loss-unknown-id",
+            "produce.held-head-pipeline",
+            "produce.repeated-leader-flips",
+            "produce.stale-leader-answer",
+            "transaction.abortable-end-recovery",
+            "transaction.abortable-produce-recovery",
+            "transaction.enrol-response-loss",
+            "transaction.implicit-offset-atomicity",
+            "transaction.implicit-protocol-order",
+            "transaction.init-response-loss",
+            "transaction.leader-crash-atomicity");
     private static int enforcements(String id) {
         return (ACTOR_READ_IDS.contains(id) ? 1 : 0) + (ACTOR_WIRE_IDS.contains(id) ? 1 : 0) + (ACTOR_SEND_IDS.contains(id) ? 1 : 0) + (ACTOR_TRANSACTION_IDS.contains(id) ? 1 : 0)
-                + (STATE_FACT_IDS.contains(id) ? 1 : 0) + (EXPECTATION_IDS.contains(id) ? 1 : 0) + (ACTION_ANSWER_IDS.contains(id) ? 1 : 0) + (MANDATORY_JUDGMENT_IDS.contains(id) ? 1 : 0) + (READ_INPUT_IDS.contains(id) ? 1 : 0);
+                + (STATE_FACT_IDS.contains(id) ? 1 : 0) + (EXPECTATION_IDS.contains(id) ? 1 : 0) + (ACTION_ANSWER_IDS.contains(id) ? 1 : 0) + (MANDATORY_JUDGMENT_IDS.contains(id) ? 1 : 0) + (READ_INPUT_IDS.contains(id) ? 1 : 0) + (OUTCOME_ANSWER_IDS.contains(id) ? 1 : 0);
     }
     private static String enforcedRevision(String id, String recipeRevision) {
         return Integer.toString(Integer.parseInt(recipeRevision) + enforcements(id));

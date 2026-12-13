@@ -187,8 +187,8 @@ class ActorReportsTest {
     @Test void stagedAndStableOffsetsRequireCompleteTypedReceipts() {
         var w=ActorWorkload.newBuilder().setTopic("orders").addActors(WorkloadActor.newBuilder().setId("txn")).addActors(WorkloadActor.newBuilder().setId("group"))
                 .addActions(ActorAction.newBuilder().setStageTransactionalOffset(ActorStageTransactionalOffset.newBuilder().setTransactionActor("txn").setGroupActor("group").setOffset(6).setTimeoutMillis(1000)))
-                .addActions(ActorAction.newBuilder().setStableOffsetFetch(ActorStableOffsetFetch.newBuilder().setActor("group").setPartitionError(88).setTimeoutMillis(1000)))
-                .addActions(ActorAction.newBuilder().setStableOffsetFetch(ActorStableOffsetFetch.newBuilder().setActor("group").setPartitionError(0).setOffset(6).setRetryUnstable(true).setTimeoutMillis(1000))).build();
+                .addActions(ActorAction.newBuilder().setStableOffsetFetch(ActorStableOffsetFetch.newBuilder().setActor("group").setTimeoutMillis(1000)))
+                .addActions(ActorAction.newBuilder().setStableOffsetFetch(ActorStableOffsetFetch.newBuilder().setActor("group").setRetryUnstable(true).setTimeoutMillis(1000))).build();
         var stage=ActorStagedOffsetObservation.newBuilder().setAction(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.ActionRef.newBuilder().setOrdinal(1)).setGroupActor("group").setProducerId(12).setProducerEpoch(0).setAddOffsetsError(0).setTxnOffsetCommitError(0);
         var unstable=ActorStableOffsetObservation.newBuilder().setAction(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.ActionRef.newBuilder().setOrdinal(2)).setTopError(0).setPartitionError(88).setAttempts(1);
         var stable=ActorStableOffsetObservation.newBuilder().setAction(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.ActionRef.newBuilder().setOrdinal(3)).setTopError(0).setPartitionError(0).setAttempts(2).setOffset(6);

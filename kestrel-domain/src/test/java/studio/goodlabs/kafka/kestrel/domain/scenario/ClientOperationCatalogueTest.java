@@ -79,7 +79,8 @@ class ClientOperationCatalogueTest {
         assertFalse(Catalogue.contains("transaction.commit-abort-record-visibility", "6"));
         assertTrue(Catalogue.contains("transaction.commit-abort-record-visibility", "8"));
         assertFalse(Catalogue.contains("transaction.init-response-loss", "2"), "the entry that sends nothing but moves a transaction");
-        assertTrue(Catalogue.contains("transaction.init-response-loss", "4"));
+        assertFalse(Catalogue.contains("transaction.init-response-loss", "4"), "the revision whose admission judged the awaited sends is retired too (#525, S21)");
+        assertTrue(Catalogue.contains("transaction.init-response-loss", "5"));
     }
 
     @Test void aRunCompletedWithoutItsSendReceiptsIsNeverAPassOnBackendEvidenceAlone() {

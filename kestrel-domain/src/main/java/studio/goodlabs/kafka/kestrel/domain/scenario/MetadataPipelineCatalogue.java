@@ -25,7 +25,7 @@ final class MetadataPipelineCatalogue {
         var rule=new RuleId("held-head");s.add(new Step.Inject(new FaultRule(rule,new RequestSelector(KafkaApiKey.of(3),Optional.of(topic),Optional.empty(),new Occurrence(1,OccurrenceScope.CLUSTER)),RequestPhase.BEFORE_APPLY,new RuleAction.HoldRequest())));
         s.add(new Step.StartWorkload());a.add(new Open("stalled"));a.add(new MetadataPipeline("stalled",PipelineMode.SEND,topics,20000));
         mark(a,s,"sent",new Step.AwaitHold(rule));
-        if(fifo)a.add(new MetadataPipeline("stalled",PipelineMode.QUIET,topics,2000));
+        if(fifo){a.add(new MetadataPipeline("stalled",PipelineMode.QUIET,topics,2000));answers.pipelineQuiet(ActionRef.legacy(a.size()));}
         else {a.add(new Open("bystander"));probe(a,answers,"bystander",bystander);a.add(new Close("bystander"));}
         mark(a,s,"release",new Step.ReleaseHold(rule));a.add(new MetadataPipeline("stalled",PipelineMode.DRAIN,topics,fifo?30000:60000));probe(a,answers,"stalled",fifo?topic:bystander);a.add(new Close("stalled"));s.add(new Step.AwaitWorkload());
         String description=fifo?"Five pipelined Metadata requests return in exact FIFO order and content; no byte may arrive during the held head, and the same connection remains usable.":"Thirty-two pipelined Metadata requests drain after a held head is released; a separate client completes its Metadata exchange while the first is held, and the original connection remains usable.";

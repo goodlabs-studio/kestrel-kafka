@@ -20,7 +20,7 @@ final class AtomicRecoveryCatalogue {
     static final String LEADER="transaction.leader-crash-atomicity", COORD="transaction.coordinator-restart-atomicity", ABORT="transaction.coordinator-restart-abort", UPID="transaction.unknown-producer-recovery", GROUP="transaction.group-coordinator-move-atomicity";
     static final List<String> IDS=List.of(LEADER,COORD,ABORT,UPID,GROUP);
     private static final Fragment.Parameter TOPIC=Fragment.Parameter.string("topic","[A-Za-z][A-Za-z0-9_-]{0,63}",Optional.of("orders"));
-    private final String topic,txn,group,input;private final TopicPartition p0,p1;private final List<Actor> actors=new ArrayList<>();private final List<Action> actions=new ArrayList<>();private final List<Step> steps=new ArrayList<>();private final List<Assertion> assertions=new ArrayList<>();private final ReadExpectations reads=new ReadExpectations();
+    private final String topic,txn,group,input;private final TopicPartition p0,p1;private final List<Actor> actors=new ArrayList<>();private final List<Action> actions=new ArrayList<>();private final List<Step> steps=new ArrayList<>();private final List<Assertion> assertions=new ArrayList<>();private final ReadExpectations reads=new ReadExpectations();private final ActionAnswers answers=new ActionAnswers();
     private AtomicRecoveryCatalogue(String t){topic=t;txn="txn-"+t;group="group-"+t;input=t+"-input";p0=new TopicPartition(t,0);p1=new TopicPartition(t,1);}
     static Catalogue.Entry instantiate(String id,Map<String,String> args){return new AtomicRecoveryCatalogue(Fragment.binding(List.of(TOPIC),args).apply("${topic}")).build(id);}
     private Catalogue.Entry build(String id){
@@ -43,7 +43,7 @@ final class AtomicRecoveryCatalogue {
             steps.add(new Step.StartWorkload());begin("writer");
             if(id.equals(LEADER)){
                 produce("writer",0,"p0a");produce("writer",1,"p1a");at("crash",false,txnTopology("before"),offsets("open",Set.of(p0,p1)),availability(1,BrokerAvailability.CRASHED),new Step.Mutate(new ClusterMutation.MoveLeader(p0,new BrokerId(0))),txnTopology("moved"));
-                for(int p=0;p<2;p++){actions.add(new QueueProduce("writer",List.of(record(p,"p"+p+"b"))));actions.add(new AwaitAcks("writer",15000));}
+                for(int p=0;p<2;p++){actions.add(new QueueProduce("writer",List.of(record(p,"p"+p+"b"))));actions.add(new AwaitAcks("writer",15000));answers.allAcknowledged(ActionRef.legacy(actions.size()));}
                 // Keep the coordinator isolated from the crashed leader, as in the original.
                 int ordinal=resolve(Optional.empty(),0,0,60000,true,45000,true);
                 at("restore",false,availability(1,BrokerAvailability.AVAILABLE),txnTopology("restored"));actions.add(new SettleTransaction("writer",ActionRef.legacy(ordinal)));actions.add(new Close("writer"));
@@ -64,6 +64,7 @@ final class AtomicRecoveryCatalogue {
         }
         steps.add(new Step.AwaitWorkload());var topics=new ArrayList<TopicSpec>();topics.add(new TopicSpec(topic,partitions));if(id.equals(GROUP))topics.add(new TopicSpec(input,1));
         reads.oracle(topic).ifPresent(assertions::add);
+        answers.oracle().ifPresent(assertions::add);
         var scenario=new Scenario(id,new ClusterSpecification(2,topics,KafkaTarget.of(3,7)),Set.of(),steps,assertions,Duration.ofMinutes(9));
         return new Catalogue.Entry(id,"1",description,scenario,List.of(TOPIC),Map.of("topic",topic),topic,id.equals(GROUP)?group:"",List.of(description),Optional.of(PlanBuilder.legacy(topic,actors,actions)));
     }

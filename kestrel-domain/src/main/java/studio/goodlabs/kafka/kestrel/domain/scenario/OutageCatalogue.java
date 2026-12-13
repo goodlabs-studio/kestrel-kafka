@@ -41,11 +41,11 @@ final class OutageCatalogue {
         at("arm",true,topology("before"),new Step.Inject(new FaultRule(hold,RequestSelector.of(KafkaApiKey.of(0),topic,0,new Occurrence(1,OccurrenceScope.CLUSTER)),RequestPhase.BEFORE_SEND,new RuleAction.WithholdResponse())));
         actions.add(new QueueProduce("writer",List.of(record("ambiguous"))));
         at("applied",true,new Step.AwaitHold(hold,Optional.of(Duration.ofSeconds(30))),offset("applied"),stats("before-crash"));
-        actions.add(new NoAcks("writer",100));
+        actions.add(new NoAcks("writer",100));answers.noCompletion(ActionRef.legacy(actions.size()));
         at("crash",true,new Step.Mutate(new ClusterMutation.SetBrokerAvailability(new BrokerId(1),BrokerAvailability.CRASHED),Step.MutationTiming.DURING_WORKLOAD),new Step.ReleaseHold(hold),new Step.AwaitConnectionRejection("refused","before-crash",1,1,Duration.ofSeconds(30)),offset("before-election"));
-        actions.add(new NoAcks("writer",100));
+        actions.add(new NoAcks("writer",100));answers.noCompletion(ActionRef.legacy(actions.size()));
         at("elect",true,new Step.Mutate(new ClusterMutation.MoveLeader(p,new BrokerId(0)),Step.MutationTiming.DURING_WORKLOAD),topology("elected"));
-        actions.add(new AwaitAcks("writer",90000));actions.add(new PollRecords("reader",List.of(new OffsetValue(0,1,"ambiguous")),0,60000,false,false,PollErrors.ANY));
+        actions.add(new AwaitAcks("writer",90000));answers.allAcknowledged(ActionRef.legacy(actions.size()));actions.add(new PollRecords("reader",List.of(new OffsetValue(0,1,"ambiguous")),0,60000,false,false,PollErrors.ANY));
         at("recovered",true,topology("recovered"),offset("end"),new Step.Witness("log",StateRequest.unordered(new StateQuery.LogRead(p,3,ReadIsolation.READ_UNCOMMITTED)),Step.WitnessTiming.WHEN_REACHED),new Step.Mutate(new ClusterMutation.SetBrokerAvailability(new BrokerId(1),BrokerAvailability.AVAILABLE),Step.MutationTiming.DURING_WORKLOAD));
         actions.add(new Close("reader"));actions.add(new Close("writer"));steps.add(new Step.AwaitWorkload());
         assertions.add(new ConnectionRejectionOracle("before-crash","refused",1,1));assertions.add(new FaultResultOracle(hold,KafkaApiKey.of(0),RequestPhase.BEFORE_SEND,Optional.empty(),OptionalInt.empty()));
@@ -128,9 +128,9 @@ final class OutageCatalogue {
         actions.add(new WireThrottleProbe("probe",ThrottleApi.METADATA,0,12,"",20000));answers.throttleObserved(ActionRef.legacy(actions.size()));actions.add(new Close("probe"));
         actions.add(new Open("writer"));actions.add(new Produce("writer",List.of(record("warm")),45000));var moderate=new RuleId("native-moderate");
         at("native-before",false,offset("native-before"),new Step.Inject(new FaultRule(moderate,RequestSelector.of(KafkaApiKey.of(0),topic,0,new Occurrence(1,OccurrenceScope.CLUSTER)),RequestPhase.BEFORE_SEND,new RuleAction.PatchResponse(List.of(new ResponsePatch.SetThrottle(1500))))));
-        actions.add(new NativeTimedProduce("writer",0,"throttled",0,OptionalInt.empty(),OptionalInt.empty(),20000));
+        actions.add(new NativeTimedProduce("writer",0,"throttled",20000));answers.timed(ActionRef.legacy(actions.size()),0);
         // Measure immediately after the prior acknowledgement, as in the original (no remote checkpoint consumes the throttle).
-        actions.add(new NativeTimedProduce("writer",0,"after-throttle",700,OptionalInt.empty(),OptionalInt.of(1500),20000));actions.add(new NativeTimedProduce("writer",0,"after-lift",0,OptionalInt.of(1000),OptionalInt.empty(),20000));
+        actions.add(new NativeTimedProduce("writer",0,"after-throttle",20000));answers.timed(ActionRef.legacy(actions.size()),700,OptionalInt.empty(),OptionalInt.of(1500));actions.add(new NativeTimedProduce("writer",0,"after-lift",20000));answers.timed(ActionRef.legacy(actions.size()),0,OptionalInt.of(1000),OptionalInt.empty());
         actions.add(new Close("writer"));steps.add(new Step.AwaitWorkload());steps.add(new Step.Witness("native-after",new StateRequest(new StateQuery.PartitionOffsets(Set.of(p)),ConsistencyGuarantee.AT_LEAST_FRONTIER),Step.WitnessTiming.AFTER_WORKLOAD));steps.add(new Step.Witness("log",StateRequest.unordered(new StateQuery.LogRead(p,8,ReadIsolation.READ_UNCOMMITTED)),Step.WitnessTiming.AFTER_WORKLOAD));
         assertions.add(new AppliedResponseOracle(moderate,KafkaApiKey.of(0),p,"native-before","native-after",0,OptionalInt.empty()));assertions.add(new StateInvariantOracle("all writes retained",List.of(new StateInvariant.EndOffset("native-after",p,Comparison.EXACTLY,7))));assertions.add(new LogValuesOracle("log",p,List.of("seed","t1234","t2147483647","warm","throttled","after-throttle","after-lift"),Set.of()));
         String description="Exact Produce v7, Fetch v12 and Metadata v12 responses relay the moderate and maximum int32 throttle fields on a retained connection. A native producer observes 1500 ms and honours it on its next acknowledged record, then returns below the original one-second bound.";

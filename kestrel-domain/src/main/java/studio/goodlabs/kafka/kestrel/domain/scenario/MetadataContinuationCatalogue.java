@@ -120,7 +120,7 @@ final class MetadataContinuationCatalogue {
             boundary("held",true,new Step.AwaitHold(hold),offsets("held"),new Step.Mutate(new ClusterMutation.MoveLeader(p,new BrokerId(1)),Step.MutationTiming.DURING_WORKLOAD));
             actors.add(Actor.producer("fresh",1));actions.add(new Open("fresh"));write("fresh","learn-new-leader",20000);
             boundary("learned",true,offsets("learned"),new Step.ReleaseHold(hold));
-            actions.add(new AwaitAcks("writer",60000));
+            actions.add(new AwaitAcks("writer",60000));answers.allAcknowledged(ActionRef.legacy(actions.size()));
             boundary("retried",false,offsets("retried"));
             write("fresh","after-release",20000);actions.add(new Close("fresh"));
             actions.add(new Readback(studio.goodlabs.kafka.kestrel.domain.state.ReadIsolation.READ_UNCOMMITTED,ActorWorkload.ReadExtent.of(List.of(new Catalogue.ExpectedRecord(0,0,null,"warm"),new Catalogue.ExpectedRecord(0,1,null,"learn-new-leader"),new Catalogue.ExpectedRecord(0,2,null,"stale-victim"),new Catalogue.ExpectedRecord(0,3,null,"after-release")))));reads.readback(ActionRef.legacy(actions.size()),studio.goodlabs.kafka.kestrel.domain.state.ReadIsolation.READ_UNCOMMITTED,List.of(new Catalogue.ExpectedRecord(0,0,null,"warm"),new Catalogue.ExpectedRecord(0,1,null,"learn-new-leader"),new Catalogue.ExpectedRecord(0,2,null,"stale-victim"),new Catalogue.ExpectedRecord(0,3,null,"after-release")));

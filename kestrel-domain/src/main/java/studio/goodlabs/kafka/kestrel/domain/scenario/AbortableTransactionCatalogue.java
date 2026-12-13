@@ -29,7 +29,7 @@ final class AbortableTransactionCatalogue {
         var actions=new ArrayList<Action>(); var steps=new ArrayList<Step>(); var assertions=new ArrayList<Assertion>(); var answers=new ActionAnswers(); var reads=new ReadExpectations();
         steps.add(new Step.Mutate(new ClusterMutation.MoveLeader(p,new BrokerId(0))));
         steps.add(new Step.StartWorkload());
-        actions.add(new FinalizedFeature("transaction.version",2,20000));
+        actions.add(new FinalizedFeature("transaction.version",20000));answers.featureLevel(ActionRef.legacy(actions.size()),2);
         actions.add(new Open("writer")); actions.add(new BeginTransaction("writer"));
         actions.add(write("warm")); actions.add(new EndTransaction("writer",true,60000,0));
         var selector=produce?RequestSelector.of(api,topic,0,new Occurrence(1,OccurrenceScope.CLUSTER)):
