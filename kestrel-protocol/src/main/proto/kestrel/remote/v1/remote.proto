@@ -3826,6 +3826,10 @@ message ScenarioAssertion {
   // coordinator_is, coordinator_changed, transaction_resolved and group_members of state_invariant (7), judged identically.
   reserved 21, 36, 38, 40, 55;
   reserved "group_membership", "coordinator_moved", "group_placement", "transaction_placement", "transaction_closed";
+  // The never-observed and partition request window oracles are retired (#525, S19b): absence is a count of exactly zero, a partition window is a
+  // count scoped to the partition and bounded by a range, both of count (3), judged identically.
+  reserved 4, 18;
+  reserved "never_observed", "partition_request_window";
   oneof kind {
     FaultAppliedAssertion fault_applied = 1;
     RequestObservedAssertion request_observed = 2;
@@ -3834,7 +3838,6 @@ message ScenarioAssertion {
     // is INVALID, one answered unsupported or too weak never passes, an unavailable one is an infrastructure error, a trace that
     // is not complete is never judged.
     CountAssertion count = 3;
-    NeverObservedAssertion never_observed = 4;
     ObservedOrderAssertion observed_order = 5;
     RecoveryAssertion recovery = 6;
     StateInvariantAssertion state_invariant = 7;
@@ -3853,7 +3856,6 @@ message ScenarioAssertion {
     // Feature scenario.assert.topology-recovery.v1. A quiescent topology move and successful selected traffic.
     TopologyRecoveryAssertion topology_recovery = 16;
     GroupChurnAssertion group_churn = 17; // scenario.assert.group-churn.v1
-    PartitionRequestWindowAssertion partition_request_window = 18; // scenario.assert.partition-window.v1
     TransactionRequestAssertion transaction_request = 19; // scenario.transaction-actors.v1
     GroupTrafficAssertion group_traffic = 20; // scenario.classic-group-wire.v1
     LogValuesAssertion log_values = 22; // scenario.producer-outcomes.v1
@@ -4086,14 +4088,6 @@ message ProducerReinitializationAssertion {
   uint32 max_attempts = 5;
   bool cold = 6; // scenario.native-client-recovery.v1
 }
-message PartitionRequestWindowAssertion {
-  optional int32 api_key = 1;
-  TopicPartitionRef partition = 2;
-  string before = 3;
-  string after = 4;
-  optional uint32 minimum = 5;
-  optional uint32 maximum = 6;
-}
 
 // Count attributed transactional requests, optionally from a witness frontier and
 // require every application of a named fault to belong to that request selection.
@@ -4146,7 +4140,8 @@ enum CountComparison {
   COUNT_COMPARISON_EXACTLY = 3;
 }
 
-// The requests (or responses) of the API on the complete trace, compared with `expected` (0 is a real claim).
+// The requests (or responses) of the API on the complete trace, compared with `expected` (0 is a real claim: absence is a count of exactly zero,
+// claimed only from a complete interval).
 message CountAssertion {
   optional int32 api_key = 1;
   CountTarget target = 2;
@@ -4155,13 +4150,16 @@ message CountAssertion {
   string after_witness = 5; // scenario.assert.count-window.v1; strictly after the partition-offset frontier
   string through_witness = 6; // scenario.assert.closed-count-window.v1; inclusive ending frontier
   string named_topic = 7; // scenario.assert.named-topic-count.v1; Metadata/ListOffsets explicitly naming this topic
-}
-
-// No request of the API was observed (no response of it reported the error, when `error_code` is set), judged on the complete
-// trace: absence is claimed only from a complete interval, and an unreported error is never read as none.
-message NeverObservedAssertion {
-  optional int32 api_key = 1;
-  optional int32 error_code = 2;
+  // Only RESPONSES: count the responses that report this error code at the top level or for any entity (scenario.assert.response-error-count.v1).
+  // A response whose errors were not reported, or were cut before the code could be seen, makes the count an interval: the claim holds when every
+  // value of the interval satisfies it, fails when none does and is INVALID otherwise, never a pass or a failure it cannot prove.
+  optional int32 error_code = 8;
+  // Only REQUESTS with comparison AT_LEAST (and expected at least 1): the count may not exceed this, so the claim is "between expected and at_most"
+  // (scenario.assert.count-range.v1). Greater than expected; exactly, at least and at most state the rest.
+  optional uint64 at_most = 9;
+  // Only REQUESTS: count the requests that name this partition, attributed completely in the window, whose witnesses must be offsets witnesses of the
+  // partition (scenario.assert.partition-count.v1).
+  TopicPartitionRef partition = 10;
 }
 
 // The APIs were observed in this order (a subsequence of the observation order, which is not processing order).

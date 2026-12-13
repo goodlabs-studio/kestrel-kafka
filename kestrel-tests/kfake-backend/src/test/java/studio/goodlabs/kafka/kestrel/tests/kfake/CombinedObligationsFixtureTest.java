@@ -10,7 +10,6 @@ import static org.assertj.core.api.Assertions.assertThat;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.List;
-import java.util.Optional;
 import java.util.Properties;
 import java.util.Set;
 import java.util.concurrent.ExecutionException;
@@ -36,7 +35,6 @@ import studio.goodlabs.kafka.kestrel.domain.assertion.FaultAppliedAssertion;
 import studio.goodlabs.kafka.kestrel.domain.assertion.KafkaWorkloadReport;
 import studio.goodlabs.kafka.kestrel.domain.assertion.KafkaWorkloadReport.DeliverySemantics;
 import studio.goodlabs.kafka.kestrel.domain.assertion.KafkaWorkloadReport.InputRecord;
-import studio.goodlabs.kafka.kestrel.domain.assertion.NeverObservedOracle;
 import studio.goodlabs.kafka.kestrel.domain.assertion.NoUnjustifiedDuplicatesOracle;
 import studio.goodlabs.kafka.kestrel.domain.assertion.RetryIdentityOracle;
 import studio.goodlabs.kafka.kestrel.domain.assertion.StateInvariant;
@@ -176,7 +174,7 @@ class CombinedObligationsFixtureTest {
                 new StateInvariantOracle(CARDINALITY_STATE, List.of(new StateInvariant.EndOffset(END, PARTITION, Comparison.EXACTLY, 1))), // cardinality: state
                 new CountOracle(KnownKafkaIds.PRODUCE, CountOracle.Target.REQUESTS, Comparison.EXACTLY, 2),                          // cardinality: traffic
                 new CountOracle(KnownKafkaIds.INIT_PRODUCER_ID, CountOracle.Target.REQUESTS, Comparison.EXACTLY, 1),                 // absence of a second identity
-                new NeverObservedOracle(KnownKafkaIds.PRODUCE, Optional.of(KafkaErrorCode.of(46))),                                  // absence: no DUPLICATE_SEQUENCE_NUMBER
+                CountOracle.neverReporting(KnownKafkaIds.PRODUCE, KafkaErrorCode.of(46)),                                       // absence: no DUPLICATE_SEQUENCE_NUMBER
                 new NoUnjustifiedDuplicatesOracle(List.of(LOG)));                                                                    // absence: no unjustified duplicate
         return new Scenario("authored.combined-obligations", new ClusterSpecification(1, List.of(new TopicSpec(TOPIC, 1)), KafkaTarget.of(3, 7)), Set.of(),
                 List.of(new Step.Inject(new FaultRule(LOST,

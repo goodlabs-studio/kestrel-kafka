@@ -1,0 +1,62 @@
+never	n-empty-trace	PASSED
+never	n-absent	PASSED
+never	n-present	FAILED
+never	n-present-twice	FAILED
+never	n-error-no-response	PASSED
+never	n-error-clean	PASSED
+never	n-error-in-an-entity	FAILED
+never	n-error-at-the-top	FAILED
+never	n-error-another-code	PASSED
+never	n-error-unreported	INVALID
+never	n-error-top-only-shown	FAILED
+never	n-error-top-only-another	INVALID
+never	n-error-hidden-by-a-cut-list	INVALID
+never	n-error-shown-in-a-cut-list	FAILED
+never	n-error-shown-beside-an-unreported	FAILED
+never	n-error-shown-before-an-unreported	FAILED
+never	n-error-two-unreported	INVALID
+never	n-error-in-another-apis-response	PASSED
+never	n-error-unreported-in-another-apis-response	PASSED
+never	n-error-in-an-unobserved-requests-response	PASSED
+never	n-error-clean-response-to-an-unobserved-request	PASSED
+never	n-error-unreported-response-to-an-unobserved-request	PASSED
+never-spec	0	null		observation.events
+never-spec	1	null		observation.events
+never-spec	0	7		observation.event.response-written,observation.events,observation.field.response-written.errors
+window	w-in-range	PASSED
+window	w-below-the-minimum	FAILED
+window	w-above-the-maximum	FAILED
+window	w-at-the-maximum	PASSED
+window	w-at-the-minimum	PASSED
+window	w-between	PASSED
+window	w-between-above	FAILED
+window	w-between-below	FAILED
+window	w-nothing-claimed-and-nothing-seen	PASSED
+window	w-nothing-claimed-and-one-seen	FAILED
+window	w-at-most-three-with-none	PASSED
+window	w-at-most-three-with-four	FAILED
+window	w-unbounded-above	PASSED
+window	w-unbounded-above-with-none	FAILED
+window	w-the-opening-frontier-is-excluded	PASSED
+window	w-the-closing-frontier-is-included	PASSED
+window	w-after-the-closing-frontier-is-excluded	PASSED
+window	w-another-partition-is-ignored	PASSED
+window	w-another-api-is-ignored	PASSED
+window	w-a-request-naming-several-partitions	PASSED
+window	w-a-response-is-not-a-request	PASSED
+window	w-cut-attribution-in-the-window	INVALID
+window	w-cut-attribution-in-the-window-that-is-not-the-partitions	INVALID
+window	w-cut-attribution-outside-the-window	PASSED
+window	w-cut-attribution-of-another-api	PASSED
+window	w-an-unresolved-topic-in-the-window	INVALID
+window	w-witnesses-in-reverse-order	INVALID
+window	w-a-witness-beyond-the-trace	INVALID
+window	w-a-witness-of-another-partition	INVALID
+window	w-a-witness-that-is-not-an-offsets-witness	INVALID
+window	w-a-witness-without-a-frontier	INVALID
+window	w-a-witness-never-taken	INVALID
+window	w-the-same-request-twice	PASSED
+window-spec	0	1	1	before:partition-offsets:AT_LEAST_FRONTIER,after:partition-offsets:AT_LEAST_FRONTIER	observation.event.request-observed,observation.events,state.guarantee.at-least-frontier,state.inspection,state.read.partition-offsets
+window-spec	0	0	3	before:partition-offsets:AT_LEAST_FRONTIER,after:partition-offsets:AT_LEAST_FRONTIER	observation.event.request-observed,observation.events,state.guarantee.at-least-frontier,state.inspection,state.read.partition-offsets
+window-spec	1	1	4	before:partition-offsets:AT_LEAST_FRONTIER,after:partition-offsets:AT_LEAST_FRONTIER	observation.event.request-observed,observation.events,state.guarantee.at-least-frontier,state.inspection,state.read.partition-offsets
+window-spec	1	1	2147483647	before:partition-offsets:AT_LEAST_FRONTIER,after:partition-offsets:AT_LEAST_FRONTIER	observation.event.request-observed,observation.events,state.guarantee.at-least-frontier,state.inspection,state.read.partition-offsets

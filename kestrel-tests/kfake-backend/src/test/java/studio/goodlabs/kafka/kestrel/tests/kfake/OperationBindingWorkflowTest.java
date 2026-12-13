@@ -50,7 +50,7 @@ class OperationBindingWorkflowTest {
     /** The experiments the order publisher can perform with the operations it declares, and passes. */
     private static final List<Catalogue.Reference> PASSING = List.of(
             new Catalogue.Reference("produce.before-apply-disconnect-idempotent", "4"),
-            new Catalogue.Reference("produce.held-head-pipeline", "5"),
+            new Catalogue.Reference("produce.held-head-pipeline", "6"),
             new Catalogue.Reference("produce.unknown-producer-recovery", "2"),
             new Catalogue.Reference("produce.existing-client-leader-move", "4"));
 

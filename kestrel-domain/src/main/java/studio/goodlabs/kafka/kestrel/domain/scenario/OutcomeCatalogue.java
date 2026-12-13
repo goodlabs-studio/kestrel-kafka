@@ -62,7 +62,7 @@ final class OutcomeCatalogue {
             at("rejected",offsets("rejected",p0)); actions.add(new AbandonTransaction("first",false,20000));
             actions.add(new EndTransaction("second",true,60000,0)); actions.add(new Close("second"));
             actions.add(new ReadValuesWindow(0,READ_COMMITTED,4000));reads.window(ActionRef.legacy(actions.size()),READ_COMMITTED,"",0,List.of("survivor"));at("final",log("visible",p0,READ_COMMITTED));
-            assertions.add(new PartitionRequestWindowOracle(KafkaApiKey.of(0),p0,"taken-over","rejected",0,3)); contents("visible",p0,"survivor");
+            assertions.add(new CountOracle(KafkaApiKey.of(0),CountOracle.Target.REQUESTS,Comparison.AT_MOST,3,"taken-over","rejected").onPartition(p0)); contents("visible",p0,"survivor");
             description="A second producer takes over the same transactional ID; the older producer is fenced, cannot commit, does not loop, and only the new producer is visible.";
         } else if(id.equals(PLAIN_EPOCH)) {
             partitions=1;actors.add(Actor.idempotentProducer("writer"));steps.add(new Step.StartWorkload());actions.add(new Open("writer"));actions.add(new Metadata("writer"));write("writer",0,"before");
@@ -71,7 +71,7 @@ final class OutcomeCatalogue {
             attempt("writer",0,"after",SUCCESS,Set.of(),15000,60000); actions.add(new Close("writer"));
             at("final",log("visible",p0,READ_UNCOMMITTED));
             actions.add(new ReadValuesWindow(0,READ_UNCOMMITTED,10000,"visible"));
-            assertions.add(new FaultAppliedAssertion(rule,1));assertions.add(new PartitionRequestWindowOracle(KafkaApiKey.of(0),p0,"before","rejected",1,4));
+            assertions.add(new FaultAppliedAssertion(rule,1));assertions.add(CountOracle.between(KafkaApiKey.of(0),CountOracle.Target.REQUESTS,1,4,"before","rejected").onPartition(p0));
             assertions.add(new LogValuesOracle("visible",p0,List.of("before","after"),Set.of("hit-by-fault")));
             description="An idempotent producer hits INVALID_PRODUCER_EPOCH; the original operation may succeed or fail, but attempts are bounded, later writes succeed and no stored record is duplicated.";
         } else {

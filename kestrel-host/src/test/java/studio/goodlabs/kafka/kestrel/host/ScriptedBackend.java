@@ -162,6 +162,8 @@ final class ScriptedBackend implements ClusterBackend, BackendProvider {
     volatile boolean connectionFaultsAdvertised;
     /** Whether the backend advertises {@link #SECURITY}; set before a session opens. */
     volatile boolean securityAdvertised;
+    /** Whether the backend advertises that it records the responses it writes and the errors they report, which a count of responses reads; set before a session opens. */
+    volatile boolean responsesAdvertised;
     /** The specification of every session this backend started, in order: what the host handed it, secrets included (a test double). */
     final List<ClusterSpecification> specifications = new java.util.concurrent.CopyOnWriteArrayList<>();
 
@@ -285,7 +287,7 @@ final class ScriptedBackend implements ClusterBackend, BackendProvider {
     @Override
     public BackendCapabilities capabilities() {
         if (!faultsAdvertised && !holdsAdvertised && !statesAdvertised && !mutationsAdvertised && !connectionFaultsAdvertised
-                && !securityAdvertised) {
+                && !securityAdvertised && !responsesAdvertised) {
             return new BackendCapabilities(ADVERTISED);
         }
         Set<CapabilityId> all = new java.util.TreeSet<>(java.util.Comparator.comparing(CapabilityId::value));
@@ -328,6 +330,10 @@ final class ScriptedBackend implements ClusterBackend, BackendProvider {
             all.add(new CapabilityId("state.field.partition-offsets.last-stable-offset"));
         }
         all.addAll(FAULTS);
+        if (responsesAdvertised) {
+            all.add(ObservationCapabilities.RESPONSE_WRITTEN);
+            all.add(ObservationCapabilities.RESPONSE_ERRORS);
+        }
         if (holdsAdvertised) {
             all.addAll(HOLDS);
         }
@@ -654,6 +660,46 @@ final class ScriptedBackend implements ClusterBackend, BackendProvider {
                         new EventId("e" + seq), seq, clock.instant(), new RequestId("r" + (++requests)), KafkaApiKey.of(api),
                         (short) version, 1, List.of(), false, Optional.empty(), Optional.empty(), Optional.empty(),
                         java.util.OptionalInt.empty(), false, Optional.empty(), details, Optional.empty()));
+                lock.notifyAll();
+            }
+        }
+
+        /** One request of {@code api} that names the partitions (the attribution is complete unless {@code truncated}); the id it is answered by is returned. */
+        String requestNaming(int api, List<studio.goodlabs.kafka.kestrel.domain.event.PartitionReference> partitions, boolean truncated) {
+            synchronized (lock) {
+                long seq = log.size() + 1;
+                String id = "r" + (++requests);
+                log.add(new ScenarioEvent.RequestObserved(
+                        new EventId("e" + seq), seq, clock.instant(), new RequestId(id), KafkaApiKey.of(api), (short) 9, 1, partitions, truncated,
+                        Optional.empty(), Optional.empty(), Optional.empty(), java.util.OptionalInt.empty(), false, Optional.empty()));
+                lock.notifyAll();
+                return id;
+            }
+        }
+
+        /** The response to a request that reports its errors: the top-level code and one code per partition entity, the list cut when {@code truncated}. */
+        void response(String request, int top, boolean truncated, studio.goodlabs.kafka.kestrel.domain.event.PartitionReference partition, int... entityCodes) {
+            synchronized (lock) {
+                long seq = log.size() + 1;
+                List<studio.goodlabs.kafka.kestrel.domain.event.ResponseErrors.EntityError> entities = new ArrayList<>();
+                for (int code : entityCodes) {
+                    entities.add(new studio.goodlabs.kafka.kestrel.domain.event.ResponseErrors.EntityError(
+                            new studio.goodlabs.kafka.kestrel.domain.event.ResponseErrors.Entity.Partition(partition),
+                            studio.goodlabs.kafka.kestrel.domain.kafka.KafkaErrorCode.of(code)));
+                }
+                var topLevel = Optional.of(studio.goodlabs.kafka.kestrel.domain.kafka.KafkaErrorCode.of(top));
+                log.add(new ScenarioEvent.ResponseWritten(new EventId("e" + seq), seq, clock.instant(), new RequestId(request), topLevel,
+                        Optional.of(new studio.goodlabs.kafka.kestrel.domain.event.ResponseErrors(topLevel, entities, truncated)), Optional.of(new EventId("e1"))));
+                lock.notifyAll();
+            }
+        }
+
+        /** The response to a request whose errors the backend did not report at all. */
+        void responseUnreported(String request) {
+            synchronized (lock) {
+                long seq = log.size() + 1;
+                log.add(new ScenarioEvent.ResponseWritten(new EventId("e" + seq), seq, clock.instant(), new RequestId(request), Optional.empty(), Optional.empty(),
+                        Optional.of(new EventId("e1"))));
                 lock.notifyAll();
             }
         }
