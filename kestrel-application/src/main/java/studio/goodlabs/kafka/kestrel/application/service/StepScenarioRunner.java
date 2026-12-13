@@ -1518,7 +1518,13 @@ public final class StepScenarioRunner implements ScenarioRunner {
                 throw new Abort(new ScenarioOutcome.InfrastructureError("invalid workload completion state"));
             }
             await("the workload to finish", () -> workloadResult.isDone() ? Boolean.TRUE : null);
-            WorkloadObservations observations = workloadResult.join();
+            WorkloadObservations observations;
+            try {
+                observations = workloadResult.join();
+            } catch (CompletionException e) {
+                // The workload can fail between the wait above seeing it done and this read: the same failure is ended the same way as when the wait sees it first.
+                throw new Abort(workloadFailure(e.getCause()));
+            }
             // A published report is not a thread-termination boundary. Do not restore rules while its actor is alive.
             try {
                 long joinBy = deadlineFrom(System.nanoTime(), cleanupTimeout);
@@ -1630,12 +1636,18 @@ public final class StepScenarioRunner implements ScenarioRunner {
                 } catch (CompletionException e) {
                     cause = e.getCause();
                 }
-                if (cause instanceof WorkloadDriver.Rejected rejected) {
-                    throw new Abort(new ScenarioOutcome.Invalid("the workload's observations are unusable as evidence: " + rejected.getMessage()));
-                }
-                throw new Abort(new ScenarioOutcome.InfrastructureError(
-                        "the workload failed: " + cause.getClass().getSimpleName() + ": " + cause.getMessage()));
+                throw new Abort(workloadFailure(cause));
             }
+        }
+
+        /** What a workload that threw ends the run as: a rejection of its observations is {@code Invalid}, any other failure an infrastructure error. */
+        private ScenarioOutcome workloadFailure(Throwable thrown) {
+            Throwable cause = thrown;
+            while ((cause instanceof CompletionException || cause instanceof java.util.concurrent.ExecutionException) && cause.getCause() != null) cause = cause.getCause();
+            if (cause instanceof WorkloadDriver.Rejected rejected) {
+                return new ScenarioOutcome.Invalid("the workload's observations are unusable as evidence: " + rejected.getMessage());
+            }
+            return new ScenarioOutcome.InfrastructureError("the workload failed: " + cause.getClass().getSimpleName() + ": " + cause.getMessage());
         }
 
         private ScenarioOutcome assertions(List<ScenarioEvent> trace, WorkloadObservations observations) {
