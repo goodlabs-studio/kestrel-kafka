@@ -9761,7 +9761,7 @@ class HostContractTest {
             }
         }
         var features = principal.host.getCapabilities(RemoteProto.GetCapabilitiesRequest.getDefaultInstance()).getSupportedFeaturesList();
-        for (var recipe : List.of(java.util.Map.entry("produce.held-head-pipeline", "4"), java.util.Map.entry("transaction.end-commit-response-loss", "5"),
+        for (var recipe : List.of(java.util.Map.entry("produce.held-head-pipeline", "5"), java.util.Map.entry("transaction.end-commit-response-loss", "5"),
                 java.util.Map.entry("consumer.cooperative-member-churn", "2"))) {
             var entry = principal.catalogue.instantiateScenario(RemoteProto.InstantiateScenarioRequest.newBuilder().addRequiredFeatures("scenario.workload-contract.v1")
                     .setId(recipe.getKey()).setRevision(recipe.getValue()).addAllRequiredFeatures(features).build());
@@ -10749,6 +10749,9 @@ class HostContractTest {
                 .addActions(boundAction("acks").setAwaitAcks(RemoteProto.ActorWait.newBuilder().setActor("writer").setTimeoutMillis(5_000)))
                 .addActions(boundAction("close-writer").setClose(writer()));
         var definition = definition("c256-quiet").addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep())
+                .addAssertions(RemoteProto.ScenarioAssertion.newBuilder().setActionAnswer(RemoteProto.ActionAnswerAssertion.newBuilder()
+                        .addAnswers(RemoteProto.ActionAnswer.newBuilder().setAction(idRef("quiet")).setNoCompletion(RemoteProto.ActionOutcomeAnswer.getDefaultInstance()))
+                        .addAnswers(RemoteProto.ActionAnswer.newBuilder().setAction(idRef("acks")).setAllAcknowledged(RemoteProto.ActionOutcomeAnswer.getDefaultInstance()))))
                 .setWorkload(RemoteProto.WorkloadContract.newBuilder().setActorPlan(plan)).build();
         var quietDeclaration = RemoteProto.BindingDeclaration.newBuilder().addOperations("open").addOperations("queue_produce").addOperations("no_acks").addOperations("await_acks")
                 .addOperations("close").setImplementationName("order-publisher").setImplementationVersion("1.0.0");

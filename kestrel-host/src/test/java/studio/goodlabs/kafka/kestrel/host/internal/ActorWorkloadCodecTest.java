@@ -218,7 +218,7 @@ class ActorWorkloadCodecTest {
     }
 
     @Test void abortableCommitErrorAndCorrelatedResponseErrorAreDigestBound() {
-        var d=DefinitionEncoder.definition(Catalogue.instantiate("transaction.abortable-end-recovery","6",Map.of()));
+        var d=DefinitionEncoder.definition(Catalogue.instantiate("transaction.abortable-end-recovery","7",Map.of()));
         assertDoesNotThrow(()->RemoteScenarios.toPlan(d,true));
         // the commit error the experiment requires is the definition's statement of the answer, bound into the digest beside the request
         var changedAnswer=d.toBuilder(); boolean answered=false;
@@ -245,7 +245,7 @@ class ActorWorkloadCodecTest {
         for(int i=0;i<wrong.getAssertionsCount();i++) if(wrong.getAssertions(i).hasNativeProducerIdentity()) wrong.getAssertionsBuilder(i).getNativeProducerIdentityBuilder().setAction(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.ActionRef.newBuilder().setOrdinal(1));
         assertNotEquals(Fingerprint.ofDefinition(n),Fingerprint.ofDefinition(wrong.build()));
         assertThrows(RuntimeException.class,()->RemoteScenarios.toPlan(wrong.build(),true));
-        var s=DefinitionEncoder.definition(Catalogue.instantiate("consumer.transactional-offset-stability","3",Map.of()));
+        var s=DefinitionEncoder.definition(Catalogue.instantiate("consumer.transactional-offset-stability","4",Map.of()));
         assertDoesNotThrow(()->RemoteScenarios.toPlan(s,true));
         var w=s.getWorkload().getActorPlan().toBuilder();
         for(int i=0;i<w.getActionsCount();i++) if(w.getActions(i).hasTransactionExchange() && w.getActions(i).getTransactionExchange().hasTransactionTimeoutMillis()) {
@@ -375,7 +375,7 @@ class ActorWorkloadCodecTest {
     }
 
     @Test void changedClientObservationObligationChangesDefinitionDigest() {
-        var definition=DefinitionEncoder.definition(Catalogue.instantiate("produce.held-head-pipeline","4",Map.of()));
+        var definition=DefinitionEncoder.definition(Catalogue.instantiate("produce.held-head-pipeline","5",Map.of()));
         var actor=definition.getWorkload().getActorPlan().toBuilder();
         for(int i=0;i<actor.getActionsCount();i++) if(actor.getActions(i).hasNoAcks()) {
             actor.getActionsBuilder(i).getNoAcksBuilder().setTimeoutMillis(3000);
@@ -430,7 +430,7 @@ class ActorWorkloadCodecTest {
         assertThrows(RuntimeException.class,()->RemoteScenarios.toPlan(without,true));
     }
     @Test void unknownActionAndWrongCheckpointFailClosed() {
-        var definition=DefinitionEncoder.definition(Catalogue.instantiate("produce.held-head-pipeline","4",Map.of()));
+        var definition=DefinitionEncoder.definition(Catalogue.instantiate("produce.held-head-pipeline","5",Map.of()));
         assertThrows(IllegalArgumentException.class,()->ActorWorkloadCodec.decode(definition.getWorkload().getActorPlan().toBuilder().addActions(RemoteProto.ActorAction.getDefaultInstance()).build()));
         var actor=definition.getWorkload().getActorPlan().toBuilder();
         for(int i=0;i<actor.getActionsCount();i++) if(actor.getActions(i).hasCheckpoint()) {actor.getActionsBuilder(i).getCheckpointBuilder().setName("different");break;}

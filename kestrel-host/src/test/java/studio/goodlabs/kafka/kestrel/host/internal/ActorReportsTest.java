@@ -26,12 +26,13 @@ class ActorReportsTest {
         assertThrows(RuntimeException.class,()->TransactionResolutionReports.validate(w,report.toBuilder().setActors(0,a.toBuilder().setTransactionResolutions(0,resolved.toBuilder().setSettlement(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.ActionRef.newBuilder().setOrdinal(0)))).build()));
         assertThrows(RuntimeException.class,()->TransactionResolutionReports.validate(w,report.toBuilder().setActors(1,b.toBuilder().setTransactionRecoveries(0,recovered.toBuilder().setSkipped(false).setCommitted(true))).build()));
         var failed=resolved.toBuilder().setCommitted(false).setCommitError("refused").setAbortAttempted(true).build();var retry=recovered.toBuilder().setSkipped(false).setCommitted(true).build();var failure=report.toBuilder().setActors(0,a.toBuilder().setTransactionResolutions(0,failed)).setActors(1,b.toBuilder().setTransactionRecoveries(0,retry)).build();assertDoesNotThrow(()->TransactionResolutionReports.validate(w,failure));
-        assertThrows(RuntimeException.class,()->TransactionResolutionReports.validate(w,failure.toBuilder().setActors(0,a.toBuilder().setTransactionResolutions(0,failed.toBuilder().setAbortError("failed"))).build()));
+        // what the observation must show is the definition's statement (S21), so an honest observation of another outcome is admitted
+        assertDoesNotThrow(()->TransactionResolutionReports.validate(w,failure.toBuilder().setActors(0,a.toBuilder().setTransactionResolutions(0,failed.toBuilder().setAbortError("failed"))).build()));
     }
     @Test void fireAndForgetCannotHaveAnAcknowledgmentReceipt(){
         var w=ActorWorkload.newBuilder().setTopic("t").addActions(ActorAction.newBuilder().setWireAcksProduce(ActorWireAcksProduce.newBuilder().setActor("wire").setVersion(7).setAcks(0).setTimeoutMillis(1000))).build();
         var r=ActorWireAcksObservation.newBuilder().setAction(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.ActionRef.newBuilder().setOrdinal(1)).setSent(true).build();var a=ActorObservation.newBuilder().setActor("wire").addWireAcks(r).build();
-        assertDoesNotThrow(()->WireAcksReports.validate(w,a));assertThrows(RuntimeException.class,()->WireAcksReports.validate(w,a.toBuilder().setWireAcks(0,r.toBuilder().setErrorCode(0)).build()));assertThrows(RuntimeException.class,()->WireAcksReports.validate(w,a.toBuilder().clearWireAcks().build()));assertThrows(RuntimeException.class,()->WireAcksReports.validate(w,a.toBuilder().setWireAcks(0,r.toBuilder().clearSent()).build()));
+        assertDoesNotThrow(()->WireAcksReports.validate(w,a));assertDoesNotThrow(()->WireAcksReports.validate(w,a.toBuilder().setWireAcks(0,r.toBuilder().setErrorCode(0)).build()));assertThrows(RuntimeException.class,()->WireAcksReports.validate(w,a.toBuilder().clearWireAcks().build()));assertThrows(RuntimeException.class,()->WireAcksReports.validate(w,a.toBuilder().setWireAcks(0,r.toBuilder().clearSent()).build()));
     }
     @Test void socketResetReceiptsRequirePendingPollActualResetAndJoin(){
         var w=ActorWorkload.newBuilder().setTopic("t").addActions(ActorAction.newBuilder().setResetAbandonablePoll(ActorWait.newBuilder().setActor("reader").setTimeoutMillis(15000))).build();
@@ -198,7 +199,8 @@ class ActorReportsTest {
         assertDoesNotThrow(()->ActorReports.report(w,report));
         assertThrows(RuntimeException.class,()->ActorReports.report(w,report.toBuilder().setActors(0,txn.clone().setStagedOffsets(0,stage.clone().clearTxnOffsetCommitError())).build()));
         assertThrows(RuntimeException.class,()->ActorReports.report(w,report.toBuilder().setActors(1,group.clone().setStableOffsets(0,unstable.clone().setPartitionError(0))).build()));
-        assertThrows(RuntimeException.class,()->ActorReports.report(w,report.toBuilder().setActors(1,group.clone().setStableOffsets(1,stable.clone().setOffset(5))).build()));
+        // what the observation must show is the definition's statement (S21), so an honest observation of another outcome is admitted
+        assertDoesNotThrow(()->ActorReports.report(w,report.toBuilder().setActors(1,group.clone().setStableOffsets(1,stable.clone().setOffset(5))).build()));
     }
     @Test void completenessAndExactVersionAreRequired() {
         var identity=ActorProducerIdentity.newBuilder().setProducerId(12).setVersion(5);

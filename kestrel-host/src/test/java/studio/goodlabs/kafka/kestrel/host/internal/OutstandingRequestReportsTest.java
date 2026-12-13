@@ -37,7 +37,8 @@ class OutstandingRequestReportsTest {
         assertThrows(RuntimeException.class,()->OutstandingRequestReports.validate(p,a.toBuilder().setRawProduceReceipts(0,r.toBuilder().clearPeerClosed()).build()));
         assertThrows(RuntimeException.class,()->OutstandingRequestReports.validate(p,a.toBuilder().setRawProduceReceipts(0,r.toBuilder().setPeerClosed(true)).build()));
         assertThrows(RuntimeException.class,()->OutstandingRequestReports.validate(p,a.toBuilder().setRawProduceReceipts(0,r.toBuilder().setDisconnectsAfter(1)).build()));
-        assertThrows(RuntimeException.class,()->OutstandingRequestReports.validate(p,a.toBuilder().setRawProduceReceipts(0,r.toBuilder().setResponseError(6)).build()));
+        // what the observation must show is the definition's statement (S21), so an honest observation of another outcome is admitted
+        assertDoesNotThrow(()->OutstandingRequestReports.validate(p,a.toBuilder().setRawProduceReceipts(0,r.toBuilder().setResponseError(6)).build()));
     }
     @Test void everyNewDefinitionRoundTripsAndBindsNewFields(){
         for(var id:java.util.List.of("consumer.late-join-after-removal","consumer.retired-generation-late-heartbeat","produce.inflight-backend-disconnect")){
