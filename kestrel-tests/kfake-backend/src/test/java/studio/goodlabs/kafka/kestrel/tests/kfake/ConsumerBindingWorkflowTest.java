@@ -58,7 +58,17 @@ class ConsumerBindingWorkflowTest {
     static final Catalogue.Reference DELETE_TOPICS = new Catalogue.Reference("admin.multi-resource-delete-topics", "2");
     static final Catalogue.Reference EXPAND_TOPIC = new Catalogue.Reference("admin.expand-alter-topic", "2");
     static final Catalogue.Reference NOT_CONTROLLER = new Catalogue.Reference("admin.not-controller-recovery", "3");
-    private static final List<Catalogue.Reference> RECIPES = List.of(RETENTION, LIFECYCLE, SHORTFALL, DUPLICATE, FENCED_EPOCH, FUTURE_EPOCH, DELETE_TOPICS, EXPAND_TOPIC);
+    /** A classic transactional writer that speaks the transaction protocol itself: the commit and the abort on one identity, the refusals the broker gives a stale or a competing writer, and the recovery. */
+    static final Catalogue.Reference TXN_CONTINUITY = new Catalogue.Reference("transaction.wire-commit-abort-continuity", "5");
+    static final Catalogue.Reference TXN_REPEATED_ABORT = new Catalogue.Reference("transaction.wire-repeated-abort", "5");
+    static final Catalogue.Reference TXN_COMPETING = new Catalogue.Reference("transaction.wire-competing-sockets", "5");
+    static final Catalogue.Reference TXN_REINIT = new Catalogue.Reference("transaction.wire-unknown-producer-reinit", "5");
+    static final Catalogue.Reference TXN_WRONG_EPOCH = new Catalogue.Reference("transaction.wire-wrong-epoch-recovery", "5");
+    static final Catalogue.Reference TXN_FENCED_END = new Catalogue.Reference("transaction.wire-fenced-end-relay", "5");
+    static final List<Catalogue.Reference> TRANSACTION_RECIPES = List.of(TXN_CONTINUITY, TXN_REPEATED_ABORT, TXN_COMPETING, TXN_REINIT, TXN_WRONG_EPOCH, TXN_FENCED_END);
+    /** Exactly the recipes the Java consumer application performs in this suite, and so the ones whose qualification {@link SuccessorQualificationTest} holds to recorded runs. */
+    static final List<Catalogue.Reference> RECIPES = java.util.stream.Stream.concat(
+            List.of(RETENTION, LIFECYCLE, SHORTFALL, DUPLICATE, FENCED_EPOCH, FUTURE_EPOCH, DELETE_TOPICS, EXPAND_TOPIC).stream(), TRANSACTION_RECIPES.stream()).toList();
 
     private static ExecutionTarget target(SidecarProcess sidecar) { return new ExecutionTarget("kfake", Map.of("address", sidecar.address())); }
 
@@ -148,6 +158,24 @@ class ConsumerBindingWorkflowTest {
             for (var recipe : List.of(DELETE_TOPICS, EXPAND_TOPIC)) {
                 var outcome = bound(kestrel, sidecar, recipe, new ConsumerClientBinding(ConsumerClientBinding.Defect.SKIPS_THE_ADMIN_REQUEST));
                 assertThat(outcome).as("a request that was never sent, %s: %s", recipe, outcome).isInstanceOf(ScenarioOutcome.Failed.class);
+            }
+        }
+    }
+
+    @Test void aTransactionalWriterThatSaysEveryExchangeSucceededOrThatSendsNothingIsFailedOnTheBrokersOwnEvidenceNeverAPass() throws Exception {
+        try (var sidecar = new SidecarProcess(0);
+                var registry = BackendRegistry.of(List.of(new KfakeBackendProvider()));
+                var kestrel = Kestrel.builder().sharedRegistry(registry).build()) {
+            // a wrong answer: the refusals the broker gave (a fenced EndTxn, an unknown producer, a wrong epoch) are reported as acceptances
+            for (var recipe : List.of(TXN_FENCED_END, TXN_REINIT, TXN_WRONG_EPOCH, TXN_COMPETING)) {
+                var outcome = bound(kestrel, sidecar, recipe, new ConsumerClientBinding(ConsumerClientBinding.Defect.ACCEPTS_EVERY_TRANSACTION_REQUEST));
+                assertThat(outcome).as("an exchange answered otherwise than the broker answered it, %s: %s", recipe, outcome).isInstanceOf(ScenarioOutcome.Failed.class);
+            }
+            // nothing sent: the broker saw no transaction at all, and what a read committed consumer receives is nothing
+            for (var recipe : TRANSACTION_RECIPES) {
+                var outcome = bound(kestrel, sidecar, recipe, new ConsumerClientBinding(ConsumerClientBinding.Defect.SKIPS_THE_TRANSACTION_REQUEST));
+                // Failed on the evidence that shows the exchanges did not happen, or Invalid where the experiment's fault was never exercised because nothing was sent: never a pass
+                assertThat(outcome).as("exchanges that were never sent, %s: %s", recipe, outcome).isInstanceOfAny(ScenarioOutcome.Failed.class, ScenarioOutcome.Invalid.class);
             }
         }
     }

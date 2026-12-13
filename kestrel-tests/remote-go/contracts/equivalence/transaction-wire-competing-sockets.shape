@@ -1,0 +1,24 @@
+experiment transaction.wire-competing-sockets 5
+digest sha-256:2f2565b46dc588a52e0eb08b1a3409b8f1e82a2bba949a0ba5862b619844229d
+outcome PASSED
+assertion complete log values at visible-log true
+assertion required actor reads true
+assertion required wire responses true
+assertion transaction txn-orders API 26 commit=Optional[true] count [1,1] true
+lane arrived:newer-committed
+lane resumed:newer-committed
+lane arrived:older-refused
+lane resumed:older-refused
+lane arrived:visible
+lane resumed:visible
+wire #10 TRANSACTION errors=[0] offset=none
+wire #11 TRANSACTION errors=[0] offset=none
+wire #13 TRANSACTION errors=[90] offset=none
+wire #2 TRANSACTION errors=[0] offset=none
+wire #3 TRANSACTION errors=[0] offset=none
+wire #4 TRANSACTION errors=[0] offset=none
+wire #5 TRANSACTION errors=[0] offset=none
+wire #7 TRANSACTION errors=[0] offset=none
+wire #8 TRANSACTION errors=[0] offset=none
+wire #9 TRANSACTION errors=[0] offset=none
+read #16 READ_WINDOW READ_COMMITTED [0@2=newer-owner]

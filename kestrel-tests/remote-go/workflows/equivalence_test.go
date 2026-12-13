@@ -318,6 +318,27 @@ var consumerEquivalents = []consumerEquivalent{
 	{"topic-admin-expand", expandTopic, rb.ConsumerHonest, false},
 	{"topic-admin-expand-unreported", expandTopic, rb.ConsumerHonest, true},
 	{"topic-admin-expand-sends-nothing", expandTopic, rb.SkipsTheAdminRequest, false},
+
+	// a classic transactional writer that speaks the transaction protocol itself: the honest writer, the writer that reports nothing, the one that says every exchange was
+	// accepted and the one that sends nothing
+	{"transaction-wire-continuity", txnContinuity, rb.ConsumerHonest, false},
+	{"transaction-wire-continuity-unreported", txnContinuity, rb.ConsumerHonest, true},
+	{"transaction-wire-repeated-abort", txnRepeatedAbort, rb.ConsumerHonest, false},
+	{"transaction-wire-repeated-abort-unreported", txnRepeatedAbort, rb.ConsumerHonest, true},
+	{"transaction-wire-competing-sockets", txnCompeting, rb.ConsumerHonest, false},
+	{"transaction-wire-competing-sockets-unreported", txnCompeting, rb.ConsumerHonest, true},
+	{"transaction-wire-unknown-producer-reinit", txnReinit, rb.ConsumerHonest, false},
+	{"transaction-wire-unknown-producer-reinit-unreported", txnReinit, rb.ConsumerHonest, true},
+	{"transaction-wire-wrong-epoch-recovery", txnWrongEpoch, rb.ConsumerHonest, false},
+	{"transaction-wire-wrong-epoch-recovery-unreported", txnWrongEpoch, rb.ConsumerHonest, true},
+	{"transaction-wire-fenced-end-relay", txnFencedEnd, rb.ConsumerHonest, false},
+	{"transaction-wire-fenced-end-relay-unreported", txnFencedEnd, rb.ConsumerHonest, true},
+	{"transaction-wire-competing-sockets-accepts-every-request", txnCompeting, rb.AcceptsEveryTransactionRequest, false},
+	{"transaction-wire-unknown-producer-reinit-accepts-every-request", txnReinit, rb.AcceptsEveryTransactionRequest, false},
+	{"transaction-wire-wrong-epoch-recovery-accepts-every-request", txnWrongEpoch, rb.AcceptsEveryTransactionRequest, false},
+	{"transaction-wire-fenced-end-relay-accepts-every-request", txnFencedEnd, rb.AcceptsEveryTransactionRequest, false},
+	{"transaction-wire-continuity-sends-nothing", txnContinuity, rb.SkipsTheTransactionRequest, false},
+	{"transaction-wire-unknown-producer-reinit-sends-nothing", txnReinit, rb.SkipsTheTransactionRequest, false},
 }
 
 // producedAt is a recipe of the consumer application derived by its own test with every exact Produce sent at one version (the derived definition has no revision and
@@ -356,7 +377,8 @@ func exactProduceAt(t *testing.T, d *remotev1.ScenarioDefinition, version uint32
 var laneStoryNotCompared = map[string]bool{"coordinator-discovery-unreported": true, "acknowledged-durability-unreported": true, "metadata-produce-fetch-roundtrip-unreported": true,
 	"request-triggered-leader-move-unreported": true, "leader-move-retry-unreported": true, "direct-consumer-retention-unreported": true, "group-member-lifecycle-unreported": true,
 	"wire-produce-replica-shortfall-unreported": true, "wire-produce-duplicate-sequence-unreported": true,
-	"partition-read-fenced-epoch-unreported": true, "partition-read-future-epoch-unreported": true, "topic-admin-delete-unreported": true, "topic-admin-expand-unreported": true, "wire-produce-v10-replica-shortfall-unreported": true}
+	"partition-read-fenced-epoch-unreported": true, "partition-read-future-epoch-unreported": true, "topic-admin-delete-unreported": true, "topic-admin-expand-unreported": true,
+	"transaction-wire-continuity-unreported": true, "transaction-wire-repeated-abort-unreported": true, "transaction-wire-competing-sockets-unreported": true, "transaction-wire-unknown-producer-reinit-unreported": true, "transaction-wire-wrong-epoch-recovery-unreported": true, "transaction-wire-fenced-end-relay-unreported": true, "wire-produce-v10-replica-shortfall-unreported": true}
 
 func TestEquivalence_TheGoRemoteBindingIsJudgedLikeTheJavaLocalBinding(t *testing.T) {
 	s := connect(t)

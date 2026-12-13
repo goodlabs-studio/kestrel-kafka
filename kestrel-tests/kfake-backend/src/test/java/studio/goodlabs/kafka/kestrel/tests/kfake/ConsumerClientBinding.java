@@ -75,7 +75,7 @@ import studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload;
  * by one, and one that says every exact Produce was accepted although the broker answered another code, never pass. A consumer that reports nothing is the {@link UnreportingBinding} around it.
  */
 final class ConsumerClientBinding implements OperationBinding {
-    enum Defect { NONE, SKIPS_THE_POLL, REPORTS_SHIFTED_OFFSETS, ACCEPTS_EVERY_PRODUCE, ACCEPTS_EVERY_READ, ACCEPTS_EVERY_ADMIN_REQUEST, SKIPS_THE_ADMIN_REQUEST }
+    enum Defect { NONE, SKIPS_THE_POLL, REPORTS_SHIFTED_OFFSETS, ACCEPTS_EVERY_PRODUCE, ACCEPTS_EVERY_READ, ACCEPTS_EVERY_ADMIN_REQUEST, SKIPS_THE_ADMIN_REQUEST, ACCEPTS_EVERY_TRANSACTION_REQUEST, SKIPS_THE_TRANSACTION_REQUEST }
 
     private final Defect defect;
 
@@ -88,7 +88,7 @@ final class ConsumerClientBinding implements OperationBinding {
                 ActorWorkload.OpenDirectConsumer.class, ActorWorkload.PollRecords.class, ActorWorkload.AwaitValues.class, ActorWorkload.CommitConsumed.class,
                 ActorWorkload.WireConnect.class, ActorWorkload.WireListOffset.class, ActorWorkload.WireProduce.class, ActorWorkload.ProduceAttempt.class,
                 ActorWorkload.ReadValuesWindow.class, ActorWorkload.Readback.class, ActorWorkload.WirePartitionRead.class,
-                ActorWorkload.CreateTopics.class, ActorWorkload.TopicAdmin.class);
+                ActorWorkload.CreateTopics.class, ActorWorkload.TopicAdmin.class, ActorWorkload.TransactionExchange.class);
     }
 
     /** The Java client has no setting for a minimum interval between metadata refreshes: a plan that declares one is not performed faithfully, so it is refused and never run. */
@@ -129,6 +129,7 @@ final class ConsumerClientBinding implements OperationBinding {
         private final List<NamedLogReadReport.Read> windows = new ArrayList<>();
         private final List<ActorReadReport.Read> reads = new ArrayList<>();
         private final Map<String, Admin> admins = new HashMap<>();
+        private final Map<String, TransactionWireClient> transactions = new HashMap<>();
         private final List<ProtocolExchangeReport.Receipt> exchanges = new ArrayList<>();
 
         Run(ActorWorkload plan, String bootstrap) { this.plan = plan; this.bootstrap = bootstrap; }
@@ -148,8 +149,9 @@ final class ConsumerClientBinding implements OperationBinding {
             else if (inputs instanceof ActorWorkload.WirePartitionRead read) partitionRead(id, read);
             else if (inputs instanceof ActorWorkload.CreateTopics create) createTopics(id, create);
             else if (inputs instanceof ActorWorkload.TopicAdmin admin) topicAdmin(id, admin);
+            else if (inputs instanceof ActorWorkload.TransactionExchange exchange) transactionExchange(id, exchange);
             else if (inputs instanceof ActorWorkload.ProduceAttempt attempt) attempt(id, attempt);
-            else if (inputs instanceof ActorWorkload.ReadValuesWindow window) window(window);
+            else if (inputs instanceof ActorWorkload.ReadValuesWindow window) window(id, window);
             else if (inputs instanceof ActorWorkload.Readback readback) reads.add(new ActorReadReport.Read(id, ActorReadReport.Kind.READBACK, readback.isolation(), 0, readTopic(readback.isolation())));
             else throw new UnsupportedOperationException(inputs.getClass().getSimpleName());
         }
@@ -171,6 +173,7 @@ final class ConsumerClientBinding implements OperationBinding {
                     producers.put(actor, new KafkaProducer<>(config, new ByteArraySerializer(), new ByteArraySerializer()));
                 }
                 case WIRE -> wires.put(actor, ProtocolWire.open(bootstrap, 20_000));
+                case CLASSIC_TRANSACTION_WIRE -> transactions.put(actor, new TransactionWireClient(declared.transactionalId(), plan.topic(), ProtocolWire.open(bootstrap, 20_000)));
                 case CONSUMER -> {
                     // a member of the group the plan declares for it: it joins as it polls, and keeps its membership by the client's own heartbeat
                     var config = common(actor);
@@ -212,6 +215,8 @@ final class ConsumerClientBinding implements OperationBinding {
             if (consumer != null) consumer.close(Duration.ofSeconds(10));
             var wire = wires.remove(actor);
             if (wire != null) wire.close();
+            var transaction = transactions.remove(actor);
+            if (transaction != null) transaction.close();
         }
 
         private void produce(ActionId id, ActorWorkload.Produce produce) throws Exception {
@@ -299,6 +304,33 @@ final class ConsumerClientBinding implements OperationBinding {
             long offset = answered.offset() + (answered.offset() >= 0 && defect == Defect.REPORTS_SHIFTED_OFFSETS ? 1 : 0);
             responses.add(new ActorWireReport.Response(id, ActorWireReport.Kind.LIST_OFFSET, List.of((int) answered.errorCode()),
                     offset >= 0 ? OptionalLong.of(offset) : OptionalLong.empty()));
+        }
+
+        /**
+         * One exact exchange of the transaction protocol (FindCoordinator, InitProducerId, AddPartitionsToTxn, Produce, EndTxn) on the writer's own sockets: the error the broker
+         * answered, and for a successful InitProducerId the identity it issued, exactly as received. Nothing is retried.
+         */
+        private void transactionExchange(ActionId id, ActorWorkload.TransactionExchange request) throws IOException {
+            var writer = transactions.get(request.actor());
+            int timeout = request.timeoutMillis();
+            int error;
+            if (defect == Defect.SKIPS_THE_TRANSACTION_REQUEST) {
+                // nothing is sent: every exchange is reported accepted, with an identity of its own making
+                error = 0;
+                responses.add(new ActorWireReport.Response(id, ActorWireReport.Kind.TRANSACTION, List.of(0), OptionalLong.empty(),
+                        request.operation() == ActorWorkload.TransactionOperation.INIT ? java.util.Optional.of(new ActorWireReport.Response.Identity(1000, 0)) : java.util.Optional.empty()));
+                return;
+            }
+            error = switch (request.operation()) {
+                case DISCOVER -> writer.discover(timeout);
+                case INIT -> writer.init(request.version().orElse(3), request.transactionTimeoutMillis().orElse(60_000), timeout);
+                case ENROL -> writer.enrol(timeout);
+                case PRODUCE -> writer.produce(request.value(), timeout);
+                case END -> writer.end(request.commit().orElseThrow(), request.epochDelta(), request.version().orElse(3), timeout);
+            };
+            var identity = request.operation() == ActorWorkload.TransactionOperation.INIT && error == 0
+                    ? java.util.Optional.of(new ActorWireReport.Response.Identity(writer.producerId(), writer.epoch())) : java.util.Optional.<ActorWireReport.Response.Identity>empty();
+            responses.add(new ActorWireReport.Response(id, ActorWireReport.Kind.TRANSACTION, List.of(defect == Defect.ACCEPTS_EVERY_TRANSACTION_REQUEST ? 0 : error), OptionalLong.empty(), identity));
         }
 
         private Admin admin(String actor, int timeoutMillis) {
@@ -444,21 +476,29 @@ final class ConsumerClientBinding implements OperationBinding {
         }
 
         /** The values a fresh consumer of the partition receives over the whole interval it is asked to read for, reported against the witness the request names. */
-        private void window(ActorWorkload.ReadValuesWindow request) {
+        private void window(ActionId id, ActorWorkload.ReadValuesWindow request) {
             var topic = request.topic().isEmpty() ? plan.topic() : request.topic();
             var entity = new TopicPartition(topic, request.partition());
             var config = common("window");
             config.put(ConsumerConfig.ENABLE_AUTO_COMMIT_CONFIG, false);
             config.put(ConsumerConfig.ISOLATION_LEVEL_CONFIG, request.isolation() == studio.goodlabs.kafka.kestrel.domain.state.ReadIsolation.READ_COMMITTED ? "read_committed" : "read_uncommitted");
             var values = new ArrayList<String>();
+            var seen = new ArrayList<ActorReadReport.ObservedRecord>();
             long started = System.nanoTime();
             try (var consumer = new KafkaConsumer<byte[], byte[]>(config, new ByteArrayDeserializer(), new ByteArrayDeserializer())) {
                 consumer.assign(List.of(entity));
                 consumer.seekToBeginning(List.of(entity));
                 long end = started + TimeUnit.MILLISECONDS.toNanos(request.durationMillis());
                 while (System.nanoTime() < end)
-                    for (var record : consumer.poll(Duration.ofNanos(Math.max(1, Math.min(end - System.nanoTime(), TimeUnit.MILLISECONDS.toNanos(200))))))
+                    for (var record : consumer.poll(Duration.ofNanos(Math.max(1, Math.min(end - System.nanoTime(), TimeUnit.MILLISECONDS.toNanos(200)))))) {
                         values.add(new String(record.value(), StandardCharsets.UTF_8));
+                        seen.add(new ActorReadReport.ObservedRecord(record.topic(), record.partition(), record.offset(), record.key() == null ? null : new String(record.key(), StandardCharsets.UTF_8), new String(record.value(), StandardCharsets.UTF_8)));
+                    }
+            }
+            // a window that names no log witness is the client's own read of the partition; one that names a witness is compared with the engine's
+            if (request.logWitness().isEmpty()) {
+                reads.add(new ActorReadReport.Read(id, ActorReadReport.Kind.READ_WINDOW, request.isolation(), TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started), seen));
+                return;
             }
             windows.add(new NamedLogReadReport.Read(request.logWitness(), new studio.goodlabs.kafka.kestrel.domain.kafka.TopicPartition(topic, request.partition()), request.isolation(), TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started), values));
         }
@@ -504,6 +544,8 @@ final class ConsumerClientBinding implements OperationBinding {
             wires.clear();
             admins.values().forEach(a -> a.close(Duration.ofSeconds(5)));
             admins.clear();
+            transactions.values().forEach(TransactionWireClient::close);
+            transactions.clear();
         }
     }
 }

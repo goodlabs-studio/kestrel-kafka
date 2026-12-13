@@ -1,0 +1,3 @@
+experiment transaction.wire-repeated-abort 5
+digest sha-256:5ea0105872e19b114ae8977fc4dd77da5ee0c21db08b5fbd4b9121b77cb705f7
+outcome INVALID

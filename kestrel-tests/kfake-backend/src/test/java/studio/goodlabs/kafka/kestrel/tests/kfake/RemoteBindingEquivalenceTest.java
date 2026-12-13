@@ -138,6 +138,25 @@ class RemoteBindingEquivalenceTest {
             new Case("topic-admin-expand", ConsumerBindingWorkflowTest.EXPAND_TOPIC, consumer(ConsumerClientBinding.Defect.NONE)),
             new Case("topic-admin-expand-unreported", ConsumerBindingWorkflowTest.EXPAND_TOPIC, () -> new UnreportingBinding(new ConsumerClientBinding(ConsumerClientBinding.Defect.NONE))),
             new Case("topic-admin-expand-sends-nothing", ConsumerBindingWorkflowTest.EXPAND_TOPIC, consumer(ConsumerClientBinding.Defect.SKIPS_THE_ADMIN_REQUEST)),
+            // A classic transactional writer that speaks the transaction protocol itself (consumer-bound qualification, S21).
+            new Case("transaction-wire-continuity", ConsumerBindingWorkflowTest.TXN_CONTINUITY, consumer(ConsumerClientBinding.Defect.NONE)),
+            new Case("transaction-wire-continuity-unreported", ConsumerBindingWorkflowTest.TXN_CONTINUITY, () -> new UnreportingBinding(new ConsumerClientBinding(ConsumerClientBinding.Defect.NONE))),
+            new Case("transaction-wire-repeated-abort", ConsumerBindingWorkflowTest.TXN_REPEATED_ABORT, consumer(ConsumerClientBinding.Defect.NONE)),
+            new Case("transaction-wire-repeated-abort-unreported", ConsumerBindingWorkflowTest.TXN_REPEATED_ABORT, () -> new UnreportingBinding(new ConsumerClientBinding(ConsumerClientBinding.Defect.NONE))),
+            new Case("transaction-wire-competing-sockets", ConsumerBindingWorkflowTest.TXN_COMPETING, consumer(ConsumerClientBinding.Defect.NONE)),
+            new Case("transaction-wire-competing-sockets-unreported", ConsumerBindingWorkflowTest.TXN_COMPETING, () -> new UnreportingBinding(new ConsumerClientBinding(ConsumerClientBinding.Defect.NONE))),
+            new Case("transaction-wire-unknown-producer-reinit", ConsumerBindingWorkflowTest.TXN_REINIT, consumer(ConsumerClientBinding.Defect.NONE)),
+            new Case("transaction-wire-unknown-producer-reinit-unreported", ConsumerBindingWorkflowTest.TXN_REINIT, () -> new UnreportingBinding(new ConsumerClientBinding(ConsumerClientBinding.Defect.NONE))),
+            new Case("transaction-wire-wrong-epoch-recovery", ConsumerBindingWorkflowTest.TXN_WRONG_EPOCH, consumer(ConsumerClientBinding.Defect.NONE)),
+            new Case("transaction-wire-wrong-epoch-recovery-unreported", ConsumerBindingWorkflowTest.TXN_WRONG_EPOCH, () -> new UnreportingBinding(new ConsumerClientBinding(ConsumerClientBinding.Defect.NONE))),
+            new Case("transaction-wire-fenced-end-relay", ConsumerBindingWorkflowTest.TXN_FENCED_END, consumer(ConsumerClientBinding.Defect.NONE)),
+            new Case("transaction-wire-fenced-end-relay-unreported", ConsumerBindingWorkflowTest.TXN_FENCED_END, () -> new UnreportingBinding(new ConsumerClientBinding(ConsumerClientBinding.Defect.NONE))),
+            new Case("transaction-wire-competing-sockets-accepts-every-request", ConsumerBindingWorkflowTest.TXN_COMPETING, consumer(ConsumerClientBinding.Defect.ACCEPTS_EVERY_TRANSACTION_REQUEST)),
+            new Case("transaction-wire-unknown-producer-reinit-accepts-every-request", ConsumerBindingWorkflowTest.TXN_REINIT, consumer(ConsumerClientBinding.Defect.ACCEPTS_EVERY_TRANSACTION_REQUEST)),
+            new Case("transaction-wire-wrong-epoch-recovery-accepts-every-request", ConsumerBindingWorkflowTest.TXN_WRONG_EPOCH, consumer(ConsumerClientBinding.Defect.ACCEPTS_EVERY_TRANSACTION_REQUEST)),
+            new Case("transaction-wire-fenced-end-relay-accepts-every-request", ConsumerBindingWorkflowTest.TXN_FENCED_END, consumer(ConsumerClientBinding.Defect.ACCEPTS_EVERY_TRANSACTION_REQUEST)),
+            new Case("transaction-wire-continuity-sends-nothing", ConsumerBindingWorkflowTest.TXN_CONTINUITY, consumer(ConsumerClientBinding.Defect.SKIPS_THE_TRANSACTION_REQUEST)),
+            new Case("transaction-wire-unknown-producer-reinit-sends-nothing", ConsumerBindingWorkflowTest.TXN_REINIT, consumer(ConsumerClientBinding.Defect.SKIPS_THE_TRANSACTION_REQUEST)),
             // The exact Produce at version 10 (the one version the catalogue's own recipe for it states, which a Java client cannot perform faithfully for another reason): the
             // same experiment as the shortfall above with the version the only difference, derived by the consumer's own test, never a catalogue revision.
             new Case("wire-produce-v10-replica-shortfall", ConsumerBindingWorkflowTest.SHORTFALL, consumer(ConsumerClientBinding.Defect.NONE), "", 10),
@@ -156,7 +175,8 @@ class RemoteBindingEquivalenceTest {
     private static final java.util.Set<String> LANE_STORY_NOT_COMPARED = java.util.Set.of("coordinator-discovery-unreported", "acknowledged-durability-unreported",
             "metadata-produce-fetch-roundtrip-unreported", "request-triggered-leader-move-unreported", "leader-move-retry-unreported",
             "direct-consumer-retention-unreported", "group-member-lifecycle-unreported", "wire-produce-replica-shortfall-unreported", "wire-produce-duplicate-sequence-unreported",
-            "partition-read-fenced-epoch-unreported", "partition-read-future-epoch-unreported", "topic-admin-delete-unreported", "topic-admin-expand-unreported", "wire-produce-v10-replica-shortfall-unreported");
+            "partition-read-fenced-epoch-unreported", "partition-read-future-epoch-unreported", "topic-admin-delete-unreported", "topic-admin-expand-unreported",
+            "transaction-wire-continuity-unreported", "transaction-wire-repeated-abort-unreported", "transaction-wire-competing-sockets-unreported", "transaction-wire-unknown-producer-reinit-unreported", "transaction-wire-wrong-epoch-recovery-unreported", "transaction-wire-fenced-end-relay-unreported", "wire-produce-v10-replica-shortfall-unreported");
 
     private static String partitionOffsetValue(int partition, long offset, String value) { return partition + "@" + offset + "=" + value; }
 

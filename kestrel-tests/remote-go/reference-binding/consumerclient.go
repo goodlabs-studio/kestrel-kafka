@@ -39,6 +39,10 @@ const (
 	AcceptsEveryAdminRequest
 	// SkipsTheAdminRequest sends no administration request and reports success for every resource it was asked about.
 	SkipsTheAdminRequest
+	// AcceptsEveryTransactionRequest reports that every exchange of the transaction protocol was accepted, whatever the broker answered.
+	AcceptsEveryTransactionRequest
+	// SkipsTheTransactionRequest sends no transaction request and reports every one accepted, with an identity of its own making.
+	SkipsTheTransactionRequest
 )
 
 // ConsumerClient is a team's consumer application: the order publisher (a publisher on franz-go), a directly assigned consumer that resets by a policy, a
@@ -54,11 +58,12 @@ type ConsumerClient struct {
 	received  map[string][]string
 	wires     map[string]*groupWire
 	admins    map[string]*kgo.Client
+	txns      map[string]*txnWriter
 }
 
 // NewConsumerClient is the application; the defect is its negative control.
 func NewConsumerClient(defect ConsumerDefect) *ConsumerClient {
-	return &ConsumerClient{publisher: NewOrderPublisher(true), defect: defect, consumers: map[string]*kgo.Client{}, received: map[string][]string{}, wires: map[string]*groupWire{}, admins: map[string]*kgo.Client{}}
+	return &ConsumerClient{publisher: NewOrderPublisher(true), defect: defect, consumers: map[string]*kgo.Client{}, received: map[string][]string{}, wires: map[string]*groupWire{}, admins: map[string]*kgo.Client{}, txns: map[string]*txnWriter{}}
 }
 
 // Binding registers the publisher's operations and the consumer's.
@@ -77,6 +82,8 @@ func (c *ConsumerClient) Binding() *Binding {
 	binding.Operations["wire_partition_read"] = c.wirePartitionRead
 	binding.Operations["create_topics"] = c.createTopics
 	binding.Operations["topic_admin"] = c.topicAdmin
+	binding.Operations["transaction_exchange"] = c.transactionExchange
+	binding.Operations["read_values_window"] = c.readValuesWindow
 	return binding
 }
 
@@ -107,6 +114,10 @@ func (c *ConsumerClient) releaseClients() {
 		client.Close()
 		delete(c.admins, actor)
 	}
+	for actor, t := range c.txns {
+		t.close()
+		delete(c.txns, actor)
+	}
 }
 
 func (c *ConsumerClient) open(ctx context.Context, call *Call) (*remotev1.ActorCompletionReport, error) {
@@ -133,6 +144,15 @@ func (c *ConsumerClient) open(ctx context.Context, call *Call) (*remotev1.ActorC
 		c.wires[actor] = w
 		c.mu.Unlock()
 		return nil, nil
+	case remotev1.WorkloadActorRole_WORKLOAD_ACTOR_ROLE_CLASSIC_TRANSACTION_WIRE:
+		w, err := dialWire(call.Opened.BootstrapServers[0], 20*time.Second)
+		if err != nil {
+			return nil, err
+		}
+		c.mu.Lock()
+		c.txns[actor] = &txnWriter{transactionalID: call.Opened.TransactionalID(actor), topic: call.Opened.Topic, coordinator: w, producerID: -1, epoch: -1}
+		c.mu.Unlock()
+		return nil, nil
 	default:
 		return c.publisher.openPublisher(ctx, call)
 	}
@@ -148,6 +168,10 @@ func (c *ConsumerClient) close(ctx context.Context, call *Call) (*remotev1.Actor
 	if w, ok := c.wires[actor]; ok {
 		w.close()
 		delete(c.wires, actor)
+	}
+	if t, ok := c.txns[actor]; ok {
+		t.close()
+		delete(c.txns, actor)
 	}
 	c.mu.Unlock()
 	return c.publisher.closePublisher(ctx, call)
@@ -550,8 +574,11 @@ func (c *ConsumerClient) reportedProduceCode(answered int16) int32 {
 	return int32(answered)
 }
 
-// recordBatchOf is a version 2 record batch of one record with no key: the frame a Produce request carries, written as the protocol states it.
-func recordBatchOf(value string) []byte {
+// recordBatchOf is a version 2 record batch of one record with no key and no producer identity: the frame a Produce request carries, written as the protocol states it.
+func recordBatchOf(value string) []byte { return recordBatchWith(value, -1, -1, -1, false) }
+
+// recordBatchWith is the same batch for a producer with an identity: its id, epoch and the sequence of the record, in a transaction when transactional.
+func recordBatchWith(value string, producerID int64, epoch int16, sequence int32, transactional bool) []byte {
 	body := []byte{0}                  // record attributes
 	body = kbin.AppendVarlong(body, 0) // timestamp delta
 	body = kbin.AppendVarint(body, 0)  // offset delta
@@ -562,13 +589,17 @@ func recordBatchOf(value string) []byte {
 	record := kbin.AppendVarint(nil, int32(len(body)))
 	record = append(record, body...)
 	now := uint64(time.Now().UnixMilli())
-	tail := binary.BigEndian.AppendUint16(nil, 0)          // attributes
+	attributes := uint16(0)
+	if transactional {
+		attributes = 0x10 // the batch is part of a transaction
+	}
+	tail := binary.BigEndian.AppendUint16(nil, attributes) // attributes
 	tail = binary.BigEndian.AppendUint32(tail, 0)          // last offset delta
 	tail = binary.BigEndian.AppendUint64(tail, now)        // first timestamp
 	tail = binary.BigEndian.AppendUint64(tail, now)        // max timestamp
-	tail = binary.BigEndian.AppendUint64(tail, ^uint64(0)) // producer id -1
-	tail = binary.BigEndian.AppendUint16(tail, 0xffff)     // producer epoch -1
-	tail = binary.BigEndian.AppendUint32(tail, ^uint32(0)) // base sequence -1
+	tail = binary.BigEndian.AppendUint64(tail, uint64(producerID)) // producer id (-1: none)
+	tail = binary.BigEndian.AppendUint16(tail, uint16(epoch))      // producer epoch (-1: none)
+	tail = binary.BigEndian.AppendUint32(tail, uint32(sequence))   // base sequence (-1: none)
 	tail = binary.BigEndian.AppendUint32(tail, 1)          // one record
 	tail = append(tail, record...)
 	batch := binary.BigEndian.AppendUint64(nil, 0)                        // base offset

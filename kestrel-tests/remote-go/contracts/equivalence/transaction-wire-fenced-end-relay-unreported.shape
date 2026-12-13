@@ -1,0 +1,3 @@
+experiment transaction.wire-fenced-end-relay 5
+digest sha-256:a27c01108e1ac4e7ca44c3a4481b922707815629363bd711cdfa8518ef69e4cc
+outcome INVALID

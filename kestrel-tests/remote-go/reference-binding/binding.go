@@ -73,6 +73,16 @@ func (o Opened) Group(actor string) string {
 	return ""
 }
 
+// TransactionalID is the transactional identity the plan declares for the actor, empty when it declares none or the host sent no configuration.
+func (o Opened) TransactionalID(actor string) string {
+	for _, a := range o.Actors {
+		if a.GetId() == actor {
+			return a.GetTransactionalId()
+		}
+	}
+	return ""
+}
+
 // Role is the kind of client the plan declares the actor to be (a producer, a member of a consumer group, a directly assigned consumer, an exact-wire
 // connection); unspecified when the host sent no configuration of it.
 func (o Opened) Role(actor string) remotev1.WorkloadActorRole {

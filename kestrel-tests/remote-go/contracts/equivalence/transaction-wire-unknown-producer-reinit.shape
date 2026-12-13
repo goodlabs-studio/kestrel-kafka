@@ -1,0 +1,30 @@
+experiment transaction.wire-unknown-producer-reinit 5
+digest sha-256:1d421de6c7de1bfe6bf2d5d5b022e8e512addeea255cdd29a8820aa98a12e18c
+outcome PASSED
+assertion complete log values at visible-log true
+assertion fault-applied:refusal=1 true
+assertion required actor reads true
+assertion required wire responses true
+assertion transaction txn-orders API 22 commit=Optional.empty count [1,1] true
+lane arrived:before-fault
+lane resumed:before-fault
+lane arrived:before-reinit
+lane resumed:before-reinit
+lane arrived:reinitialized
+lane resumed:reinitialized
+lane arrived:visible
+lane resumed:visible
+wire #10 TRANSACTION errors=[59] offset=none
+wire #11 TRANSACTION errors=[0] offset=none
+wire #13 TRANSACTION errors=[0] offset=none
+wire #14 TRANSACTION errors=[0] offset=none
+wire #16 TRANSACTION errors=[0] offset=none
+wire #17 TRANSACTION errors=[0] offset=none
+wire #2 TRANSACTION errors=[0] offset=none
+wire #3 TRANSACTION errors=[0] offset=none
+wire #4 TRANSACTION errors=[0] offset=none
+wire #5 TRANSACTION errors=[0] offset=none
+wire #6 TRANSACTION errors=[0] offset=none
+wire #7 TRANSACTION errors=[0] offset=none
+wire #8 TRANSACTION errors=[0] offset=none
+read #18 READ_WINDOW READ_COMMITTED [0@0=healthy 0@4=recovered]

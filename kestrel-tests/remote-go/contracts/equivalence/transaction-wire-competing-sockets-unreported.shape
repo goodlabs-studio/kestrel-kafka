@@ -1,0 +1,3 @@
+experiment transaction.wire-competing-sockets 5
+digest sha-256:2f2565b46dc588a52e0eb08b1a3409b8f1e82a2bba949a0ba5862b619844229d
+outcome INVALID

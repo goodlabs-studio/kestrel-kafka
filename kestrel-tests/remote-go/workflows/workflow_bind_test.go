@@ -53,6 +53,13 @@ var (
 	// the native administration client
 	deleteTopics = reference{"admin.multi-resource-delete-topics", "2"}
 	expandTopic  = reference{"admin.expand-alter-topic", "2"}
+	// a classic transactional writer that speaks the transaction protocol itself
+	txnContinuity = reference{"transaction.wire-commit-abort-continuity", "5"}
+	txnRepeatedAbort = reference{"transaction.wire-repeated-abort", "5"}
+	txnCompeting = reference{"transaction.wire-competing-sockets", "5"}
+	txnReinit = reference{"transaction.wire-unknown-producer-reinit", "5"}
+	txnWrongEpoch = reference{"transaction.wire-wrong-epoch-recovery", "5"}
+	txnFencedEnd = reference{"transaction.wire-fenced-end-relay", "5"}
 	unknownProducer     = reference{"produce.unknown-producer-recovery", "2"}
 	leaderMove          = reference{"produce.existing-client-leader-move", "4"}
 	// An experiment that demands what the product does not do: it is idempotent, and this one asks for a producer that is not.
