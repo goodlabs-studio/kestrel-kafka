@@ -330,12 +330,7 @@ final class RemoteScenarios {
                 throw invalid("a definition with variants takes its steps from the selected variant: state no steps of its own");
             }
             steps = Steps.map(decoder.steps(definition.getStepsList(), "step", 0, true), binding);
-            // One wire form per plan: every reference of an assertion is in the plan's own form (mixing them is refused, not read).
-            var form = definition.getWorkload().hasActorPlan()
-                    ? studio.goodlabs.kafka.kestrel.definition.internal.ActionRefs.formOf(definition.getWorkload().getActorPlan())
-                    : studio.goodlabs.kafka.kestrel.definition.internal.ActionRefs.Form.LEGACY_ORDINAL;
             for (int i = 0; i < definition.getAssertionsCount(); i++) {
-                studio.goodlabs.kafka.kestrel.definition.internal.ActionRefs.requireForm(definition.getAssertions(i), form);
                 assertions.add(assertion(i + 1, definition.getAssertions(i), binding));
             }
             if (definition.getWorkload().hasActorPlan()) {
@@ -377,12 +372,9 @@ final class RemoteScenarios {
         }
         PortableScenario portable;
         try {
-            var planForm = definition.getWorkload().hasActorPlan()
-                    ? studio.goodlabs.kafka.kestrel.definition.internal.ActionRefs.formOf(definition.getWorkload().getActorPlan())
-                    : studio.goodlabs.kafka.kestrel.definition.internal.ActionRefs.Form.LEGACY_ORDINAL;
             portable = new PortableScenario(scenario, declaredActorWorkload.<studio.goodlabs.kafka.kestrel.domain.scenario.WorkloadContract>map(studio.goodlabs.kafka.kestrel.domain.scenario.WorkloadContract.ActorPlan::new)
                     .orElseGet(() -> declaresWorkload(definition) ? new studio.goodlabs.kafka.kestrel.domain.scenario.WorkloadContract.Untyped() : new studio.goodlabs.kafka.kestrel.domain.scenario.WorkloadContract.None()),
-                    slots(definition.getInsertionSlotsList(), planForm), lineage(definition));
+                    slots(definition.getInsertionSlotsList()), lineage(definition));
         } catch (IllegalArgumentException | NullPointerException bad) {
             throw invalid("the definition is not valid: " + bad.getMessage());
         }
@@ -408,16 +400,14 @@ final class RemoteScenarios {
                 assertions.stream().anyMatch(a -> a instanceof EvidenceAssertion evidence && evidence.requiresWorkload()));
     }
 
-    /** The insertion slots a definition declares, each anchored in the plan's own wire form (a slot in the other form is refused). */
-    static List<studio.goodlabs.kafka.kestrel.domain.scenario.InsertionSlot> slots(List<RemoteProto.InsertionSlot> wire,
-            studio.goodlabs.kafka.kestrel.definition.internal.ActionRefs.Form form) {
+    /** The insertion slots a definition declares, each anchored at the id of an action or at a checkpoint. */
+    static List<studio.goodlabs.kafka.kestrel.domain.scenario.InsertionSlot> slots(List<RemoteProto.InsertionSlot> wire) {
         var slots = new ArrayList<studio.goodlabs.kafka.kestrel.domain.scenario.InsertionSlot>();
-        for (var slot : wire) slots.add(slot(slot, form));
+        for (var slot : wire) slots.add(slot(slot));
         return slots;
     }
 
-    static studio.goodlabs.kafka.kestrel.domain.scenario.InsertionSlot slot(RemoteProto.InsertionSlot slot,
-            studio.goodlabs.kafka.kestrel.definition.internal.ActionRefs.Form form) {
+    static studio.goodlabs.kafka.kestrel.domain.scenario.InsertionSlot slot(RemoteProto.InsertionSlot slot) {
         var covers = new studio.goodlabs.kafka.kestrel.domain.scenario.Footprint(
                 new java.util.TreeSet<>(slot.getCovers().getApiKeysList()), new java.util.TreeSet<>(slot.getCovers().getTopicsList()),
                 new java.util.TreeSet<>(slot.getCovers().getPartitionsList()), slot.getCovers().getUsesExistingClient(),
@@ -427,7 +417,7 @@ final class RemoteScenarios {
                 var anchor = slot.getAction();
                 return new studio.goodlabs.kafka.kestrel.domain.scenario.InsertionSlot(
                         new studio.goodlabs.kafka.kestrel.domain.scenario.InsertionSlot.ActionAnchor(
-                                studio.goodlabs.kafka.kestrel.definition.internal.ActionRefs.decode(anchor.getAction(), form), position(anchor.getPosition())),
+                                studio.goodlabs.kafka.kestrel.definition.internal.ActionRefs.decode(anchor.getAction()), position(anchor.getPosition())),
                         covers, slot.getFixture());
             case CHECKPOINT:
                 return studio.goodlabs.kafka.kestrel.domain.scenario.InsertionSlot.atCheckpoint(
@@ -488,7 +478,7 @@ final class RemoteScenarios {
                 if (action.getId().isEmpty()) throw new IllegalArgumentException("an inserted action has an id: it is named, never positional");
                 planned.add(new studio.goodlabs.kafka.kestrel.domain.scenario.PlannedAction(
                         studio.goodlabs.kafka.kestrel.domain.identity.ActionId.parse(action.getId()),
-                        ActorWorkloadCodec.action(action, studio.goodlabs.kafka.kestrel.definition.internal.ActionRefs.Form.ID)));
+                        ActorWorkloadCodec.action(action)));
             }
             all.add(new studio.goodlabs.kafka.kestrel.domain.scenario.ScenarioExtension.ActionInsertion(
                     new studio.goodlabs.kafka.kestrel.domain.identity.ActionRef(studio.goodlabs.kafka.kestrel.definition.internal.ActionRefs.idOf(insertion.getAnchor())),
@@ -512,7 +502,7 @@ final class RemoteScenarios {
             var assertions = new ArrayList<Assertion>();
             for (int i = 0; i < wire.getAssertionsCount(); i++) assertions.add(assertion(i + 1, wire.getAssertions(i), asWritten));
             var slots = new ArrayList<studio.goodlabs.kafka.kestrel.domain.scenario.InsertionSlot>();
-            for (var slot : wire.getInsertionSlotsList()) slots.add(slot(slot, studio.goodlabs.kafka.kestrel.definition.internal.ActionRefs.Form.ID));
+            for (var slot : wire.getInsertionSlotsList()) slots.add(slot(slot));
             return new studio.goodlabs.kafka.kestrel.domain.scenario.Derivation(base, origin, wire.getName(), checkpoints, insertions(wire.getActionsList()),
                     assertions, new java.util.TreeSet<>(wire.getRestatedAssertionsList()), wire.getRestateAllAssertions(), slots);
         } catch (IllegalArgumentException | NullPointerException bad) {

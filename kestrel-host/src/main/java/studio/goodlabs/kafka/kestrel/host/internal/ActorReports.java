@@ -77,8 +77,6 @@ final class ActorReports {
             throw invalid("actor report missing, unknown or exceeds the report bound");
         }
         try {
-            // Every reference of the report is in the plan's own form; one in the other form is refused, not read.
-            ActionRefs.requireForm(report, ActionRefs.formOf(workload));
             ActorReportContract.validateEnvelope(ReportActions.planIds(workload), workload.getActorsList().stream().map(a -> a.getId()).toList(),
                     report.getCompletedList().stream().map(ActionRefs::idOf).toList(), report.getActorsList().stream().map(a -> a.getActor()).toList());
         } catch (IllegalArgumentException bad) { throw invalid(bad.getMessage()); }

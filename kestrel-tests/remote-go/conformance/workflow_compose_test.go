@@ -6,6 +6,7 @@
 package conformance
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -325,20 +326,20 @@ func TestWorkflowCompose_aFrozenLegacyCompositeRoundTripsInIdForm(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The base is in the legacy-ordinal form (no action has an id); the composite is in the id form, every action with an id and the
-	// base's own keeping its literal #n, and every reference an id reference.
-	for _, action := range slotted.GetDefinition().GetWorkload().GetActorPlan().GetActions() {
-		if action.GetId() != "" {
-			t.Fatalf("the slotted revision of a legacy base stays in the legacy-ordinal form: %v", action)
+	// The base states each action by its frozen id; the composite keeps the base's own literal #n beside the inserted names, and every
+	// reference is an id reference.
+	for i, action := range slotted.GetDefinition().GetWorkload().GetActorPlan().GetActions() {
+		if want := fmt.Sprintf("#%d", i+1); action.GetId() != want {
+			t.Fatalf("the slotted revision of a base keeps its frozen ids: %v", action)
 		}
 	}
 	out := first.GetDefinition()
 	if got, want := ids(out), []string{"#1", "#2", "#3", "#4", "#5", "#6", "visible-read", "#7"}; !slices.Equal(got, want) {
-		t.Fatalf("a legacy base with an inserted named action encodes in id form: %v", got)
+		t.Fatalf("a base of frozen ids with an inserted named action keeps its ids and adds the name: %v", got)
 	}
 	for _, slot := range out.GetInsertionSlots() {
 		if slot.GetAction() != nil && slot.GetAction().GetAction().GetId() == "" {
-			t.Fatalf("the slot follows the plan into the id form: %v", slot)
+			t.Fatalf("the slot keeps the id it was anchored at: %v", slot)
 		}
 	}
 

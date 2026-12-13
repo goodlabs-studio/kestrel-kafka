@@ -56,7 +56,7 @@ class StateInvariantWireTest {
     @Test
     void everyKindCarriesAcrossTheWireAndBackToTheSameInvariant() {
         for (var invariant : KINDS) {
-            var wire = DefinitionEncoder.assertion(new StateInvariantOracle("generic", List.of(invariant)), ActionRefs.Form.ID);
+            var wire = DefinitionEncoder.assertion(new StateInvariantOracle("generic", List.of(invariant)));
             assertThat(wire.getKindCase()).isEqualTo(RemoteProto.ScenarioAssertion.KindCase.STATE_INVARIANT);
             var definition = DefinitionEncoder.authored(definition(invariant));
             var decoded = RemoteScenarios.toPlan(definition, true).scenario().assertions().get(0);

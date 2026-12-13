@@ -6,6 +6,7 @@
 package conformance
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
@@ -292,8 +293,8 @@ func TestC276_aRemoteBindingIsToldTheConfigurationOfTheActorsItPerformsForAsInpu
 		&remotev1.WorkloadActor{Id: "committer", Role: remotev1.WorkloadActorRole_WORKLOAD_ACTOR_ROLE_CLASSIC_GROUP_WIRE, Group: "billing"},
 		&remotev1.WorkloadActor{Id: "ledger", Role: remotev1.WorkloadActorRole_WORKLOAD_ACTOR_ROLE_TRANSACTIONAL_PRODUCER, MaxInflight: 1, TransactionalId: "billing-txn"})
 	for _, other := range []string{"committer", "ledger"} {
-		plan.Actions = append(plan.Actions, &remotev1.ActorAction{Kind: &remotev1.ActorAction_Open{Open: &remotev1.ActorRef{Actor: other}}},
-			&remotev1.ActorAction{Kind: &remotev1.ActorAction_Close{Close: &remotev1.ActorRef{Actor: other}}})
+		plan.Actions = append(plan.Actions, &remotev1.ActorAction{Id: fmt.Sprintf("#%d", len(plan.Actions)+1), Kind: &remotev1.ActorAction_Open{Open: &remotev1.ActorRef{Actor: other}}},
+			&remotev1.ActorAction{Id: fmt.Sprintf("#%d", len(plan.Actions)+2), Kind: &remotev1.ActorAction_Close{Close: &remotev1.ActorRef{Actor: other}}})
 	}
 	declaration := &remotev1.BindingDeclaration{Operations: []string{"open", "produce", "close"}, ImplementationName: "group-client", ImplementationVersion: "1.0.0"}
 	id := f.createBound(t, "c276-actors", d, declaration)
@@ -339,8 +340,8 @@ func TestC280_aRemoteBindingIsToldWhichKindOfClientEachActorIsSoThatOpenAndClose
 		&remotev1.WorkloadActor{Id: "member", Role: remotev1.WorkloadActorRole_WORKLOAD_ACTOR_ROLE_CONSUMER, Group: "billing"},
 		&remotev1.WorkloadActor{Id: "lookup", Role: remotev1.WorkloadActorRole_WORKLOAD_ACTOR_ROLE_WIRE})
 	for _, other := range []string{"member", "lookup"} {
-		plan.Actions = append(plan.Actions, &remotev1.ActorAction{Kind: &remotev1.ActorAction_Open{Open: &remotev1.ActorRef{Actor: other}}},
-			&remotev1.ActorAction{Kind: &remotev1.ActorAction_Close{Close: &remotev1.ActorRef{Actor: other}}})
+		plan.Actions = append(plan.Actions, &remotev1.ActorAction{Id: fmt.Sprintf("#%d", len(plan.Actions)+1), Kind: &remotev1.ActorAction_Open{Open: &remotev1.ActorRef{Actor: other}}},
+			&remotev1.ActorAction{Id: fmt.Sprintf("#%d", len(plan.Actions)+2), Kind: &remotev1.ActorAction_Close{Close: &remotev1.ActorRef{Actor: other}}})
 	}
 	declaration := &remotev1.BindingDeclaration{Operations: []string{"open", "produce", "close"}, ImplementationName: "consumer-client", ImplementationVersion: "1.0.0"}
 	id := f.createBound(t, "c280-roles", d, declaration)
@@ -380,8 +381,8 @@ func TestC283_aRemoteBindingIsToldWhetherEachMemberRebalancesCooperativelySoThat
 		&remotev1.WorkloadActor{Id: "eager", Role: remotev1.WorkloadActorRole_WORKLOAD_ACTOR_ROLE_CONSUMER, Group: "billing"},
 		&remotev1.WorkloadActor{Id: "cooperative", Role: remotev1.WorkloadActorRole_WORKLOAD_ACTOR_ROLE_CONSUMER, Group: "billing", Cooperative: true})
 	for _, other := range []string{"eager", "cooperative"} {
-		plan.Actions = append(plan.Actions, &remotev1.ActorAction{Kind: &remotev1.ActorAction_Open{Open: &remotev1.ActorRef{Actor: other}}},
-			&remotev1.ActorAction{Kind: &remotev1.ActorAction_Close{Close: &remotev1.ActorRef{Actor: other}}})
+		plan.Actions = append(plan.Actions, &remotev1.ActorAction{Id: fmt.Sprintf("#%d", len(plan.Actions)+1), Kind: &remotev1.ActorAction_Open{Open: &remotev1.ActorRef{Actor: other}}},
+			&remotev1.ActorAction{Id: fmt.Sprintf("#%d", len(plan.Actions)+2), Kind: &remotev1.ActorAction_Close{Close: &remotev1.ActorRef{Actor: other}}})
 	}
 	declaration := &remotev1.BindingDeclaration{Operations: []string{"open", "produce", "close"}, ImplementationName: "consumer-client", ImplementationVersion: "1.0.0"}
 	id := f.createBound(t, "c283-cooperative", d, declaration)

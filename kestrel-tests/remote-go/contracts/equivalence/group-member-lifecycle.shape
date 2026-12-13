@@ -1,5 +1,5 @@
 experiment consumer.native-classic-lifecycle 3
-digest sha-256:adfcd632448c2b5cfba36d440352da1721dd8f542247d44dc30e68c2d8809453
+digest sha-256:dc2959efcd919c2b36a0b4e1eda16dfbb7a35c506041e2c3079246e6db41f6c6
 outcome PASSED
 assertion group orders-group traffic before..after [Expected[api=8, minimum=1, maximum=2147483647, coordinatorWitness=before, errors=[], selectCoordinator=false], Expected[api=9, minimum=0, maximum=2147483647, coordinatorWitness=, errors=[], selectCoordinator=false], Expected[api=10, minimum=1, maximum=2147483647, coordinatorWitness=, errors=[], selectCoordinator=false], Expected[api=11, minimum=1, maximum=2147483647, coordinatorWitness=before, errors=[], selectCoordinator=false], Expected[api=12, minimum=1, maximum=2147483647, coordinatorWitness=before, errors=[], selectCoordinator=false], Expected[api=13, minimum=1, maximum=2147483647, coordinatorWitness=before, errors=[], selectCoordinator=false], Expected[api=14, minimum=1, maximum=2147483647, coordinatorWitness=before, errors=[], selectCoordinator=false]] true
 assertion native commit is durable true

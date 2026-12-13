@@ -124,7 +124,7 @@ func TestC241_aCompositionStatesExactlyOneKindListsTheFeaturesItNeedsAndADerived
 	}
 }
 
-func TestC242_aLegacyPlanWithAnInsertedNamedActionIsOneCanonicalIdFormDefinitionWithAStableDigestAndASlotInTheOtherFormIsRefused(t *testing.T) {
+func TestC242_aPlanOfFrozenIdsWithAnInsertedNamedActionIsOneCanonicalDefinitionWithAStableDigestAndItsSlotsFollowThePlan(t *testing.T) {
 	f := newFixture(t)
 	base, features := f.slottedPlan(t, "c242", wireFootprint(true, false))
 	extension := &remotev1.ScenarioExtension{Name: "extended", Actions: []*remotev1.ActionInsertion{beforeClose(waitAction("settle", 50))}}
@@ -142,13 +142,8 @@ func TestC242_aLegacyPlanWithAnInsertedNamedActionIsOneCanonicalIdFormDefinition
 	}
 	slot := first.GetDefinition().GetInsertionSlots()[0].GetAction().GetAction()
 	if slot.GetId() != "#2" {
-		t.Fatalf("the slot anchor follows the plan into the id form: %v", slot)
+		t.Fatalf("the slot anchor still names the id it was anchored at: %v", slot)
 	}
-	// The other form of the same anchor is a second encoding of one definition: refused.
-	other := proto.Clone(first.GetDefinition()).(*remotev1.ScenarioDefinition)
-	other.GetInsertionSlots()[0].GetAction().Action = ord(2)
-	_, err = f.validate2(other, features)
-	mustBeRefusedWith(t, err, remotev1.ErrorKind_ERROR_KIND_INVALID_ARGUMENT)
 	second, err := f.extend(first.GetDefinition(), &remotev1.ScenarioExtension{Name: "extended-again", Actions: []*remotev1.ActionInsertion{beforeClose(waitAction("settle-more", 20))}}, features)
 	if err != nil || second.GetDefinition().GetLineage().GetBaseDigest() != first.GetInspection().GetDefinitionDigest() ||
 		!slices.Equal(ids(second.GetDefinition()), []string{"#1", "settle", "settle-more", "#2"}) {

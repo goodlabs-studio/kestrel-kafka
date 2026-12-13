@@ -1,5 +1,5 @@
 experiment consumer.partial-offset-commit 4
-digest sha-256:48c1593b828e9afff23380e05fadd944bd28d5f804fcad304b7a786dfa9f56c6
+digest sha-256:b5e17cf24999a5378cb1ee0c47b9869e23027d482990c56cf5e914f272cf0cd8
 outcome FAILED
 assertion fault-applied:partial-commit=1 true
 assertion only successful partition commit is stored false

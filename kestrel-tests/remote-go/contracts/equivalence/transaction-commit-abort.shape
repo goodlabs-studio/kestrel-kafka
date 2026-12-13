@@ -1,5 +1,5 @@
 experiment transaction.commit-abort-record-visibility 8
-digest sha-256:a0ae339739ff2de977a4483bc6aefc1c38488fc74c1c176a33a0e95b5adeec84
+digest sha-256:d29bde4c12bc01a1b745b8f597701ec3b0ecdf4daba13f7d0167bf6a05043163
 outcome PASSED
 assertion exact-log:committed-0 true
 assertion exact-log:committed-1 true

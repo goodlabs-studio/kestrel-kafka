@@ -1,5 +1,5 @@
 experiment produce.request-triggered-leader-move 3
-digest sha-256:513cbcf7ee45614c3f0e0aa1a53d8ea7b25a2ca65ebc2683a40f12bd3f4942d0
+digest sha-256:c1e293cc44c7647e2a8a72b76ddb2025721fe711da77a6ea50121a2c92023468
 outcome PASSED
 assertion fault-applied:leader-retry=1 true
 assertion required client operation outcomes true

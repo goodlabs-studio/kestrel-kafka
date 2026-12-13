@@ -6,6 +6,8 @@
 package conformance
 
 import (
+	"fmt"
+
 	"github.com/goodlabs-studio/kestrel-kafka/kestrel-tests/remote-go/remotev1"
 	"google.golang.org/protobuf/types/known/emptypb"
 )
@@ -20,13 +22,19 @@ func untypedWorkload() *remotev1.WorkloadContract {
 	return &remotev1.WorkloadContract{Kind: &remotev1.WorkloadContract_Untyped{Untyped: &emptypb.Empty{}}}
 }
 
+// actorPlan declares a plan. An action that states no id takes the frozen id of its position, the shape of every catalogue plan.
 func actorPlan(plan *remotev1.ActorWorkload) *remotev1.WorkloadContract {
+	for i, action := range plan.GetActions() {
+		if action.Id == "" {
+			action.Id = fmt.Sprintf("#%d", i+1)
+		}
+	}
 	return &remotev1.WorkloadContract{Kind: &remotev1.WorkloadContract_ActorPlan{ActorPlan: plan}}
 }
 
-// ord is a reference in the legacy-ordinal form: the one-based plan position of an action of a plan whose actions have no ids.
+// ord is a reference to an action by its frozen id: the literal "#n" of the n-th action (one-based) of a plan of frozen ids.
 func ord(n uint32) *remotev1.ActionRef {
-	return &remotev1.ActionRef{Ref: &remotev1.ActionRef_Ordinal{Ordinal: n}}
+	return &remotev1.ActionRef{Id: fmt.Sprintf("#%d", n)}
 }
 
 func ords(ns ...uint32) []*remotev1.ActionRef {
@@ -37,9 +45,9 @@ func ords(ns ...uint32) []*remotev1.ActionRef {
 	return all
 }
 
-// named is a reference in the id form: the stable id of an action of a plan whose actions all have ids.
+// named is a reference to an action by the name its plan gave it.
 func named(id string) *remotev1.ActionRef {
-	return &remotev1.ActionRef{Ref: &remotev1.ActionRef_Id{Id: id}}
+	return &remotev1.ActionRef{Id: id}
 }
 
 // workloadContractFeature and actionIDsFeature are derived by the host from every definition, so a request that submits one lists

@@ -354,25 +354,27 @@ canonical encoding, so one definition has one digest wherever it is computed.
 
 | Java | Remote | Notes |
 | --- | --- | --- |
-| `ActionId` (in `domain.identity`, with the other typed references; a name `[a-z][a-z0-9-]{0,63}`, or the reserved legacy form `#<n>`), `PlannedAction(id, action)`, `ActorWorkload.actions()` is a `List<PlannedAction>` | `ActorAction.id` (200), the id form | `ActionId.named` refuses `#<n>`; the legacy form is made only by `PlanBuilder.addLegacy`, by decoding the legacy-ordinal form and by freezing. |
-| `ActionRef(id)` in actions and oracles (`ActionReferences`: `references()` and `inPlanOrder()`) | `ActionRef { oneof ref { string id; uint32 ordinal } }` | A reference resolves when the plan and the definition are built: an unknown id, a reference that is not an earlier action, and an action of the wrong kind (`AwaitRawProduce.start` naming a `Produce`) are refused with the same message in Java (`IllegalArgumentException`) and over the wire (`INVALID_ARGUMENT`). |
-| `PlanBuilder.add(id, action)` returns the `ActionRef` later actions and oracles hold; `scoped(prefix)` gives a reusable sequence its own namespace; `addLegacy`/`legacy(...)` assign `#1..#N` | the id form, or the legacy-ordinal form when the ids are exactly `#1..#N` | Inserting an action never re-points a reference, because a reference does not say where an action is. |
+| `ActionId` (in `domain.identity`, with the other typed references; a name `[a-z][a-z0-9-]{0,63}`, or the reserved legacy form `#<n>`), `PlannedAction(id, action)`, `ActorWorkload.actions()` is a `List<PlannedAction>` | `ActorAction.id` (200), required | `ActionId.named` refuses `#<n>`; the frozen form is made only by `PlanBuilder.addLegacy` and by freezing, and the wire states it as the literal `#<n>`. |
+| `ActionRef(id)` in actions and oracles (`ActionReferences`: `references()` and `inPlanOrder()`) | `ActionRef { string id }` | A reference resolves when the plan and the definition are built: an unknown id, a reference that is not an earlier action, and an action of the wrong kind (`AwaitRawProduce.start` naming a `Produce`) are refused with the same message in Java (`IllegalArgumentException`) and over the wire (`INVALID_ARGUMENT`). |
+| `PlanBuilder.add(id, action)` returns the `ActionRef` later actions and oracles hold; `scoped(prefix)` gives a reusable sequence its own namespace; `addLegacy`/`legacy(...)` assign `#1..#N` | `ActorAction.id` | Inserting an action never re-points a reference, because a reference does not say where an action is. |
 | `WorkloadContract` (`None`, `Untyped`, `ActorPlan`), `PortableScenario(scenario, workload)` | `WorkloadContract { none, untyped, actor_plan }` in `ScenarioDefinition.workload` (19) | `external_workload` (9) and `actor_workload` (17) are reserved. Unset is `INVALID_ARGUMENT`. |
 | Receipts (`*Report.Receipt.action()` is an `ActionId`), `ActorReportContract.Completion.completedActions` is a `List<ActionId>`, `OperationBinding.Session.execute(ActionId, Action)` | `ActionRef` in every receipt and `ActorCompletionReport.completed` | A receipt is admitted against the plan's action of that id; the completion list must equal the plan's ids in plan order. |
 | `WitnessRef<Q>`, `CheckpointRef`, `ActorRef`, `ObservationRef`, `Arguments` | strings and `map<string,string>` | The kind is a property of the Java type and of the validator (an assertion that reads a witness as a log is refused when the step that takes it asks for another kind). |
 
-**Two wire forms, one canonical encoding.** A plan whose ids are exactly `#1..#N` in plan order and which has no named id is published in
-the legacy-ordinal form (no action has an `id`, every reference is an `ordinal`); every other plan, including a frozen composite that keeps
-literal `#n` ids beside named ones, is published in the id form (every action has an `id`, every reference is an `id`). Mixed forms and
-non-canonical encodings are `INVALID_ARGUMENT`, so a second digest for one definition cannot exist; receipts and completion are in the plan's
-own form. Decoding a legacy-ordinal plan assigns `#<n>` by position, so the domain only ever sees `ActionRef`.
+**One wire form, one canonical encoding.** Every action of a plan states its `id` and every reference is an `id`: a name, or for a plan
+whose position is its identity (every catalogue revision, and the base actions of a frozen composite) the literal `#n`. An action with no id
+is `INVALID_ARGUMENT`, an id that is no name is too, and the ids of a plan are unique. A receipt, the completion and every assertion name
+actions by those ids, so a second encoding of one definition cannot exist.
 
-**Digest.** `definition/v1` hashes the legacy-ordinal form exactly as the encoder did before this revision: the workload union hashes as the
-pair it replaced (`none` is `external: no`, `untyped` and a plan are `external: yes`), and every message that holds an `ActionRef` is printed
-with the original field name and number (the `legacy_ordinal` field option), so the bytes are unchanged. The id form is hashed under the same
-domain with the ids included. The checked-in baseline (`kestrel-host/src/test/resources/golden/definition-digests.golden`) is compared with
-the changed encoder in `DefinitionDigestGoldenTest`, and rows C236 to C239 check the forms, the union, the receipts and the baseline through
-the remote surface in both suites.
+**Digest.** `definition/v1` is computed from the one canonical encoding. The workload union hashes as the pair it replaced (`none` is
+`external: no`, `untyped` and a plan are `external: yes`), and every message that is hashed as text (the plan, the assertions, a witness
+query, a mutation) is printed by `CanonicalMessageText`: one entry per stated field in field-number order, a field named by its number, a
+string length-framed in UTF-8 bytes, bytes in base64, a map sorted by key, a repeated field in its own order, presence kept, unknown fields
+never printed, and an action reference printed as the id it names. It does not depend on the protobuf library's text printer, on the order
+a message was built in or on the language that built it, and the Go and Java suites agree on every digest of the equivalence fixtures. The
+checked-in baseline (`kestrel-host/src/test/resources/golden/definition-digests.golden`) is compared with the encoder in
+`DefinitionDigestGoldenTest`, and rows C236 to C239 check the encoding, the union, the receipts and the baseline through the remote surface
+in both suites.
 
 **Features.** `scenario.workload-contract.v1` is derived from every definition and `scenario.action-ids.v1` from every typed plan. A request
 that submits a definition lists them in `required_features`, so a host without them refuses it before any change, and a client that forgets
@@ -392,7 +394,7 @@ An additive extension keeps the base's obligations **and** its execution contrac
 | `Derivation.from(base \| entry).renamed(n).restate(..).restateAll().atCheckpoint(..).insertActions(..).assertThat(..).declareSlot(..).build()`, `ScenarioAccess.derive(derivation)` | `ComposeScenarioRequest.derive` (5), `DeriveScenario`; feature `scenario.derivation.v1` | Anything may change; nothing is inherited: it must be renamed, base assertions are judged only if restated, base slots are not inherited. |
 | `Lineage(kind, baseDigest)`, `PortableScenario.lineage()`, `RunProvenance.lineage()` | `ScenarioDefinition.lineage` (21), `DefinitionLineage`; `DefinitionProvenance.derived_from_digest` (7) and `lineage_kind` (8); feature `scenario.derivation.v1` | Part of the definition and of its digest: a composed definition never has its base's identity, and a derived one is never presented as the original. The base digest is the entry's own for a catalogue entry (`compose(Catalogue.Entry, ..)`), and the digest of the submitted definition remotely. |
 
-**A frozen composite.** A legacy-shaped base (every action `#<n>`) that gains a named action is published in the id form: every action has an `id`, the base's keep their
+**A frozen composite.** A base of frozen ids (every action `#<n>`) that gains a named action keeps the ids it had and adds the name: every action has an `id`, the base's keep their
 literal `#<n>`, every reference and every slot anchor is an `id`, and the composite round-trips with a stable digest. A slot anchored in the other form is refused, so a
 definition still has exactly one encoding.
 

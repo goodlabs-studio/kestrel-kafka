@@ -26,14 +26,14 @@ func endedReceipt(ref *remotev1.ActionRef, actor string, commit bool, identity *
 	return &remotev1.ActorClientOperationReceipt{Action: ref, Operation: &remotev1.ActorClientOperationReceipt_End{End: &remotev1.ActorEndReceipt{Actor: actor, Commit: commit, Identity: identity, Error: failure}}}
 }
 
-// transactionPlan is open, begin, one Produce, an end that commits, close; named plans carry ids, the others the ordinal of their position.
+// transactionPlan is open, begin, one Produce, an end that commits, close; named plans carry names, the others the frozen id of their position.
 func transactionPlan(named bool) *remotev1.ActorWorkload {
 	w := &remotev1.ActorRef{Actor: "w"}
 	commit := true
 	step := func(id string, kind interface{}) *remotev1.ActorAction {
-		a := &remotev1.ActorAction{}
-		if named {
-			a.Id = id
+		a := &remotev1.ActorAction{Id: id}
+		if !named {
+			a.Id = fmt.Sprintf("#%d", map[string]int{"open-w": 1, "begin": 2, "send": 3, "end": 4, "close-w": 5}[id])
 		}
 		switch k := kind.(type) {
 		case *remotev1.ActorAction_Open:

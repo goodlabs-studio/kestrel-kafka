@@ -6,6 +6,7 @@
 package conformance
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -16,12 +17,12 @@ import (
 	"github.com/goodlabs-studio/kestrel-kafka/kestrel-tests/remote-go/remotev1"
 )
 
-// The portable model revision (#525, S5; features scenario.workload-contract.v1 and scenario.action-ids.v1). A plan has stable action
-// ids, and exactly one wire form: the legacy-ordinal form (no action has an id, every reference is an ordinal) that the pinned
-// catalogue revisions are published in, or the id form (every action has an id, every reference is an id). Rows C236 to C239 are
-// implemented by this suite and by HostContractTest.
+// The portable model revision (#525, S5 and S22; features scenario.workload-contract.v1 and scenario.action-ids.v1). A plan has stable
+// action ids and exactly one wire form: every action states its id and every reference is an id, a name or, for the plans the catalogue
+// publishes, the frozen "#n" of the action's position. Rows C236 to C239 are implemented by this suite and by HostContractTest.
 
-// typedRun is a run of the two-action plan (open, close) the typed-plan tests use, in the legacy-ordinal form, and the features it lists.
+// typedDefinition is a definition of the two-action plan (open, close) the typed-plan tests use, its actions stating the frozen ids #1 and #2,
+// and the features it lists.
 func (f *fixture) typedDefinition(t *testing.T, name string) (*remotev1.ScenarioDefinition, []string) {
 	t.Helper()
 	d := scenarioDefinition(name)
@@ -35,7 +36,7 @@ func (f *fixture) typedDefinition(t *testing.T, name string) (*remotev1.Scenario
 	return d, withFeature(withFeature(withFeature([]string{}, workloadContractFeature), actionIDsFeature), "scenario.actor-workload.v1")
 }
 
-// withIDs gives the actions of a two-action plan their ids: the id form.
+// withIDs gives the actions of a two-action plan the ids open and closing.
 func withIDs(d *remotev1.ScenarioDefinition, open, closing string) *remotev1.ScenarioDefinition {
 	out := proto.Clone(d).(*remotev1.ScenarioDefinition)
 	actions := out.GetWorkload().GetActorPlan().GetActions()
@@ -43,36 +44,32 @@ func withIDs(d *remotev1.ScenarioDefinition, open, closing string) *remotev1.Sce
 	return out
 }
 
-func TestC236_aPlanHasExactlyOneWireFormAndEveryOtherEncodingIsRefusedAndTheLegacyFormKeepsItsDigest(t *testing.T) {
+func TestC236_aPlanStatesTheIdOfEveryActionAndEveryOtherEncodingIsRefused(t *testing.T) {
 	f := newFixture(t)
-	legacy, features := f.typedDefinition(t, "c236")
-	named := withIDs(legacy, "open-writer", "close-writer")
+	frozen, features := f.typedDefinition(t, "c236")
+	named := withIDs(frozen, "open-writer", "close-writer")
 
-	// each valid form has its own digest, and the digest of one encoding is stable
-	a, err := f.validate2(legacy, features)
+	// a plan of frozen ids and a plan of names are each valid, have their own digests, and the digest of one encoding is stable
+	a, err := f.validate2(frozen, features)
 	if err != nil {
-		t.Fatalf("the legacy-ordinal form is valid: %v", err)
+		t.Fatalf("a plan of frozen ids is valid: %v", err)
 	}
 	b, err := f.validate2(named, features)
 	if err != nil {
-		t.Fatalf("the id form is valid: %v", err)
+		t.Fatalf("a plan of names is valid: %v", err)
 	}
 	again, _ := f.validate2(named, features)
 	if a.GetDefinitionDigest() == b.GetDefinitionDigest() || b.GetDefinitionDigest() != again.GetDefinitionDigest() {
-		t.Fatalf("two forms are two definitions with stable digests: %q %q %q", a.GetDefinitionDigest(), b.GetDefinitionDigest(), again.GetDefinitionDigest())
+		t.Fatalf("two plans are two definitions with stable digests: %q %q %q", a.GetDefinitionDigest(), b.GetDefinitionDigest(), again.GetDefinitionDigest())
 	}
 
-	// every other encoding is refused as invalid, so one definition can never have a second digest
-	mixed := withIDs(legacy, "open-writer", "close-writer")
-	mixed.GetWorkload().GetActorPlan().GetActions()[1].Id = ""
-	legacyWithID := proto.Clone(legacy).(*remotev1.ScenarioDefinition)
-	legacyWithID.GetWorkload().GetActorPlan().GetActions()[0].Id = "open-writer"
+	// every other encoding is refused as invalid: an action with no identity, an id that is no name and an id used twice
+	missing := withIDs(frozen, "open-writer", "close-writer")
+	missing.GetWorkload().GetActorPlan().GetActions()[1].Id = ""
 	for name, refused := range map[string]*remotev1.ScenarioDefinition{
-		"some actions with an id and some without":       mixed,
-		"a legacy-ordinal plan that also carries an id":  legacyWithID,
-		"an id form that is exactly #1..#N with no name": withIDs(legacy, "#1", "#2"),
-		"an id that is not a name":                       withIDs(legacy, "Open Writer", "close-writer"),
-		"an id used twice":                               withIDs(legacy, "same", "same"),
+		"an action with no id":     missing,
+		"an id that is not a name": withIDs(frozen, "Open Writer", "close-writer"),
+		"an id used twice":         withIDs(frozen, "same", "same"),
 	} {
 		_, err := f.validate2(refused, features)
 		if err == nil {
@@ -135,9 +132,9 @@ func TestC237_aDefinitionStatesItsWorkloadAsOneUnionAnAbsentOneIsNeverNoWorkload
 	mustBeRefusedWith(t, err, remotev1.ErrorKind_ERROR_KIND_UNSUPPORTED)
 }
 
-func TestC238_receiptsAndCompletionAreKeyedByTheActionIdsOfThePlanInItsOwnFormAndAnyOtherFormOrIdIsRefused(t *testing.T) {
+func TestC238_receiptsAndCompletionAreKeyedByTheActionIdsOfThePlanAndAnyOtherIdIsRefused(t *testing.T) {
 	f := newFixture(t)
-	legacy, features := f.typedDefinition(t, "c238")
+	frozen, features := f.typedDefinition(t, "c238")
 	features = withFeature(features, "scenario.actor-report.v1")
 	create := func(key string, d *remotev1.ScenarioDefinition) string {
 		op, err := f.scenarios().CreateRun(f.h.principal(), &remotev1.CreateRunRequest{IdempotencyKey: key, Definition: d, Target: kfakeTarget(),
@@ -157,43 +154,43 @@ func TestC238_receiptsAndCompletionAreKeyedByTheActionIdsOfThePlanInItsOwnFormAn
 		return err
 	}
 
-	// an id-form plan: its completion lists its ids in plan order; ordinals, other ids, a wrong order or a short list are invalid
-	id := create("c238", withIDs(legacy, "open-writer", "close-writer"))
+	// a plan of names: its completion lists its ids in plan order; the frozen ids of another plan, other ids, a wrong order or a short list are invalid
+	id := create("c238", withIDs(frozen, "open-writer", "close-writer"))
 	for name, refused := range map[string]*remotev1.ActorCompletionReport{
-		"ordinals in an id-form plan":          report(ord(1), ord(2)),
+		"the frozen ids of another plan":      report(ord(1), ord(2)),
 		"an id the plan does not have":         report(named("open-writer"), named("flush")),
 		"ids out of plan order":                report(named("close-writer"), named("open-writer")),
 		"a short list":                         report(named("open-writer")),
-		"a reference that states neither form": report(named("open-writer"), &remotev1.ActionRef{}),
+		"a reference that states no id":       report(named("open-writer"), &remotev1.ActionRef{}),
 	} {
 		mustBeRefusedWith(t, complete(id, refused), remotev1.ErrorKind_ERROR_KIND_INVALID_ARGUMENT)
 		_ = name
 	}
 	accepted := report(named("open-writer"), named("close-writer"))
 	if err := complete(id, accepted); err != nil {
-		t.Fatalf("the completion in the plan's own form is accepted: %v", err)
+		t.Fatalf("the completion by the plan's ids is accepted: %v", err)
 	}
 	done := f.awaitTerminal(t, id)
 	if !isRunPass(done) || !proto.Equal(done.GetActorReport(), accepted) {
-		t.Fatalf("the run passes and retains the completion in the plan's own form: %v", done)
+		t.Fatalf("the run passes and retains the completion as it was accepted: %v", done)
 	}
 
-	// a legacy-ordinal plan takes ordinals, and refuses ids
-	old := create("c238-legacy", legacy)
+	// a plan of frozen ids takes its frozen ids, and refuses names
+	old := create("c238-frozen", frozen)
 	mustBeRefusedWith(t, complete(old, accepted), remotev1.ErrorKind_ERROR_KIND_INVALID_ARGUMENT)
 	if err := complete(old, report(ord(1), ord(2))); err != nil {
-		t.Fatalf("ordinals complete a legacy-ordinal plan: %v", err)
+		t.Fatalf("the frozen ids complete a plan of frozen ids: %v", err)
 	}
 	if !isRunPass(f.awaitTerminal(t, old)) {
-		t.Fatalf("the legacy-ordinal run passes")
+		t.Fatalf("the run of a plan of frozen ids passes")
 	}
 }
 
-func TestC239_aCatalogueRevisionKeepsTheDigestItsBaselineRecordsThroughTheModelRevisionAndIsPublishedInTheLegacyForm(t *testing.T) {
+func TestC239_aCatalogueRevisionKeepsTheDigestItsBaselineRecordsAndStatesItsActionsByFrozenIds(t *testing.T) {
 	f := newFixture(t)
 	features := f.hostFeatures(t)
-	// The baseline is the checked-in file the Java suite compares against: digests captured from the encoder that existed before this
-	// revision, never regenerated.
+	// The baseline is the checked-in file the Java suite compares against: the digests of the one canonical encoding, changed only by a
+	// documented edit.
 	text, err := os.ReadFile(filepath.Join("..", "..", "..", "kestrel-host", "src", "test", "resources", "golden", "definition-digests.golden"))
 	if err != nil {
 		t.Fatalf("the digest baseline is part of the repository: %v", err)
@@ -222,8 +219,8 @@ func TestC239_aCatalogueRevisionKeepsTheDigestItsBaselineRecordsThroughTheModelR
 			t.Fatalf("%v: validating the published definition gives the same digest: %v %v", recipe, validated.GetDefinitionDigest(), err)
 		}
 		for i, action := range entry.GetDefinition().GetWorkload().GetActorPlan().GetActions() {
-			if action.GetId() != "" {
-				t.Fatalf("%v is published in the legacy-ordinal form, but action %d has the id %q", recipe, i+1, action.GetId())
+			if want := fmt.Sprintf("#%d", i+1); action.GetId() != want {
+				t.Fatalf("%v states each action by its frozen id, but action %d has the id %q, not %q", recipe, i+1, action.GetId(), want)
 			}
 		}
 	}

@@ -1,5 +1,5 @@
 experiment produce.after-apply-timeout-retry 5
-digest sha-256:ba54070d09e66fcaa22e7b3c656874177a34cb784d632ad0693aa8b557dcde6f
+digest sha-256:638ce74e964defc46ef961ebee5bc46b9a7aeb7be7f32fea5c0af35b99e39fd5
 outcome FAILED
 assertion exact-log:records true
 assertion fault-applied:lost=1 true

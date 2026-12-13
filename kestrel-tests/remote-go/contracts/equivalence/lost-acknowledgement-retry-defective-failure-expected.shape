@@ -1,5 +1,5 @@
 experiment produce.after-apply-response-loss-retry 11
-digest sha-256:e12af8eb5f8a14b6f54f703f1df5043e1822154a098ed0cf0b67a6bac1ca8009
+digest sha-256:7d9d649ff22084f6c354e3a1104b64ea242ffe2a0144dcf382f8a2ce9a268fb4
 outcome FAILED
 assertion exact-log:records true
 assertion exact-log:retry-records true

@@ -23,7 +23,7 @@ import (
 func multiTopicDefinition() *remotev1.ScenarioDefinition {
 	partition := &remotev1.WorkloadPartition{Selector: &remotev1.WorkloadPartition_Fixed{Fixed: 0}}
 	writer := &remotev1.ActorRef{Actor: "writer"}
-	ref := func(id string) *remotev1.ActionRef { return &remotev1.ActionRef{Ref: &remotev1.ActionRef_Id{Id: id}} }
+	ref := func(id string) *remotev1.ActionRef { return &remotev1.ActionRef{Id: id} }
 	witness := func(name, topic string) *remotev1.ScenarioStep {
 		return &remotev1.ScenarioStep{Kind: &remotev1.ScenarioStep_Witness{Witness: &remotev1.WitnessStep{Name: name, Timing: remotev1.WitnessTiming_WITNESS_TIMING_AFTER_WORKLOAD, Minimum: remotev1.StateGuarantee_STATE_GUARANTEE_AT_LEAST_FRONTIER,
 			Query: &remotev1.StateQuery{Kind: &remotev1.StateQuery_Log{Log: &remotev1.LogReadQuery{Partition: &remotev1.TopicPartitionRef{Topic: topic, Partition: 0}, MaxRecords: 10,

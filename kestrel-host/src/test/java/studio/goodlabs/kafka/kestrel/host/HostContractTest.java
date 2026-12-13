@@ -4803,17 +4803,17 @@ class HostContractTest {
         var actor=RemoteProto.WorkloadActor.newBuilder().setId("writer")
                 .setRole(RemoteProto.WorkloadActorRole.WORKLOAD_ACTOR_ROLE_PRODUCER).setMaxInflight(1);
         var workload=RemoteProto.ActorWorkload.newBuilder().setTopic("t").addActors(actor)
-                .addActions(RemoteProto.ActorAction.newBuilder().setOpen(RemoteProto.ActorRef.newBuilder().setActor("writer")));
+                .addActions(RemoteProto.ActorAction.newBuilder().setId("#1").setOpen(RemoteProto.ActorRef.newBuilder().setActor("writer")));
         var d=definition("retained-actor-report").addSteps(startWorkloadStep());
         var binding=RemoteProto.ActorBinding.newBuilder().setClientProfile("scripted-native");
         if(intervene) {
-            workload.addActions(RemoteProto.ActorAction.newBuilder().setCheckpoint(RemoteProto.AwaitWorkloadCheckpointStep.newBuilder().setName("cut")))
+            workload.addActions(RemoteProto.ActorAction.newBuilder().setId("#2").setCheckpoint(RemoteProto.AwaitWorkloadCheckpointStep.newBuilder().setName("cut")))
                     .addInterventionCheckpoints("cut");
             d.addSteps(checkpointStep("cut")).addSteps(resumeStep("cut"));
             binding.addInterventions(RemoteProto.InterventionBinding.newBuilder().setCheckpoint("cut")
                     .setMode(RemoteProto.InterventionMode.INTERVENTION_MODE_EXTERNAL).setActionId("restart-proxy"));
         }
-        workload.addActions(RemoteProto.ActorAction.newBuilder().setClose(RemoteProto.ActorRef.newBuilder().setActor("writer")));
+        workload.addActions(RemoteProto.ActorAction.newBuilder().setId("#" + (workload.getActionsCount() + 1)).setClose(RemoteProto.ActorRef.newBuilder().setActor("writer")));
         d.addSteps(awaitWorkloadStep()).setWorkload(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.WorkloadContract.newBuilder().setActorPlan(workload));
         var request=RemoteProto.CreateRunRequest.newBuilder().setIdempotencyKey(key).setDefinition(d).addRequiredFeatures("scenario.workload-contract.v1").setTarget(target("scripted"))
                 .addRequiredFeatures("scenario.actor-workload.v1").addRequiredFeatures("scenario.action-ids.v1").addRequiredFeatures(ACTOR_REPORT_FEATURE).setActorBinding(binding);
@@ -4822,9 +4822,9 @@ class HostContractTest {
     }
 
     private static RemoteProto.ActorCompletionReport clientReport(boolean intervene) {
-        var report=RemoteProto.ActorCompletionReport.newBuilder().addCompleted(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.ActionRef.newBuilder().setOrdinal(1)).addCompleted(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.ActionRef.newBuilder().setOrdinal(2))
+        var report=RemoteProto.ActorCompletionReport.newBuilder().addCompleted(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.ActionRef.newBuilder().setId("#1")).addCompleted(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.ActionRef.newBuilder().setId("#2"))
                 .addActors(RemoteProto.ActorObservation.newBuilder().setActor("writer"));
-        if(intervene) report.addCompleted(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.ActionRef.newBuilder().setOrdinal(3));
+        if(intervene) report.addCompleted(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.ActionRef.newBuilder().setId("#3"));
         return report.build();
     }
 
@@ -6811,13 +6811,13 @@ class HostContractTest {
     }
 
     private static RemoteProto.ActorReadObservation.Builder readbackOf(int ordinal, RemoteProto.ReadIsolation isolation, RemoteProto.ActorObservedRecord.Builder... records) {
-        var read = RemoteProto.ActorReadObservation.newBuilder().setAction(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.ActionRef.newBuilder().setOrdinal(ordinal)).setKind(RemoteProto.ActorReadKind.ACTOR_READ_KIND_READBACK).setIsolation(isolation);
+        var read = RemoteProto.ActorReadObservation.newBuilder().setAction(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.ActionRef.newBuilder().setId("#" + (ordinal))).setKind(RemoteProto.ActorReadKind.ACTOR_READ_KIND_READBACK).setIsolation(isolation);
         for (var r : records) read.addRecords(r);
         return read;
     }
 
     private static RemoteProto.ActorReadObservation.Builder windowOf(long elapsed, RemoteProto.ActorObservedRecord.Builder... records) {
-        var read = RemoteProto.ActorReadObservation.newBuilder().setAction(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.ActionRef.newBuilder().setOrdinal(3)).setKind(RemoteProto.ActorReadKind.ACTOR_READ_KIND_NO_COMMITTED_RECORDS)
+        var read = RemoteProto.ActorReadObservation.newBuilder().setAction(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.ActionRef.newBuilder().setId("#3")).setKind(RemoteProto.ActorReadKind.ACTOR_READ_KIND_NO_COMMITTED_RECORDS)
                 .setIsolation(RemoteProto.ReadIsolation.READ_ISOLATION_READ_COMMITTED).setElapsedMillis(elapsed);
         for (var r : records) read.addRecords(r);
         return read;
@@ -6826,7 +6826,7 @@ class HostContractTest {
     private static RemoteProto.ActorReadObservation.Builder[] reads(RemoteProto.ActorReadObservation.Builder... reads) { return reads; }
 
     private RemoteProto.ActorCompletionReport typedReads(RemoteProto.ActorReadObservation.Builder... reads) {
-        var r = RemoteProto.ActorCompletionReport.newBuilder().addAllCompleted(java.util.stream.Stream.of(1, 2, 3, 4).map(n -> studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.ActionRef.newBuilder().setOrdinal(n).build()).toList())
+        var r = RemoteProto.ActorCompletionReport.newBuilder().addAllCompleted(java.util.stream.Stream.of(1, 2, 3, 4).map(n -> studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.ActionRef.newBuilder().setId("#" + (n)).build()).toList())
                 .addActors(RemoteProto.ActorObservation.newBuilder().setActor("writer"));
         for (var read : reads) r.addReads(read.build());
         return r.build();
@@ -6848,23 +6848,23 @@ class HostContractTest {
         var writer = RemoteProto.ActorRef.newBuilder().setActor("writer");
         var reads = RemoteProto.ActorWorkload.newBuilder().setTopic("t")
                 .addActors(RemoteProto.WorkloadActor.newBuilder().setId("writer").setRole(RemoteProto.WorkloadActorRole.WORKLOAD_ACTOR_ROLE_PRODUCER).setMaxInflight(1))
-                .addActions(RemoteProto.ActorAction.newBuilder().setOpen(writer))
-                .addActions(RemoteProto.ActorAction.newBuilder().setReadback(RemoteProto.CatalogueReadback.newBuilder().setIsolation(uncommitted)
+                .addActions(RemoteProto.ActorAction.newBuilder().setId("#1").setOpen(writer))
+                .addActions(RemoteProto.ActorAction.newBuilder().setId("#2").setReadback(RemoteProto.CatalogueReadback.newBuilder().setIsolation(uncommitted)
                         .addExtent(RemoteProto.ReadExtent.newBuilder().setPartition(0).setRecords(1))))
-                .addActions(RemoteProto.ActorAction.newBuilder().setClose(writer)).build();
+                .addActions(RemoteProto.ActorAction.newBuilder().setId("#3").setClose(writer)).build();
         var wire = RemoteProto.ActorWorkload.newBuilder().setTopic("t")
                 .addActors(RemoteProto.WorkloadActor.newBuilder().setId("wire").setRole(RemoteProto.WorkloadActorRole.WORKLOAD_ACTOR_ROLE_WIRE))
-                .addActions(RemoteProto.ActorAction.newBuilder().setOpen(RemoteProto.ActorRef.newBuilder().setActor("wire")))
-                .addActions(RemoteProto.ActorAction.newBuilder().setWireConnect(RemoteProto.ActorWireConnect.newBuilder().setActor("wire").setPartition(0).setTimeoutMillis(1000)))
-                .addActions(RemoteProto.ActorAction.newBuilder().setWireListOffset(RemoteProto.ActorWireListOffset.newBuilder().setActor("wire").setPartition(0).setVersion(7)
+                .addActions(RemoteProto.ActorAction.newBuilder().setId("#1").setOpen(RemoteProto.ActorRef.newBuilder().setActor("wire")))
+                .addActions(RemoteProto.ActorAction.newBuilder().setId("#2").setWireConnect(RemoteProto.ActorWireConnect.newBuilder().setActor("wire").setPartition(0).setTimeoutMillis(1000)))
+                .addActions(RemoteProto.ActorAction.newBuilder().setId("#3").setWireListOffset(RemoteProto.ActorWireListOffset.newBuilder().setActor("wire").setPartition(0).setVersion(7)
                         .setTimestamp(-1).setTimeoutMillis(1000)))
-                .addActions(RemoteProto.ActorAction.newBuilder().setClose(RemoteProto.ActorRef.newBuilder().setActor("wire"))).build();
+                .addActions(RemoteProto.ActorAction.newBuilder().setId("#4").setClose(RemoteProto.ActorRef.newBuilder().setActor("wire"))).build();
         var readAssertion = RemoteProto.ScenarioAssertion.newBuilder().setActorRead(RemoteProto.ActorReadAssertion.newBuilder()
-                .addReads(RemoteProto.ActorReadExpectation.newBuilder().setAction(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.ActionRef.newBuilder().setOrdinal(2)).setKind(RemoteProto.ActorReadKind.ACTOR_READ_KIND_READBACK).setIsolation(uncommitted)
+                .addReads(RemoteProto.ActorReadExpectation.newBuilder().setAction(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.ActionRef.newBuilder().setId("#2")).setKind(RemoteProto.ActorReadKind.ACTOR_READ_KIND_READBACK).setIsolation(uncommitted)
                         .addTopics(RemoteProto.ActorTopicPrefix.newBuilder().setTopic("t")
                                 .addRecords(RemoteProto.CatalogueExpectedRecord.newBuilder().setPartition(0).setOffset(0).setValue("a"))))).build();
         var wireAssertion = RemoteProto.ScenarioAssertion.newBuilder().setActorWire(RemoteProto.ActorWireAssertion.newBuilder()
-                .addResponses(RemoteProto.ActorWireExpectation.newBuilder().setAction(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.ActionRef.newBuilder().setOrdinal(3)).setKind(RemoteProto.ActorWireKind.ACTOR_WIRE_KIND_LIST_OFFSET)
+                .addResponses(RemoteProto.ActorWireExpectation.newBuilder().setAction(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.ActionRef.newBuilder().setId("#3")).setKind(RemoteProto.ActorWireKind.ACTOR_WIRE_KIND_LIST_OFFSET)
                         .setMatch(RemoteProto.ActorWireMatch.ACTOR_WIRE_MATCH_EXACT).addErrorCodes(0).setOffset(4))).build();
         var features = java.util.List.of("scenario.actor-workload.v1", "scenario.action-ids.v1", ACTOR_REPORT_FEATURE, "scenario.actor-read.v1", "scenario.actor-wire-response.v1",
                 "scenario.direct-consumer.v1", "scenario.protocol-actors.v1", "scenario.transaction-actors.v1", EXACT_WIRE_VERSIONS_FEATURE);
@@ -6896,13 +6896,13 @@ class HostContractTest {
         var wire = RemoteProto.ActorRef.newBuilder().setActor("wire");
         var plan = RemoteProto.ActorWorkload.newBuilder().setTopic("t")
                 .addActors(RemoteProto.WorkloadActor.newBuilder().setId("wire").setRole(RemoteProto.WorkloadActorRole.WORKLOAD_ACTOR_ROLE_WIRE))
-                .addActions(RemoteProto.ActorAction.newBuilder().setOpen(wire))
-                .addActions(RemoteProto.ActorAction.newBuilder().setWireConnect(RemoteProto.ActorWireConnect.newBuilder().setActor("wire").setPartition(0).setTimeoutMillis(1000)))
-                .addActions(RemoteProto.ActorAction.newBuilder().setWireProduce(RemoteProto.ActorWireProduce.newBuilder().setActor("wire").setPartition(0).setVersion(7).setValue("x").setTimeoutMillis(1000)))
-                .addActions(RemoteProto.ActorAction.newBuilder().setClose(wire)).build();
+                .addActions(RemoteProto.ActorAction.newBuilder().setId("#1").setOpen(wire))
+                .addActions(RemoteProto.ActorAction.newBuilder().setId("#2").setWireConnect(RemoteProto.ActorWireConnect.newBuilder().setActor("wire").setPartition(0).setTimeoutMillis(1000)))
+                .addActions(RemoteProto.ActorAction.newBuilder().setId("#3").setWireProduce(RemoteProto.ActorWireProduce.newBuilder().setActor("wire").setPartition(0).setVersion(7).setValue("x").setTimeoutMillis(1000)))
+                .addActions(RemoteProto.ActorAction.newBuilder().setId("#4").setClose(wire)).build();
         java.util.function.BiFunction<Integer, RemoteProto.ActorWireKind, RemoteProto.ScenarioAssertion> states = (ordinal, kind) -> RemoteProto.ScenarioAssertion.newBuilder()
                 .setActorWire(RemoteProto.ActorWireAssertion.newBuilder().addResponses(RemoteProto.ActorWireExpectation.newBuilder()
-                        .setAction(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.ActionRef.newBuilder().setOrdinal(ordinal)).setKind(kind)
+                        .setAction(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.ActionRef.newBuilder().setId("#" + (ordinal))).setKind(kind)
                         .setMatch(RemoteProto.ActorWireMatch.ACTOR_WIRE_MATCH_EXACT).addErrorCodes(0))).build();
         var features = java.util.List.of("scenario.actor-workload.v1", "scenario.action-ids.v1", ACTOR_REPORT_FEATURE, "scenario.actor-wire-response.v1", "scenario.protocol-actors.v1", EXACT_WIRE_VERSIONS_FEATURE);
         var base = definition("c272").addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep())
@@ -6932,11 +6932,11 @@ class HostContractTest {
         var probe = RemoteProto.ActorRef.newBuilder().setActor("probe");
         var plan = RemoteProto.ActorWorkload.newBuilder().setTopic("t")
                 .addActors(RemoteProto.WorkloadActor.newBuilder().setId("probe").setRole(RemoteProto.WorkloadActorRole.WORKLOAD_ACTOR_ROLE_WIRE))
-                .addActions(RemoteProto.ActorAction.newBuilder().setOpen(probe))
-                .addActions(RemoteProto.ActorAction.newBuilder().setWireMetadata(RemoteProto.ActorWireMetadata.newBuilder().setActor("probe").setTopic("t").setVersion(12).setTimeoutMillis(1000)))
-                .addActions(RemoteProto.ActorAction.newBuilder().setClose(probe)).build();
+                .addActions(RemoteProto.ActorAction.newBuilder().setId("#1").setOpen(probe))
+                .addActions(RemoteProto.ActorAction.newBuilder().setId("#2").setWireMetadata(RemoteProto.ActorWireMetadata.newBuilder().setActor("probe").setTopic("t").setVersion(12).setTimeoutMillis(1000)))
+                .addActions(RemoteProto.ActorAction.newBuilder().setId("#3").setClose(probe)).build();
         java.util.function.BiFunction<Integer, java.util.function.Consumer<RemoteProto.ActionAnswer.Builder>, RemoteProto.ScenarioAssertion> states = (ordinal, kind) -> {
-            var answer = RemoteProto.ActionAnswer.newBuilder().setAction(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.ActionRef.newBuilder().setOrdinal(ordinal));
+            var answer = RemoteProto.ActionAnswer.newBuilder().setAction(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.ActionRef.newBuilder().setId("#" + (ordinal)));
             kind.accept(answer);
             return RemoteProto.ScenarioAssertion.newBuilder().setActionAnswer(RemoteProto.ActionAnswerAssertion.newBuilder().addAnswers(answer)).build();
         };
@@ -6969,15 +6969,15 @@ class HostContractTest {
         var reader = RemoteProto.ActorRef.newBuilder().setActor("reader");
         var plan = RemoteProto.ActorWorkload.newBuilder().setTopic("t")
                 .addActors(RemoteProto.WorkloadActor.newBuilder().setId("reader").setRole(RemoteProto.WorkloadActorRole.WORKLOAD_ACTOR_ROLE_SUBSCRIBED_CONSUMER))
-                .addActions(RemoteProto.ActorAction.newBuilder().setOpen(reader))
-                .addActions(RemoteProto.ActorAction.newBuilder().setPollNative(RemoteProto.ActorPollNative.newBuilder().setActor("reader")
+                .addActions(RemoteProto.ActorAction.newBuilder().setId("#1").setOpen(reader))
+                .addActions(RemoteProto.ActorAction.newBuilder().setId("#2").setPollNative(RemoteProto.ActorPollNative.newBuilder().setActor("reader")
                         .setMode(RemoteProto.ActorPollMode.ACTOR_POLL_MODE_CONTAINS_VALUE).setValue("v").setTimeoutMillis(1000)))
-                .addActions(RemoteProto.ActorAction.newBuilder().setClose(reader)).build();
+                .addActions(RemoteProto.ActorAction.newBuilder().setId("#3").setClose(reader)).build();
         java.util.function.Function<RemoteProto.PolledAnswer.Builder, RemoteProto.ScenarioAssertion> polled = answer -> RemoteProto.ScenarioAssertion.newBuilder()
                 .setActionAnswer(RemoteProto.ActionAnswerAssertion.newBuilder().addAnswers(RemoteProto.ActionAnswer.newBuilder()
-                        .setAction(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.ActionRef.newBuilder().setOrdinal(2)).setPolled(answer))).build();
+                        .setAction(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.ActionRef.newBuilder().setId("#2")).setPolled(answer))).build();
         var listOffset = RemoteProto.ScenarioAssertion.newBuilder().setActionAnswer(RemoteProto.ActionAnswerAssertion.newBuilder().addAnswers(RemoteProto.ActionAnswer.newBuilder()
-                .setAction(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.ActionRef.newBuilder().setOrdinal(2)).setListOffset(1))).build();
+                .setAction(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.ActionRef.newBuilder().setId("#2")).setListOffset(1))).build();
         var features = java.util.List.of("scenario.actor-workload.v1", "scenario.action-ids.v1", ACTOR_REPORT_FEATURE, "scenario.action-answers.v1", "scenario.native-consumer.v1",
                 "scenario.protocol-actors.v1", "scenario.direct-consumer.v1");
         var base = definition("c275").addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep())
@@ -7008,17 +7008,17 @@ class HostContractTest {
         var probe = RemoteProto.ActorRef.newBuilder().setActor("probe");
         var plan = RemoteProto.ActorWorkload.newBuilder().setTopic("t")
                 .addActors(RemoteProto.WorkloadActor.newBuilder().setId("probe").setRole(RemoteProto.WorkloadActorRole.WORKLOAD_ACTOR_ROLE_WIRE))
-                .addActions(RemoteProto.ActorAction.newBuilder().setOpen(probe))
-                .addActions(RemoteProto.ActorAction.newBuilder().setWireConnect(RemoteProto.ActorWireConnect.newBuilder().setActor("probe").setPartition(0).setTimeoutMillis(1000)))
-                .addActions(RemoteProto.ActorAction.newBuilder().setLookupCoordinator(RemoteProto.ActorLookupCoordinator.newBuilder().setActor("probe")
+                .addActions(RemoteProto.ActorAction.newBuilder().setId("#1").setOpen(probe))
+                .addActions(RemoteProto.ActorAction.newBuilder().setId("#2").setWireConnect(RemoteProto.ActorWireConnect.newBuilder().setActor("probe").setPartition(0).setTimeoutMillis(1000)))
+                .addActions(RemoteProto.ActorAction.newBuilder().setId("#3").setLookupCoordinator(RemoteProto.ActorLookupCoordinator.newBuilder().setActor("probe")
                         .setKind(RemoteProto.CoordinatorKind.COORDINATOR_KIND_GROUP).setVersion(4).addKeyNames("g").setTimeoutMillis(1000)))
-                .addActions(RemoteProto.ActorAction.newBuilder().setWireProduce(RemoteProto.ActorWireProduce.newBuilder().setActor("probe").setPartition(0).setVersion(7).setValue("x").setTimeoutMillis(1000)))
-                .addActions(RemoteProto.ActorAction.newBuilder().setClose(probe)).build();
+                .addActions(RemoteProto.ActorAction.newBuilder().setId("#4").setWireProduce(RemoteProto.ActorWireProduce.newBuilder().setActor("probe").setPartition(0).setVersion(7).setValue("x").setTimeoutMillis(1000)))
+                .addActions(RemoteProto.ActorAction.newBuilder().setId("#5").setClose(probe)).build();
         java.util.function.IntFunction<RemoteProto.ScenarioAssertion> observed = ordinal -> RemoteProto.ScenarioAssertion.newBuilder().setActionAnswer(RemoteProto.ActionAnswerAssertion.newBuilder()
-                .addAnswers(RemoteProto.ActionAnswer.newBuilder().setAction(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.ActionRef.newBuilder().setOrdinal(ordinal))
+                .addAnswers(RemoteProto.ActionAnswer.newBuilder().setAction(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.ActionRef.newBuilder().setId("#" + (ordinal)))
                         .setObservedOnly(RemoteProto.ObservedOnlyAnswer.getDefaultInstance()))).build();
         var wireAny = RemoteProto.ScenarioAssertion.newBuilder().setActorWire(RemoteProto.ActorWireAssertion.newBuilder().addResponses(RemoteProto.ActorWireExpectation.newBuilder()
-                .setAction(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.ActionRef.newBuilder().setOrdinal(4)).setKind(RemoteProto.ActorWireKind.ACTOR_WIRE_KIND_PRODUCE)
+                .setAction(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.ActionRef.newBuilder().setId("#4")).setKind(RemoteProto.ActorWireKind.ACTOR_WIRE_KIND_PRODUCE)
                 .setMatch(RemoteProto.ActorWireMatch.ACTOR_WIRE_MATCH_ANY))).build();
         var features = java.util.List.of("scenario.actor-workload.v1", "scenario.action-ids.v1", ACTOR_REPORT_FEATURE, "scenario.action-answers.v1", "scenario.actor-wire-response.v1",
                 "scenario.coordinator-discovery.v1", "scenario.protocol-actors.v1", EXACT_WIRE_VERSIONS_FEATURE);
@@ -7197,17 +7197,17 @@ class HostContractTest {
         var committed = RemoteProto.ReadIsolation.READ_ISOLATION_READ_COMMITTED;
         var plan = RemoteProto.ActorWorkload.newBuilder().setTopic("t")
                 .addActors(RemoteProto.WorkloadActor.newBuilder().setId("writer").setRole(RemoteProto.WorkloadActorRole.WORKLOAD_ACTOR_ROLE_PRODUCER).setMaxInflight(1))
-                .addActions(RemoteProto.ActorAction.newBuilder().setOpen(RemoteProto.ActorRef.newBuilder().setActor("writer")))
-                .addActions(RemoteProto.ActorAction.newBuilder().setReadback(RemoteProto.CatalogueReadback.newBuilder().setIsolation(uncommitted)
+                .addActions(RemoteProto.ActorAction.newBuilder().setId("#1").setOpen(RemoteProto.ActorRef.newBuilder().setActor("writer")))
+                .addActions(RemoteProto.ActorAction.newBuilder().setId("#2").setReadback(RemoteProto.CatalogueReadback.newBuilder().setIsolation(uncommitted)
                         .addExtent(RemoteProto.ReadExtent.newBuilder().setPartition(0).setRecords(2))))
-                .addActions(RemoteProto.ActorAction.newBuilder().setNoCommittedRecords(RemoteProto.ActorNoCommittedRecords.newBuilder().setPartition(0).setDurationMillis(50)))
-                .addActions(RemoteProto.ActorAction.newBuilder().setClose(RemoteProto.ActorRef.newBuilder().setActor("writer")));
+                .addActions(RemoteProto.ActorAction.newBuilder().setId("#3").setNoCommittedRecords(RemoteProto.ActorNoCommittedRecords.newBuilder().setPartition(0).setDurationMillis(50)))
+                .addActions(RemoteProto.ActorAction.newBuilder().setId("#4").setClose(RemoteProto.ActorRef.newBuilder().setActor("writer")));
         var declared = RemoteProto.ActorReadAssertion.newBuilder()
-                .addReads(RemoteProto.ActorReadExpectation.newBuilder().setAction(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.ActionRef.newBuilder().setOrdinal(2)).setKind(RemoteProto.ActorReadKind.ACTOR_READ_KIND_READBACK).setIsolation(uncommitted)
+                .addReads(RemoteProto.ActorReadExpectation.newBuilder().setAction(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.ActionRef.newBuilder().setId("#2")).setKind(RemoteProto.ActorReadKind.ACTOR_READ_KIND_READBACK).setIsolation(uncommitted)
                         .addTopics(RemoteProto.ActorTopicPrefix.newBuilder().setTopic("t")
                                 .addRecords(RemoteProto.CatalogueExpectedRecord.newBuilder().setPartition(0).setOffset(0).setValue("a"))
                                 .addRecords(RemoteProto.CatalogueExpectedRecord.newBuilder().setPartition(0).setOffset(2).setKey("").setValue("b"))))
-                .addReads(RemoteProto.ActorReadExpectation.newBuilder().setAction(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.ActionRef.newBuilder().setOrdinal(3)).setKind(RemoteProto.ActorReadKind.ACTOR_READ_KIND_NO_COMMITTED_RECORDS)
+                .addReads(RemoteProto.ActorReadExpectation.newBuilder().setAction(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.ActionRef.newBuilder().setId("#3")).setKind(RemoteProto.ActorReadKind.ACTOR_READ_KIND_NO_COMMITTED_RECORDS)
                         .setIsolation(committed).setTopic("t").setPartition(0));
         var definition = definition("c220").clearAssertions().addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep()).setWorkload(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.WorkloadContract.newBuilder().setActorPlan(plan))
                 .addAssertions(RemoteProto.ScenarioAssertion.newBuilder().setActorRead(declared));
@@ -7272,7 +7272,7 @@ class HostContractTest {
     }
 
     private static RemoteProto.ActorWireObservation.Builder responseOf(int ordinal, RemoteProto.ActorWireKind kind, long offset, int... errors) {
-        var response = RemoteProto.ActorWireObservation.newBuilder().setAction(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.ActionRef.newBuilder().setOrdinal(ordinal)).setKind(kind);
+        var response = RemoteProto.ActorWireObservation.newBuilder().setAction(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.ActionRef.newBuilder().setId("#" + (ordinal))).setKind(kind);
         for (int e : errors) response.addErrorCodes(e);
         if (offset >= 0) response.setOffset(offset);
         return response;
@@ -7281,7 +7281,7 @@ class HostContractTest {
     private static RemoteProto.ActorWireObservation.Builder[] responses(RemoteProto.ActorWireObservation.Builder... responses) { return responses; }
 
     private RemoteProto.ActorCompletionReport typedResponses(RemoteProto.ActorWireObservation.Builder... responses) {
-        var r = RemoteProto.ActorCompletionReport.newBuilder().addAllCompleted(java.util.stream.Stream.of(1, 2, 3, 4, 5).map(n -> studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.ActionRef.newBuilder().setOrdinal(n).build()).toList())
+        var r = RemoteProto.ActorCompletionReport.newBuilder().addAllCompleted(java.util.stream.Stream.of(1, 2, 3, 4, 5).map(n -> studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.ActionRef.newBuilder().setId("#" + (n)).build()).toList())
                 .addActors(RemoteProto.ActorObservation.newBuilder().setActor("wire"));
         for (var response : responses) r.addWireResponses(response.build());
         return r.build();
@@ -7298,16 +7298,16 @@ class HostContractTest {
         var list = RemoteProto.ActorWireKind.ACTOR_WIRE_KIND_LIST_OFFSET;
         var plan = RemoteProto.ActorWorkload.newBuilder().setTopic("t")
                 .addActors(RemoteProto.WorkloadActor.newBuilder().setId("wire").setRole(RemoteProto.WorkloadActorRole.WORKLOAD_ACTOR_ROLE_WIRE))
-                .addActions(RemoteProto.ActorAction.newBuilder().setOpen(RemoteProto.ActorRef.newBuilder().setActor("wire")))
-                .addActions(RemoteProto.ActorAction.newBuilder().setWireConnect(RemoteProto.ActorWireConnect.newBuilder().setActor("wire").setPartition(0).setTimeoutMillis(1000)))
-                .addActions(RemoteProto.ActorAction.newBuilder().setWireProduce(RemoteProto.ActorWireProduce.newBuilder().setActor("wire").setPartition(0).setVersion(7)
+                .addActions(RemoteProto.ActorAction.newBuilder().setId("#1").setOpen(RemoteProto.ActorRef.newBuilder().setActor("wire")))
+                .addActions(RemoteProto.ActorAction.newBuilder().setId("#2").setWireConnect(RemoteProto.ActorWireConnect.newBuilder().setActor("wire").setPartition(0).setTimeoutMillis(1000)))
+                .addActions(RemoteProto.ActorAction.newBuilder().setId("#3").setWireProduce(RemoteProto.ActorWireProduce.newBuilder().setActor("wire").setPartition(0).setVersion(7)
                         .setValue("x").setTimeoutMillis(1000)))
-                .addActions(RemoteProto.ActorAction.newBuilder().setWireListOffset(RemoteProto.ActorWireListOffset.newBuilder().setActor("wire").setPartition(0).setVersion(7)
+                .addActions(RemoteProto.ActorAction.newBuilder().setId("#4").setWireListOffset(RemoteProto.ActorWireListOffset.newBuilder().setActor("wire").setPartition(0).setVersion(7)
                         .setTimestamp(-1).setTimeoutMillis(1000)))
-                .addActions(RemoteProto.ActorAction.newBuilder().setClose(RemoteProto.ActorRef.newBuilder().setActor("wire")));
+                .addActions(RemoteProto.ActorAction.newBuilder().setId("#5").setClose(RemoteProto.ActorRef.newBuilder().setActor("wire")));
         var declared = RemoteProto.ActorWireAssertion.newBuilder()
-                .addResponses(RemoteProto.ActorWireExpectation.newBuilder().setAction(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.ActionRef.newBuilder().setOrdinal(3)).setKind(produce).setMatch(RemoteProto.ActorWireMatch.ACTOR_WIRE_MATCH_EXACT).addErrorCodes(10))
-                .addResponses(RemoteProto.ActorWireExpectation.newBuilder().setAction(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.ActionRef.newBuilder().setOrdinal(4)).setKind(list).setMatch(RemoteProto.ActorWireMatch.ACTOR_WIRE_MATCH_EXACT).addErrorCodes(0).setOffset(4));
+                .addResponses(RemoteProto.ActorWireExpectation.newBuilder().setAction(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.ActionRef.newBuilder().setId("#3")).setKind(produce).setMatch(RemoteProto.ActorWireMatch.ACTOR_WIRE_MATCH_EXACT).addErrorCodes(10))
+                .addResponses(RemoteProto.ActorWireExpectation.newBuilder().setAction(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.ActionRef.newBuilder().setId("#4")).setKind(list).setMatch(RemoteProto.ActorWireMatch.ACTOR_WIRE_MATCH_EXACT).addErrorCodes(0).setOffset(4));
         var definition = definition("c221").clearAssertions().addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep()).setWorkload(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.WorkloadContract.newBuilder().setActorPlan(plan))
                 .addAssertions(RemoteProto.ScenarioAssertion.newBuilder().setActorWire(declared));
         java.util.function.Function<String, String> start = key -> {
@@ -9838,7 +9838,7 @@ class HostContractTest {
 
     private static RemoteProto.ActionRef idRef(String id) { return RemoteProto.ActionRef.newBuilder().setId(id).build(); }
 
-    /** The two-action plan of {@code actorRun} (open, close) with its actions given ids: the id form. */
+    /** The two-action plan of {@code actorRun} (open, close) with its actions given the ids {@code open} and {@code close}. */
     private static RemoteProto.ScenarioDefinition namedPlan(RemoteProto.ScenarioDefinition legacy, String open, String close) {
         var d = legacy.toBuilder();
         var plan = d.getWorkloadBuilder().getActorPlanBuilder();
@@ -9852,28 +9852,25 @@ class HostContractTest {
     }
 
     @Test
-    void c236_aPlanHasExactlyOneWireFormAndEveryOtherEncodingIsRefusedAndTheLegacyFormKeepsItsDigest() {
+    void c236_aPlanStatesTheIdOfEveryActionAndEveryOtherEncodingIsRefused() {
         var request = actorRun("c236", false);
         var features = request.getRequiredFeaturesList();
-        var legacy = request.getDefinition();
-        var named = namedPlan(legacy, "open-writer", "close-writer");
+        var frozen = request.getDefinition();
+        var named = namedPlan(frozen, "open-writer", "close-writer");
 
-        // the legacy-ordinal form (no action has an id) and the id form are each valid, and are two definitions with two digests
-        var legacyDigest = validate(legacy, features).getDefinitionDigest();
+        // a plan of frozen ids (the catalogue's) and a plan of names are each valid, are two definitions with two digests, and each digest is stable
+        var frozenDigest = validate(frozen, features).getDefinitionDigest();
         var namedDigest = validate(named, features).getDefinitionDigest();
-        assertThat(legacyDigest).isNotEqualTo(namedDigest);
+        assertThat(frozenDigest).isNotEqualTo(namedDigest);
         assertThat(validate(named, features).getDefinitionDigest()).as("the digest of one encoding is stable").isEqualTo(namedDigest);
 
-        // every other encoding is refused as invalid, so one definition can never have a second digest
-        var mixedAway = namedPlan(legacy, "open-writer", "close-writer").toBuilder();
-        mixedAway.getWorkloadBuilder().getActorPlanBuilder().getActionsBuilder(1).clearId();
-        var legacyWithAnId = legacy.toBuilder();
-        legacyWithAnId.getWorkloadBuilder().getActorPlanBuilder().getActionsBuilder(0).setId("open-writer");
-        var onlyLegacyIds = namedPlan(legacy, "#1", "#2");
-        var notAName = namedPlan(legacy, "Open Writer", "close-writer");
-        var duplicate = namedPlan(legacy, "same", "same");
+        // every other encoding is refused as invalid: an action with no identity, an id that is no name and an id used twice
+        var withoutId = namedPlan(frozen, "open-writer", "close-writer").toBuilder();
+        withoutId.getWorkloadBuilder().getActorPlanBuilder().getActionsBuilder(1).clearId();
+        var notAName = namedPlan(frozen, "Open Writer", "close-writer");
+        var duplicate = namedPlan(frozen, "same", "same");
         int n = 0;
-        for (var refused : List.of(mixedAway.build(), legacyWithAnId.build(), onlyLegacyIds, notAName, duplicate)) {
+        for (var refused : List.of(withoutId.build(), notAName, duplicate)) {
             var definition = refused;
             assertThat(refusedWith(() -> validate(definition, features))).as("validating " + definition.getWorkload().getActorPlan())
                     .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
@@ -9910,8 +9907,8 @@ class HostContractTest {
     }
 
     @Test
-    void c238_receiptsAndCompletionAreKeyedByTheActionIdsOfThePlanInItsOwnFormAndAnyOtherFormOrIdIsRefused() {
-        // an id-form plan: its completion lists its ids, in plan order; ordinals, other ids, a wrong order or a short list are invalid
+    void c238_receiptsAndCompletionAreKeyedByTheActionIdsOfThePlanAndAnyOtherIdIsRefused() {
+        // a plan of names: its completion lists its ids, in plan order; the frozen ids of another plan, other ids, a wrong order or a short list are invalid
         var request = actorRun("c238", false);
         var named = request.setDefinition(namedPlan(request.getDefinition(), "open-writer", "close-writer"));
         String id = runIdOf(principal.scenarios.createRun(named.build()));
@@ -9920,8 +9917,8 @@ class HostContractTest {
         var writer = RemoteProto.ActorObservation.newBuilder().setActor("writer");
         java.util.function.Function<List<RemoteProto.ActionRef>, RemoteProto.ActorCompletionReport> report = refs ->
                 RemoteProto.ActorCompletionReport.newBuilder().addAllCompleted(refs).addActors(writer).build();
-        var ordinals = List.of(RemoteProto.ActionRef.newBuilder().setOrdinal(1).build(), RemoteProto.ActionRef.newBuilder().setOrdinal(2).build());
-        var refusedReports = List.of(report.apply(ordinals), report.apply(List.of(idRef("open-writer"), idRef("flush"))),
+        var frozen = List.of(RemoteProto.ActionRef.newBuilder().setId("#1").build(), RemoteProto.ActionRef.newBuilder().setId("#2").build());
+        var refusedReports = List.of(report.apply(frozen), report.apply(List.of(idRef("open-writer"), idRef("flush"))),
                 report.apply(List.of(idRef("close-writer"), idRef("open-writer"))), report.apply(List.of(idRef("open-writer"))),
                 report.apply(List.of(idRef("open-writer"), RemoteProto.ActionRef.getDefaultInstance())));
         for (var refused : refusedReports)
@@ -9930,19 +9927,19 @@ class HostContractTest {
         reportActorCompletion(id, accepted);
         var done = awaitTerminal(id);
         assertThat(RUNS.isRunPass(done)).as(done.toString()).isTrue();
-        assertThat(done.getActorReport()).as("the completion is retained in the plan's own form").isEqualTo(accepted);
+        assertThat(done.getActorReport()).as("the completion is retained as it was accepted").isEqualTo(accepted);
 
-        // a legacy-ordinal plan takes ordinals, and refuses ids
+        // a plan of frozen ids takes its frozen ids, and refuses names
         String old = runIdOf(principal.scenarios.createRun(actorRun("c238-legacy", false).build()));
         awaitPublished(old);
         backend.last().request();
         assertThat(refusedWith(() -> reportActorCompletion(old, accepted))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
-        reportActorCompletion(old, report.apply(ordinals));
+        reportActorCompletion(old, report.apply(frozen));
         assertThat(RUNS.isRunPass(awaitTerminal(old))).isTrue();
     }
 
     @Test
-    void c239_aCatalogueRevisionKeepsTheDigestItsBaselineRecordsThroughTheModelRevisionAndIsPublishedInTheLegacyForm() throws Exception {
+    void c239_aCatalogueRevisionKeepsTheDigestItsBaselineRecordsAndStatesItsActionsByFrozenIds() throws Exception {
         var baseline = new java.util.HashMap<String, String>();
         try (var in = HostContractTest.class.getResourceAsStream("/golden/definition-digests.golden")) {
             for (String line : new String(in.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8).split("\n")) {
@@ -9961,7 +9958,8 @@ class HostContractTest {
             assertThat(entry.getDefinitionDigest()).as(recipe + " digest").endsWith(golden);
             assertThat(validate(entry.getDefinition(), features).getDefinitionDigest()).as(recipe + " validated digest").endsWith(golden);
             var plan = entry.getDefinition().getWorkload().getActorPlan();
-            assertThat(plan.getActionsList()).as(recipe + " is published in the legacy-ordinal form").allSatisfy(a -> assertThat(a.getId()).isEmpty());
+            assertThat(plan.getActionsList()).as(recipe + " states each action by its frozen id").extracting(RemoteProto.ActorAction::getId)
+                    .containsExactlyElementsOf(java.util.stream.IntStream.rangeClosed(1, plan.getActionsCount()).mapToObj(i -> "#" + i).toList());
         }
     }
 
@@ -9978,7 +9976,7 @@ class HostContractTest {
     private static RemoteProto.InsertionSlot slotBefore(int ordinal, RemoteProto.InterferenceFootprint covers) {
         return RemoteProto.InsertionSlot.newBuilder().setFixture("neutrality/contract-row").setCovers(covers)
                 .setAction(RemoteProto.ActionSlotAnchor.newBuilder().setPosition(RemoteProto.InsertionPosition.INSERTION_POSITION_BEFORE)
-                        .setAction(RemoteProto.ActionRef.newBuilder().setOrdinal(ordinal))).build();
+                        .setAction(RemoteProto.ActionRef.newBuilder().setId("#" + (ordinal)))).build();
     }
 
     /** The two-action plan of {@code actorRun} (open, close) as its author may revise it: a slot before the close. */
@@ -10095,20 +10093,15 @@ class HostContractTest {
     }
 
     @Test
-    void c242_aLegacyPlanWithAnInsertedNamedActionIsOneCanonicalIdFormDefinitionWithAStableDigestAndASlotInTheOtherFormIsRefused() {
+    void c242_aPlanOfFrozenIdsWithAnInsertedNamedActionIsOneCanonicalDefinitionWithAStableDigestAndItsSlotsFollowThePlan() {
         var base = slotted(footprint(true, false));
         var first = extend(base, insertBeforeClose("settle", waitFor(50)));
         var again = extend(base, insertBeforeClose("settle", waitFor(50)));
         assertThat(first.getDefinition()).isEqualTo(again.getDefinition());
         assertThat(first.getInspection().getDefinitionDigest()).isEqualTo(again.getInspection().getDefinitionDigest());
-        // the composite validates to the digest the composition reported, and its slot follows the plan into the id form
+        // the composite validates to the digest the composition reported, and its slot still names the id it was anchored at
         assertThat(validate(first.getDefinition(), composeFeatures()).getDefinitionDigest()).isEqualTo(first.getInspection().getDefinitionDigest());
-        assertThat(first.getDefinition().getInsertionSlots(0).getAction().getAction().getRefCase()).isEqualTo(RemoteProto.ActionRef.RefCase.ID);
         assertThat(first.getDefinition().getInsertionSlots(0).getAction().getAction().getId()).isEqualTo("#2");
-        // the same definition in the other form of slot anchor is a second encoding of one definition, refused
-        var other = first.getDefinition().toBuilder().setInsertionSlots(0, first.getDefinition().getInsertionSlots(0).toBuilder()
-                .setAction(first.getDefinition().getInsertionSlots(0).getAction().toBuilder().setAction(RemoteProto.ActionRef.newBuilder().setOrdinal(2)))).build();
-        assertThat(refusedWith(() -> validate(other, composeFeatures()))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
         // a composite can be extended again where its slot still allows, and each lineage names the definition before it
         var second = extend(first.getDefinition(), insertBeforeClose("settle-more", waitFor(20)));
         assertThat(second.getDefinition().getLineage().getBaseDigest()).isEqualTo(first.getInspection().getDefinitionDigest());
@@ -10631,13 +10624,13 @@ class HostContractTest {
     private RemoteProto.ScenarioDefinition exactWireDefinition(String name, int version) {
         var plan = RemoteProto.ActorWorkload.newBuilder().setTopic("t")
                 .addActors(RemoteProto.WorkloadActor.newBuilder().setId("wire").setRole(RemoteProto.WorkloadActorRole.WORKLOAD_ACTOR_ROLE_WIRE))
-                .addActions(RemoteProto.ActorAction.newBuilder().setOpen(RemoteProto.ActorRef.newBuilder().setActor("wire")))
-                .addActions(RemoteProto.ActorAction.newBuilder().setWireConnect(RemoteProto.ActorWireConnect.newBuilder().setActor("wire").setPartition(0).setTimeoutMillis(1000)))
-                .addActions(RemoteProto.ActorAction.newBuilder().setWireProduce(RemoteProto.ActorWireProduce.newBuilder().setActor("wire").setPartition(0).setVersion(version)
+                .addActions(RemoteProto.ActorAction.newBuilder().setId("#1").setOpen(RemoteProto.ActorRef.newBuilder().setActor("wire")))
+                .addActions(RemoteProto.ActorAction.newBuilder().setId("#2").setWireConnect(RemoteProto.ActorWireConnect.newBuilder().setActor("wire").setPartition(0).setTimeoutMillis(1000)))
+                .addActions(RemoteProto.ActorAction.newBuilder().setId("#3").setWireProduce(RemoteProto.ActorWireProduce.newBuilder().setActor("wire").setPartition(0).setVersion(version)
                         .setValue("x").setTimeoutMillis(1000)))
-                .addActions(RemoteProto.ActorAction.newBuilder().setClose(RemoteProto.ActorRef.newBuilder().setActor("wire")));
+                .addActions(RemoteProto.ActorAction.newBuilder().setId("#4").setClose(RemoteProto.ActorRef.newBuilder().setActor("wire")));
         var declared = RemoteProto.ActorWireAssertion.newBuilder().addResponses(RemoteProto.ActorWireExpectation.newBuilder()
-                .setAction(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.ActionRef.newBuilder().setOrdinal(3)).setKind(RemoteProto.ActorWireKind.ACTOR_WIRE_KIND_PRODUCE)
+                .setAction(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.ActionRef.newBuilder().setId("#3")).setKind(RemoteProto.ActorWireKind.ACTOR_WIRE_KIND_PRODUCE)
                 .setMatch(RemoteProto.ActorWireMatch.ACTOR_WIRE_MATCH_EXACT).addErrorCodes(0));
         return definition(name).clearAssertions().addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep())
                 .setWorkload(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.WorkloadContract.newBuilder().setActorPlan(plan))
@@ -10650,7 +10643,7 @@ class HostContractTest {
     }
 
     private RemoteProto.ActorCompletionReport exactWireCompleted() {
-        return RemoteProto.ActorCompletionReport.newBuilder().addAllCompleted(java.util.stream.Stream.of(1, 2, 3, 4).map(n -> studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.ActionRef.newBuilder().setOrdinal(n).build()).toList())
+        return RemoteProto.ActorCompletionReport.newBuilder().addAllCompleted(java.util.stream.Stream.of(1, 2, 3, 4).map(n -> studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.ActionRef.newBuilder().setId("#" + (n)).build()).toList())
                 .addActors(RemoteProto.ActorObservation.newBuilder().setActor("wire"))
                 .addWireResponses(responseOf(3, RemoteProto.ActorWireKind.ACTOR_WIRE_KIND_PRODUCE, -1, 0)).build();
     }
@@ -10707,7 +10700,7 @@ class HostContractTest {
     private static final RemoteProto.ClientOperationOutcome MUST_ACKNOWLEDGE = RemoteProto.ClientOperationOutcome.CLIENT_OPERATION_OUTCOME_ACKNOWLEDGED;
     private static final RemoteProto.ClientOperationOutcome MUST_FAIL = RemoteProto.ClientOperationOutcome.CLIENT_OPERATION_OUTCOME_FAILED;
 
-    private static RemoteProto.ActionRef ordinalRef(int n) { return studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.ActionRef.newBuilder().setOrdinal(n).build(); }
+    private static RemoteProto.ActionRef ordinalRef(int n) { return studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.ActionRef.newBuilder().setId("#" + (n)).build(); }
 
     private static RemoteProto.ActorSentRecord.Builder sent(String topic, int partition, long offset, String key, String value) {
         var record = RemoteProto.ActorSentRecord.newBuilder().setTopic(topic).setPartition(partition).setOffset(offset).setValue(value);
@@ -10729,12 +10722,12 @@ class HostContractTest {
     void c253_theOperationsThatSendRecordsReportWhatTheClientDidAndAnOperationWithNoReceiptIsSkippedAndNeverAPass() {
         var plan = RemoteProto.ActorWorkload.newBuilder().setTopic("t")
                 .addActors(RemoteProto.WorkloadActor.newBuilder().setId("writer").setRole(RemoteProto.WorkloadActorRole.WORKLOAD_ACTOR_ROLE_PRODUCER).setMaxInflight(1))
-                .addActions(RemoteProto.ActorAction.newBuilder().setOpen(RemoteProto.ActorRef.newBuilder().setActor("writer")))
-                .addActions(RemoteProto.ActorAction.newBuilder().setProduce(RemoteProto.ActorProduce.newBuilder().setActor("writer")
+                .addActions(RemoteProto.ActorAction.newBuilder().setId("#1").setOpen(RemoteProto.ActorRef.newBuilder().setActor("writer")))
+                .addActions(RemoteProto.ActorAction.newBuilder().setId("#2").setProduce(RemoteProto.ActorProduce.newBuilder().setActor("writer")
                         .addRecords(RemoteProto.ActorRecordInput.newBuilder().setValue("a").setKey("k").setPartition(RemoteProto.WorkloadPartition.newBuilder().setFixed(0)))
                         .addRecords(RemoteProto.ActorRecordInput.newBuilder().setValue("b").setPartition(RemoteProto.WorkloadPartition.newBuilder().setFixed(0)))))
-                .addActions(RemoteProto.ActorAction.newBuilder().setSeedRecord(RemoteProto.ActorSeedRecord.newBuilder().setTopic("t").setPartition(0).setValue("seed").setTimeoutMillis(5000)))
-                .addActions(RemoteProto.ActorAction.newBuilder().setClose(RemoteProto.ActorRef.newBuilder().setActor("writer")));
+                .addActions(RemoteProto.ActorAction.newBuilder().setId("#3").setSeedRecord(RemoteProto.ActorSeedRecord.newBuilder().setTopic("t").setPartition(0).setValue("seed").setTimeoutMillis(5000)))
+                .addActions(RemoteProto.ActorAction.newBuilder().setId("#4").setClose(RemoteProto.ActorRef.newBuilder().setActor("writer")));
         var definition = definition("c253").addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep())
                 .setWorkload(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.WorkloadContract.newBuilder().setActorPlan(plan))
                 .addAssertions(sendOutcomes(MUST_ACKNOWLEDGE, ordinalRef(2), ordinalRef(3)));
@@ -10801,10 +10794,10 @@ class HostContractTest {
     void c255_aDefinitionStatesWhatEachSendMustHaveDoneAndTheEngineJudgesTheReceiptAgainstItAndADefinitionThatDoesNotIsRefused() {
         var plan = RemoteProto.ActorWorkload.newBuilder().setTopic("t")
                 .addActors(RemoteProto.WorkloadActor.newBuilder().setId("writer").setRole(RemoteProto.WorkloadActorRole.WORKLOAD_ACTOR_ROLE_PRODUCER).setMaxInflight(1))
-                .addActions(RemoteProto.ActorAction.newBuilder().setOpen(RemoteProto.ActorRef.newBuilder().setActor("writer")))
-                .addActions(RemoteProto.ActorAction.newBuilder().setProduce(RemoteProto.ActorProduce.newBuilder().setActor("writer")
+                .addActions(RemoteProto.ActorAction.newBuilder().setId("#1").setOpen(RemoteProto.ActorRef.newBuilder().setActor("writer")))
+                .addActions(RemoteProto.ActorAction.newBuilder().setId("#2").setProduce(RemoteProto.ActorProduce.newBuilder().setActor("writer")
                         .addRecords(RemoteProto.ActorRecordInput.newBuilder().setValue("a").setPartition(RemoteProto.WorkloadPartition.newBuilder().setFixed(0)))))
-                .addActions(RemoteProto.ActorAction.newBuilder().setClose(RemoteProto.ActorRef.newBuilder().setActor("writer")));
+                .addActions(RemoteProto.ActorAction.newBuilder().setId("#3").setClose(RemoteProto.ActorRef.newBuilder().setActor("writer")));
         java.util.function.Function<String, RemoteProto.ScenarioDefinition.Builder> base = name -> definition(name).addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep())
                 .setWorkload(RemoteProto.WorkloadContract.newBuilder().setActorPlan(plan));
         java.util.function.Function<RemoteProto.ScenarioDefinition, RemoteProto.CreateRunRequest> create = d -> RemoteProto.CreateRunRequest.newBuilder().setIdempotencyKey(d.getName())
@@ -10964,9 +10957,10 @@ class HostContractTest {
     private static final RemoteProto.WorkloadActor.Builder TX_WRITER = RemoteProto.WorkloadActor.newBuilder().setId("w")
             .setRole(RemoteProto.WorkloadActorRole.WORKLOAD_ACTOR_ROLE_TRANSACTIONAL_PRODUCER).setTransactionalId("tx-c258");
 
-    /** Open, begin, one Produce, commit (or abort), close: every action carries the id the caller gave it, or the ordinal of its position when {@code named} is false. */
+    /** Open, begin, one Produce, commit (or abort), close: every action carries the id the caller gave it, or the frozen id of its position when {@code named} is false. */
     private static RemoteProto.ActorWorkload transactionPlan(boolean named, boolean commit) {
-        java.util.function.Function<String, RemoteProto.ActorAction.Builder> action = id -> named ? boundAction(id) : RemoteProto.ActorAction.newBuilder();
+        var positions = List.of("open-w", "begin", "send", "end", "close-w");
+        java.util.function.Function<String, RemoteProto.ActorAction.Builder> action = id -> named ? boundAction(id) : boundAction("#" + (positions.indexOf(id) + 1));
         var w = RemoteProto.ActorRef.newBuilder().setActor("w");
         return RemoteProto.ActorWorkload.newBuilder().setTopic("t").addActors(TX_WRITER)
                 .addActions(action.apply("open-w").setOpen(w))
@@ -11141,12 +11135,12 @@ class HostContractTest {
     private RemoteProto.ScenarioDefinition.Builder multiTopicDefinition(String name, String second) {
         var plan = RemoteProto.ActorWorkload.newBuilder().setTopic("t")
                 .addActors(RemoteProto.WorkloadActor.newBuilder().setId("writer").setRole(RemoteProto.WorkloadActorRole.WORKLOAD_ACTOR_ROLE_PRODUCER).setMaxInflight(1))
-                .addActions(RemoteProto.ActorAction.newBuilder().setOpen(RemoteProto.ActorRef.newBuilder().setActor("writer")))
-                .addActions(RemoteProto.ActorAction.newBuilder().setProduce(RemoteProto.ActorProduce.newBuilder().setActor("writer")
+                .addActions(RemoteProto.ActorAction.newBuilder().setId("#1").setOpen(RemoteProto.ActorRef.newBuilder().setActor("writer")))
+                .addActions(RemoteProto.ActorAction.newBuilder().setId("#2").setProduce(RemoteProto.ActorProduce.newBuilder().setActor("writer")
                         .addRecords(RemoteProto.ActorRecordInput.newBuilder().setValue("a").setPartition(RemoteProto.WorkloadPartition.newBuilder().setFixed(0)))))
-                .addActions(RemoteProto.ActorAction.newBuilder().setProduce(RemoteProto.ActorProduce.newBuilder().setActor("writer").setTopic(second)
+                .addActions(RemoteProto.ActorAction.newBuilder().setId("#3").setProduce(RemoteProto.ActorProduce.newBuilder().setActor("writer").setTopic(second)
                         .addRecords(RemoteProto.ActorRecordInput.newBuilder().setValue("b").setPartition(RemoteProto.WorkloadPartition.newBuilder().setFixed(1)))))
-                .addActions(RemoteProto.ActorAction.newBuilder().setClose(RemoteProto.ActorRef.newBuilder().setActor("writer")));
+                .addActions(RemoteProto.ActorAction.newBuilder().setId("#4").setClose(RemoteProto.ActorRef.newBuilder().setActor("writer")));
         var definition = definition(name).addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep())
                 .setWorkload(RemoteProto.WorkloadContract.newBuilder().setActorPlan(plan)).addAssertions(sendOutcomes(MUST_ACKNOWLEDGE, ordinalRef(2), ordinalRef(3)));
         definition.getClusterBuilder().addTopics(RemoteProto.TopicSpec.newBuilder().setName("audit").setPartitions(2));
@@ -11201,14 +11195,14 @@ class HostContractTest {
         var plan = RemoteProto.ActorWorkload.newBuilder().setTopic("t")
                 .addActors(RemoteProto.WorkloadActor.newBuilder().setId("writer").setRole(RemoteProto.WorkloadActorRole.WORKLOAD_ACTOR_ROLE_PRODUCER).setMaxInflight(1))
                 .addActors(RemoteProto.WorkloadActor.newBuilder().setId("reader").setRole(RemoteProto.WorkloadActorRole.WORKLOAD_ACTOR_ROLE_DIRECT_CONSUMER))
-                .addActions(RemoteProto.ActorAction.newBuilder().setOpen(RemoteProto.ActorRef.newBuilder().setActor("writer")))
-                .addActions(RemoteProto.ActorAction.newBuilder().setProduce(RemoteProto.ActorProduce.newBuilder().setActor("writer")
+                .addActions(RemoteProto.ActorAction.newBuilder().setId("#1").setOpen(RemoteProto.ActorRef.newBuilder().setActor("writer")))
+                .addActions(RemoteProto.ActorAction.newBuilder().setId("#2").setProduce(RemoteProto.ActorProduce.newBuilder().setActor("writer")
                         .addRecords(RemoteProto.ActorRecordInput.newBuilder().setValue("a").setPartition(partitionZero))))
-                .addActions(RemoteProto.ActorAction.newBuilder().setOpenDirectConsumer(RemoteProto.ActorOpenDirectConsumer.newBuilder().setActor("reader")
+                .addActions(RemoteProto.ActorAction.newBuilder().setId("#3").setOpenDirectConsumer(RemoteProto.ActorOpenDirectConsumer.newBuilder().setActor("reader")
                         .addPartitions(RemoteProto.DirectPartitionPosition.newBuilder().setPartition(0).setOffset(0)).setReset(RemoteProto.DirectResetPolicy.DIRECT_RESET_POLICY_EARLIEST)))
-                .addActions(RemoteProto.ActorAction.newBuilder().setPollRecords(RemoteProto.ActorPollRecords.newBuilder().setActor("reader").setStopAfterRecords(1).setTimeoutMillis(30000)))
-                .addActions(RemoteProto.ActorAction.newBuilder().setClose(RemoteProto.ActorRef.newBuilder().setActor("reader")))
-                .addActions(RemoteProto.ActorAction.newBuilder().setClose(RemoteProto.ActorRef.newBuilder().setActor("writer")));
+                .addActions(RemoteProto.ActorAction.newBuilder().setId("#4").setPollRecords(RemoteProto.ActorPollRecords.newBuilder().setActor("reader").setStopAfterRecords(1).setTimeoutMillis(30000)))
+                .addActions(RemoteProto.ActorAction.newBuilder().setId("#5").setClose(RemoteProto.ActorRef.newBuilder().setActor("reader")))
+                .addActions(RemoteProto.ActorAction.newBuilder().setId("#6").setClose(RemoteProto.ActorRef.newBuilder().setActor("writer")));
         var polled = RemoteProto.ScenarioAssertion.newBuilder().setActionAnswer(RemoteProto.ActionAnswerAssertion.newBuilder().addAnswers(RemoteProto.ActionAnswer.newBuilder()
                 .setAction(ordinalRef(4)).setPolled(RemoteProto.PolledAnswer.newBuilder().setExact(RemoteProto.PolledRecords.newBuilder()
                         .addRecords(RemoteProto.DirectOffsetValue.newBuilder().setPartition(0).setOffset(0).setValue("a")))))).build();
@@ -11248,10 +11242,10 @@ class HostContractTest {
         var partitionZero = RemoteProto.WorkloadPartition.newBuilder().setFixed(0);
         var plan = RemoteProto.ActorWorkload.newBuilder().setTopic("t")
                 .addActors(RemoteProto.WorkloadActor.newBuilder().setId("writer").setRole(RemoteProto.WorkloadActorRole.WORKLOAD_ACTOR_ROLE_PRODUCER).setMaxInflight(1))
-                .addActions(RemoteProto.ActorAction.newBuilder().setOpen(RemoteProto.ActorRef.newBuilder().setActor("writer")))
-                .addActions(RemoteProto.ActorAction.newBuilder().setProduceAttempt(RemoteProto.ActorProduceAttempt.newBuilder().setActor("writer")
+                .addActions(RemoteProto.ActorAction.newBuilder().setId("#1").setOpen(RemoteProto.ActorRef.newBuilder().setActor("writer")))
+                .addActions(RemoteProto.ActorAction.newBuilder().setId("#2").setProduceAttempt(RemoteProto.ActorProduceAttempt.newBuilder().setActor("writer")
                         .setRecord(RemoteProto.ActorRecordInput.newBuilder().setValue("a").setPartition(partitionZero)).setTimeoutMillis(30000)))
-                .addActions(RemoteProto.ActorAction.newBuilder().setClose(RemoteProto.ActorRef.newBuilder().setActor("writer")));
+                .addActions(RemoteProto.ActorAction.newBuilder().setId("#3").setClose(RemoteProto.ActorRef.newBuilder().setActor("writer")));
         var attempted = RemoteProto.ScenarioAssertion.newBuilder().setActionAnswer(RemoteProto.ActionAnswerAssertion.newBuilder().addAnswers(RemoteProto.ActionAnswer.newBuilder()
                 .setAction(ordinalRef(2)).setProduceAttempt(RemoteProto.ProduceAttemptAnswer.newBuilder().setOutcome(RemoteProto.ProducerAttemptOutcome.PRODUCER_ATTEMPT_OUTCOME_SUCCESS)))).build();
         var definition = definition("c281").addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep())
@@ -11285,13 +11279,13 @@ class HostContractTest {
         var plan = RemoteProto.ActorWorkload.newBuilder().setTopic("t")
                 .addActors(RemoteProto.WorkloadActor.newBuilder().setId("reader").setRole(RemoteProto.WorkloadActorRole.WORKLOAD_ACTOR_ROLE_DIRECT_CONSUMER))
                 .addActors(RemoteProto.WorkloadActor.newBuilder().setId("probe").setRole(RemoteProto.WorkloadActorRole.WORKLOAD_ACTOR_ROLE_WIRE))
-                .addActions(RemoteProto.ActorAction.newBuilder().setOpenDirectConsumer(RemoteProto.ActorOpenDirectConsumer.newBuilder().setActor("reader")
+                .addActions(RemoteProto.ActorAction.newBuilder().setId("#1").setOpenDirectConsumer(RemoteProto.ActorOpenDirectConsumer.newBuilder().setActor("reader")
                         .addPartitions(RemoteProto.DirectPartitionPosition.newBuilder().setPartition(0).setOffset(0)).setReset(RemoteProto.DirectResetPolicy.DIRECT_RESET_POLICY_EARLIEST)))
-                .addActions(RemoteProto.ActorAction.newBuilder().setAwaitDirectFetch(RemoteProto.ActorWait.newBuilder().setActor("reader").setTimeoutMillis(30000)))
-                .addActions(RemoteProto.ActorAction.newBuilder().setOpen(RemoteProto.ActorRef.newBuilder().setActor("probe")))
-                .addActions(RemoteProto.ActorAction.newBuilder().setProbeApiVersions(RemoteProto.ActorProbeApiVersions.newBuilder().setActor("probe").addApis(0).setTimeoutMillis(30000)))
-                .addActions(RemoteProto.ActorAction.newBuilder().setClose(RemoteProto.ActorRef.newBuilder().setActor("probe")))
-                .addActions(RemoteProto.ActorAction.newBuilder().setClose(RemoteProto.ActorRef.newBuilder().setActor("reader")));
+                .addActions(RemoteProto.ActorAction.newBuilder().setId("#2").setAwaitDirectFetch(RemoteProto.ActorWait.newBuilder().setActor("reader").setTimeoutMillis(30000)))
+                .addActions(RemoteProto.ActorAction.newBuilder().setId("#3").setOpen(RemoteProto.ActorRef.newBuilder().setActor("probe")))
+                .addActions(RemoteProto.ActorAction.newBuilder().setId("#4").setProbeApiVersions(RemoteProto.ActorProbeApiVersions.newBuilder().setActor("probe").addApis(0).setTimeoutMillis(30000)))
+                .addActions(RemoteProto.ActorAction.newBuilder().setId("#5").setClose(RemoteProto.ActorRef.newBuilder().setActor("probe")))
+                .addActions(RemoteProto.ActorAction.newBuilder().setId("#6").setClose(RemoteProto.ActorRef.newBuilder().setActor("reader")));
         var definition = definition("c282").addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep())
                 .setWorkload(RemoteProto.WorkloadContract.newBuilder().setActorPlan(plan)).build();
         java.util.function.Function<java.util.function.Function<RemoteProto.BindingInvoke, RemoteProto.ActorCompletionReport>, RemoteProto.Run> run = observe -> {
@@ -11332,8 +11326,8 @@ class HostContractTest {
         plan.addActors(RemoteProto.WorkloadActor.newBuilder().setId("committer").setRole(RemoteProto.WorkloadActorRole.WORKLOAD_ACTOR_ROLE_CLASSIC_GROUP_WIRE).setGroup("billing"));
         plan.addActors(RemoteProto.WorkloadActor.newBuilder().setId("ledger").setRole(RemoteProto.WorkloadActorRole.WORKLOAD_ACTOR_ROLE_TRANSACTIONAL_PRODUCER).setMaxInflight(1).setTransactionalId("billing-txn"));
         for (var other : List.of("committer", "ledger")) {
-            plan.addActions(RemoteProto.ActorAction.newBuilder().setOpen(RemoteProto.ActorRef.newBuilder().setActor(other)));
-            plan.addActions(RemoteProto.ActorAction.newBuilder().setClose(RemoteProto.ActorRef.newBuilder().setActor(other)));
+            plan.addActions(RemoteProto.ActorAction.newBuilder().setId("#" + (plan.getActionsCount() + 1)).setOpen(RemoteProto.ActorRef.newBuilder().setActor(other)));
+            plan.addActions(RemoteProto.ActorAction.newBuilder().setId("#" + (plan.getActionsCount() + 1)).setClose(RemoteProto.ActorRef.newBuilder().setActor(other)));
         }
         String id = createBound("actors-" + java.util.UUID.randomUUID(), definition.build(), declaration);
         var consumer = attach(id, 1, "process-1");
@@ -11370,8 +11364,8 @@ class HostContractTest {
         plan.addActors(RemoteProto.WorkloadActor.newBuilder().setId("member").setRole(RemoteProto.WorkloadActorRole.WORKLOAD_ACTOR_ROLE_CONSUMER).setGroup("billing"));
         plan.addActors(RemoteProto.WorkloadActor.newBuilder().setId("lookup").setRole(RemoteProto.WorkloadActorRole.WORKLOAD_ACTOR_ROLE_WIRE));
         for (var other : List.of("member", "lookup")) {
-            plan.addActions(RemoteProto.ActorAction.newBuilder().setOpen(RemoteProto.ActorRef.newBuilder().setActor(other)));
-            plan.addActions(RemoteProto.ActorAction.newBuilder().setClose(RemoteProto.ActorRef.newBuilder().setActor(other)));
+            plan.addActions(RemoteProto.ActorAction.newBuilder().setId("#" + (plan.getActionsCount() + 1)).setOpen(RemoteProto.ActorRef.newBuilder().setActor(other)));
+            plan.addActions(RemoteProto.ActorAction.newBuilder().setId("#" + (plan.getActionsCount() + 1)).setClose(RemoteProto.ActorRef.newBuilder().setActor(other)));
         }
         String id = createBound("roles-" + java.util.UUID.randomUUID(), definition.build(), declaration);
         var consumer = attach(id, 1, "process-1");
@@ -11403,8 +11397,8 @@ class HostContractTest {
         plan.addActors(RemoteProto.WorkloadActor.newBuilder().setId("eager").setRole(RemoteProto.WorkloadActorRole.WORKLOAD_ACTOR_ROLE_CONSUMER).setGroup("billing"));
         plan.addActors(RemoteProto.WorkloadActor.newBuilder().setId("cooperative").setRole(RemoteProto.WorkloadActorRole.WORKLOAD_ACTOR_ROLE_CONSUMER).setGroup("billing").setCooperative(true));
         for (var other : List.of("eager", "cooperative")) {
-            plan.addActions(RemoteProto.ActorAction.newBuilder().setOpen(RemoteProto.ActorRef.newBuilder().setActor(other)));
-            plan.addActions(RemoteProto.ActorAction.newBuilder().setClose(RemoteProto.ActorRef.newBuilder().setActor(other)));
+            plan.addActions(RemoteProto.ActorAction.newBuilder().setId("#" + (plan.getActionsCount() + 1)).setOpen(RemoteProto.ActorRef.newBuilder().setActor(other)));
+            plan.addActions(RemoteProto.ActorAction.newBuilder().setId("#" + (plan.getActionsCount() + 1)).setClose(RemoteProto.ActorRef.newBuilder().setActor(other)));
         }
         String id = createBound("cooperative-" + java.util.UUID.randomUUID(), definition.build(), declaration);
         var consumer = attach(id, 1, "process-1");
@@ -11435,10 +11429,10 @@ class HostContractTest {
         var partitionZero = RemoteProto.WorkloadPartition.newBuilder().setFixed(0);
         var plan = RemoteProto.ActorWorkload.newBuilder().setTopic("t")
                 .addActors(RemoteProto.WorkloadActor.newBuilder().setId("writer").setRole(RemoteProto.WorkloadActorRole.WORKLOAD_ACTOR_ROLE_PRODUCER).setMaxInflight(1))
-                .addActions(RemoteProto.ActorAction.newBuilder().setOpen(RemoteProto.ActorRef.newBuilder().setActor("writer")))
-                .addActions(RemoteProto.ActorAction.newBuilder().setProduceAttempt(RemoteProto.ActorProduceAttempt.newBuilder().setActor("writer")
+                .addActions(RemoteProto.ActorAction.newBuilder().setId("#1").setOpen(RemoteProto.ActorRef.newBuilder().setActor("writer")))
+                .addActions(RemoteProto.ActorAction.newBuilder().setId("#2").setProduceAttempt(RemoteProto.ActorProduceAttempt.newBuilder().setActor("writer")
                         .setRecord(RemoteProto.ActorRecordInput.newBuilder().setValue("a").setPartition(partitionZero)).setTimeoutMillis(30000)))
-                .addActions(RemoteProto.ActorAction.newBuilder().setClose(RemoteProto.ActorRef.newBuilder().setActor("writer")));
+                .addActions(RemoteProto.ActorAction.newBuilder().setId("#3").setClose(RemoteProto.ActorRef.newBuilder().setActor("writer")));
         var observedOnly = RemoteProto.ScenarioAssertion.newBuilder().setActionAnswer(RemoteProto.ActionAnswerAssertion.newBuilder().addAnswers(RemoteProto.ActionAnswer.newBuilder()
                 .setAction(ordinalRef(2)).setObservedOnly(RemoteProto.ObservedOnlyAnswer.getDefaultInstance()))).build();
         var definition = definition("c284").addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep())
@@ -11534,11 +11528,11 @@ class HostContractTest {
         var plan = RemoteProto.ActorWorkload.newBuilder().setTopic("t")
                 .addActors(RemoteProto.WorkloadActor.newBuilder().setId("writer").setRole(RemoteProto.WorkloadActorRole.WORKLOAD_ACTOR_ROLE_GROUP_TRANSACTION).setGroup("g").setTransactionalId("txn").setInputTopic("in"))
                 .addActors(RemoteProto.WorkloadActor.newBuilder().setId("next").setRole(RemoteProto.WorkloadActorRole.WORKLOAD_ACTOR_ROLE_GROUP_TRANSACTION).setGroup("g").setTransactionalId("txn").setInputTopic("in"))
-                .addActions(RemoteProto.ActorAction.newBuilder().setOpen(RemoteProto.ActorRef.newBuilder().setActor("writer")))
-                .addActions(RemoteProto.ActorAction.newBuilder().setBeginTransaction(RemoteProto.ActorRef.newBuilder().setActor("writer")))
-                .addActions(RemoteProto.ActorAction.newBuilder().setResolveTransaction(RemoteProto.ActorResolveTransaction.newBuilder().setActor("writer").setCommitMillis(30000).setRetryCommit(false)))
-                .addActions(RemoteProto.ActorAction.newBuilder().setClose(RemoteProto.ActorRef.newBuilder().setActor("writer")))
-                .addActions(RemoteProto.ActorAction.newBuilder().setRecoverTransaction(RemoteProto.ActorRecoverTransaction.newBuilder().setActor("next").setPriorActor("writer").setPrior(ordinalRef(3))
+                .addActions(RemoteProto.ActorAction.newBuilder().setId("#1").setOpen(RemoteProto.ActorRef.newBuilder().setActor("writer")))
+                .addActions(RemoteProto.ActorAction.newBuilder().setId("#2").setBeginTransaction(RemoteProto.ActorRef.newBuilder().setActor("writer")))
+                .addActions(RemoteProto.ActorAction.newBuilder().setId("#3").setResolveTransaction(RemoteProto.ActorResolveTransaction.newBuilder().setActor("writer").setCommitMillis(30000).setRetryCommit(false)))
+                .addActions(RemoteProto.ActorAction.newBuilder().setId("#4").setClose(RemoteProto.ActorRef.newBuilder().setActor("writer")))
+                .addActions(RemoteProto.ActorAction.newBuilder().setId("#5").setRecoverTransaction(RemoteProto.ActorRecoverTransaction.newBuilder().setActor("next").setPriorActor("writer").setPrior(ordinalRef(3))
                         .setInput("to-process").setOutput("processed").setTimeoutMillis(30000)));
         var begin = RemoteProto.ActionAnswer.newBuilder().setAction(ordinalRef(2)).setObservedOnly(RemoteProto.ObservedOnlyAnswer.getDefaultInstance());
         var resolution = RemoteProto.ActionAnswer.newBuilder().setAction(ordinalRef(3)).setResolutionAbort(RemoteProto.ResolutionAbortAnswer.getDefaultInstance());

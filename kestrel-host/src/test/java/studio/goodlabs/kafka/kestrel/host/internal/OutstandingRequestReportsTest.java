@@ -15,19 +15,19 @@ import java.util.Map;
 
 class OutstandingRequestReportsTest {
     @Test void memberReceiptsAreCompleteAndBoundToTheDeclaredAction(){
-        var p=RemoteProto.ActorWorkload.newBuilder().addActions(RemoteProto.ActorAction.newBuilder().setMemberRequest(RemoteProto.ActorMemberRequest.newBuilder().setActor("a").setOperation(RemoteProto.MemberOperation.MEMBER_OPERATION_HEARTBEAT).setMemberActor("a").setGenerationActor("a").setTimeoutMillis(1000))).build();
-        var r=RemoteProto.ActorMemberReceipt.newBuilder().setStart(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.ActionRef.newBuilder().setOrdinal(1)).setMember("member").setGeneration(2).setErrorCode(25).build();
+        var p=RemoteProto.ActorWorkload.newBuilder().addActions(RemoteProto.ActorAction.newBuilder().setId("#1").setMemberRequest(RemoteProto.ActorMemberRequest.newBuilder().setActor("a").setOperation(RemoteProto.MemberOperation.MEMBER_OPERATION_HEARTBEAT).setMemberActor("a").setGenerationActor("a").setTimeoutMillis(1000))).build();
+        var r=RemoteProto.ActorMemberReceipt.newBuilder().setStart(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.ActionRef.newBuilder().setId("#1")).setMember("member").setGeneration(2).setErrorCode(25).build();
         var a=RemoteProto.ActorObservation.newBuilder().setActor("a").addMemberReceipts(r).build();
         assertDoesNotThrow(()->OutstandingRequestReports.validate(p,a));
         assertThrows(RuntimeException.class,()->OutstandingRequestReports.validate(p,a.toBuilder().clearMemberReceipts().build()));
         assertThrows(RuntimeException.class,()->OutstandingRequestReports.validate(p,a.toBuilder().addMemberReceipts(r).build()));
         assertThrows(RuntimeException.class,()->OutstandingRequestReports.validate(p,a.toBuilder().setMemberReceipts(0,r.toBuilder().clearGeneration()).build()));
         assertThrows(RuntimeException.class,()->OutstandingRequestReports.validate(p,a.toBuilder().setMemberReceipts(0,r.toBuilder().clearErrorCode()).build()));
-        assertThrows(RuntimeException.class,()->OutstandingRequestReports.validate(p,a.toBuilder().setMemberReceipts(0,r.toBuilder().setStart(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.ActionRef.newBuilder().setOrdinal(2))).build()));
+        assertThrows(RuntimeException.class,()->OutstandingRequestReports.validate(p,a.toBuilder().setMemberReceipts(0,r.toBuilder().setStart(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.ActionRef.newBuilder().setId("#2"))).build()));
     }
     @Test void rawReceiptsRequireActualBoundedExclusiveOutcome(){
-        var p=RemoteProto.ActorWorkload.newBuilder().addActions(RemoteProto.ActorAction.newBuilder().setStartRawProduce(RemoteProto.ActorStartRawProduce.newBuilder().setActor("a").setPartition(0).setValue("A").setRequestMillis(2000).setTimeoutMillis(5000))).addActions(RemoteProto.ActorAction.newBuilder().setAwaitRawProduce(RemoteProto.ActorAwaitRawProduce.newBuilder().setActor("a").setStart(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.ActionRef.newBuilder().setOrdinal(1)).setDisconnectWitnessMillis(10000))).build();
-        var r=RemoteProto.ActorRawProduceReceipt.newBuilder().setStart(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.ActionRef.newBuilder().setOrdinal(1)).setResponseError(7).setPeerClosed(false).setDisconnectsBefore(0).setDisconnectsObserved(0).setDisconnectsAfter(0).setElapsedMillis(20).build();
+        var p=RemoteProto.ActorWorkload.newBuilder().addActions(RemoteProto.ActorAction.newBuilder().setId("#1").setStartRawProduce(RemoteProto.ActorStartRawProduce.newBuilder().setActor("a").setPartition(0).setValue("A").setRequestMillis(2000).setTimeoutMillis(5000))).addActions(RemoteProto.ActorAction.newBuilder().setId("#2").setAwaitRawProduce(RemoteProto.ActorAwaitRawProduce.newBuilder().setActor("a").setStart(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.ActionRef.newBuilder().setId("#1")).setDisconnectWitnessMillis(10000))).build();
+        var r=RemoteProto.ActorRawProduceReceipt.newBuilder().setStart(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.ActionRef.newBuilder().setId("#1")).setResponseError(7).setPeerClosed(false).setDisconnectsBefore(0).setDisconnectsObserved(0).setDisconnectsAfter(0).setElapsedMillis(20).build();
         var a=RemoteProto.ActorObservation.newBuilder().setActor("a").addRawProduceReceipts(r).build();
         assertDoesNotThrow(()->OutstandingRequestReports.validate(p,a));
         assertDoesNotThrow(()->OutstandingRequestReports.validate(p,a.toBuilder().setRawProduceReceipts(0,r.toBuilder().clearResponseError().setPeerClosed(true).setDisconnectsObserved(1).setDisconnectsAfter(1)).build()));
@@ -53,7 +53,7 @@ class OutstandingRequestReportsTest {
             assertTrue(found);assertNotEquals(Fingerprint.ofDefinition(d),Fingerprint.ofDefinition(changed.build()));
             var assertion=d.toBuilder();found=false;
             for(var a:assertion.getAssertionsBuilderList()){
-                if(a.hasHeldMemberResponse()){a.getHeldMemberResponseBuilder().setAction(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.ActionRef.newBuilder().setOrdinal(99));found=true;break;}
+                if(a.hasHeldMemberResponse()){a.getHeldMemberResponseBuilder().setAction(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.ActionRef.newBuilder().setId("#99"));found=true;break;}
                 if(a.hasRawDisconnect()){a.getRawDisconnectBuilder().setTimeoutMillis(4900);found=true;break;}
             }
             assertTrue(found);assertNotEquals(Fingerprint.ofDefinition(d),Fingerprint.ofDefinition(assertion.build()));
