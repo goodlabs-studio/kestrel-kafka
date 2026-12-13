@@ -31,7 +31,7 @@ class AdmittedPlansTest {
 
         var plans = AdmittedPlans.of(List.of(second, third), e -> true);
 
-        assertThat(plans).extracting(AdmittedPlans.Plan::label).containsExactly(ID + "@3", ID + "@4");
+        assertThat(plans).extracting(AdmittedPlans.Plan::label).containsExactly(ID + "@4", ID + "@5");
         assertThat(plans.get(0).definition()).isEqualTo(second.definition());
         assertThat(plans.get(1).definition()).isEqualTo(third.definition());
         assertThat(plans.get(0).definition()).isNotEqualTo(plans.get(1).definition());
@@ -41,7 +41,7 @@ class AdmittedPlansTest {
         var second = Catalogue.instantiate(ID, "4", Map.of());
         var third = atRevision(Catalogue.instantiate(ID, "4", Map.of("topic", "another-topic")), "5");
         var plans = AdmittedPlans.of(List.of(second, third), e -> e.revision().equals("5"));
-        assertThat(plans).extracting(AdmittedPlans.Plan::label).containsExactly(ID + "@4");
+        assertThat(plans).extracting(AdmittedPlans.Plan::label).containsExactly(ID + "@5");
     }
 
     @Test void theRealCatalogueYieldsOnePlanPerRegisteredActorRevisionAndNeverCollapsesAnId() {

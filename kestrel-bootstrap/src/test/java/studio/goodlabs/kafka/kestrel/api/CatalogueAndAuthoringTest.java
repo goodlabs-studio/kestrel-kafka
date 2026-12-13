@@ -88,7 +88,7 @@ class CatalogueAndAuthoringTest {
             var bound = k.catalogue().instantiate(ref, Arguments.of("topic", "orders"));
             assertEquals(Map.of("topic", "orders", "prefix", ""), bound.arguments());
             assertEquals("11", bound.revision());
-            assertEquals("8", k.catalogue().instantiate(new Catalogue.Reference(Catalogue.OFFSET, "9"), Arguments.none()).revision());
+            assertEquals("9", k.catalogue().instantiate(new Catalogue.Reference(Catalogue.OFFSET, "9"), Arguments.none()).revision());
         }
     }
 
