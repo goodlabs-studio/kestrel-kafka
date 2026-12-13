@@ -4631,7 +4631,7 @@ class HostContractTest {
         for (var retired : List.of(Map.entry("produce.after-apply-response-loss-retry", "1"), Map.entry("produce.after-apply-response-loss-retry", "2"),
                 Map.entry("transaction.commit-abort-record-visibility", "1"), Map.entry("produce.after-apply-response-loss-retry", "7"),
                 Map.entry("produce.after-apply-response-loss-retry", "8"), Map.entry("transaction.commit-abort-record-visibility", "4"),
-                Map.entry("consumer.offset-commit-after-apply-timeout", "2"), Map.entry("consumer.partial-offset-commit", "1"),
+                Map.entry("consumer.offset-commit-after-apply-timeout", "2"), Map.entry("consumer.partial-offset-commit", "2"),
                 Map.entry("produce.after-apply-response-loss-retry", "9"), Map.entry("produce.held-head-pipeline", "2"))) {
             assertThat(list).noneMatch(s -> s.getId().equals(retired.getKey()) && s.getRevision().equals(retired.getValue()));
             assertThat(refusedWith(() -> principal.catalogue.instantiateScenario(RemoteProto.InstantiateScenarioRequest.newBuilder().addRequiredFeatures("scenario.workload-contract.v1")
@@ -4753,7 +4753,7 @@ class HostContractTest {
 
     @Test
     void transactionActorDefinitionsRequireExplicitFeatureNegotiation() {
-        var request=RemoteProto.InstantiateScenarioRequest.newBuilder().addRequiredFeatures("scenario.workload-contract.v1").setId("transaction.end-abort-response-loss").setRevision("4")
+        var request=RemoteProto.InstantiateScenarioRequest.newBuilder().addRequiredFeatures("scenario.workload-contract.v1").setId("transaction.end-abort-response-loss").setRevision("5")
                 .addRequiredFeatures("scenario.actor-workload.v1").addRequiredFeatures("scenario.action-ids.v1").addRequiredFeatures(ACTOR_REPORT_FEATURE).addRequiredFeatures("scenario.client-operation-receipts.v1").addRequiredFeatures("scenario.transaction-receipts.v1").addRequiredFeatures("scenario.actor-read.v1");
         assertThat(refusedWith(()->principal.catalogue.instantiateScenario(request.build())))
                 .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED);
@@ -4768,13 +4768,13 @@ class HostContractTest {
 
     @Test
     void nativeSubscriptionDefinitionsRequireExplicitFeatureNegotiation() {
-        var request=RemoteProto.InstantiateScenarioRequest.newBuilder().addRequiredFeatures("scenario.workload-contract.v1").setId("consumer.subscription-all-partitions").setRevision("2")
-                .addRequiredFeatures("scenario.actor-workload.v1").addRequiredFeatures("scenario.action-ids.v1").addRequiredFeatures(ACTOR_REPORT_FEATURE).addRequiredFeatures("scenario.client-operation-receipts.v1").addRequiredFeatures("scenario.direct-consumer.v1").addRequiredFeatures("scenario.protocol-actors.v1")
+        var request=RemoteProto.InstantiateScenarioRequest.newBuilder().addRequiredFeatures("scenario.workload-contract.v1").setId("consumer.subscription-all-partitions").setRevision("3")
+                .addRequiredFeatures("scenario.action-answers.v1").addRequiredFeatures("scenario.actor-workload.v1").addRequiredFeatures("scenario.action-ids.v1").addRequiredFeatures(ACTOR_REPORT_FEATURE).addRequiredFeatures("scenario.client-operation-receipts.v1").addRequiredFeatures("scenario.direct-consumer.v1").addRequiredFeatures("scenario.protocol-actors.v1")
                 .addRequiredFeatures("scenario.assert.count-window.v1");
         assertThat(refusedWith(()->principal.catalogue.instantiateScenario(request.build())))
                 .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED);
         var entry=principal.catalogue.instantiateScenario(request.addRequiredFeatures("scenario.native-consumer.v1").build());
-        var validate=RemoteProto.ValidateScenarioRequest.newBuilder().setDefinition(entry.getDefinition()).addRequiredFeatures("scenario.workload-contract.v1").addRequiredFeatures("scenario.actor-workload.v1").addRequiredFeatures("scenario.action-ids.v1").addRequiredFeatures(ACTOR_REPORT_FEATURE).addRequiredFeatures("scenario.client-operation-receipts.v1")
+        var validate=RemoteProto.ValidateScenarioRequest.newBuilder().setDefinition(entry.getDefinition()).addRequiredFeatures("scenario.action-answers.v1").addRequiredFeatures("scenario.workload-contract.v1").addRequiredFeatures("scenario.actor-workload.v1").addRequiredFeatures("scenario.action-ids.v1").addRequiredFeatures(ACTOR_REPORT_FEATURE).addRequiredFeatures("scenario.client-operation-receipts.v1")
                 .addRequiredFeatures("scenario.direct-consumer.v1").addRequiredFeatures("scenario.protocol-actors.v1").addRequiredFeatures("scenario.assert.count-window.v1");
         assertThat(refusedWith(()->principal.scenarios.validateScenario(validate.build())))
                 .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED);
@@ -4785,12 +4785,12 @@ class HostContractTest {
 
     @Test
     void nativeProducerDefinitionsRequireExplicitFeatureNegotiation() {
-        var request=RemoteProto.InstantiateScenarioRequest.newBuilder().addRequiredFeatures("scenario.workload-contract.v1").setId("produce.delivery-timeout-outage").setRevision("1")
-                .addRequiredFeatures("scenario.actor-workload.v1").addRequiredFeatures("scenario.action-ids.v1").addRequiredFeatures(ACTOR_REPORT_FEATURE).addRequiredFeatures("scenario.producer-outcomes.v1");
+        var request=RemoteProto.InstantiateScenarioRequest.newBuilder().addRequiredFeatures("scenario.workload-contract.v1").setId("produce.delivery-timeout-outage").setRevision("3")
+                .addRequiredFeatures("scenario.actor-workload.v1").addRequiredFeatures("scenario.action-ids.v1").addRequiredFeatures(ACTOR_REPORT_FEATURE).addRequiredFeatures("scenario.producer-outcomes.v1").addRequiredFeatures("scenario.action-answers.v1");
         assertThat(refusedWith(()->principal.catalogue.instantiateScenario(request.build()))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED);
         var entry=principal.catalogue.instantiateScenario(request.addRequiredFeatures("scenario.native-producer.v1").build());
         var validate=RemoteProto.ValidateScenarioRequest.newBuilder().setDefinition(entry.getDefinition()).addRequiredFeatures("scenario.workload-contract.v1")
-                .addRequiredFeatures("scenario.actor-workload.v1").addRequiredFeatures("scenario.action-ids.v1").addRequiredFeatures(ACTOR_REPORT_FEATURE).addRequiredFeatures("scenario.producer-outcomes.v1");
+                .addRequiredFeatures("scenario.actor-workload.v1").addRequiredFeatures("scenario.action-ids.v1").addRequiredFeatures(ACTOR_REPORT_FEATURE).addRequiredFeatures("scenario.producer-outcomes.v1").addRequiredFeatures("scenario.action-answers.v1");
         assertThat(refusedWith(()->principal.scenarios.validateScenario(validate.build()))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED);
         assertThat(principal.scenarios.validateScenario(validate.addRequiredFeatures("scenario.native-producer.v1").build()).getDefinitionDigest()).isEqualTo(entry.getDefinitionDigest());
         assertThat(backend.sessions).isEmpty();
@@ -4911,7 +4911,7 @@ class HostContractTest {
     @Test
     void catalogueInstantiationBindsTopologyAndWorkloadAndRejectsBadArguments() {
         var request = RemoteProto.InstantiateScenarioRequest.newBuilder().addRequiredFeatures("scenario.workload-contract.v1")
-                .setId("produce.after-apply-response-loss-retry").setRevision("10")
+                .setId("produce.after-apply-response-loss-retry").setRevision("11")
                 .addAllRequiredFeatures(principal.host.getCapabilities(RemoteProto.GetCapabilitiesRequest.getDefaultInstance()).getSupportedFeaturesList()).addRequiredFeatures("scenario.catalogue.instantiate.v1").putArguments("topic", "orders").putArguments("prefix", "x-");
         var entry = principal.catalogue.instantiateScenario(request.build());
         assertThat(entry.getDefinition().getWorkload().getActorPlan().getTopic()).isEqualTo("orders");
@@ -4930,8 +4930,8 @@ class HostContractTest {
 
     @Test
     void topologyCatalogueMapsMutationsAndTheScopedOracleWithoutProvisioning() {
-        for (var spec : List.of(Map.entry("produce.leader-move-retry", "4"),
-                Map.entry("consumer.offset-commit-after-apply-timeout", "6"))) {
+        for (var spec : List.of(Map.entry("produce.leader-move-retry", "5"),
+                Map.entry("consumer.offset-commit-after-apply-timeout", "10"))) {
             var request = RemoteProto.InstantiateScenarioRequest.newBuilder().addRequiredFeatures("scenario.workload-contract.v1").setId(spec.getKey()).setRevision(spec.getValue())
                     .addAllRequiredFeatures(principal.host.getCapabilities(RemoteProto.GetCapabilitiesRequest.getDefaultInstance()).getSupportedFeaturesList()).addRequiredFeatures("scenario.assert.topology-recovery.v1").putArguments("topic", "moving-topic");
             var entry = principal.catalogue.instantiateScenario(request.build());
@@ -4957,7 +4957,7 @@ class HostContractTest {
     @Test
     void aCatalogueTypedPlanDeclaresPhysicalReadbackAndNullKeyPresence() {
         var request = RemoteProto.InstantiateScenarioRequest.newBuilder().addRequiredFeatures("scenario.workload-contract.v1")
-                .setId("produce.after-apply-response-loss-retry").setRevision("10")
+                .setId("produce.after-apply-response-loss-retry").setRevision("11")
                 .addAllRequiredFeatures(principal.host.getCapabilities(RemoteProto.GetCapabilitiesRequest.getDefaultInstance()).getSupportedFeaturesList()).putArguments("topic", "migration-topic");
         var entry = principal.catalogue.instantiateScenario(request.build());
         assertThat(entry.getDefinition().getCluster().getBrokers()).isEqualTo(2);
@@ -4966,10 +4966,10 @@ class HostContractTest {
         assertThat(produce.getRecords(0).hasKey()).isFalse();
         var readback = actions.stream().filter(a -> a.hasReadback()).toList().get(0).getReadback();
         assertThat(readback.getIsolation()).isEqualTo(RemoteProto.ReadIsolation.READ_ISOLATION_READ_UNCOMMITTED);
-        assertThat(readback.getRecordsCount()).isEqualTo(2);
-        assertThat(readback.getRecords(1).getOffset()).isEqualTo(1L);
-        assertThat(readback.getRecords(1).hasKey()).isFalse();
-        assertThat(readback.getRecords(1).getValue()).isEqualTo("ambiguous");
+        // the readback asks for two records of partition 0 and holds none of what they must be (the definition's read assertion states it)
+        assertThat(readback.getExtentCount()).isEqualTo(1);
+        assertThat(readback.getExtent(0).getPartition()).isZero();
+        assertThat(readback.getExtent(0).getRecords()).isEqualTo(2);
         var features = principal.host.getCapabilities(RemoteProto.GetCapabilitiesRequest.getDefaultInstance()).getSupportedFeaturesList();
         var validated = principal.scenarios.validateScenario(RemoteProto.ValidateScenarioRequest.newBuilder()
                 .setDefinition(entry.getDefinition()).addAllRequiredFeatures(features).build());
@@ -4982,7 +4982,7 @@ class HostContractTest {
     void aDefinitionThatDeclaresAPartitionedOffsetRequestMustJudgeItAndStateItsAnswers() {
         var features = principal.host.getCapabilities(RemoteProto.GetCapabilitiesRequest.getDefaultInstance()).getSupportedFeaturesList();
         var entry = principal.catalogue.instantiateScenario(RemoteProto.InstantiateScenarioRequest.newBuilder().addRequiredFeatures("scenario.workload-contract.v1")
-                .setId("consumer.partial-offset-commit").setRevision("2").addAllRequiredFeatures(features).build());
+                .setId("consumer.partial-offset-commit").setRevision("4").addAllRequiredFeatures(features).build());
         var definition = entry.getDefinition();
         assertThat(validate(definition, features).getDefinitionDigest()).isEqualTo(entry.getDefinitionDigest());
         assertThat(entry.getRequiredFeatureIdsList()).contains("scenario.partitioned-offsets.v1");
@@ -5007,7 +5007,7 @@ class HostContractTest {
             var a = mismatched.getAssertions(i);
             if (!a.hasPartitionedOffset()) continue;
             var changed = a.getPartitionedOffset().toBuilder();
-            changed.setExpected(0, changed.getExpected(0).toBuilder().setError(5));
+            changed.setExpected(0, changed.getExpected(0).toBuilder().setOffset(999));
             mismatched.setAssertions(i, a.toBuilder().setPartitionedOffset(changed));
             break;
         }
@@ -6698,14 +6698,14 @@ class HostContractTest {
                 .addActors(RemoteProto.WorkloadActor.newBuilder().setId("writer").setRole(RemoteProto.WorkloadActorRole.WORKLOAD_ACTOR_ROLE_PRODUCER).setMaxInflight(1))
                 .addActions(RemoteProto.ActorAction.newBuilder().setOpen(writer))
                 .addActions(RemoteProto.ActorAction.newBuilder().setReadback(RemoteProto.CatalogueReadback.newBuilder().setIsolation(uncommitted)
-                        .addRecords(RemoteProto.CatalogueExpectedRecord.newBuilder().setPartition(0).setOffset(0).setValue("a"))))
+                        .addExtent(RemoteProto.ReadExtent.newBuilder().setPartition(0).setRecords(1))))
                 .addActions(RemoteProto.ActorAction.newBuilder().setClose(writer)).build();
         var wire = RemoteProto.ActorWorkload.newBuilder().setTopic("t")
                 .addActors(RemoteProto.WorkloadActor.newBuilder().setId("wire").setRole(RemoteProto.WorkloadActorRole.WORKLOAD_ACTOR_ROLE_WIRE))
                 .addActions(RemoteProto.ActorAction.newBuilder().setOpen(RemoteProto.ActorRef.newBuilder().setActor("wire")))
                 .addActions(RemoteProto.ActorAction.newBuilder().setWireConnect(RemoteProto.ActorWireConnect.newBuilder().setActor("wire").setPartition(0).setTimeoutMillis(1000)))
                 .addActions(RemoteProto.ActorAction.newBuilder().setWireListOffset(RemoteProto.ActorWireListOffset.newBuilder().setActor("wire").setPartition(0).setVersion(7)
-                        .setTimestamp(-1).setExpectedOffset(4).setTimeoutMillis(1000)))
+                        .setTimestamp(-1).setTimeoutMillis(1000)))
                 .addActions(RemoteProto.ActorAction.newBuilder().setClose(RemoteProto.ActorRef.newBuilder().setActor("wire"))).build();
         var readAssertion = RemoteProto.ScenarioAssertion.newBuilder().setActorRead(RemoteProto.ActorReadAssertion.newBuilder()
                 .addReads(RemoteProto.ActorReadExpectation.newBuilder().setAction(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.ActionRef.newBuilder().setOrdinal(2)).setKind(RemoteProto.ActorReadKind.ACTOR_READ_KIND_READBACK).setIsolation(uncommitted)
@@ -6733,6 +6733,156 @@ class HostContractTest {
         for (var stated : java.util.List.of(statingReads, statingWire)) {
             principal.scenarios.validateScenario(RemoteProto.ValidateScenarioRequest.newBuilder().setDefinition(stated).addRequiredFeatures("scenario.workload-contract.v1").addAllRequiredFeatures(features).build());
         }
+    }
+
+    /**
+     * #525, S21: an exact-wire request is the request and nothing else. What its response must be is the definition's assertion, so a definition that
+     * declares the request without stating it exactly once, in the kind of the request, for the request, is refused before any run.
+     */
+    @Test
+    void c272_anExactWireRequestHoldsNoExpectationAndTheDefinitionMustStateWhatItMustAnswerExactlyOnce() {
+        var wire = RemoteProto.ActorRef.newBuilder().setActor("wire");
+        var plan = RemoteProto.ActorWorkload.newBuilder().setTopic("t")
+                .addActors(RemoteProto.WorkloadActor.newBuilder().setId("wire").setRole(RemoteProto.WorkloadActorRole.WORKLOAD_ACTOR_ROLE_WIRE))
+                .addActions(RemoteProto.ActorAction.newBuilder().setOpen(wire))
+                .addActions(RemoteProto.ActorAction.newBuilder().setWireConnect(RemoteProto.ActorWireConnect.newBuilder().setActor("wire").setPartition(0).setTimeoutMillis(1000)))
+                .addActions(RemoteProto.ActorAction.newBuilder().setWireProduce(RemoteProto.ActorWireProduce.newBuilder().setActor("wire").setPartition(0).setVersion(7).setValue("x").setTimeoutMillis(1000)))
+                .addActions(RemoteProto.ActorAction.newBuilder().setClose(wire)).build();
+        java.util.function.BiFunction<Integer, RemoteProto.ActorWireKind, RemoteProto.ScenarioAssertion> states = (ordinal, kind) -> RemoteProto.ScenarioAssertion.newBuilder()
+                .setActorWire(RemoteProto.ActorWireAssertion.newBuilder().addResponses(RemoteProto.ActorWireExpectation.newBuilder()
+                        .setAction(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.ActionRef.newBuilder().setOrdinal(ordinal)).setKind(kind)
+                        .setMatch(RemoteProto.ActorWireMatch.ACTOR_WIRE_MATCH_EXACT).addErrorCodes(0))).build();
+        var features = java.util.List.of("scenario.actor-workload.v1", "scenario.action-ids.v1", ACTOR_REPORT_FEATURE, "scenario.actor-wire-response.v1", "scenario.protocol-actors.v1", EXACT_WIRE_VERSIONS_FEATURE);
+        var base = definition("c272").addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep())
+                .setWorkload(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.WorkloadContract.newBuilder().setActorPlan(plan)).build();
+        var produce = RemoteProto.ActorWireKind.ACTOR_WIRE_KIND_PRODUCE;
+        var refused = java.util.Map.of(
+                "no expectation", base,
+                "another kind", base.toBuilder().addAssertions(states.apply(3, RemoteProto.ActorWireKind.ACTOR_WIRE_KIND_GROUP)).build(),
+                "an action that is no exact-wire request", base.toBuilder().addAssertions(states.apply(3, produce)).addAssertions(states.apply(1, produce)).build(),
+                "two statements for one request", base.toBuilder().addAssertions(states.apply(3, produce)).addAssertions(states.apply(3, produce)).build());
+        refused.forEach((why, definition) -> {
+            var validate = RemoteProto.ValidateScenarioRequest.newBuilder().setDefinition(definition).addRequiredFeatures("scenario.workload-contract.v1").addAllRequiredFeatures(features).build();
+            assertThat(refusedWith(() -> principal.scenarios.validateScenario(validate))).as(why).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        });
+        principal.scenarios.validateScenario(RemoteProto.ValidateScenarioRequest.newBuilder().setDefinition(base.toBuilder().addAssertions(states.apply(3, produce)).build())
+                .addRequiredFeatures("scenario.workload-contract.v1").addAllRequiredFeatures(features).build());
+    }
+
+    /**
+     * #525, S21: the operations that have an answer (native offset lookups, member and offset requests, epoch lookups, exact Metadata, topic administration, throttle
+     * probes, batched Produce, Produce attempts, commit attempts and consumer errors) are requests and nothing else. What each must answer is the definition's
+     * ActionAnswerAssertion, exactly once, in the kind of the operation: a definition that declares one without stating it, states another kind, states one for an action
+     * that has none or states it twice is refused before any run.
+     */
+    @Test
+    void c273_anOperationWithAnAnswerHoldsNoExpectationAndTheDefinitionMustStateItExactlyOnceInItsKind() {
+        var probe = RemoteProto.ActorRef.newBuilder().setActor("probe");
+        var plan = RemoteProto.ActorWorkload.newBuilder().setTopic("t")
+                .addActors(RemoteProto.WorkloadActor.newBuilder().setId("probe").setRole(RemoteProto.WorkloadActorRole.WORKLOAD_ACTOR_ROLE_WIRE))
+                .addActions(RemoteProto.ActorAction.newBuilder().setOpen(probe))
+                .addActions(RemoteProto.ActorAction.newBuilder().setWireMetadata(RemoteProto.ActorWireMetadata.newBuilder().setActor("probe").setTopic("t").setVersion(12).setTimeoutMillis(1000)))
+                .addActions(RemoteProto.ActorAction.newBuilder().setClose(probe)).build();
+        java.util.function.BiFunction<Integer, java.util.function.Consumer<RemoteProto.ActionAnswer.Builder>, RemoteProto.ScenarioAssertion> states = (ordinal, kind) -> {
+            var answer = RemoteProto.ActionAnswer.newBuilder().setAction(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.ActionRef.newBuilder().setOrdinal(ordinal));
+            kind.accept(answer);
+            return RemoteProto.ScenarioAssertion.newBuilder().setActionAnswer(RemoteProto.ActionAnswerAssertion.newBuilder().addAnswers(answer)).build();
+        };
+        java.util.function.Consumer<RemoteProto.ActionAnswer.Builder> metadata = a -> a.setMetadata(RemoteProto.MetadataAnswer.newBuilder().setTopicError(0));
+        java.util.function.Consumer<RemoteProto.ActionAnswer.Builder> listOffset = a -> a.setListOffset(1);
+        var features = java.util.List.of("scenario.actor-workload.v1", "scenario.action-ids.v1", ACTOR_REPORT_FEATURE, "scenario.action-answers.v1", "scenario.wire-metadata.v1",
+                "scenario.protocol-actors.v1", EXACT_WIRE_VERSIONS_FEATURE);
+        var base = definition("c273").addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep())
+                .setWorkload(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.WorkloadContract.newBuilder().setActorPlan(plan)).build();
+        var refused = java.util.Map.of(
+                "no answer", base,
+                "another kind", base.toBuilder().addAssertions(states.apply(2, listOffset)).build(),
+                "an action that has no answer", base.toBuilder().addAssertions(states.apply(2, metadata)).addAssertions(states.apply(1, metadata)).build(),
+                "two statements for one operation", base.toBuilder().addAssertions(states.apply(2, metadata)).addAssertions(states.apply(2, metadata)).build());
+        refused.forEach((why, definition) -> {
+            var validate = RemoteProto.ValidateScenarioRequest.newBuilder().setDefinition(definition).addRequiredFeatures("scenario.workload-contract.v1").addAllRequiredFeatures(features).build();
+            assertThat(refusedWith(() -> principal.scenarios.validateScenario(validate))).as(why).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        });
+        principal.scenarios.validateScenario(RemoteProto.ValidateScenarioRequest.newBuilder().setDefinition(base.toBuilder().addAssertions(states.apply(2, metadata)).build())
+                .addRequiredFeatures("scenario.workload-contract.v1").addAllRequiredFeatures(features).build());
+    }
+
+    /**
+     * #525, S21, fifth tranche: an observation that polls or waits is the request (when to stop, whether to record errors) and nothing else; the definition states what it
+     * must have returned or seen, exactly once, in the kind of the operation and in agreement with the stop condition of the request. A definition that declares one without
+     * stating it, states another kind, states it twice, or states what the request's own stop condition contradicts is refused before any run.
+     */
+    @Test
+    void c275_anObservationThatPollsOrWaitsHoldsNoExpectationAndTheDefinitionMustStateWhatItMustHaveShownExactlyOnceInItsKind() {
+        var reader = RemoteProto.ActorRef.newBuilder().setActor("reader");
+        var plan = RemoteProto.ActorWorkload.newBuilder().setTopic("t")
+                .addActors(RemoteProto.WorkloadActor.newBuilder().setId("reader").setRole(RemoteProto.WorkloadActorRole.WORKLOAD_ACTOR_ROLE_SUBSCRIBED_CONSUMER))
+                .addActions(RemoteProto.ActorAction.newBuilder().setOpen(reader))
+                .addActions(RemoteProto.ActorAction.newBuilder().setPollNative(RemoteProto.ActorPollNative.newBuilder().setActor("reader")
+                        .setMode(RemoteProto.ActorPollMode.ACTOR_POLL_MODE_CONTAINS_VALUE).setValue("v").setTimeoutMillis(1000)))
+                .addActions(RemoteProto.ActorAction.newBuilder().setClose(reader)).build();
+        java.util.function.Function<RemoteProto.PolledAnswer.Builder, RemoteProto.ScenarioAssertion> polled = answer -> RemoteProto.ScenarioAssertion.newBuilder()
+                .setActionAnswer(RemoteProto.ActionAnswerAssertion.newBuilder().addAnswers(RemoteProto.ActionAnswer.newBuilder()
+                        .setAction(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.ActionRef.newBuilder().setOrdinal(2)).setPolled(answer))).build();
+        var listOffset = RemoteProto.ScenarioAssertion.newBuilder().setActionAnswer(RemoteProto.ActionAnswerAssertion.newBuilder().addAnswers(RemoteProto.ActionAnswer.newBuilder()
+                .setAction(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.ActionRef.newBuilder().setOrdinal(2)).setListOffset(1))).build();
+        var features = java.util.List.of("scenario.actor-workload.v1", "scenario.action-ids.v1", ACTOR_REPORT_FEATURE, "scenario.action-answers.v1", "scenario.native-consumer.v1",
+                "scenario.protocol-actors.v1", "scenario.direct-consumer.v1");
+        var base = definition("c275").addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep())
+                .setWorkload(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.WorkloadContract.newBuilder().setActorPlan(plan)).build();
+        var contains = RemoteProto.PolledAnswer.newBuilder().setContains("v");
+        var refused = java.util.Map.of(
+                "no statement", base,
+                "another kind of answer", base.toBuilder().addAssertions(listOffset).build(),
+                "a statement that disagrees with the stop value", base.toBuilder().addAssertions(polled.apply(RemoteProto.PolledAnswer.newBuilder().setContains("other"))).build(),
+                "two statements for one operation", base.toBuilder().addAssertions(polled.apply(contains)).addAssertions(polled.apply(contains)).build(),
+                "errors permitted by a request that records none", base.toBuilder().addAssertions(polled.apply(RemoteProto.PolledAnswer.newBuilder().setContains("v")
+                        .setErrors(RemoteProto.PollErrorPolicy.POLL_ERROR_POLICY_ANY))).build());
+        refused.forEach((why, definition) -> {
+            var validate = RemoteProto.ValidateScenarioRequest.newBuilder().setDefinition(definition).addRequiredFeatures("scenario.workload-contract.v1").addAllRequiredFeatures(features).build();
+            assertThat(refusedWith(() -> principal.scenarios.validateScenario(validate))).as(why).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        });
+        principal.scenarios.validateScenario(RemoteProto.ValidateScenarioRequest.newBuilder().setDefinition(base.toBuilder().addAssertions(polled.apply(contains)).build())
+                .addRequiredFeatures("scenario.workload-contract.v1").addAllRequiredFeatures(features).build());
+    }
+
+    /**
+     * #525, S21 and #455: one mandatory-judgment contract for every family of operation. An operation that has a result to judge (here a coordinator lookup and an
+     * exact-wire request) is judged by exactly one statement, or the definition states explicitly that it is observed only; an omission is refused, an observed-only
+     * statement for an operation that needs none or that has its own unrestricted form is refused, and so is a second statement.
+     */
+    @Test
+    void c274_everyOperationThatHasAResultIsJudgedByExactlyOneStatementOrExplicitlyObservedOnly() {
+        var probe = RemoteProto.ActorRef.newBuilder().setActor("probe");
+        var plan = RemoteProto.ActorWorkload.newBuilder().setTopic("t")
+                .addActors(RemoteProto.WorkloadActor.newBuilder().setId("probe").setRole(RemoteProto.WorkloadActorRole.WORKLOAD_ACTOR_ROLE_WIRE))
+                .addActions(RemoteProto.ActorAction.newBuilder().setOpen(probe))
+                .addActions(RemoteProto.ActorAction.newBuilder().setWireConnect(RemoteProto.ActorWireConnect.newBuilder().setActor("probe").setPartition(0).setTimeoutMillis(1000)))
+                .addActions(RemoteProto.ActorAction.newBuilder().setLookupCoordinator(RemoteProto.ActorLookupCoordinator.newBuilder().setActor("probe")
+                        .setKind(RemoteProto.CoordinatorKind.COORDINATOR_KIND_GROUP).setVersion(4).addKeyNames("g").setTimeoutMillis(1000)))
+                .addActions(RemoteProto.ActorAction.newBuilder().setWireProduce(RemoteProto.ActorWireProduce.newBuilder().setActor("probe").setPartition(0).setVersion(7).setValue("x").setTimeoutMillis(1000)))
+                .addActions(RemoteProto.ActorAction.newBuilder().setClose(probe)).build();
+        java.util.function.IntFunction<RemoteProto.ScenarioAssertion> observed = ordinal -> RemoteProto.ScenarioAssertion.newBuilder().setActionAnswer(RemoteProto.ActionAnswerAssertion.newBuilder()
+                .addAnswers(RemoteProto.ActionAnswer.newBuilder().setAction(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.ActionRef.newBuilder().setOrdinal(ordinal))
+                        .setObservedOnly(RemoteProto.ObservedOnlyAnswer.getDefaultInstance()))).build();
+        var wireAny = RemoteProto.ScenarioAssertion.newBuilder().setActorWire(RemoteProto.ActorWireAssertion.newBuilder().addResponses(RemoteProto.ActorWireExpectation.newBuilder()
+                .setAction(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.ActionRef.newBuilder().setOrdinal(4)).setKind(RemoteProto.ActorWireKind.ACTOR_WIRE_KIND_PRODUCE)
+                .setMatch(RemoteProto.ActorWireMatch.ACTOR_WIRE_MATCH_ANY))).build();
+        var features = java.util.List.of("scenario.actor-workload.v1", "scenario.action-ids.v1", ACTOR_REPORT_FEATURE, "scenario.action-answers.v1", "scenario.actor-wire-response.v1",
+                "scenario.coordinator-discovery.v1", "scenario.protocol-actors.v1", EXACT_WIRE_VERSIONS_FEATURE);
+        var base = definition("c274").addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep())
+                .setWorkload(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.WorkloadContract.newBuilder().setActorPlan(plan)).build();
+        var refused = java.util.Map.of(
+                "a coordinator lookup that nothing judges", base.toBuilder().addAssertions(wireAny).build(),
+                "an observed-only statement for an action that has no result to judge", base.toBuilder().addAssertions(observed.apply(3)).addAssertions(observed.apply(1)).addAssertions(wireAny).build(),
+                "an observed-only statement for an exact-wire request", base.toBuilder().addAssertions(observed.apply(3)).addAssertions(observed.apply(4)).build(),
+                "two statements for one operation", base.toBuilder().addAssertions(observed.apply(3)).addAssertions(observed.apply(3)).addAssertions(wireAny).build());
+        refused.forEach((why, definition) -> {
+            var validate = RemoteProto.ValidateScenarioRequest.newBuilder().setDefinition(definition).addRequiredFeatures("scenario.workload-contract.v1").addAllRequiredFeatures(features).build();
+            assertThat(refusedWith(() -> principal.scenarios.validateScenario(validate))).as(why).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        });
+        principal.scenarios.validateScenario(RemoteProto.ValidateScenarioRequest.newBuilder().setDefinition(base.toBuilder().addAssertions(observed.apply(3)).addAssertions(wireAny).build())
+                .addRequiredFeatures("scenario.workload-contract.v1").addAllRequiredFeatures(features).build());
     }
 
     // ---- C223 .. C226: run synchronization (#525, S3; feature scenario.run-sync.v1) ---------------------------------------------
@@ -6897,8 +7047,7 @@ class HostContractTest {
                 .addActors(RemoteProto.WorkloadActor.newBuilder().setId("writer").setRole(RemoteProto.WorkloadActorRole.WORKLOAD_ACTOR_ROLE_PRODUCER).setMaxInflight(1))
                 .addActions(RemoteProto.ActorAction.newBuilder().setOpen(RemoteProto.ActorRef.newBuilder().setActor("writer")))
                 .addActions(RemoteProto.ActorAction.newBuilder().setReadback(RemoteProto.CatalogueReadback.newBuilder().setIsolation(uncommitted)
-                        .addRecords(RemoteProto.CatalogueExpectedRecord.newBuilder().setPartition(0).setOffset(0).setValue("a"))
-                        .addRecords(RemoteProto.CatalogueExpectedRecord.newBuilder().setPartition(0).setOffset(2).setKey("").setValue("b"))))
+                        .addExtent(RemoteProto.ReadExtent.newBuilder().setPartition(0).setRecords(2))))
                 .addActions(RemoteProto.ActorAction.newBuilder().setNoCommittedRecords(RemoteProto.ActorNoCommittedRecords.newBuilder().setPartition(0).setDurationMillis(50)))
                 .addActions(RemoteProto.ActorAction.newBuilder().setClose(RemoteProto.ActorRef.newBuilder().setActor("writer")));
         var declared = RemoteProto.ActorReadAssertion.newBuilder()
@@ -7000,9 +7149,9 @@ class HostContractTest {
                 .addActions(RemoteProto.ActorAction.newBuilder().setOpen(RemoteProto.ActorRef.newBuilder().setActor("wire")))
                 .addActions(RemoteProto.ActorAction.newBuilder().setWireConnect(RemoteProto.ActorWireConnect.newBuilder().setActor("wire").setPartition(0).setTimeoutMillis(1000)))
                 .addActions(RemoteProto.ActorAction.newBuilder().setWireProduce(RemoteProto.ActorWireProduce.newBuilder().setActor("wire").setPartition(0).setVersion(7)
-                        .setValue("x").setExpectedError(10).setTimeoutMillis(1000)))
+                        .setValue("x").setTimeoutMillis(1000)))
                 .addActions(RemoteProto.ActorAction.newBuilder().setWireListOffset(RemoteProto.ActorWireListOffset.newBuilder().setActor("wire").setPartition(0).setVersion(7)
-                        .setTimestamp(-1).setExpectedOffset(4).setTimeoutMillis(1000)))
+                        .setTimestamp(-1).setTimeoutMillis(1000)))
                 .addActions(RemoteProto.ActorAction.newBuilder().setClose(RemoteProto.ActorRef.newBuilder().setActor("wire")));
         var declared = RemoteProto.ActorWireAssertion.newBuilder()
                 .addResponses(RemoteProto.ActorWireExpectation.newBuilder().setAction(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.ActionRef.newBuilder().setOrdinal(3)).setKind(produce).setMatch(RemoteProto.ActorWireMatch.ACTOR_WIRE_MATCH_EXACT).addErrorCodes(10))
@@ -9172,7 +9321,7 @@ class HostContractTest {
                 return new studio.goodlabs.kafka.kestrel.api.OperationBinding() {
                     @Override public Capabilities capabilities() { return Capabilities.OPERATIONS_ONLY; }
                     @Override public studio.goodlabs.kafka.kestrel.domain.compatibility.ClientProfile clientProfile() { return client; }
-                    @Override public java.util.Optional<String> unsupported(studio.goodlabs.kafka.kestrel.domain.scenario.PortableScenario definition,
+                    @Override public java.util.Optional<String> unsupported(studio.goodlabs.kafka.kestrel.domain.scenario.OperationRequest request,
                             studio.goodlabs.kafka.kestrel.api.ExecutionTarget target) { return java.util.Optional.of("this test executor runs no plan"); }
                     @Override public Session open(studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload plan,
                             studio.goodlabs.kafka.kestrel.domain.cluster.BootstrapEndpoints endpoints, BindingContext context) { throw new AssertionError("never opened"); }
@@ -9651,8 +9800,8 @@ class HostContractTest {
             }
         }
         var features = principal.host.getCapabilities(RemoteProto.GetCapabilitiesRequest.getDefaultInstance()).getSupportedFeaturesList();
-        for (var recipe : List.of(java.util.Map.entry("produce.held-head-pipeline", "3"), java.util.Map.entry("transaction.end-commit-response-loss", "4"),
-                java.util.Map.entry("consumer.cooperative-member-churn", "2"))) {
+        for (var recipe : List.of(java.util.Map.entry("produce.held-head-pipeline", "5"), java.util.Map.entry("transaction.end-commit-response-loss", "5"),
+                java.util.Map.entry("consumer.cooperative-member-churn", "3"))) {
             var entry = principal.catalogue.instantiateScenario(RemoteProto.InstantiateScenarioRequest.newBuilder().addRequiredFeatures("scenario.workload-contract.v1")
                     .setId(recipe.getKey()).setRevision(recipe.getValue()).addAllRequiredFeatures(features).build());
             var golden = baseline.get("catalogue " + recipe.getKey() + " " + recipe.getValue());
@@ -9708,7 +9857,7 @@ class HostContractTest {
     private static RemoteProto.ActorAction.Builder readback() {
         return RemoteProto.ActorAction.newBuilder().setReadback(RemoteProto.CatalogueReadback.newBuilder()
                 .setIsolation(RemoteProto.ReadIsolation.READ_ISOLATION_READ_UNCOMMITTED)
-                .addRecords(RemoteProto.CatalogueExpectedRecord.newBuilder().setPartition(0).setOffset(0).setValue("a")));
+                .addExtent(RemoteProto.ReadExtent.newBuilder().setPartition(0).setRecords(1)));
     }
 
     /** Every feature the host supports: a composition lists what its base needs, and these tests are not about that. */
@@ -9858,7 +10007,7 @@ class HostContractTest {
             d.addSteps(checkpointStep("cut")).addSteps(resumeStep("cut"));
         }
         plan.addActions(boundAction("readback").setReadback(RemoteProto.CatalogueReadback.newBuilder().setIsolation(RemoteProto.ReadIsolation.READ_ISOLATION_READ_UNCOMMITTED)
-                        .addRecords(RemoteProto.CatalogueExpectedRecord.newBuilder().setPartition(0).setOffset(0).setValue("a"))))
+                        .addExtent(RemoteProto.ReadExtent.newBuilder().setPartition(0).setRecords(1))))
                 .addActions(boundAction("close-writer").setClose(writer()));
         var judged = RemoteProto.ActorReadAssertion.newBuilder().addReads(RemoteProto.ActorReadExpectation.newBuilder().setAction(idRef("readback"))
                 .setKind(RemoteProto.ActorReadKind.ACTOR_READ_KIND_READBACK).setIsolation(RemoteProto.ReadIsolation.READ_ISOLATION_READ_UNCOMMITTED)
@@ -10106,7 +10255,7 @@ class HostContractTest {
         assertThat(handed).extracting(RemoteProto.BindingInvoke::getDelivery).containsOnly(1);
         // inputs only: the readback was asked for with its isolation and never told what is expected to be found
         assertThat(handed.get(2).getRequest().getReadback().getIsolation()).isEqualTo(RemoteProto.ReadIsolation.READ_ISOLATION_READ_UNCOMMITTED);
-        assertThat(handed.get(2).getRequest().getReadback().getRecordsList()).isEmpty();
+        assertThat(handed.get(2).getRequest().getReadback().getExtentList()).as("how much to read, and never what the records must be").hasSize(1);
         assertThat(handed.get(1).getRequest().getProduce().getRecords(0).getValue()).isEqualTo("a");
         assertThat(product.values()).as("every operation performed once").containsOnly(1);
         // the product action was invoked once, at the pause, and the pause was the engine's: the consumer never saw it as an action
@@ -10333,7 +10482,7 @@ class HostContractTest {
                 .addActions(RemoteProto.ActorAction.newBuilder().setOpen(RemoteProto.ActorRef.newBuilder().setActor("wire")))
                 .addActions(RemoteProto.ActorAction.newBuilder().setWireConnect(RemoteProto.ActorWireConnect.newBuilder().setActor("wire").setPartition(0).setTimeoutMillis(1000)))
                 .addActions(RemoteProto.ActorAction.newBuilder().setWireProduce(RemoteProto.ActorWireProduce.newBuilder().setActor("wire").setPartition(0).setVersion(version)
-                        .setValue("x").setExpectedError(0).setTimeoutMillis(1000)))
+                        .setValue("x").setTimeoutMillis(1000)))
                 .addActions(RemoteProto.ActorAction.newBuilder().setClose(RemoteProto.ActorRef.newBuilder().setActor("wire")));
         var declared = RemoteProto.ActorWireAssertion.newBuilder().addResponses(RemoteProto.ActorWireExpectation.newBuilder()
                 .setAction(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.ActionRef.newBuilder().setOrdinal(3)).setKind(RemoteProto.ActorWireKind.ACTOR_WIRE_KIND_PRODUCE)
@@ -10535,10 +10684,13 @@ class HostContractTest {
         var plan = RemoteProto.ActorWorkload.newBuilder().setTopic("t")
                 .addActors(RemoteProto.WorkloadActor.newBuilder().setId("probe").setRole(RemoteProto.WorkloadActorRole.WORKLOAD_ACTOR_ROLE_WIRE))
                 .addActions(boundAction("open-probe").setOpen(RemoteProto.ActorRef.newBuilder().setActor("probe")))
-                .addActions(boundAction("ask").setWireMetadata(RemoteProto.ActorWireMetadata.newBuilder().setActor("probe").setTopic("t").setVersion(12).setExpectedTopicError(0)
-                        .addPartitions(RemoteProto.MetadataPartitionExpectation.newBuilder().setPartition(0).setErrorCode(0)).setTimeoutMillis(5000)))
+                .addActions(boundAction("ask").setWireMetadata(RemoteProto.ActorWireMetadata.newBuilder().setActor("probe").setTopic("t").setVersion(12).setTimeoutMillis(5000)))
                 .addActions(boundAction("close-probe").setClose(RemoteProto.ActorRef.newBuilder().setActor("probe")));
+        // what the answer must show is the definition's statement of it, never the request's: the topic exists, without error, with its one partition
+        var answer = RemoteProto.ActionAnswer.newBuilder().setAction(idRef("ask")).setMetadata(RemoteProto.MetadataAnswer.newBuilder().setTopicError(0)
+                .addPartitions(RemoteProto.MetadataPartitionExpectation.newBuilder().setPartition(0).setErrorCode(0)));
         return definition(name).addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep())
+                .addAssertions(RemoteProto.ScenarioAssertion.newBuilder().setActionAnswer(RemoteProto.ActionAnswerAssertion.newBuilder().addAnswers(answer)))
                 .setWorkload(RemoteProto.WorkloadContract.newBuilder().setActorPlan(plan)).build();
     }
 
@@ -10549,7 +10701,7 @@ class HostContractTest {
     }
 
     @Test
-    void c254_anExactMetadataRequestIsHandedToABindingAsInputsOnlyAndTheAnswerItReportsIsJudgedAgainstWhatTheEngineKeptAndAnOmittedAnswerIsNeverAPass() {
+    void c254_anExactMetadataRequestIsHandedToABindingAsInputsOnlyAndTheAnswerItReportsIsJudgedAgainstWhatTheDefinitionStatesAndAnOmittedAnswerIsNeverAPass() {
         var declaration = RemoteProto.BindingDeclaration.newBuilder().addOperations("open").addOperations("wire_metadata").addOperations("close")
                 .setImplementationName("metadata-probe").setImplementationVersion("1.0.0");
         java.util.function.Function<java.util.function.Function<RemoteProto.BindingInvoke, RemoteProto.ActorCompletionReport>, RemoteProto.Run> run = observe -> {
@@ -10569,15 +10721,13 @@ class HostContractTest {
         assertThat(handed).hasSize(1);
         assertThat(handed.get(0).getTopic()).isEqualTo("t");
         assertThat(handed.get(0).getVersion()).isEqualTo(12);
-        assertThat(handed.get(0).hasExpectedTopicError()).isFalse();
-        assertThat(handed.get(0).getPartitionsCount()).isZero();
-        assertThat(handed.get(0).getAbsentBrokersCount()).isZero();
         // the answer is required: a request the engine cannot tell from a skipped one is INVALID
         assertThat(run.apply(invoke -> null).getOutcome().getKind()).isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_INVALID);
-        // an answer that differs from what the plan expects (another error for the topic, a partition the plan names that is missing, an extra one) is not admitted
+        // an answer that differs from what the definition states (another error for the topic, a partition the definition names that is missing, an extra one) is an honest
+        // observation that fails the experiment: it is judged by the assertion and is neither admitted as a pass nor refused as an invalid report
         for (var wrong : java.util.List.of(metadataAnswer(3), metadataAnswer(0), metadataAnswer(0, 0, 1))) {
             assertThat(run.apply(invoke -> invoke.getRequest().hasWireMetadata() ? wrong : null).getOutcome().getKind()).as(wrong.toString())
-                    .isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_INVALID);
+                    .isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_FAILED);
         }
     }
     /** A plan whose one interval is {@code millis} of the host's clock: open, a bare wait, close. */
@@ -10638,6 +10788,9 @@ class HostContractTest {
                 .addActions(boundAction("acks").setAwaitAcks(RemoteProto.ActorWait.newBuilder().setActor("writer").setTimeoutMillis(5_000)))
                 .addActions(boundAction("close-writer").setClose(writer()));
         var definition = definition("c256-quiet").addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep())
+                .addAssertions(RemoteProto.ScenarioAssertion.newBuilder().setActionAnswer(RemoteProto.ActionAnswerAssertion.newBuilder()
+                        .addAnswers(RemoteProto.ActionAnswer.newBuilder().setAction(idRef("quiet")).setNoCompletion(RemoteProto.ActionOutcomeAnswer.getDefaultInstance()))
+                        .addAnswers(RemoteProto.ActionAnswer.newBuilder().setAction(idRef("acks")).setAllAcknowledged(RemoteProto.ActionOutcomeAnswer.getDefaultInstance()))))
                 .setWorkload(RemoteProto.WorkloadContract.newBuilder().setActorPlan(plan)).build();
         var quietDeclaration = RemoteProto.BindingDeclaration.newBuilder().addOperations("open").addOperations("queue_produce").addOperations("no_acks").addOperations("await_acks")
                 .addOperations("close").setImplementationName("order-publisher").setImplementationVersion("1.0.0");
@@ -10886,6 +11039,207 @@ class HostContractTest {
         var withoutFeature = create.apply(definition.toBuilder().setName("c261-nofeature").build()).toBuilder().clearRequiredFeatures()
                 .addAllRequiredFeatures(hostFeatures().stream().filter(f -> !f.equals("scenario.topic-addressing.v1")).toList()).build();
         assertThat(refusedWith(() -> principal.scenarios.createRun(withoutFeature))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED);
+    }
+
+    @Test
+    void c277_aRemoteBindingPerformsAPollAndItsReceiptIsAdmittedForThatPollAloneAndNeverAsAnotherPollsOrAsNoneAtAll() {
+        var declaration = RemoteProto.BindingDeclaration.newBuilder().addOperations("open").addOperations("produce").addOperations("close").addOperations("open_direct_consumer")
+                .addOperations("poll_records").setImplementationName("poller").setImplementationVersion("1.0.0");
+        var partitionZero = RemoteProto.WorkloadPartition.newBuilder().setFixed(0);
+        var plan = RemoteProto.ActorWorkload.newBuilder().setTopic("t")
+                .addActors(RemoteProto.WorkloadActor.newBuilder().setId("writer").setRole(RemoteProto.WorkloadActorRole.WORKLOAD_ACTOR_ROLE_PRODUCER).setMaxInflight(1))
+                .addActors(RemoteProto.WorkloadActor.newBuilder().setId("reader").setRole(RemoteProto.WorkloadActorRole.WORKLOAD_ACTOR_ROLE_DIRECT_CONSUMER))
+                .addActions(RemoteProto.ActorAction.newBuilder().setOpen(RemoteProto.ActorRef.newBuilder().setActor("writer")))
+                .addActions(RemoteProto.ActorAction.newBuilder().setProduce(RemoteProto.ActorProduce.newBuilder().setActor("writer")
+                        .addRecords(RemoteProto.ActorRecordInput.newBuilder().setValue("a").setPartition(partitionZero))))
+                .addActions(RemoteProto.ActorAction.newBuilder().setOpenDirectConsumer(RemoteProto.ActorOpenDirectConsumer.newBuilder().setActor("reader")
+                        .addPartitions(RemoteProto.DirectPartitionPosition.newBuilder().setPartition(0).setOffset(0)).setReset(RemoteProto.DirectResetPolicy.DIRECT_RESET_POLICY_EARLIEST)))
+                .addActions(RemoteProto.ActorAction.newBuilder().setPollRecords(RemoteProto.ActorPollRecords.newBuilder().setActor("reader").setStopAfterRecords(1).setTimeoutMillis(30000)))
+                .addActions(RemoteProto.ActorAction.newBuilder().setClose(RemoteProto.ActorRef.newBuilder().setActor("reader")))
+                .addActions(RemoteProto.ActorAction.newBuilder().setClose(RemoteProto.ActorRef.newBuilder().setActor("writer")));
+        var polled = RemoteProto.ScenarioAssertion.newBuilder().setActionAnswer(RemoteProto.ActionAnswerAssertion.newBuilder().addAnswers(RemoteProto.ActionAnswer.newBuilder()
+                .setAction(ordinalRef(4)).setPolled(RemoteProto.PolledAnswer.newBuilder().setExact(RemoteProto.PolledRecords.newBuilder()
+                        .addRecords(RemoteProto.DirectOffsetValue.newBuilder().setPartition(0).setOffset(0).setValue("a")))))).build();
+        var definition = definition("c277").addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep())
+                .setWorkload(RemoteProto.WorkloadContract.newBuilder().setActorPlan(plan)).addAssertions(sendOutcomes(MUST_ACKNOWLEDGE, ordinalRef(2))).addAssertions(polled).build();
+        java.util.function.Function<java.util.function.Function<RemoteProto.BindingInvoke, RemoteProto.ActorCompletionReport>, RemoteProto.Run> run = observe -> {
+            String id = createBound("poll-" + java.util.UUID.randomUUID(), definition, declaration);
+            serve(attach(id, 1, "process-1"), new java.util.HashMap<>(), observe);
+            return awaitTerminal(id);
+        };
+        java.util.function.BiFunction<RemoteProto.BindingInvoke, String, RemoteProto.ActorCompletionReport> observed = (invoke, pollReceiptFor) -> {
+            if (invoke.getRequest().hasProduce())
+                return RemoteProto.ActorCompletionReport.newBuilder().addOperationReceipts(producedReceipt(0, "writer", sent("t", 0, 0, null, "a")).setAction(invoke.getAction())).build();
+            if (!invoke.getRequest().hasPollRecords()) return null;
+            var poll = RemoteProto.ActorNativePollObservation.newBuilder().setAction(pollReceiptFor == null ? invoke.getAction() : ordinalRef(2))
+                    .addRecords(RemoteProto.ActorRecordObservation.newBuilder().setPartition(0).setOffset(0).setValue("a"));
+            return RemoteProto.ActorCompletionReport.newBuilder().addActors(RemoteProto.ActorObservation.newBuilder().setActor("reader").addNativePolls(poll)).build();
+        };
+        // the poll is handed as a request (when to stop, never what it must return) and its receipt, for that poll, passes
+        var handed = new ArrayList<RemoteProto.BindingInvoke>();
+        var passed = run.apply(invoke -> { handed.add(invoke); return observed.apply(invoke, null); });
+        assertThat(RUNS.isRunPass(passed)).as(passed.toString()).isTrue();
+        var request = handed.stream().filter(i -> i.getRequest().hasPollRecords()).findFirst().orElseThrow().getRequest().getPollRecords();
+        assertThat(request.getStopAfterRecords()).isEqualTo(1);
+        assertThat(RemoteProto.ActorPollRecords.getDescriptor().getFields()).extracting(com.google.protobuf.Descriptors.FieldDescriptor::getName)
+                .as("the request holds no record, value or error the poll must return").doesNotContain("records", "expected_error", "values");
+        // a receipt that answers another action than the poll it was reported for is misattributed: refused, and the run is Invalid
+        assertThat(run.apply(invoke -> observed.apply(invoke, "another")).getOutcome().getKind()).isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_INVALID);
+        // no receipt for the poll is a poll that was skipped, whatever the rest says
+        assertThat(run.apply(invoke -> invoke.getRequest().hasPollRecords() ? null : observed.apply(invoke, null)).getOutcome().getKind()).isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_INVALID);
+    }
+
+    @Test
+    void c281_aRemoteBindingPerformsANativeProduceAttemptAndItsOutcomeIsAdmittedForThatAttemptAloneAndNeverAsAnotherAttemptsOrAsNoneAtAll() {
+        var declaration = RemoteProto.BindingDeclaration.newBuilder().addOperations("open").addOperations("produce_attempt").addOperations("close")
+                .setImplementationName("attempter").setImplementationVersion("1.0.0");
+        var partitionZero = RemoteProto.WorkloadPartition.newBuilder().setFixed(0);
+        var plan = RemoteProto.ActorWorkload.newBuilder().setTopic("t")
+                .addActors(RemoteProto.WorkloadActor.newBuilder().setId("writer").setRole(RemoteProto.WorkloadActorRole.WORKLOAD_ACTOR_ROLE_PRODUCER).setMaxInflight(1))
+                .addActions(RemoteProto.ActorAction.newBuilder().setOpen(RemoteProto.ActorRef.newBuilder().setActor("writer")))
+                .addActions(RemoteProto.ActorAction.newBuilder().setProduceAttempt(RemoteProto.ActorProduceAttempt.newBuilder().setActor("writer")
+                        .setRecord(RemoteProto.ActorRecordInput.newBuilder().setValue("a").setPartition(partitionZero)).setTimeoutMillis(30000)))
+                .addActions(RemoteProto.ActorAction.newBuilder().setClose(RemoteProto.ActorRef.newBuilder().setActor("writer")));
+        var attempted = RemoteProto.ScenarioAssertion.newBuilder().setActionAnswer(RemoteProto.ActionAnswerAssertion.newBuilder().addAnswers(RemoteProto.ActionAnswer.newBuilder()
+                .setAction(ordinalRef(2)).setProduceAttempt(RemoteProto.ProduceAttemptAnswer.newBuilder().setOutcome(RemoteProto.ProducerAttemptOutcome.PRODUCER_ATTEMPT_OUTCOME_SUCCESS)))).build();
+        var definition = definition("c281").addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep())
+                .setWorkload(RemoteProto.WorkloadContract.newBuilder().setActorPlan(plan)).addAssertions(attempted).build();
+        java.util.function.Function<java.util.function.Function<RemoteProto.BindingInvoke, RemoteProto.ActorCompletionReport>, RemoteProto.Run> run = observe -> {
+            String id = createBound("attempt-" + java.util.UUID.randomUUID(), definition, declaration);
+            serve(attach(id, 1, "process-1"), new java.util.HashMap<>(), observe);
+            return awaitTerminal(id);
+        };
+        java.util.function.BiFunction<RemoteProto.BindingInvoke, String, RemoteProto.ActorCompletionReport> observed = (invoke, outcomeFor) -> {
+            if (!invoke.getRequest().hasProduceAttempt()) return null;
+            var attempt = RemoteProto.ActorProduceAttemptObservation.newBuilder().setAction(outcomeFor == null ? invoke.getAction() : ordinalRef(1)).setTopic("t").setPartition(0).setSucceeded(true);
+            return RemoteProto.ActorCompletionReport.newBuilder().addActors(RemoteProto.ActorObservation.newBuilder().setActor("writer").addProduceAttempts(attempt)).build();
+        };
+        // the attempt is handed as a request (the record to send, never what became of it) and its outcome, for that attempt, passes
+        var passed = run.apply(invoke -> observed.apply(invoke, null));
+        assertThat(RUNS.isRunPass(passed)).as(passed.toString()).isTrue();
+        assertThat(RemoteProto.ActorProduceAttempt.getDescriptor().getFields()).extracting(com.google.protobuf.Descriptors.FieldDescriptor::getName)
+                .as("the request holds no outcome or error code the attempt must end with").doesNotContain("outcome", "error_codes");
+        // an outcome that answers another action than the attempt it was reported for is misattributed: refused, and the run is Invalid
+        assertThat(run.apply(invoke -> observed.apply(invoke, "another")).getOutcome().getKind()).isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_INVALID);
+        // no outcome for the attempt is an attempt that was skipped, whatever the rest says
+        assertThat(run.apply(invoke -> null).getOutcome().getKind()).isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_INVALID);
+    }
+
+    @Test
+    void c282_theReceiptOfAFirstFetchReadinessAndOfAnApiVersionProbeIsAdmittedForThatActionAloneAndNeverAsAnotherActionsOrAsNoneAtAll() {
+        // readiness of a first Fetch (one of the windows and readiness receipts admitted one action at a time) and an exact ApiVersions probe (a family that used to be held for the whole completion)
+        var declaration = RemoteProto.BindingDeclaration.newBuilder().addOperations("open").addOperations("close").addOperations("open_direct_consumer").addOperations("await_direct_fetch")
+                .addOperations("probe_api_versions").setImplementationName("readiness").setImplementationVersion("1.0.0");
+        var plan = RemoteProto.ActorWorkload.newBuilder().setTopic("t")
+                .addActors(RemoteProto.WorkloadActor.newBuilder().setId("reader").setRole(RemoteProto.WorkloadActorRole.WORKLOAD_ACTOR_ROLE_DIRECT_CONSUMER))
+                .addActors(RemoteProto.WorkloadActor.newBuilder().setId("probe").setRole(RemoteProto.WorkloadActorRole.WORKLOAD_ACTOR_ROLE_WIRE))
+                .addActions(RemoteProto.ActorAction.newBuilder().setOpenDirectConsumer(RemoteProto.ActorOpenDirectConsumer.newBuilder().setActor("reader")
+                        .addPartitions(RemoteProto.DirectPartitionPosition.newBuilder().setPartition(0).setOffset(0)).setReset(RemoteProto.DirectResetPolicy.DIRECT_RESET_POLICY_EARLIEST)))
+                .addActions(RemoteProto.ActorAction.newBuilder().setAwaitDirectFetch(RemoteProto.ActorWait.newBuilder().setActor("reader").setTimeoutMillis(30000)))
+                .addActions(RemoteProto.ActorAction.newBuilder().setOpen(RemoteProto.ActorRef.newBuilder().setActor("probe")))
+                .addActions(RemoteProto.ActorAction.newBuilder().setProbeApiVersions(RemoteProto.ActorProbeApiVersions.newBuilder().setActor("probe").addApis(0).setTimeoutMillis(30000)))
+                .addActions(RemoteProto.ActorAction.newBuilder().setClose(RemoteProto.ActorRef.newBuilder().setActor("probe")))
+                .addActions(RemoteProto.ActorAction.newBuilder().setClose(RemoteProto.ActorRef.newBuilder().setActor("reader")));
+        var definition = definition("c282").addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep())
+                .setWorkload(RemoteProto.WorkloadContract.newBuilder().setActorPlan(plan)).build();
+        java.util.function.Function<java.util.function.Function<RemoteProto.BindingInvoke, RemoteProto.ActorCompletionReport>, RemoteProto.Run> run = observe -> {
+            String id = createBound("readiness-" + java.util.UUID.randomUUID(), definition, declaration);
+            serve(attach(id, 1, "process-1"), new java.util.HashMap<>(), observe);
+            return awaitTerminal(id);
+        };
+        // receiptFor names the action a receipt answers: null is the invoked action itself, otherwise the ordinal given
+        java.util.function.BiFunction<RemoteProto.BindingInvoke, Integer, RemoteProto.ActorCompletionReport> observed = (invoke, receiptFor) -> {
+            var named = receiptFor == null ? invoke.getAction() : ordinalRef(receiptFor);
+            if (invoke.getRequest().hasAwaitDirectFetch())
+                return RemoteProto.ActorCompletionReport.newBuilder().addActors(RemoteProto.ActorObservation.newBuilder().setActor("reader")
+                        .addFetchStarts(RemoteProto.ActorFetchStartObservation.newBuilder().setAction(named).setWritten(true).setPollCalls(1))).build();
+            if (invoke.getRequest().hasProbeApiVersions())
+                return RemoteProto.ActorCompletionReport.newBuilder().addActors(RemoteProto.ActorObservation.newBuilder().setActor("probe")
+                        .addApiVersions(RemoteProto.ActorApiVersionsObservation.newBuilder().setAction(named)
+                                .addRanges(RemoteProto.ApiVersionRangeObservation.newBuilder().setApi(0).setMinimum(0).setMaximum(9)))).build();
+            return null;
+        };
+        var passed = run.apply(invoke -> observed.apply(invoke, null));
+        assertThat(RUNS.isRunPass(passed)).as(passed.toString()).isTrue();
+        // each receipt reported for the other action is misattributed: refused, and the run is Invalid
+        assertThat(run.apply(invoke -> invoke.getRequest().hasAwaitDirectFetch() ? observed.apply(invoke, 4) : observed.apply(invoke, null)).getOutcome().getKind())
+                .isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_INVALID);
+        assertThat(run.apply(invoke -> invoke.getRequest().hasProbeApiVersions() ? observed.apply(invoke, 2) : observed.apply(invoke, null)).getOutcome().getKind())
+                .isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_INVALID);
+        // an action with no receipt is an action that was skipped
+        assertThat(run.apply(invoke -> invoke.getRequest().hasAwaitDirectFetch() ? null : observed.apply(invoke, null)).getOutcome().getKind()).isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_INVALID);
+        assertThat(run.apply(invoke -> invoke.getRequest().hasProbeApiVersions() ? null : observed.apply(invoke, null)).getOutcome().getKind()).isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_INVALID);
+    }
+
+    @Test
+    void c276_aRemoteBindingIsToldTheConfigurationOfTheActorsItPerformsForAsInputsAndNeverWhatTheExperimentExpects() {
+        var declaration = RemoteProto.BindingDeclaration.newBuilder().addOperations("open").addOperations("produce").addOperations("close")
+                .setImplementationName("group-client").setImplementationVersion("1.0.0");
+        var definition = multiTopicDefinition("c276", "audit");
+        var plan = definition.getWorkloadBuilder().getActorPlanBuilder();
+        plan.addActors(RemoteProto.WorkloadActor.newBuilder().setId("committer").setRole(RemoteProto.WorkloadActorRole.WORKLOAD_ACTOR_ROLE_CLASSIC_GROUP_WIRE).setGroup("billing"));
+        plan.addActors(RemoteProto.WorkloadActor.newBuilder().setId("ledger").setRole(RemoteProto.WorkloadActorRole.WORKLOAD_ACTOR_ROLE_TRANSACTIONAL_PRODUCER).setMaxInflight(1).setTransactionalId("billing-txn"));
+        for (var other : List.of("committer", "ledger")) {
+            plan.addActions(RemoteProto.ActorAction.newBuilder().setOpen(RemoteProto.ActorRef.newBuilder().setActor(other)));
+            plan.addActions(RemoteProto.ActorAction.newBuilder().setClose(RemoteProto.ActorRef.newBuilder().setActor(other)));
+        }
+        String id = createBound("actors-" + java.util.UUID.randomUUID(), definition.build(), declaration);
+        var consumer = attach(id, 1, "process-1");
+        consumer.next(RemoteProto.BindingHostMessage.BodyCase.ATTACHED);
+        var open = consumer.next(RemoteProto.BindingHostMessage.BodyCase.OPEN).getOpen();
+        // the same configuration an in-process binding is handed in its actor plan: the group an actor commits for and its transactional identity, in the plan's order
+        assertThat(open.getActorsList()).extracting(RemoteProto.BindingActor::getId).containsExactly("writer", "committer", "ledger");
+        assertThat(open.getActors(0).getGroup()).as("a setting the definition does not declare is absent").isEmpty();
+        assertThat(open.getActors(1).getGroup()).isEqualTo("billing");
+        assertThat(open.getActors(2).getTransactionalId()).isEqualTo("billing-txn");
+        consumer.ack(open.getOpenId(), 1);
+        backend.last().request();
+        consumer.opened(open.getOpenId());
+        // the message carries configuration only: no field of it states an answer, a record or an offset the experiment expects
+        assertThat(RemoteProto.BindingActor.getDescriptor().getFields()).extracting(com.google.protobuf.Descriptors.FieldDescriptor::getName)
+                .containsExactlyInAnyOrder("id", "group", "transactional_id", "input_topic", "instance_id", "role");
+        // the run is performed to its end by a consumer that acknowledges what it was handed, so the open is not left dangling
+        serve(consumer, new java.util.HashMap<>(), invoke -> {
+            if (!invoke.getRequest().hasProduce()) return null;
+            var produce = invoke.getRequest().getProduce();
+            boolean second = produce.getRecords(0).getValue().equals("b");
+            var record = second ? sent("audit", 1, 0, null, "b") : sent("t", 0, 0, null, "a");
+            return RemoteProto.ActorCompletionReport.newBuilder().addOperationReceipts(producedReceipt(0, "writer", record).setAction(invoke.getAction())).build();
+        });
+        assertThat(RUNS.isRunPass(awaitTerminal(id))).isTrue();
+    }
+
+    @Test
+    void c280_aRemoteBindingIsToldWhichKindOfClientEachActorIsSoThatOpenAndCloseNameNothingItMustGuess() {
+        var declaration = RemoteProto.BindingDeclaration.newBuilder().addOperations("open").addOperations("produce").addOperations("close")
+                .setImplementationName("consumer-client").setImplementationVersion("1.0.0");
+        var definition = multiTopicDefinition("c280", "audit");
+        var plan = definition.getWorkloadBuilder().getActorPlanBuilder();
+        plan.addActors(RemoteProto.WorkloadActor.newBuilder().setId("member").setRole(RemoteProto.WorkloadActorRole.WORKLOAD_ACTOR_ROLE_CONSUMER).setGroup("billing"));
+        plan.addActors(RemoteProto.WorkloadActor.newBuilder().setId("lookup").setRole(RemoteProto.WorkloadActorRole.WORKLOAD_ACTOR_ROLE_WIRE));
+        for (var other : List.of("member", "lookup")) {
+            plan.addActions(RemoteProto.ActorAction.newBuilder().setOpen(RemoteProto.ActorRef.newBuilder().setActor(other)));
+            plan.addActions(RemoteProto.ActorAction.newBuilder().setClose(RemoteProto.ActorRef.newBuilder().setActor(other)));
+        }
+        String id = createBound("roles-" + java.util.UUID.randomUUID(), definition.build(), declaration);
+        var consumer = attach(id, 1, "process-1");
+        consumer.next(RemoteProto.BindingHostMessage.BodyCase.ATTACHED);
+        var open = consumer.next(RemoteProto.BindingHostMessage.BodyCase.OPEN).getOpen();
+        // the kind of client the definition declares for each actor, in the plan's order: the writer the fixture declares, then the two added here
+        assertThat(open.getActorsList()).extracting(RemoteProto.BindingActor::getId).containsExactly("writer", "member", "lookup");
+        assertThat(open.getActorsList()).extracting(RemoteProto.BindingActor::getRole).containsExactly(RemoteProto.WorkloadActorRole.WORKLOAD_ACTOR_ROLE_PRODUCER,
+                RemoteProto.WorkloadActorRole.WORKLOAD_ACTOR_ROLE_CONSUMER, RemoteProto.WorkloadActorRole.WORKLOAD_ACTOR_ROLE_WIRE);
+        consumer.ack(open.getOpenId(), 1);
+        backend.last().request();
+        consumer.opened(open.getOpenId());
+        serve(consumer, new java.util.HashMap<>(), invoke -> {
+            if (!invoke.getRequest().hasProduce()) return null;
+            var produce = invoke.getRequest().getProduce();
+            boolean second = produce.getRecords(0).getValue().equals("b");
+            var record = second ? sent("audit", 1, 0, null, "b") : sent("t", 0, 0, null, "a");
+            return RemoteProto.ActorCompletionReport.newBuilder().addOperationReceipts(producedReceipt(0, "writer", record).setAction(invoke.getAction())).build();
+        });
+        assertThat(RUNS.isRunPass(awaitTerminal(id))).isTrue();
     }
 
     @Test

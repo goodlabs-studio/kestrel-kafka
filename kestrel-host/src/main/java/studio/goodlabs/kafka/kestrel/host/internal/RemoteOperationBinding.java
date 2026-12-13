@@ -18,10 +18,9 @@ import studio.goodlabs.kafka.kestrel.domain.assertion.WorkloadObservations;
 import studio.goodlabs.kafka.kestrel.domain.cluster.BootstrapEndpoints;
 import studio.goodlabs.kafka.kestrel.domain.compatibility.ClientProfile;
 import studio.goodlabs.kafka.kestrel.domain.identity.ActionId;
-import studio.goodlabs.kafka.kestrel.domain.scenario.ActionInputs;
+import studio.goodlabs.kafka.kestrel.domain.scenario.OperationRequest;
 import studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload;
 import studio.goodlabs.kafka.kestrel.domain.scenario.PlannedAction;
-import studio.goodlabs.kafka.kestrel.domain.scenario.PortableScenario;
 import studio.goodlabs.kafka.kestrel.host.wire.RemoteProto;
 
 /**
@@ -29,7 +28,7 @@ import studio.goodlabs.kafka.kestrel.host.wire.RemoteProto;
  * host adapter that makes a binding of another process indistinguishable, to the engine, from a binding in the same JVM. {@code execute} sends one
  * {@code Invoke} with the inputs of the action and returns once the host's receipt contract has admitted what the consumer reported; {@code
  * intervene} sends {@code Intervene}; {@code close} releases the consumer. The engine, its admission, its cleanup order and its judging are shared;
- * nothing here walks a recipe, and what the consumer is told is only the inputs ({@link ActionInputs}), never an expectation.
+ * nothing here walks a recipe, and what the consumer is told is only the inputs (the requests of the plan), never an expectation.
  */
 final class RemoteOperationBinding implements OperationBinding {
 
@@ -47,11 +46,14 @@ final class RemoteOperationBinding implements OperationBinding {
 
     @Override public Capabilities capabilities() { return declared.capabilities(); }
 
-    @Override public Optional<String> unsupported(PortableScenario definition, ExecutionTarget target) { return declared.unsupported(definition, target); }
+    @Override public Optional<String> unsupported(OperationRequest request, ExecutionTarget target) { return declared.unsupported(request, target); }
 
     @Override public Session open(ActorWorkload actors, BootstrapEndpoints endpoints, BindingContext context) throws Exception {
         var open = RemoteProto.BindingOpen.newBuilder().addAllBootstrapServers(List.of(endpoints.asBootstrapServers().split(",")))
-                .setClientIdPrefix("kestrel-" + context.runId()).setTopic(actors.topic()).build();
+                .setClientIdPrefix("kestrel-" + context.runId()).setTopic(actors.topic())
+                .addAllActors(actors.actors().stream().map(a -> RemoteProto.BindingActor.newBuilder().setId(a.id()).setGroup(a.group()).setTransactionalId(a.transactionalId())
+                        .setInputTopic(a.inputTopic()).setInstanceId(a.instanceId())
+                        .setRole(RemoteProto.WorkloadActorRole.valueOf("WORKLOAD_ACTOR_ROLE_" + a.role().name())).build()).toList()).build();
         try {
             var resolved = call(new BindingMachine.In.OpenCommand(context.runId() + "/open", open, session.limits().openMillis()));
             if (!(resolved instanceof BindingMachine.Resolved.Opened)) throw unexpected(resolved);
@@ -110,13 +112,9 @@ final class RemoteOperationBinding implements OperationBinding {
         return new IllegalStateException("the binding session answered with " + resolved.getClass().getSimpleName() + ", which is not what was asked");
     }
 
-    /**
-     * The wire form of the inputs of an action: the plan's own encoding of {@link ActionInputs}, with a field that states an expectation left
-     * unset rather than set to its neutral value (an exact Metadata request does not even say that it expects no error).
-     */
+    /** The wire form of an action as the performer is handed it: the request, which holds no expectation of its answer (#525, S21), in the plan's own encoding. */
     static RemoteProto.ActorAction request(ActionId id, ActorWorkload.Action inputs, ActionRefs.Form form) {
-        var wire = ActorWorkloadCodec.action(new PlannedAction(id, inputs), form);
-        return wire.hasWireMetadata() ? wire.toBuilder().setWireMetadata(wire.getWireMetadata().toBuilder().clearExpectedTopicError()).build() : wire;
+        return ActorWorkloadCodec.action(new PlannedAction(id, inputs), form);
     }
 
     private final class Performed implements Session {

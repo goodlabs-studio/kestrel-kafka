@@ -13,11 +13,11 @@ import studio.goodlabs.kafka.kestrel.host.wire.RemoteProto;
 final class TransactionResolutionReports {
     private static TransactionResolutionReport.Resolution receipt(String actor,RemoteProto.ActorTransactionResolutionObservation r){
         if(!r.hasProduced() || !r.hasCommitAttempted() || !r.hasCommitted() || !r.hasAbortAttempted())throw invalid("missing resolution verdict");
-        return new TransactionResolutionReport.Resolution(actor,ActionRefs.idOf(r.getAction()),r.getProduced(),r.getProduceError(),r.getCommitAttempted(),r.getCommitted(),r.getCommitError(),r.getAbortAttempted(),r.getAbortError(),ActionRefs.idOf(r.hasSettlement(),r.getSettlement()));
+        return new TransactionResolutionReport.Resolution(actor,ActionRefs.idOf(r.getAction()),r.getProduced(),r.getProduceError(),r.getCommitAttempted(),r.getCommitted(),r.getCommitError(),r.getAbortAttempted(),r.getAbortError());
     }
     private static TransactionResolutionReport.Recovery recovery(String actor,RemoteProto.ActorTransactionRecoveryObservation r) {
         if(!r.hasSkipped() || !r.hasCommitted())throw invalid("missing recovery verdict");
-        return new TransactionResolutionReport.Recovery(actor,ActionRefs.idOf(r.getAction()),ActionRefs.idOf(r.getPrior()),r.getSkipped(),r.getCommitted());
+        return new TransactionResolutionReport.Recovery(actor,ActionRefs.idOf(r.getAction()),ActionRefs.idOf(r.getPrior()),r.getSkipped(),r.getCommitted(),r.getConsumed());
     }
     private static List<TransactionResolutionReport.Resolution> resolutions(RemoteProto.ActorCompletionReport report) {
         var result=new ArrayList<TransactionResolutionReport.Resolution>();for(var a:report.getActorsList())for(var r:a.getTransactionResolutionsList())result.add(receipt(a.getActor(),r));return result;
@@ -32,7 +32,7 @@ final class TransactionResolutionReports {
         });
     }
     static Optional<TransactionResolutionReport> domain(RemoteProto.ActorCompletionReport report) {
-        var resolved=resolutions(report);return resolved.isEmpty()?Optional.empty():Optional.of(new TransactionResolutionReport(resolved,recoveries(report)));
+        var resolved=resolutions(report);var recovered=recoveries(report);return resolved.isEmpty() && recovered.isEmpty()?Optional.empty():Optional.of(new TransactionResolutionReport(resolved,recovered));
     }
     private static RuntimeException invalid(String message){return RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT,message);}
 }

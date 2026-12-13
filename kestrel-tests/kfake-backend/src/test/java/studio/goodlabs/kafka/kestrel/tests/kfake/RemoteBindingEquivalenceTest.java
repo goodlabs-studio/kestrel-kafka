@@ -63,24 +63,77 @@ class RemoteBindingEquivalenceTest {
     private static java.util.function.Supplier<studio.goodlabs.kafka.kestrel.api.OperationBinding> impatientPublisher() { return () -> new OrderPublisherBinding(true, true); }
 
     private static final List<Case> CASES = List.of(
-            new Case("idempotent-produce", new Catalogue.Reference("produce.before-apply-disconnect-idempotent", "3"), publisher(true)),
-            new Case("held-head-pipeline", new Catalogue.Reference("produce.held-head-pipeline", "3"), publisher(true)),
+            new Case("idempotent-produce", new Catalogue.Reference("produce.before-apply-disconnect-idempotent", "4"), publisher(true)),
+            new Case("held-head-pipeline", new Catalogue.Reference("produce.held-head-pipeline", "5"), publisher(true)),
             // Elapsed time is the engine's (S16): the quiet interval of this experiment is measured around the invocation, so the same experiment bound to a publisher
             // that returns at once is Invalid, however much time its own receipt says went by.
-            new Case("held-head-pipeline-impatient", new Catalogue.Reference("produce.held-head-pipeline", "3"), impatientPublisher()),
+            new Case("held-head-pipeline-impatient", new Catalogue.Reference("produce.held-head-pipeline", "5"), impatientPublisher()),
             new Case("unknown-producer-recovery", new Catalogue.Reference("produce.unknown-producer-recovery", "2"), publisher(true)),
-            new Case("existing-client-leader-move", new Catalogue.Reference("produce.existing-client-leader-move", "3"), publisher(true)),
-            new Case("idempotent-produce-defective", new Catalogue.Reference("produce.before-apply-disconnect-idempotent", "3"), publisher(false)),
-            new Case("lost-acknowledgement-retry", new Catalogue.Reference("produce.after-apply-response-loss-retry", "10"), publisher(true)),
-            new Case("lost-acknowledgement-retry-defective", new Catalogue.Reference("produce.after-apply-response-loss-retry", "10"), publisher(false)),
+            new Case("existing-client-leader-move", new Catalogue.Reference("produce.existing-client-leader-move", "4"), publisher(true)),
+            new Case("idempotent-produce-defective", new Catalogue.Reference("produce.before-apply-disconnect-idempotent", "4"), publisher(false)),
+            new Case("lost-acknowledgement-retry", new Catalogue.Reference("produce.after-apply-response-loss-retry", "11"), publisher(true)),
+            new Case("lost-acknowledgement-retry-defective", new Catalogue.Reference("produce.after-apply-response-loss-retry", "11"), publisher(false)),
             // The same defective publisher against a definition that says the lost acknowledgement of the second send is the point (it expects it to fail): the
             // send is then judged as expected and only the retry identity still fails; against the catalogue's definition both fail (the case above).
-            new Case("lost-acknowledgement-retry-defective-failure-expected", new Catalogue.Reference("produce.after-apply-response-loss-retry", "10"), publisher(false), "produce-2"),
-            new Case("leader-move-retry", new Catalogue.Reference("produce.leader-move-retry", "4"), publisher(true)),
+            new Case("lost-acknowledgement-retry-defective-failure-expected", new Catalogue.Reference("produce.after-apply-response-loss-retry", "11"), publisher(false), "produce-2"),
+            new Case("leader-move-retry", new Catalogue.Reference("produce.leader-move-retry", "5"), publisher(true)),
             // The exact Metadata request, handed to a consumer's own client (S13): the answer it reports is judged against what the engine kept; one it
             // does not report is a request KESTREL cannot tell from a skipped one.
-            new Case("metadata-isolation", new Catalogue.Reference(Catalogue.METADATA_ISOLATION, "2"), () -> new MetadataProbeBinding(false)),
-            new Case("metadata-isolation-unreported", new Catalogue.Reference(Catalogue.METADATA_ISOLATION, "2"), () -> new MetadataProbeBinding(true)));
+            new Case("metadata-isolation", new Catalogue.Reference(Catalogue.METADATA_ISOLATION, "3"), () -> new MetadataProbeBinding(false)),
+            new Case("metadata-isolation-unreported", new Catalogue.Reference(Catalogue.METADATA_ISOLATION, "3"), () -> new MetadataProbeBinding(true)),
+            // The remaining successors of the legacy phase recipes (consumer-bound qualification, S7c): the order publisher performs them, honest and, where the recipe
+            // judges the retry, defective; and the team's ledger performs the transaction recipe, honest and beginning inside its first write without saying so.
+            new Case("acknowledged-durability", new Catalogue.Reference(Catalogue.DURABILITY, "3"), publisher(true)),
+            new Case("metadata-produce-fetch-roundtrip", new Catalogue.Reference(Catalogue.ROUNDTRIP, "5"), publisher(true)),
+            new Case("request-triggered-leader-move", new Catalogue.Reference(Catalogue.TRIGGERED_LEADER, "3"), publisher(true)),
+            new Case("after-apply-timeout-retry", new Catalogue.Reference(Catalogue.APPLIED_TIMEOUT, "5"), publisher(true)),
+            new Case("after-apply-timeout-retry-defective", new Catalogue.Reference(Catalogue.APPLIED_TIMEOUT, "5"), publisher(false)),
+            // The negative control every successor shares: the publisher performs every operation and reports none of them.
+            new Case("acknowledged-durability-unreported", new Catalogue.Reference(Catalogue.DURABILITY, "3"), () -> new UnreportingBinding(new OrderPublisherBinding(true))),
+            new Case("metadata-produce-fetch-roundtrip-unreported", new Catalogue.Reference(Catalogue.ROUNDTRIP, "5"), () -> new UnreportingBinding(new OrderPublisherBinding(true))),
+            new Case("request-triggered-leader-move-unreported", new Catalogue.Reference(Catalogue.TRIGGERED_LEADER, "3"), () -> new UnreportingBinding(new OrderPublisherBinding(true))),
+            new Case("leader-move-retry-unreported", new Catalogue.Reference(Catalogue.LEADER, "5"), () -> new UnreportingBinding(new OrderPublisherBinding(true))),
+            new Case("offset-commit-retry-coordinator-move-another-offset", new Catalogue.Reference(Catalogue.OFFSET, "10"), group(GroupClientBinding.Defect.COMMITS_ANOTHER_OFFSET)),
+            new Case("transaction-commit-abort",new Catalogue.Reference(Catalogue.TRANSACTION, "8"), () -> new LedgerWriterBinding(LedgerWriterBinding.Defect.NONE)),
+            new Case("transaction-commit-abort-begins-lazily", new Catalogue.Reference(Catalogue.TRANSACTION, "8"), () -> new LedgerWriterBinding(LedgerWriterBinding.Defect.BEGINS_LAZILY)),
+            // The group recipes, performed by a team's group tooling that speaks to the coordinator itself (consumer-bound qualification, S7c successors): the same tool
+            // on the Go reference binding is held to the same fixtures, honest and defective.
+            new Case("offset-commit-retry", new Catalogue.Reference(Catalogue.OFFSET, "9"), group(GroupClientBinding.Defect.NONE)),
+            new Case("offset-commit-retry-coordinator-move", new Catalogue.Reference(Catalogue.OFFSET, "10"), group(GroupClientBinding.Defect.NONE)),
+            new Case("offset-commit-retry-accepts-every-commit", new Catalogue.Reference(Catalogue.OFFSET, "9"), group(GroupClientBinding.Defect.REPORTS_EVERY_COMMIT_AS_ACCEPTED)),
+            new Case("coordinator-discovery", new Catalogue.Reference(Catalogue.DISCOVERY, "3"), group(GroupClientBinding.Defect.NONE)),
+            new Case("coordinator-discovery-wrong-coordinator", new Catalogue.Reference(Catalogue.DISCOVERY, "3"), group(GroupClientBinding.Defect.NAMES_THE_WRONG_COORDINATOR)),
+            new Case("coordinator-discovery-unreported", new Catalogue.Reference(Catalogue.DISCOVERY, "3"), group(GroupClientBinding.Defect.FORGETS_TO_REPORT_EXCHANGES)),
+            new Case("partial-offset-commit", new Catalogue.Reference(Catalogue.PARTIAL_COMMIT, "4"), group(GroupClientBinding.Defect.NONE)),
+            new Case("partial-offset-commit-another-offset", new Catalogue.Reference(Catalogue.PARTIAL_COMMIT, "4"), group(GroupClientBinding.Defect.COMMITS_ANOTHER_OFFSET)),
+            // The read, poll and commit families, performed by a team's consumer application (consumer-bound qualification, S21): a directly assigned consumer that resets by a
+            // policy and asks a broker for the offsets of the log, and a member of a consumer group that consumes, commits and leaves.
+            new Case("direct-consumer-retention", ConsumerBindingWorkflowTest.RETENTION, consumer(ConsumerClientBinding.Defect.NONE)),
+            new Case("direct-consumer-retention-unreported", ConsumerBindingWorkflowTest.RETENTION, () -> new UnreportingBinding(new ConsumerClientBinding(ConsumerClientBinding.Defect.NONE))),
+            new Case("direct-consumer-retention-skips-the-poll", ConsumerBindingWorkflowTest.RETENTION, consumer(ConsumerClientBinding.Defect.SKIPS_THE_POLL)),
+            new Case("direct-consumer-retention-shifted-offsets", ConsumerBindingWorkflowTest.RETENTION, consumer(ConsumerClientBinding.Defect.REPORTS_SHIFTED_OFFSETS)),
+            new Case("group-member-lifecycle", ConsumerBindingWorkflowTest.LIFECYCLE, consumer(ConsumerClientBinding.Defect.NONE)),
+            new Case("group-member-lifecycle-unreported", ConsumerBindingWorkflowTest.LIFECYCLE, () -> new UnreportingBinding(new ConsumerClientBinding(ConsumerClientBinding.Defect.NONE))),
+            // The exact Produce request over raw protocol frames on the connection to the leader, beside the application's own publisher and a read of the log.
+            new Case("wire-produce-replica-shortfall", ConsumerBindingWorkflowTest.SHORTFALL, consumer(ConsumerClientBinding.Defect.NONE)),
+            new Case("wire-produce-replica-shortfall-unreported", ConsumerBindingWorkflowTest.SHORTFALL, () -> new UnreportingBinding(new ConsumerClientBinding(ConsumerClientBinding.Defect.NONE))),
+            new Case("wire-produce-duplicate-sequence", ConsumerBindingWorkflowTest.DUPLICATE, consumer(ConsumerClientBinding.Defect.NONE)),
+            new Case("wire-produce-replica-shortfall-accepts-every-produce", ConsumerBindingWorkflowTest.SHORTFALL, consumer(ConsumerClientBinding.Defect.ACCEPTS_EVERY_PRODUCE)),
+            new Case("wire-produce-duplicate-sequence-accepts-every-produce", ConsumerBindingWorkflowTest.DUPLICATE, consumer(ConsumerClientBinding.Defect.ACCEPTS_EVERY_PRODUCE)),
+            new Case("wire-produce-duplicate-sequence-unreported", ConsumerBindingWorkflowTest.DUPLICATE, () -> new UnreportingBinding(new ConsumerClientBinding(ConsumerClientBinding.Defect.NONE))));
+
+    private static java.util.function.Supplier<studio.goodlabs.kafka.kestrel.api.OperationBinding> consumer(ConsumerClientBinding.Defect defect) { return () -> new ConsumerClientBinding(defect); }
+
+    private static java.util.function.Supplier<studio.goodlabs.kafka.kestrel.api.OperationBinding> group(GroupClientBinding.Defect defect) { return () -> new GroupClientBinding(defect); }
+
+    /**
+     * A receipt the tool never reported ends the remote run at the invocation that lacks it (the host admits each receipt as it arrives), while the local run is
+     * ended by the engine at the next checkpoint it reaches, so the lane story before the same INVALID verdict differs by one checkpoint. The verdict and the
+     * receipts are compared; the story is not, and the difference is recorded in the design notes rather than hidden.
+     */
+    private static final java.util.Set<String> LANE_STORY_NOT_COMPARED = java.util.Set.of("coordinator-discovery-unreported", "acknowledged-durability-unreported",
+            "metadata-produce-fetch-roundtrip-unreported", "request-triggered-leader-move-unreported", "leader-move-retry-unreported",
+            "direct-consumer-retention-unreported", "group-member-lifecycle-unreported", "wire-produce-replica-shortfall-unreported", "wire-produce-duplicate-sequence-unreported");
 
     private static String partitionOffsetValue(int partition, long offset, String value) { return partition + "@" + offset + "=" + value; }
 
@@ -94,6 +147,7 @@ class RemoteBindingEquivalenceTest {
         out.append("outcome ").append(outcome instanceof ScenarioOutcome.Passed ? "PASSED" : outcome instanceof ScenarioOutcome.Failed ? "FAILED" : outcome.getClass().getSimpleName().toUpperCase()).append('\n');
         assertions.stream().sorted(Comparator.comparing(AssertionResult::assertion)).forEach(a -> out.append("assertion ").append(a.assertion()).append(' ').append(a.passed()).append('\n'));
         for (var event : run.events().after(0)) {
+            if (LANE_STORY_NOT_COMPARED.contains(c.file())) break;
             if (event instanceof RunEvent.CheckpointArrived arrived) out.append("lane arrived:").append(arrived.checkpoint()).append('\n');
             else if (event instanceof RunEvent.CheckpointResumed resumed) out.append("lane resumed:").append(resumed.checkpoint()).append('\n');
             else if (event instanceof RunEvent.InterventionRecorded recorded) out.append("lane intervention:").append(recorded.checkpoint()).append('\n');
@@ -104,27 +158,49 @@ class RemoteBindingEquivalenceTest {
             if (report instanceof WorkloadObservationBundle bundle) reports.addAll(bundle.reports()); else reports.add(report);
         });
         for (var report : reports) {
+            if (report instanceof studio.goodlabs.kafka.kestrel.domain.assertion.ProtocolExchangeReport exchanges) {
+                for (var receipt : exchanges.receipts()) {
+                    if (receipt instanceof studio.goodlabs.kafka.kestrel.domain.assertion.ProtocolExchangeReport.Metadata m) {
+                        out.append("metadata ").append(m.action().value()).append(' ').append(m.topic()).append(" error=").append(m.error()).append(" partitions=")
+                                .append("[" + String.join(" ", m.partitions().stream().map(p -> p.partition() + ":" + p.error()).sorted().toList()) + "]").append(" brokers=").append(m.brokers().size()).append('\n');
+                    }
+                }
+            }
+        }
+        // The exact-wire group answers, the coordinator lookups and the multi-partition offset answers the client reports (sorted: the order of the families is not part of the shape).
+        var answers = new ArrayList<String>();
+        for (var report : reports) {
+            if (report instanceof studio.goodlabs.kafka.kestrel.domain.assertion.ActorWireReport wires) {
+                for (var response : wires.responses())
+                    answers.add("wire " + response.action().value() + " " + response.kind().name() + " errors=" + response.errors() + " offset=" + (response.offset().isPresent() ? response.offset().getAsLong() : "none"));
+            } else if (report instanceof studio.goodlabs.kafka.kestrel.domain.assertion.CoordinatorDiscoveryReport discovery) {
+                for (var lookup : discovery.lookups())
+                    answers.add("lookup " + lookup.action().value() + " " + lookup.kind().name() + " v" + lookup.version() + " attempts=" + lookup.attempts() + " preceding=" + lookup.precedingErrors()
+                            + " keys=" + lookup.keys().stream().map(k -> k.key() + ":" + k.error() + "@" + k.node()).toList());
+            } else if (report instanceof studio.goodlabs.kafka.kestrel.domain.assertion.PartitionedOffsetReport partitioned) {
+                for (var receipt : partitioned.receipts())
+                    answers.add("offsets " + receipt.action().value() + " " + receipt.results().stream().map(r -> r.partition() + ":" + r.error() + "@" + (r.absent() ? "absent" : r.offset())).toList());
+            }
+        }
+        answers.stream().sorted().forEach(line -> out.append(line).append('\n'));
+        for (var report : reports) {
             if (report instanceof ActorReadReport reads) {
                 for (var read : reads.reads()) {
-                    var records = read.records().stream().map(r -> partitionOffsetValue(r.partition(), r.offset(), r.value())).toList();
+                    // a read across partitions promises no order between them
+                    var records = read.records().stream().map(r -> partitionOffsetValue(r.partition(), r.offset(), r.value())).sorted().toList();
                     out.append("read ").append(read.action().value()).append(' ').append(read.kind().name()).append(' ').append(read.isolation().name())
                             .append(" [").append(String.join(" ", records)).append("]\n");
                 }
             }
         }
         for (var report : reports) {
-            if (report instanceof studio.goodlabs.kafka.kestrel.domain.assertion.ProtocolExchangeReport exchanges) {
-                for (var receipt : exchanges.receipts()) {
-                    if (receipt instanceof studio.goodlabs.kafka.kestrel.domain.assertion.ProtocolExchangeReport.Metadata m) {
-                        out.append("metadata ").append(m.action().value()).append(' ').append(m.topic()).append(" error=").append(m.error()).append(" partitions=")
-                                .append(m.partitions().stream().map(p -> p.partition() + ":" + p.error()).toList()).append(" brokers=").append(m.brokers().size()).append('\n');
-                    }
-                }
-            }
-        }
-        for (var report : reports) {
             if (report instanceof ClientOperationReport operations) {
                 for (var receipt : operations.receipts()) {
+                    if (receipt instanceof ClientOperationReport.Began began) { out.append("began ").append(began.action().value()).append(" completed=").append(began.completed()).append('\n'); continue; }
+                    if (receipt instanceof ClientOperationReport.Ended ended) {
+                        out.append("ended ").append(ended.action().value()).append(" commit=").append(ended.commit()).append(" completed=").append(ended.completed()).append('\n');
+                        continue;
+                    }
                     var acks = receipt instanceof ClientOperationReport.Produced produced ? produced.acks() : List.of(((ClientOperationReport.Seeded) receipt).ack());
                     out.append("sent ").append(receipt.action().value()).append(" [")
                             .append(String.join(" ", acks.stream().map(a -> a.acknowledged() ? partitionOffsetValue(a.partition(), a.offset(), a.value()) : a.partition() + "@failed=" + a.value()).toList()))
@@ -140,10 +216,27 @@ class RemoteBindingEquivalenceTest {
                         out.append("acknowledged ").append(acknowledged.action().value()).append(" [").append(String.join(" ", acks)).append("]\n");
                     } else if (receipt instanceof ControlLaneReport.Quiet quiet) {
                         out.append("quiet ").append(quiet.action().value()).append(" completions=").append(quiet.completions()).append('\n');
+                    } else if (receipt instanceof ControlLaneReport.Values values) {
+                        out.append("values ").append(values.action().value()).append(" [").append(String.join(" ", values.values())).append("] errors=").append(values.errors().size()).append('\n');
                     }
                 }
             }
         }
+        // What the consumer reports it polled and committed, record by record (a read across partitions promises no order between them).
+        var consumed = new ArrayList<String>();
+        for (var report : reports) {
+            if (report instanceof studio.goodlabs.kafka.kestrel.domain.assertion.NativeConsumerReport polls) {
+                for (var receipt : polls.receipts()) {
+                    if (receipt instanceof studio.goodlabs.kafka.kestrel.domain.assertion.NativeConsumerReport.Poll poll) {
+                        consumed.add("poll " + poll.action().value() + " [" + String.join(" ", poll.records().stream().map(r -> partitionOffsetValue(r.partition(), r.offset(), r.value())).sorted().toList())
+                                + "] errors=" + poll.kafkaCodes());
+                    } else if (receipt instanceof studio.goodlabs.kafka.kestrel.domain.assertion.NativeConsumerReport.Commit commit) {
+                        consumed.add("commit " + commit.action().value());
+                    }
+                }
+            }
+        }
+        consumed.stream().sorted().forEach(line -> out.append(line).append('\n'));
         return out.toString();
     }
 

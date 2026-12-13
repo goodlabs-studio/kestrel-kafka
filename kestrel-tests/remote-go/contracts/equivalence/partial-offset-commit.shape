@@ -1,0 +1,19 @@
+experiment consumer.partial-offset-commit 4
+digest sha-256:48c1593b828e9afff23380e05fadd944bd28d5f804fcad304b7a786dfa9f56c6
+outcome PASSED
+assertion fault-applied:partial-commit=1 true
+assertion only successful partition commit is stored true
+assertion partition offsets committer/partitioned-offset-commit-1 true
+assertion partition offsets committer/partitioned-offset-fetch-1 true
+assertion required action answers true
+assertion required wire responses true
+lane arrived:ready
+lane resumed:ready
+lane arrived:primed
+lane resumed:primed
+lane arrived:committed
+lane resumed:committed
+metadata wire-metadata-1 t error=0 partitions=[0:0 1:0] brokers=2
+offsets partitioned-offset-commit-1 [0:0@100, 1:-1@101]
+offsets partitioned-offset-fetch-1 [0:0@100, 1:0@absent]
+wire group-exchange-1 GROUP errors=[0] offset=none

@@ -365,6 +365,7 @@ public final class HostCore {
             all.add(studio.goodlabs.kafka.kestrel.definition.ScenarioFeatureRequirements.STATE_INVARIANTS);
             all.add(studio.goodlabs.kafka.kestrel.definition.ScenarioFeatureRequirements.EXACT_WIRE_VERSIONS);
             all.add(ActorWireReports.FEATURE);
+            all.add(studio.goodlabs.kafka.kestrel.definition.ScenarioFeatureRequirements.ACTION_ANSWERS);
             all.add("scenario.assert.offset-commit-retry.v1");
             all.add("scenario.assert.topology-recovery.v1");
         }
@@ -1878,13 +1879,7 @@ public final class HostCore {
         try {
             // The structural judgement first, which asks nothing of any backend: a plan this host cannot export is refused here, and the target is not asked.
             preflight = judge.scenarios().preflight(judged, studio.goodlabs.kafka.kestrel.api.Preflight.Depth.STRUCTURAL);
-            var hostLimit = request.getBindingCase() == RemoteProto.PreflightRunRequest.BindingCase.MANAGED_EXECUTOR
-                    && preflight.definition().status() == studio.goodlabs.kafka.kestrel.api.Preflight.Status.ESTABLISHED
-                    && preflight.binding().status() == studio.goodlabs.kafka.kestrel.api.Preflight.Status.ESTABLISHED
-                    && preflight.executor().status() == studio.goodlabs.kafka.kestrel.api.Preflight.Status.ESTABLISHED
-                    ? ManagedCompletions.hostRefusal(definition) : java.util.Optional.<studio.goodlabs.kafka.kestrel.domain.outcome.ScenarioOutcome.Unsupported>empty();
-            if (hostLimit.isPresent()) preflight = RemotePreflight.refuseExecutor(preflight, hostLimit.get(), depth);
-            else if (depth == studio.goodlabs.kafka.kestrel.api.Preflight.Depth.TARGET) preflight = judge.scenarios().preflight(judged, depth);
+            if (depth == studio.goodlabs.kafka.kestrel.api.Preflight.Depth.TARGET) preflight = judge.scenarios().preflight(judged, depth);
         }
         catch (IllegalStateException mismatch) {
             throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_INFRASTRUCTURE, mismatch.getMessage());

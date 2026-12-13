@@ -100,6 +100,10 @@ func TestC257_aBareWaitIsPerformedByTheHostAndNeverHandedToTheConsumerAndAnObser
 	acks.Kind = &remotev1.ActorAction_AwaitAcks{AwaitAcks: &remotev1.ActorWait{Actor: "writer", TimeoutMillis: 5000}}
 	closeAction.Kind = &remotev1.ActorAction_Close{Close: writer}
 	d := scenarioDefinition("c256-quiet")
+	// what the interval and the drained sends must show is the definition's statement, never the request's (S21)
+	d.Assertions = append(d.Assertions, &remotev1.ScenarioAssertion{Kind: &remotev1.ScenarioAssertion_ActionAnswer{ActionAnswer: &remotev1.ActionAnswerAssertion{Answers: []*remotev1.ActionAnswer{
+		{Action: named("quiet"), Answer: &remotev1.ActionAnswer_NoCompletion{NoCompletion: &remotev1.ActionOutcomeAnswer{}}},
+		{Action: named("acks"), Answer: &remotev1.ActionAnswer_AllAcknowledged{AllAcknowledged: &remotev1.ActionOutcomeAnswer{}}}}}}})
 	d.Workload = actorPlan(&remotev1.ActorWorkload{Topic: "t",
 		Actors:  []*remotev1.WorkloadActor{{Id: "writer", Role: remotev1.WorkloadActorRole_WORKLOAD_ACTOR_ROLE_PRODUCER, MaxInflight: 1}},
 		Actions: []*remotev1.ActorAction{open, queue, quiet, acks, closeAction}})

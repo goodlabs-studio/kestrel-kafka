@@ -5,6 +5,7 @@
 
 package studio.goodlabs.kafka.kestrel.tests.kfake;
 
+import studio.goodlabs.kafka.kestrel.domain.scenario.OperationRequest;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import io.grpc.Grpc;
@@ -136,7 +137,7 @@ class ManagedHostWorkflowTest {
             assertThat(providers.getExecutors(0).getReference()).isEqualTo(reference());
             assertThat(providers.getExecutors(0).getClientProfile().getLibrary()).startsWith("apache-kafka-java/");
 
-            var definition = definition(wire, LOST_RESPONSE, "3");
+            var definition = definition(wire, LOST_RESPONSE, "4");
             var ready = wire.scenarios().preflightRun(RemoteProto.PreflightRunRequest.newBuilder().setDefinition(definition).addRequiredFeatures("scenario.workload-contract.v1")
                     .setTarget(target()).setManagedExecutor(reference()).addAllRequiredFeatures(wire.features()).build());
             // At target depth the host asked the real kfake backend its static question: established, never qualification.
@@ -174,7 +175,7 @@ class ManagedHostWorkflowTest {
 
     @Test void theSameKeyWithAnotherModeOrProviderConflictsAndAnUnknownProviderCreatesNothing() throws Exception {
         withHost(List.of(new KafkaActorExecutorProvider()), wire -> {
-            var definition = definition(wire, LOST_RESPONSE, "3");
+            var definition = definition(wire, LOST_RESPONSE, "4");
             var managed = RemoteProto.CreateManagedRunRequest.newBuilder().setIdempotencyKey("conflict-1").setDefinition(definition).addRequiredFeatures("scenario.workload-contract.v1")
                     .setTarget(target()).setExecutor(reference()).addAllRequiredFeatures(wire.features()).build();
             var created = wire.scenarios().createManagedRun(managed);
@@ -234,8 +235,8 @@ class ManagedHostWorkflowTest {
             return new OperationBinding() {
                 @Override public ClientProfile clientProfile() { return delegate.clientProfile(); }
                 @Override public Capabilities capabilities() { return Capabilities.OPERATIONS_ONLY; }
-                @Override public java.util.Optional<String> unsupported(PortableScenario definition, ExecutionTarget target) {
-                    return delegate.unsupported(definition, target);
+                @Override public java.util.Optional<String> unsupported(OperationRequest request, ExecutionTarget target) {
+                    return delegate.unsupported(request, target);
                 }
                 @Override public Session open(ActorWorkload plan, BootstrapEndpoints endpoints, BindingContext context) {
                     return new Session() {
@@ -254,7 +255,7 @@ class ManagedHostWorkflowTest {
     @Test void cancellingAManagedRunStopsItsProviderCleansUpAndRetainsNoCompletion() throws Exception {
         var blocking = new BlockingProvider();
         withHost(List.of(blocking), wire -> {
-            var definition = definition(wire, LOST_RESPONSE, "3");
+            var definition = definition(wire, LOST_RESPONSE, "4");
             var ref = RemoteProto.ManagedExecutorReference.newBuilder().setId("blocking-test").setRevision("1").build();
             var created = wire.scenarios().createManagedRun(RemoteProto.CreateManagedRunRequest.newBuilder().setIdempotencyKey("cancel-1")
                     .setDefinition(definition).addRequiredFeatures("scenario.workload-contract.v1").setTarget(target()).setExecutor(ref).addAllRequiredFeatures(wire.features()).build());
@@ -278,18 +279,18 @@ class ManagedHostWorkflowTest {
                 return new OperationBinding() {
                     @Override public ClientProfile clientProfile() { return ClientProfile.undeclared(); }
                     @Override public Capabilities capabilities() { return Capabilities.OPERATIONS_ONLY; }
-                    @Override public java.util.Optional<String> unsupported(PortableScenario definition, ExecutionTarget target) { return java.util.Optional.empty(); }
+                    @Override public java.util.Optional<String> unsupported(OperationRequest request, ExecutionTarget target) { return java.util.Optional.empty(); }
                     @Override public Session open(ActorWorkload plan, BootstrapEndpoints endpoints, BindingContext context) { throw new AssertionError("a refused plan must never be provisioned or opened"); }
                 };
             }
         };
     }
 
-    @Test void aPlanWhoseCompletionTheHostCannotExportIsRefusedBeforeProvisioningAndTheCanonicalAdmissionIsNotNarrowed() throws Exception {
+    @Test void theHostRefusesNoPlanTheCanonicalAdmissionAdmitsBecauseOfTheCompletionItWouldHaveToExport() throws Exception {
         withHost(List.of(permissive()), wire -> {
             var executor = RemoteProto.ManagedExecutorReference.newBuilder().setId("permissive-test").setRevision("1").build();
             var listed = wire.catalogue().listScenarioDescriptors(RemoteProto.ListScenarioDescriptorsRequest.newBuilder().addRequiredFeatures("scenario.workload-contract.v1").addAllRequiredFeatures(wire.features()).build());
-            int refused = 0, admitted = 0;
+            int admitted = 0;
             for (var entry : listed.getDescriptorsList()) {
                 var known = studio.goodlabs.kafka.kestrel.domain.scenario.Catalogue.list().stream()
                         .filter(e -> e.id().equals(entry.getId()) && e.revision().equals(entry.getRevision())).findFirst().orElseThrow();
@@ -301,21 +302,10 @@ class ManagedHostWorkflowTest {
                         permissive().create());
                 if (canonical.isPresent()) continue; // not admitted by the canonical Java contract either
                 var response = wire.scenarios().preflightRun(request);
-                if (response.getStatus() == RemoteProto.PreflightStatus.PREFLIGHT_STATUS_REFUSED) {
-                    refused++;
-                    assertThat(response.getRefusal().getStage()).isEqualTo(RemoteProto.UnsupportedStage.UNSUPPORTED_STAGE_PREFLIGHT);
-                    assertThat(response.getRefusal().getDetail()).contains("cannot export");
-                    // Creating the run is the same refusal as a terminal UNSUPPORTED run: nothing provisioned, nothing opened.
-                    var created = wire.scenarios().createManagedRun(RemoteProto.CreateManagedRunRequest.newBuilder()
-                            .setIdempotencyKey("refused-" + entry.getId() + "@" + entry.getRevision()).setDefinition(request.getDefinition()).addRequiredFeatures("scenario.workload-contract.v1").setTarget(target())
-                            .setExecutor(executor).addAllRequiredFeatures(wire.features()).build());
-                    var done = await(wire, created.getCreateRun().getRunId(), r -> r.getState() == RemoteProto.RunState.RUN_STATE_TERMINAL);
-                    assertThat(done.getOutcome().getKind()).isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_UNSUPPORTED);
-                    assertThat(done.getBootstrapServersList()).isEmpty();
-                    assertThat(done.hasActorReport()).as("no evidence was invented").isFalse();
-                } else admitted++;
+                assertThat(response.getStatus()).as("%s@%s: the host exports every receipt family, so it adds no refusal of its own", entry.getId(), entry.getRevision())
+                        .isNotEqualTo(RemoteProto.PreflightStatus.PREFLIGHT_STATUS_REFUSED);
+                admitted++;
             }
-            assertThat(refused).as("the catalogue has plans the Java contract admits but this host cannot export").isPositive();
             assertThat(admitted).as("exportable plans stay admitted").isPositive();
         });
     }
@@ -324,7 +314,7 @@ class ManagedHostWorkflowTest {
     private static List<studio.goodlabs.kafka.kestrel.domain.scenario.Catalogue.Reference> admittedByTheProvider() {
         var executor = new KafkaActorExecutor();
         var target = new ExecutionTarget("kfake", java.util.Map.of());
-        return AdmittedPlans.of(e -> executor.unsupported(e.definition(), target).isEmpty()).stream().map(AdmittedPlans.Plan::reference).toList();
+        return AdmittedPlans.of(e -> executor.unsupported(OperationRequest.of(e.definition()), target).isEmpty()).stream().map(AdmittedPlans.Plan::reference).toList();
     }
 
     /**

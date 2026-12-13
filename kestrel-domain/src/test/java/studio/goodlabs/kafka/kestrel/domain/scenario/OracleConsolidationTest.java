@@ -34,26 +34,26 @@ class OracleConsolidationTest {
 
     /** Every catalogue family that stated one of those facts with a specialised oracle, at the revision that did and at the one that states it generically. */
     private static final Map<String, String[]> CONSOLIDATED = new TreeMap<>(Map.ofEntries(
-            Map.entry("consumer.coordinator-move-join", new String[] {"3", "4"}),
-            Map.entry("consumer.coordinator-move-sync", new String[] {"3", "4"}),
-            Map.entry("consumer.coordinator-move-leave", new String[] {"3", "4"}),
-            Map.entry("consumer.classic-wire-lifecycle", new String[] {"3", "4"}),
-            Map.entry("consumer.group-authorization-retained", new String[] {"3", "4"}),
-            Map.entry("consumer.applied-commit-timeout-retained", new String[] {"3", "4"}),
-            Map.entry("consumer.static-member-intervention", new String[] {"2", "3"}),
-            Map.entry("consumer.commit-coordinator-loading", new String[] {"2", "3"}),
-            Map.entry("consumer.membership-errors-then-move", new String[] {"2", "3"}),
-            Map.entry("transaction.coordinator-discovery", new String[] {"2", "3"}),
-            Map.entry("consumer.mixed-coordinator-discovery", new String[] {"3", "4"}),
-            Map.entry("coordinator.ordered-directory-batches", new String[] {"1", "2"}),
-            Map.entry("consumer.group-capacity-retained", new String[] {"2", "3"}),
-            Map.entry("consumer.late-join-after-removal", new String[] {"2", "3"}),
-            Map.entry("consumer.retired-generation-late-heartbeat", new String[] {"2", "3"}),
-            Map.entry("transaction.leader-crash-atomicity", new String[] {"3", "4"}),
-            Map.entry("transaction.coordinator-restart-atomicity", new String[] {"3", "4"}),
-            Map.entry("transaction.coordinator-restart-abort", new String[] {"4", "5"}),
-            Map.entry("consumer.duplicate-static-fencing", new String[] {"2", "3"}),
-            Map.entry("consumer.coordinator-outage-expiry", new String[] {"2", "3"})));
+            Map.entry("consumer.coordinator-move-join", new String[] {"3", "5"}),
+            Map.entry("consumer.coordinator-move-sync", new String[] {"3", "5"}),
+            Map.entry("consumer.coordinator-move-leave", new String[] {"3", "5"}),
+            Map.entry("consumer.classic-wire-lifecycle", new String[] {"3", "5"}),
+            Map.entry("consumer.group-authorization-retained", new String[] {"3", "5"}),
+            Map.entry("consumer.applied-commit-timeout-retained", new String[] {"3", "5"}),
+            Map.entry("consumer.static-member-intervention", new String[] {"2", "4"}),
+            Map.entry("consumer.commit-coordinator-loading", new String[] {"2", "4"}),
+            Map.entry("consumer.membership-errors-then-move", new String[] {"2", "4"}),
+            Map.entry("transaction.coordinator-discovery", new String[] {"2", "4"}),
+            Map.entry("consumer.mixed-coordinator-discovery", new String[] {"3", "5"}),
+            Map.entry("coordinator.ordered-directory-batches", new String[] {"1", "3"}),
+            Map.entry("consumer.group-capacity-retained", new String[] {"2", "5"}),
+            Map.entry("consumer.late-join-after-removal", new String[] {"2", "5"}),
+            Map.entry("consumer.retired-generation-late-heartbeat", new String[] {"2", "5"}),
+            Map.entry("transaction.leader-crash-atomicity", new String[] {"3", "7"}),
+            Map.entry("transaction.coordinator-restart-atomicity", new String[] {"3", "6"}),
+            Map.entry("transaction.coordinator-restart-abort", new String[] {"4", "6"}),
+            Map.entry("consumer.duplicate-static-fencing", new String[] {"2", "5"}),
+            Map.entry("consumer.coordinator-outage-expiry", new String[] {"2", "4"})));
 
     @Test
     void theSpecialisedOraclesTheGenericInvariantsReplaceAreGone() {
@@ -87,6 +87,8 @@ class OracleConsolidationTest {
             var entry = Catalogue.instantiate(id, CONSOLIDATED.get(id)[1], Map.of());
             int index = 0;
             for (var a : entry.scenario().assertions()) {
+                // the statement of what each client operation must answer (S21) is a later addition that the predecessors could not have recorded
+                if (a instanceof studio.goodlabs.kafka.kestrel.domain.assertion.ActionAnswerOracle) continue;
                 var evidence = a instanceof studio.goodlabs.kafka.kestrel.domain.assertion.EvidenceAssertion e ? e : null;
                 String witnesses = evidence == null ? "-" : evidence.witnesses().stream().map(r -> r.name() + ":" + r.kind() + ":" + r.minimum())
                         .collect(java.util.stream.Collectors.joining(","));

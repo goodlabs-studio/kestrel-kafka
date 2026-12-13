@@ -109,8 +109,6 @@ public final class Catalogue {
         private static Scenario statingJudged(Scenario scenario, Optional<ActorWorkload> plan) {
             if (plan.isEmpty()) return scenario;
             var assertions = new ArrayList<>(scenario.assertions());
-            if (assertions.stream().noneMatch(ActorReadOracle.class::isInstance)) ActorReadAdmission.oracle(plan.get()).ifPresent(assertions::add);
-            if (assertions.stream().noneMatch(ActorWireOracle.class::isInstance)) ActorWireAdmission.oracle(plan.get()).ifPresent(assertions::add);
             if (assertions.stream().noneMatch(ClientOperationOracle.class::isInstance)) ClientOperationAdmission.oracle(plan.get()).ifPresent(assertions::add);
             if (assertions.size() == scenario.assertions().size()) return scenario;
             return new Scenario(scenario.name(), scenario.cluster(), scenario.requirements(), scenario.steps(), assertions, scenario.deadline(),
@@ -255,9 +253,184 @@ public final class Catalogue {
     static final String WIRE_INSTRUCTION = "Exact-wire responses are judged: for each exact-wire request of the plan (Produce, ListOffsets, partition read, group, transaction or routing request), "
             + "report the Kafka error code(s) of the response you actually received and, where the response answers an offset, that offset. "
             + "Completing without that report, or with a differing response, is never a pass.";
+    /**
+     * The entries whose actions no longer embed the response they expect and whose definitions state it instead (#525, S21) are registered only as the
+     * revision that does, one revision after the one whose digest named the expectation inside the request. The recipes build the statements themselves, so
+     * like {@link #STATE_FACT_IDS} this adds no obligation: it records that the definition, and with it its digest, changed, and the earlier revision is retired.
+     */
+    private static final Set<String> EXPECTATION_IDS = Set.of(
+            "coordinator.ordered-directory-batches", "transaction.coordinator-discovery",
+            "produce.after-append-replica-shortfall", "produce.duplicate-sequence-relay", "consumer.coordinator-move-join",
+            "consumer.coordinator-move-sync", "consumer.coordinator-move-commit", "consumer.coordinator-move-fetch",
+            "consumer.coordinator-move-leave", "consumer.classic-wire-lifecycle", "consumer.coordinator-loading-retained",
+            "consumer.coordinator-unavailable-rediscovery", "consumer.group-authorization-retained", "consumer.applied-commit-timeout-retained",
+            "transaction.wire-commit-abort-continuity", "transaction.wire-repeated-abort", "transaction.wire-competing-sockets",
+            "transaction.wire-unknown-producer-reinit", "transaction.wire-wrong-epoch-recovery", "transaction.wire-fenced-end-relay",
+            "fetch.fenced-epoch-relay", "fetch.future-epoch-relay", "consumer.transactional-offset-stability",
+            "consumer.mixed-coordinator-discovery", "consumer.mixed-offset-fetch", "fetch.triggered-leader-move",
+            "produce.replica-shortfall-before-apply", "consumer.group-capacity-retained", "transaction.overlapping-init-fencing",
+            "consumer.departed-offset-commit", "metadata.topic-incarnation", "consumer.late-join-after-removal",
+            "consumer.retired-generation-late-heartbeat", "fetch.live-fenced-epoch", "fetch.retention-reset-policy",
+            "fetch.retention-mid-read");
+    /**
+     * The entries whose client operations no longer embed the answer they expect (#525, S21, second tranche: native offset lookups, member and offset requests,
+     * epoch lookups, exact Metadata, topic administration, throttle probes, batched Produce, Produce attempts, commit attempts and consumer errors) and whose
+     * definitions state it in an action answer assertion are registered only as the revision that does, one revision after the revision that named the answer
+     * inside the request; the earlier revision is retired.
+     */
+    private static final Set<String> ACTION_ANSWER_IDS = Set.of(
+            "admin.expand-alter-topic", "admin.multi-resource-create-topics", "admin.multi-resource-delete-topics",
+            "admin.not-controller-recovery", "admin.validate-only", "client.throttle-response-and-recovery",
+            "consumer.departed-offset-commit", "consumer.duplicate-static-fencing", "consumer.group-retention-disconnected",
+            "consumer.isolated-coordinator-move", "consumer.late-join-after-removal", "consumer.native-broker-outage",
+            "consumer.retired-generation-late-heartbeat", "fetch.compaction-offset-gaps", "metadata.absent-leader-recovery",
+            "metadata.auto-create-transient", "metadata.broker-directory-omission", "metadata.deleted-subscription-topic",
+            "metadata.election-window", "metadata.leader-epoch-history", "metadata.missing-topic-bounded",
+            "metadata.offline-replica-routing", "metadata.partition-growth-live-clients", "metadata.pipeline-fifo",
+            "metadata.pipeline-isolation", "metadata.topic-incarnation", "produce.delivery-timeout-outage",
+            "produce.graceful-leader-restart", "produce.invalid-epoch-recovery", "produce.leader-outage-bootstrap-up",
+            "produce.mixed-topic-outcomes", "produce.native-all-broker-outage", "produce.native-broker-outage",
+            "produce.oversized-terminal", "produce.replica-shortfall-before-apply", "produce.spurious-unknown-topic",
+            "produce.topic-authorization-isolation", "produce.two-topic-leader-move", "transaction.abortable-end-recovery",
+            "transaction.abortable-produce-recovery", "transaction.broker-timeout-recovery", "transaction.classic-coordinator-move",
+            "transaction.competing-producer-fencing", "transaction.invalid-epoch-end", "transaction.invalid-epoch-enrol",
+            "transaction.invalid-state-end", "transaction.invalid-state-enrol", "transaction.producer-fenced-end",
+            "transaction.producer-fenced-enrol", "transaction.rejected-end-reuse");
+    /**
+     * The entries whose plans hold data reads and are registered through the generic revision shift (#525, S21, third tranche: the read input model; the typed recipes of
+     * {@link RecipeCatalogue} move their own revision). A read asks for a topic, a partition, an isolation, an extent and a
+     * duration and no longer holds the records, values or visibility it expects: the definition's read assertion states them. Such an entry is registered only as the
+     * revision whose reads are inputs, one revision after the revision whose requests held their expectations; the earlier revision is retired.
+     */
+    private static final Set<String> READ_INPUT_IDS = Set.of("transaction.rejected-end-reuse",  "fetch.fenced-epoch-relay", "fetch.future-epoch-relay",
+            "metadata.absent-leader-recovery", "metadata.broker-directory-omission",
+            "produce.acknowledgment-modes", "produce.after-append-replica-shortfall", "produce.before-apply-disconnect-idempotent", "produce.before-apply-disconnect-plain",
+            "produce.compressed-leader-roll-gzip", "produce.compressed-leader-roll-lz4", "produce.compressed-leader-roll-snappy",
+            "produce.compressed-leader-roll-zstd", "produce.delivery-timeout-outage", "produce.existing-client-leader-move",
+            "produce.held-head-pipeline", "produce.inflight-backend-disconnect", "produce.invalid-epoch-recovery", "produce.leader-recovery-intervention", "produce.oversized-terminal",
+            "produce.replica-shortfall-before-apply", "produce.sequence-error-route-stability", "produce.spurious-unknown-topic",
+            "produce.stale-leader-answer", "produce.topic-authorization-isolation", "produce.two-topic-leader-move",
+            "transaction.abortable-end-recovery", "transaction.abortable-produce-recovery", "transaction.acknowledged-abort-finality",
+            "transaction.broker-timeout-recovery", "transaction.classic-coordinator-move", "transaction.classic-offset-atomicity",
+            "transaction.classic-protocol-order", "transaction.competing-producer-fencing",
+            "transaction.concurrent-transactions-retry", "transaction.coordinator-restart-abort", "transaction.coordinator-restart-atomicity",
+            "transaction.end-abort-response-loss", "transaction.end-commit-response-loss", "transaction.enrol-response-loss",
+            "transaction.group-coordinator-move-atomicity", "transaction.implicit-offset-atomicity", "transaction.implicit-protocol-order",
+            "transaction.init-response-loss", "transaction.invalid-epoch-end", "transaction.invalid-epoch-enrol",
+            "transaction.invalid-state-end", "transaction.invalid-state-enrol", "transaction.leader-crash-atomicity",
+            "transaction.multi-partition-leader-move", "transaction.native-produce-identity", "transaction.overlapping-init-fencing",
+            "transaction.producer-fenced-end", "transaction.producer-fenced-enrol", "transaction.unknown-producer-recovery",
+            "transaction.wire-commit-abort-continuity", "transaction.wire-competing-sockets", "transaction.wire-fenced-end-relay",
+            "transaction.wire-repeated-abort", "transaction.wire-unknown-producer-reinit", "transaction.wire-wrong-epoch-recovery");
+    /**
+     * The entries that declared an operation whose observation no assertion judged (#525, S21, the mandatory-judgment contract of {@link OperationJudgment}: the
+     * group coordinator bindings of the group-capacity recipe, which no assertion stated anything of) and now state it explicitly, as observed only, are registered
+     * only as the revision that does, one revision after the revision that left the operation unjudged; the earlier revision is retired.
+     */
+    private static final Set<String> MANDATORY_JUDGMENT_IDS = Set.of("consumer.group-capacity-retained");
+    /**
+     * The entries whose awaits, quiet intervals, staged offsets, finalized features, timed Produces and stable offset fetches no longer embed or imply what they must show and whose definitions state it as an action answer instead (#525, S21, fourth tranche) are registered only as the revision that does, one revision after the one whose admission judged it; the earlier revision is retired.
+     */
+    private static final Set<String> OUTCOME_ANSWER_IDS = Set.of(
+            "client.throttle-response-and-recovery",
+            "consumer.transactional-offset-stability",
+            "metadata.concurrent-auto-create",
+            "metadata.create-after-discovery",
+            "metadata.pipeline-fifo",
+            "produce.acks-all-idempotent-rolls",
+            "produce.acks-all-plain-rolls",
+            "produce.crash-after-apply-election",
+            "produce.first-init-loss-unknown-id",
+            "produce.held-head-pipeline",
+            "produce.repeated-leader-flips",
+            "produce.stale-leader-answer",
+            "transaction.abortable-end-recovery",
+            "transaction.abortable-produce-recovery",
+            "transaction.enrol-response-loss",
+            "transaction.implicit-offset-atomicity",
+            "transaction.implicit-protocol-order",
+            "transaction.init-response-loss",
+            "transaction.leader-crash-atomicity");
+    /**
+     * The entries whose raw-Produce awaits, transaction initialization awaits, acknowledgment probes, resolutions and keyed Produces no longer embed what they must show and whose definitions state it instead (#525, S21, fourth tranche) are registered only as the revision that does, one revision after the one whose request or admission judged it; the earlier revision is retired.
+     */
+    private static final Set<String> SEPARATED_OUTCOME_IDS = Set.of(
+            "metadata.partition-growth-live-clients",
+            "produce.acknowledgment-modes",
+            "produce.inflight-backend-disconnect",
+            "transaction.coordinator-restart-atomicity",
+            "transaction.group-coordinator-move-atomicity",
+            "transaction.leader-crash-atomicity",
+            "transaction.overlapping-init-fencing",
+            "transaction.unknown-producer-recovery");
+    /**
+     * The entries whose polls, awaits, observations of a group member and external readbacks no longer embed what they must have returned or seen, and whose definitions state it as an
+     * action answer instead (#525, S21, fifth tranche: the observations that poll or wait until a condition), are registered only as the revision that does, one revision after the one
+     * whose request named the records, values, errors or ownership it expected; the earlier revision is retired.
+     */
+    private static final Set<String> OBSERVATION_IDS = Set.of(
+            "client.broker-incarnation-recovery",
+            "client.broker-retirement-recovery",
+            "client.java37-broker-roll",
+            "client.java4-broker-roll",
+            "client.librdkafka-broker-roll",
+            "client.native-version-broker-roll",
+            "client.new-broker-discovery",
+            "client.sarama-broker-roll",
+            "consumer.commit-coordinator-loading",
+            "consumer.commit-unavailable-isolation",
+            "consumer.cooperative-member-churn",
+            "consumer.coordinator-move-fetch",
+            "consumer.coordinator-outage-expiry",
+            "consumer.duplicate-static-fencing",
+            "consumer.explicit-member-leave",
+            "consumer.group-retention-disconnected",
+            "consumer.isolated-coordinator-move",
+            "consumer.live-illegal-generation",
+            "consumer.live-rebalance-in-progress",
+            "consumer.live-unknown-member",
+            "consumer.membership-errors-then-move",
+            "consumer.native-broker-outage",
+            "consumer.native-classic-lifecycle",
+            "consumer.native-coordinator-move",
+            "consumer.static-member-intervention",
+            "consumer.subscription-all-partitions",
+            "fetch.abandoned-native-poll",
+            "fetch.compaction-offset-gaps",
+            "fetch.concurrent-reader-sessions",
+            "fetch.held-response-leader-move",
+            "fetch.latest-offset-election",
+            "fetch.live-fenced-epoch",
+            "fetch.live-inconsistent-topic-id",
+            "fetch.live-unknown-topic-id",
+            "fetch.retention-mid-read",
+            "fetch.retention-reset-policy",
+            "fetch.sequential-reader-sessions",
+            "fetch.session-epoch-recovery",
+            "fetch.session-id-recovery",
+            "fetch.session-partition-move",
+            "fetch.session-pause-resume",
+            "fetch.session-reuse",
+            "fetch.session-topic-id-recovery",
+            "fetch.successor-fresh-session",
+            "fetch.triggered-leader-move",
+            "fetch.truncation-reset-policy",
+            "metadata.concurrent-auto-create",
+            "metadata.create-after-discovery",
+            "metadata.deleted-subscription-topic",
+            "metadata.leader-unavailable-recovery",
+            "metadata.offline-replica-routing",
+            "metadata.topic-incarnation",
+            "produce.crash-after-apply-election",
+            "produce.graceful-leader-restart",
+            "produce.native-all-broker-outage",
+            "produce.native-broker-outage",
+            "transaction.classic-offset-atomicity",
+            "transaction.group-coordinator-move-atomicity",
+            "transaction.implicit-offset-atomicity");
     private static int enforcements(String id) {
         return (ACTOR_READ_IDS.contains(id) ? 1 : 0) + (ACTOR_WIRE_IDS.contains(id) ? 1 : 0) + (ACTOR_SEND_IDS.contains(id) ? 1 : 0) + (ACTOR_TRANSACTION_IDS.contains(id) ? 1 : 0)
-                + (STATE_FACT_IDS.contains(id) ? 1 : 0);
+                + (STATE_FACT_IDS.contains(id) ? 1 : 0) + (EXPECTATION_IDS.contains(id) ? 1 : 0) + (ACTION_ANSWER_IDS.contains(id) ? 1 : 0) + (MANDATORY_JUDGMENT_IDS.contains(id) ? 1 : 0) + (READ_INPUT_IDS.contains(id) ? 1 : 0) + (OUTCOME_ANSWER_IDS.contains(id) ? 1 : 0) + (SEPARATED_OUTCOME_IDS.contains(id) ? 1 : 0) + (OBSERVATION_IDS.contains(id) ? 1 : 0);
     }
     private static String enforcedRevision(String id, String recipeRevision) {
         return Integer.toString(Integer.parseInt(recipeRevision) + enforcements(id));
@@ -420,11 +593,9 @@ public final class Catalogue {
         var assertions = new ArrayList<>(built.scenario().assertions());
         var instructions = new ArrayList<>(built.instructions());
         if (ACTOR_READ_IDS.contains(id)) {
-            if (assertions.stream().noneMatch(ActorReadOracle.class::isInstance)) assertions.add(ActorReadAdmission.oracle(plan).orElseThrow());
             instructions.add(READ_INSTRUCTION);
         }
         if (ACTOR_WIRE_IDS.contains(id)) {
-            if (assertions.stream().noneMatch(ActorWireOracle.class::isInstance)) assertions.add(ActorWireAdmission.oracle(plan).orElseThrow());
             instructions.add(WIRE_INSTRUCTION);
         }
         if (ACTOR_SEND_IDS.contains(id)) {

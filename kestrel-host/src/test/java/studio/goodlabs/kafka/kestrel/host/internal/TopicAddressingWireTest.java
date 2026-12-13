@@ -44,10 +44,10 @@ class TopicAddressingWireTest {
         var record = new ActorWorkload.Record(new ActorWorkload.Fixed(1), "v");
         return List.of(
                 new ActorWorkload.Produce("p", List.of(record), 30_000, topic),
-                new ActorWorkload.WireProduce("w", 1, 7, "v", 0, 20_000, topic),
-                new ActorWorkload.WireAcksProduce("w", 1, 7, 1, "v", ActorWorkload.AcksMode.ACKED, 20_000, topic),
-                new ActorWorkload.WireListOffset("w", 1, 7, -1, 1, 20_000, topic),
-                new ActorWorkload.WirePartitionRead("w", 1, ActorWorkload.PartitionReadOperation.LIST_OFFSETS, 7, -1, 0, 20_000, Optional.empty(), 0, OptionalLong.empty(), false, "", topic),
+                new ActorWorkload.WireProduce("w", 1, 7, "v", 20_000, topic),
+                new ActorWorkload.WireAcksProduce("w", 1, 7, 1, "v", false, 20_000, topic),
+                new ActorWorkload.WireListOffset("w", 1, 7, -1, 20_000, topic),
+                new ActorWorkload.WirePartitionRead("w", 1, ActorWorkload.PartitionReadOperation.LIST_OFFSETS, 7, -1, 20_000, Optional.empty(), 0, topic),
                 new ActorWorkload.NoCommittedRecords(1, 1_000, topic));
     }
 

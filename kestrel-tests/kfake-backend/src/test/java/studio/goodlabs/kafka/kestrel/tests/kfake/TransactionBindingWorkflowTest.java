@@ -33,7 +33,7 @@ import studio.goodlabs.kafka.kestrel.domain.scenario.Catalogue;
 class TransactionBindingWorkflowTest {
     private static final Duration BOUND = Duration.ofMinutes(3);
     private static final RunPolicy JUDGED = RunPolicy.defaults().withEvidence(RunPolicy.EvidenceRetention.RETAIN_JUDGED_EVIDENCE);
-    private static final Catalogue.Reference RECIPE = new Catalogue.Reference(Catalogue.TRANSACTION, "7");
+    private static final Catalogue.Reference RECIPE = new Catalogue.Reference(Catalogue.TRANSACTION, "8");
 
     private static ExecutionTarget target(SidecarProcess sidecar) { return new ExecutionTarget("kfake", Map.of("address", sidecar.address())); }
 

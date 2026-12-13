@@ -28,7 +28,6 @@ import studio.goodlabs.kafka.kestrel.domain.compatibility.KafkaTarget;
 import studio.goodlabs.kafka.kestrel.domain.identity.ActionId;
 import studio.goodlabs.kafka.kestrel.domain.identity.TopicRef;
 import studio.goodlabs.kafka.kestrel.domain.outcome.ScenarioOutcome;
-import studio.goodlabs.kafka.kestrel.domain.scenario.ActionInputs;
 import studio.goodlabs.kafka.kestrel.domain.scenario.ActorReadAdmission;
 import studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload;
 import studio.goodlabs.kafka.kestrel.domain.scenario.Catalogue;
@@ -55,11 +54,11 @@ class TopicAddressingBindingTest {
                 new ActorWorkload.Open("writer"),
                 new ActorWorkload.Produce("writer", List.of(new ActorWorkload.Record(new ActorWorkload.Fixed(0), "v")), 0, TopicRef.primary()),
                 new ActorWorkload.Produce("writer", List.of(new ActorWorkload.Record(new ActorWorkload.Fixed(1), "a")), 0, TopicRef.named("audit")),
-                new ActorWorkload.Readback(ReadIsolation.READ_UNCOMMITTED, List.of(new Catalogue.ExpectedRecord(0, 0, null, "v"))),
+                new ActorWorkload.Readback(ReadIsolation.READ_UNCOMMITTED, List.of(new ActorWorkload.ReadExtent(0, 1))),
                 new ActorWorkload.Close("writer")));
         var steps = List.<Step>of(new Step.StartWorkload(), new Step.AwaitWorkload());
         var scenario = new Scenario("multi-topic-binding", spec, Set.of(), steps,
-                List.of(ActorReadAdmission.oracle(plan).orElseThrow(), ClientOperationAdmission.oracle(plan).orElseThrow()), Duration.ofSeconds(20));
+                List.of(new studio.goodlabs.kafka.kestrel.domain.scenario.ReadExpectations().readback(studio.goodlabs.kafka.kestrel.domain.identity.ActionRef.legacy(4), ReadIsolation.READ_UNCOMMITTED, List.of(new Catalogue.ExpectedRecord(0, 0, null, "v"))).oracle("plain").orElseThrow(), ClientOperationAdmission.oracle(plan).orElseThrow()), Duration.ofSeconds(20));
         return new PortableScenario(scenario, new WorkloadContract.ActorPlan(plan));
     }
 
@@ -114,7 +113,6 @@ class TopicAddressingBindingTest {
         assertInstanceOf(ScenarioOutcome.Passed.class, outcome, outcome.toString());
         var sends = binding.handed.stream().filter(ActorWorkload.Produce.class::isInstance).map(ActorWorkload.Produce.class::cast).toList();
         assertEquals(List.of(TopicRef.primary(), TopicRef.named("audit")), sends.stream().map(ActorWorkload.Produce::topic).toList());
-        assertEquals(sends.get(1), ActionInputs.of(sends.get(1)), "the topic is an input, so projection keeps it");
     }
 
     @Test void aSendAcknowledgedOnAnotherTopicThanTheOneItAddressedIsRejectedNotPassed() throws Exception {

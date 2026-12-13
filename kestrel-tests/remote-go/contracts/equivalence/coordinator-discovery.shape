@@ -1,0 +1,10 @@
+experiment consumer.find-group-coordinator 3
+digest sha-256:b36093a72284b45411505ea4325ee940b732a1144766493fc1abdddff36f26c2
+outcome PASSED
+assertion coordinator lookup probe/lookup-coordinator-1 true
+assertion request-observed:api-10>=1 true
+lane arrived:ready
+lane resumed:ready
+lane arrived:lookup
+lane resumed:lookup
+lookup lookup-coordinator-1 GROUP v3 attempts=1 preceding=[] keys=[catalogue-group:0@1]

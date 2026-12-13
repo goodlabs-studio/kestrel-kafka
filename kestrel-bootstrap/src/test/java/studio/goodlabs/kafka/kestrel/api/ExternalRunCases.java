@@ -134,10 +134,11 @@ final class ExternalRunCases {
         var controller=new ControllerExchangeReport.Receipt("wire",ActionId.legacy(1),1,"t-2",2);
         ActorReportContract.validateController("wire",true,1,"t",2,controller);reject(()->ActorReportContract.validateController("wire",true,0,"t",2,controller));
         var acks=new WireAcksReport.Receipt("wire",ActionId.legacy(1),true,OptionalInt.empty(),"");
-        ActorReportContract.validateAcks("wire",AcksMode.SEND_ONLY,acks);reject(()->ActorReportContract.validateAcks("wire",AcksMode.ACKED,acks));
+        ActorReportContract.validateAcks("wire",acks);reject(()->ActorReportContract.validateAcks("other",acks));
         var p=new TopicPartition("t",0);var q=new TopicPartition("u",0);var batch=new BatchProduceReport.Receipt("wire",ActionId.legacy(1),Map.of(p,0,q,6));
-        var entities=List.of(new ProduceEntity(p,"x",Set.of(0)),new ProduceEntity(q,"x",Set.of(6)));
-        ActorReportContract.validateBatchProduce("wire",entities,batch);reject(()->ActorReportContract.validateBatchProduce("wire",entities,new BatchProduceReport.Receipt("wire",ActionId.legacy(1),Map.of(p,0,q,0))));
+        var entities=List.of(new ProduceEntity(p,"x"),new ProduceEntity(q,"x"));
+        ActorReportContract.validateBatchProduce("wire",entities,batch);// what each entity was answered is the definition's statement (ActionAnswerOracle.BatchProduce), so a different answer is admitted
+        ActorReportContract.validateBatchProduce("wire",entities,new BatchProduceReport.Receipt("wire",ActionId.legacy(1),Map.of(p,0,q,0)));
         var supported=Catalogue.list().stream().filter(e->e.actorWorkload().map(ActorReportContract::supportsJava).orElse(false)).map(Catalogue.Entry::id).toList();
         check(supported.containsAll(List.of("authorization.scoped-topic-batch","protocol.unknown-tag-equivalence","coordinator.share-partition-isolation","metadata.controller-advertisement-follow")),"expected families not supported: "+supported);
         System.out.println("Java typed report vocabulary covers "+supported.size()+" default catalogue actor plans: "+supported);
@@ -167,7 +168,7 @@ final class ExternalRunCases {
         }
         public ClientProfile clientProfile(){return CLIENT;}
         public Capabilities capabilities(){return Capabilities.OPERATIONS_ONLY;}
-        public Optional<String> unsupported(PortableScenario d,ExecutionTarget t){return unsupported?Optional.of("test unsupported native operation"):Optional.empty();}
+        public Optional<String> unsupported(studio.goodlabs.kafka.kestrel.domain.scenario.OperationRequest d,ExecutionTarget t){return unsupported?Optional.of("test unsupported native operation"):Optional.empty();}
         public Session open(ActorWorkload plan,BootstrapEndpoints endpoints,BindingContext context){
             check(endpoints.asBootstrapServers().equals("test-double:9092"),"managed endpoint differs");opened.incrementAndGet();
             return new Session(){
@@ -222,9 +223,11 @@ final class ExternalRunCases {
         var spec=new ClusterSpecification(1,List.of(new TopicSpec("plain",2)),KafkaTarget.of(4,1));
         var steps=List.<Step>of(new Step.StartWorkload(),new Step.AwaitWorkload());
         var plan=PlanBuilder.legacy("plain",List.of(Actor.wire("wire")),List.of(new Open("wire"),
-                new Readback(studio.goodlabs.kafka.kestrel.domain.state.ReadIsolation.READ_COMMITTED,List.of(new Catalogue.ExpectedRecord(0,0,null,"a"),new Catalogue.ExpectedRecord(1,0,"",""))),
+                new Readback(studio.goodlabs.kafka.kestrel.domain.state.ReadIsolation.READ_COMMITTED,List.of(new ActorWorkload.ReadExtent(0,1),new ActorWorkload.ReadExtent(1,1))),
                 new NoCommittedRecords(1,50),new Close("wire")));
-        var scenario=new Scenario("external-reads",spec,Set.of(),steps,List.of(ActorReadAdmission.oracle(plan).orElseThrow()),Duration.ofSeconds(20));
+        var scenario=new Scenario("external-reads",spec,Set.of(),steps,List.of(new studio.goodlabs.kafka.kestrel.domain.scenario.ReadExpectations()
+                .readback(ActionRef.legacy(2),studio.goodlabs.kafka.kestrel.domain.state.ReadIsolation.READ_COMMITTED,List.of(new Catalogue.ExpectedRecord(0,0,null,"a"),new Catalogue.ExpectedRecord(1,0,"","")))
+                .nothingCommitted(ActionRef.legacy(3),studio.goodlabs.kafka.kestrel.domain.identity.TopicRef.primary(),1).oracle("plain").orElseThrow()),Duration.ofSeconds(20));
         return new PortableScenario(scenario, new WorkloadContract.ActorPlan(plan));
     }
     private static ExternalRun.Actors reads(ActorReadReport.Read... reads){
@@ -298,11 +301,11 @@ final class ExternalRunCases {
         var ordinary=new ProtocolProbeOracle(PAIR.expectation(),ActionRef.legacy(3));
         var omitting=new Scenario("omits-reads",spec,Set.of(),reads.scenario().steps(),List.of(ordinary),Duration.ofSeconds(20));
         reject(()->new PortableScenario(omitting, new WorkloadContract.ActorPlan(plan)));
-        var wirePlan=PlanBuilder.legacy("plain",List.of(Actor.wire("wire")),List.of(new Open("wire"),new WireConnect("wire",0,1000,""),new WireListOffset("wire",0,7,-1,1L,1000),new Close("wire")));
-        check(ActorWireAdmission.oracle(wirePlan).isPresent(),"the wire plan declares an exact-wire response");
+        var wirePlan=PlanBuilder.legacy("plain",List.of(Actor.wire("wire")),List.of(new Open("wire"),new WireConnect("wire",0,1000,""),new WireListOffset("wire",0,7,-1,1000),new Close("wire")));
+        check(wirePlan.operations().stream().anyMatch(ActorWireAdmission::supports),"the wire plan declares an exact-wire response");
         var omittingWire=new Scenario("omits-wire",spec,Set.of(),reads.scenario().steps(),List.of(ordinary),Duration.ofSeconds(20));
         reject(()->new PortableScenario(omittingWire, new WorkloadContract.ActorPlan(wirePlan)));
-        var stated=new Scenario("states-wire",spec,Set.of(),reads.scenario().steps(),List.of(ActorWireAdmission.oracle(wirePlan).orElseThrow()),Duration.ofSeconds(20));
+        var stated=new Scenario("states-wire",spec,Set.of(),reads.scenario().steps(),List.of(new WireExpectations().listOffset(ActionRef.legacy(3),1).oracle().orElseThrow()),Duration.ofSeconds(20));
         check(new PortableScenario(stated, new WorkloadContract.ActorPlan(wirePlan)).actorPlan().isPresent(),"a definition stating its wire assertion is valid");
         // the accepted form never passes without the observation
         var provider=new Provider();

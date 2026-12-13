@@ -15,7 +15,7 @@ import studio.goodlabs.kafka.kestrel.api.OperationBinding;
 import studio.goodlabs.kafka.kestrel.domain.cluster.BootstrapEndpoints;
 import studio.goodlabs.kafka.kestrel.domain.compatibility.ClientProfile;
 import studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload;
-import studio.goodlabs.kafka.kestrel.domain.scenario.PortableScenario;
+import studio.goodlabs.kafka.kestrel.domain.scenario.OperationRequest;
 
 /** The managed executor KESTREL provides: an {@link OperationBinding} over the Apache Kafka Java client. Its preflight describes the actual
  * supported operations, not all structurally admissible actor reports. It declares no product intervention (it has no product to act on),
@@ -29,8 +29,8 @@ public final class KafkaActorExecutor implements OperationBinding {
         // Which operations it performs is answered per plan by unsupported(), which is finer than a set of action kinds.
         return Capabilities.OPERATIONS_ONLY;
     }
-    @Override public Optional<String> unsupported(PortableScenario definition, ExecutionTarget target) {
-        return NativeActorSupport.unsupported(definition, target);
+    @Override public Optional<String> unsupported(OperationRequest request, ExecutionTarget target) {
+        return NativeActorSupport.unsupported(request, target);
     }
     @Override public Session open(ActorWorkload plan, BootstrapEndpoints endpoints, BindingContext context) {
         return new KafkaActorSession(plan, endpoints);

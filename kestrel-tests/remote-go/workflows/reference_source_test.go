@@ -98,9 +98,6 @@ func catalogueVocabulary(t *testing.T, s *session) map[string]bool {
 			for _, record := range action.GetQueueProduce().GetRecords() {
 				add(record.GetValue())
 			}
-			for _, record := range action.GetReadback().GetRecords() {
-				add(record.GetValue())
-			}
 		}
 	}
 	return words

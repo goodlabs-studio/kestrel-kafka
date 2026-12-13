@@ -75,11 +75,11 @@ class ComposeScenarioTest {
 
     /** The catalogue's lost-response experiment as the host instantiates it: its definition carries the revision and arguments. */
     private RemoteProto.ScenarioDefinition baseWire() {
-        return RemoteCatalogue.instantiate(core, "produce.before-apply-disconnect-idempotent", "3", Map.of("topic", "orders"), core.features()).getDefinition();
+        return RemoteCatalogue.instantiate(core, "produce.before-apply-disconnect-idempotent", "4", Map.of("topic", "orders"), core.features()).getDefinition();
     }
 
     private static PortableScenario catalogue() {
-        return Catalogue.instantiate("produce.before-apply-disconnect-idempotent", "3", Map.of("topic", "orders")).definition();
+        return Catalogue.instantiate("produce.before-apply-disconnect-idempotent", "4", Map.of("topic", "orders")).definition();
     }
 
     /** The same experiment revised by its author to declare where an independent witness and an independent read may be added. */
@@ -121,8 +121,19 @@ class ComposeScenarioTest {
     }
 
     private static PlannedAction readback(String id) {
-        return new PlannedAction(ActionId.named(id), new ActorWorkload.Readback(List.of(new Catalogue.ExpectedRecord(0, 0, null, "before"),
-                new Catalogue.ExpectedRecord(0, 1, null, "retried"))));
+        return new PlannedAction(ActionId.named(id), new ActorWorkload.Readback(List.of(new ActorWorkload.ReadExtent(0, 2))));
+    }
+
+    /** What the inserted read must return: the extension states it (the request holds none of it, and the composition never derives it). */
+    private static studio.goodlabs.kafka.kestrel.domain.assertion.ActorReadOracle readStatement(String id) {
+        return new studio.goodlabs.kafka.kestrel.domain.scenario.ReadExpectations().readback(ActionRef.of(id),
+                studio.goodlabs.kafka.kestrel.domain.state.ReadIsolation.READ_UNCOMMITTED,
+                List.of(new Catalogue.ExpectedRecord(0, 0, null, "before"), new Catalogue.ExpectedRecord(0, 1, null, "retried"))).oracle("orders").orElseThrow();
+    }
+
+    private static RemoteProto.ScenarioAssertion wireReadStatement(String id) {
+        return RemoteProto.ScenarioAssertion.newBuilder().setActorRead(studio.goodlabs.kafka.kestrel.definition.internal.AssertionWireCodec.actorReadAssertion(readStatement(id),
+                studio.goodlabs.kafka.kestrel.definition.internal.ActionRefs.Form.ID)).build();
     }
 
     private String digestOf(RemoteProto.ScenarioDefinition definition) {
@@ -165,12 +176,12 @@ class ComposeScenarioTest {
     @Test void anInsertionAtADeclaredSlotGivesTheSameFrozenCompositeInJavaAndRemoteAndItRoundTripsInIdForm() {
         var javaBase = slotted();
         var insertion = insertion(ActionRef.legacy(7), ScenarioExtension.Position.BEFORE, readback("visible-read"));
-        var wire = RemoteProto.ScenarioExtension.newBuilder().setName("with-visible-check").addActions(insertion);
+        var wire = RemoteProto.ScenarioExtension.newBuilder().setName("with-visible-check").addActions(insertion).addAssertions(wireReadStatement("visible-read"));
         var response = core.composeScenario(request(DefinitionEncoder.authored(javaBase), wire).build());
         var out = response.getDefinition();
 
         var javaComposed = ScenarioComposition.extend(javaBase, new ScenarioExtension("with-visible-check", List.of(),
-                List.of(new ScenarioExtension.ActionInsertion(ActionRef.legacy(7), ScenarioExtension.Position.BEFORE, List.of(readback("visible-read")))), List.of()),
+                List.of(new ScenarioExtension.ActionInsertion(ActionRef.legacy(7), ScenarioExtension.Position.BEFORE, List.of(readback("visible-read")))), List.of(readStatement("visible-read"))),
                 DefinitionDigest.of(javaBase).orElseThrow());
         assertThat(out).as("one canonical definition, whoever composed it").isEqualTo(DefinitionEncoder.authored(javaComposed));
         assertThat(response.getInspection().getDefinitionDigest()).isEqualTo(DefinitionDigest.of(javaComposed).orElseThrow());
@@ -227,7 +238,7 @@ class ComposeScenarioTest {
         var wire = RemoteProto.DeriveScenario.newBuilder().setName("lost-response-with-extra-write")
                 .addActions(insertion(ActionRef.legacy(7), ScenarioExtension.Position.BEFORE, extra))
                 .addAssertions(DefinitionEncoder.assertion(new StateInvariantOracle("two records at least", List.of(new StateInvariant.EndOffset("retry", PARTITION, Comparison.EXACTLY, 2))), ActionRefs.Form.ID))
-                .addRestatedAssertions("idempotent retry identity for retry-fault");
+                .addRestatedAssertions("idempotent retry identity for retry-fault").addRestatedAssertions("required actor reads");
         var baseWire = DefinitionEncoder.authored(javaBase);
         var response = core.composeScenario(derive(baseWire, wire).build());
         var out = response.getDefinition();
@@ -235,7 +246,7 @@ class ComposeScenarioTest {
         var javaDerived = ScenarioComposition.derive(Derivation.from(javaBase).renamed("lost-response-with-extra-write")
                 .insertActions(ActionRef.legacy(7), ScenarioExtension.Position.BEFORE, extra)
                 .assertThat(new StateInvariantOracle("two records at least", List.of(new StateInvariant.EndOffset("retry", PARTITION, Comparison.EXACTLY, 2))))
-                .restate("idempotent retry identity for retry-fault").build(), DefinitionDigest.of(javaBase).orElseThrow());
+                .restate("idempotent retry identity for retry-fault").restate("required actor reads").build(), DefinitionDigest.of(javaBase).orElseThrow());
         assertThat(out).isEqualTo(DefinitionEncoder.authored(javaDerived));
         assertThat(response.getInspection().getDefinitionDigest()).isEqualTo(DefinitionDigest.of(javaDerived).orElseThrow());
         assertThat(out.getLineage().getKind()).isEqualTo(RemoteProto.LineageKind.LINEAGE_KIND_DERIVATION);

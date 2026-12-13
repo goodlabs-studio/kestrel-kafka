@@ -11,7 +11,7 @@ import studio.goodlabs.kafka.kestrel.domain.assertion.NamedLogReadReport;
 import studio.goodlabs.kafka.kestrel.domain.kafka.TopicPartition;
 import static studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload.*;
 
-/** Exact named window scope and values. Independent log equality is judged later, not at report admission. */
+/** Exact named window scope: the partition and isolation the window reads. Which values it shows is not the request's: the report is compared with the independent log witness the window names, and the log's own assertion states what that log must hold. */
 public final class NamedLogReadAdmission {
     private NamedLogReadAdmission(){}
     public static Map<String,ReadValuesWindow> expected(Map<ActionId,Action> actions){
@@ -20,7 +20,7 @@ public final class NamedLogReadAdmission {
     public static TopicPartition partition(String topic,ReadValuesWindow w){return new TopicPartition(w.topic().isEmpty()?topic:w.topic(),w.partition());}
     public static void validate(String topic,Map<ActionId,Action> actions,List<NamedLogReadReport.Read> reads){
         var expected=expected(actions);
-        for(var r:reads){var w=expected.remove(r.witness());if(w==null || !partition(topic,w).equals(r.partition()) || w.isolation()!=r.isolation() || new HashSet<>(r.values()).size()!=r.values().size() || !r.values().stream().filter(v->!w.optionalValues().contains(v)).toList().equals(w.values()))throw new IllegalArgumentException("foreign or incorrect named read "+r.witness());}
+        for(var r:reads){var w=expected.remove(r.witness());if(w==null || !partition(topic,w).equals(r.partition()) || w.isolation()!=r.isolation() || r.elapsedMillis()<w.durationMillis())throw new IllegalArgumentException("foreign or incorrect named read "+r.witness());}
         if(!expected.isEmpty())throw new IllegalArgumentException("missing named read witnesses "+expected.keySet());
     }
 }

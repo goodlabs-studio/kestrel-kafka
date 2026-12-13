@@ -117,6 +117,9 @@ public final class DefinitionDigests {
                 case ACTOR_WIRE:
                     assertions.add("actor-wire:" + framed(LegacyDigestText.text(assertion.getActorWire(),legacy)));
                     break;
+                case ACTION_ANSWER:
+                    assertions.add("action-answer:" + framed(LegacyDigestText.text(assertion.getActionAnswer(),legacy)));
+                    break;
                 case NO_LOSS:
                     assertions.add("no-loss:" + framed(LegacyDigestText.text(assertion.getNoLoss(),legacy)));
                     break;

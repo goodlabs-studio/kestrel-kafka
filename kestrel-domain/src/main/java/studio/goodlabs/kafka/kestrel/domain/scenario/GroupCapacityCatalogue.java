@@ -24,6 +24,8 @@ final class GroupCapacityCatalogue {
     private final List<Action> actions=new ArrayList<>();
     private final List<Step> steps=new ArrayList<>();
     private final List<Assertion> assertions=new ArrayList<>();
+    private final WireExpectations wire=new WireExpectations();
+    private final ActionAnswers answers=new ActionAnswers();
     private GroupCapacityCatalogue(String topic){this.topic=topic;group=topic+"-group";}
     static Catalogue.Entry instantiate(String id,Map<String,String> args){return new GroupCapacityCatalogue(Fragment.binding(List.of(TOPIC),args).apply("${topic}")).build();}
     private Catalogue.Entry build(){
@@ -31,11 +33,14 @@ final class GroupCapacityCatalogue {
         actions.add(new Open("lookup"));actions.add(new Open("first"));actions.add(new Open("second"));
         at("before-lookup",topology("before-lookup"));
         int ordinal=actions.size()+1;var keys=List.of(new CoordinatorKey(group,0));
-        actions.add(new LookupCoordinator("lookup",CoordinatorKind.GROUP,3,keys,false,20000));
+        actions.add(new LookupCoordinator("lookup",CoordinatorKind.GROUP,3,keyNames(keys),false,20000));
         at("after-lookup",topology("after-lookup"));
         assertions.add(new CoordinatorLookupOracle("lookup",ActionRef.legacy(ordinal),"before-lookup","after-lookup",CoordinatorKind.GROUP,3,keys,Optional.empty()));
         actions.add(new BindGroupCoordinator("first","lookup",ActionRef.legacy(ordinal),20000));
+        // the experiment's point is the second member's refusal, not which broker coordinates the group: binding the connections is setup, observed and not judged
+        answers.observed(ActionRef.legacy(actions.size()));
         actions.add(new BindGroupCoordinator("second","lookup",ActionRef.legacy(ordinal),20000));
+        answers.observed(ActionRef.legacy(actions.size()));
         join("first");
         at("occupied",topology("occupied"),membership("initial"));
         op("second",JOIN,81);op("first",HEARTBEAT,0);
@@ -52,12 +57,14 @@ final class GroupCapacityCatalogue {
         assertions.add(StateFacts.members(group,"replacement",1,"initial",StateInvariant.MembershipRelation.DISJOINT,"vacant"));
         actions.add(new Close("second"));actions.add(new Close("first"));actions.add(new Close("lookup"));steps.add(new Step.AwaitWorkload());
         var target=new KafkaTarget(new KafkaRelease(3,7),Map.of("group.max.size","1"));
+        wire.oracle().ifPresent(assertions::add);
+        answers.oracle().ifPresent(assertions::add);
         var scenario=new Scenario(ID,new ClusterSpecification(2,List.of(new TopicSpec(topic,1)),target),Set.of(),steps,assertions,Duration.ofMinutes(4));
         String description="A genuine group.max.size=1 broker configuration refuses the second classic member with GROUP_MAX_SIZE_REACHED, without rediscovery or displacement; after the first leaves the same second connection joins and heartbeats.";
         return new Catalogue.Entry(ID,"1",description,scenario,List.of(TOPIC),Map.of("topic",topic),topic,group,List.of(description),Optional.of(PlanBuilder.legacy(topic,List.of(Actor.wire("lookup"),Actor.classicGroupWire("first",group),Actor.classicGroupWire("second",group)),actions)));
     }
     private void join(String actor){op(actor,JOIN_PHASE_ONE,79);op(actor,JOIN,0);op(actor,SYNC,0);}
-    private void op(String actor,GroupOperation op,int code){actions.add(new GroupExchange(actor,op,code,OptionalLong.empty(),false,20000,""));}
+    private void op(String actor,GroupOperation op,int code){actions.add(new GroupExchange(actor,op,OptionalLong.empty(),false,20000,""));wire.group(ActionRef.legacy(actions.size()),code);}
     private void at(String name,Step... body){actions.add(new Checkpoint(name));steps.add(new Step.AwaitWorkloadCheckpoint(name));steps.addAll(List.of(body));steps.add(new Step.ResumeWorkload(name));}
     private Step.Witness topology(String name){return witness(name,new StateQuery.Topology(Set.of(topic),Set.of(group)));}
     private Step.Witness membership(String name){return witness(name,new StateQuery.GroupState(group));}

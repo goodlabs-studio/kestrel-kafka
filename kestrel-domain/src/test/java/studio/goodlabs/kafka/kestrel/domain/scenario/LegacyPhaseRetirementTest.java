@@ -25,13 +25,13 @@ class LegacyPhaseRetirementTest {
     }
 
     private static final List<Retirement> RETIRED = List.of(
-            retire(Catalogue.PRODUCE, "5", "10"), retire(Catalogue.PRODUCE, "6", "10"), retire(Catalogue.PRODUCE, "7", "10"), retire(Catalogue.PRODUCE, "8", "10"),
-            retire(Catalogue.TRANSACTION, "3", "7"), retire(Catalogue.TRANSACTION, "4", "7"),
-            retire(Catalogue.OFFSET, "1", "5"), retire(Catalogue.OFFSET, "2", "6"), retire(Catalogue.LEADER, "2", "4"),
-            retire(Catalogue.DURABILITY, "1", "3"), retire(Catalogue.ROUNDTRIP, "2", "4"), retire(Catalogue.DISCOVERY, "1", "2"),
-            retire(Catalogue.METADATA_ISOLATION, "1", "2"), retire(Catalogue.TRIGGERED_LEADER, "1", "3"), retire(Catalogue.PARTIAL_COMMIT, "1", "2"),
-            retire(Catalogue.APPLIED_TIMEOUT, "2", "4"),
-            retire(Catalogue.TRANSACTION, "6", "7"));
+            retire(Catalogue.PRODUCE, "5", "11"), retire(Catalogue.PRODUCE, "6", "11"), retire(Catalogue.PRODUCE, "7", "11"), retire(Catalogue.PRODUCE, "8", "11"), retire(Catalogue.PRODUCE, "10", "11"),
+            retire(Catalogue.TRANSACTION, "3", "8"), retire(Catalogue.TRANSACTION, "4", "8"), retire(Catalogue.TRANSACTION, "7", "8"),
+            retire(Catalogue.OFFSET, "1", "9"), retire(Catalogue.OFFSET, "2", "10"), retire(Catalogue.LEADER, "2", "5"), retire(Catalogue.LEADER, "4", "5"),
+            retire(Catalogue.DURABILITY, "1", "3"), retire(Catalogue.ROUNDTRIP, "2", "5"), retire(Catalogue.ROUNDTRIP, "4", "5"), retire(Catalogue.DISCOVERY, "1", "3"),
+            retire(Catalogue.METADATA_ISOLATION, "1", "3"), retire(Catalogue.METADATA_ISOLATION, "2", "3"), retire(Catalogue.TRIGGERED_LEADER, "1", "3"), retire(Catalogue.PARTIAL_COMMIT, "1", "4"), retire(Catalogue.PARTIAL_COMMIT, "3", "4"),
+            retire(Catalogue.APPLIED_TIMEOUT, "2", "5"), retire(Catalogue.APPLIED_TIMEOUT, "4", "5"),
+            retire(Catalogue.TRANSACTION, "6", "8"));
 
     @Test void noRegisteredRecipeIsAListOfPhasesAndEveryOneIsATypedPlan() {
         assertFalse(Catalogue.descriptors().isEmpty());
@@ -60,18 +60,19 @@ class LegacyPhaseRetirementTest {
     }
 
     /**
-     * Consumer-bound qualification is outstanding for the successors whose actions have no inputs-only form yet (S7c; S13 gave the exact Metadata request and the
-     * seeded record theirs, which brings metadata isolation in; the transaction, the two offset commits, discovery and the partial commit wait for S14 and S21):
-     * a consumer's own binding, Java or remote, can be handed only the successors below. This states the boundary; when the projection grows,
-     * this test changes with it, and the claim that a successor is consumer-bindable never outruns it.
+     * The ADMISSIBLE level of every successor of a retired legacy phase recipe: a consumer's own binding, Java or remote, can be handed each action as the request it
+     * is (no action of the vocabulary embeds an expectation any more, #525, S21) and the receipt of each is admitted as it is reported. This is a boundary and not a
+     * qualification: that a plan can be projected says nothing about whether a real consumer performs it and the engine judges it. Qualification is decided by recorded
+     * runs of real consumers, positive and negative, on both surfaces: {@code SuccessorQualificationTest} (kestrel-tests/kfake-backend) over the equivalence fixtures
+     * that the Java local binding and the Go remote binding each have to produce.
      */
-    @Test void theSuccessorsAConsumerBindingCanBeHandedTodayAreThoseWhoseActionsAreAllInputsOnly() {
-        var bindable = new java.util.TreeSet<String>();
+    @Test void everySuccessorIsMadeOfOperationsAConsumerBindingCanBeHandedAndWhoseReceiptsAreAdmittedOneAtATime() {
+        var notAdmitted = new java.util.TreeSet<String>();
         for (var r : RETIRED) {
             var plan = Catalogue.instantiate(r.successor().id(), r.successor().revision(), Map.of()).actorWorkload().orElseThrow();
-            if (plan.operations().stream().allMatch(a -> a instanceof ActorWorkload.Checkpoint || ActionInputs.projectable(a))) bindable.add(r.successor().id() + "@" + r.successor().revision());
+            for (var a : plan.operations()) if (!(a instanceof ActorWorkload.Checkpoint) && !ElapsedIntervals.enginePerformed(a) && !ActorReportContract.admitsIncrementally(a))
+                notAdmitted.add(r.successor().id() + "@" + r.successor().revision() + ": " + a.getClass().getSimpleName());
         }
-        assertEquals(java.util.List.of(Catalogue.APPLIED_TIMEOUT + "@4", Catalogue.DURABILITY + "@3", Catalogue.LEADER + "@4", Catalogue.PRODUCE + "@10",
-                Catalogue.TRIGGERED_LEADER + "@3", Catalogue.ROUNDTRIP + "@4", Catalogue.METADATA_ISOLATION + "@2", Catalogue.TRANSACTION + "@7").stream().sorted().toList(), List.copyOf(bindable));
+        assertEquals(java.util.Set.of(), notAdmitted);
     }
 }

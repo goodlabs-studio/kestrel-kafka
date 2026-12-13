@@ -38,7 +38,7 @@ The defective publisher is judged `Failed` by the engine's retry-identity and st
 
 | The binding | Outcome | Where |
 |---|---|---|
-| does not declare an operation the experiment needs, an intervention it is asked to perform, or a plan whose operations have no inputs-only form yet | `Unsupported` at `PREFLIGHT`, naming the actions, with a structured diagnostic (`executor.unsupported`, `executor.interventions-unsupported`, `executor.intervention-unsupported`, `executor.no-inputs-only-form`); no backend or client is created | `scenarios().preflight(request)` and every start |
+| does not declare an operation the experiment needs or an intervention it is asked to perform | `Unsupported` at `PREFLIGHT`, naming the actions, with a structured diagnostic (`executor.unsupported`, `executor.interventions-unsupported`, `executor.intervention-unsupported`); no backend or client is created | `scenarios().preflight(request)` and every start |
 | has no choice bound for a checkpoint the experiment declares, or binds one it does not | `Invalid` (`binding.interventions-mismatch`) | preflight |
 | returns no receipt for an observation the plan requires, or one attributed to another action | `Invalid`: an omitted or inadmissible consumer observation is never an infrastructure error and never a pass | at completion |
 | reports an observation that contradicts what the broker recorded | `Failed` on KESTREL's own witnesses | at judgment |

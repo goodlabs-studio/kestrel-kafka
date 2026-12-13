@@ -1,0 +1,166 @@
+// -- LICENSE HEADER ------------------------------------------
+// SPDX-FileCopyrightText: 2026 GoodLabs Studio
+// SPDX-License-Identifier: Apache-2.0
+// -- END LICENSE HEADER --------------------------------------
+
+package studio.goodlabs.kafka.kestrel.tests.kfake;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import org.junit.jupiter.api.Test;
+import studio.goodlabs.kafka.kestrel.adapters.grpc.KfakeBackendProvider;
+import studio.goodlabs.kafka.kestrel.adapters.kafkaactors.KafkaActorExecutorProvider;
+import studio.goodlabs.kafka.kestrel.api.ExecutionRequest;
+import studio.goodlabs.kafka.kestrel.api.ExecutionTarget;
+import studio.goodlabs.kafka.kestrel.api.Kestrel;
+import studio.goodlabs.kafka.kestrel.api.OperationBinding;
+import studio.goodlabs.kafka.kestrel.api.RunPolicy;
+import studio.goodlabs.kafka.kestrel.bootstrap.BackendRegistry;
+import studio.goodlabs.kafka.kestrel.domain.assertion.ActionAnswerOracle;
+import studio.goodlabs.kafka.kestrel.domain.assertion.Assertion;
+import studio.goodlabs.kafka.kestrel.domain.assertion.AssertionResult;
+import studio.goodlabs.kafka.kestrel.domain.outcome.ScenarioOutcome;
+import studio.goodlabs.kafka.kestrel.domain.scenario.Arguments;
+import studio.goodlabs.kafka.kestrel.domain.scenario.Catalogue;
+import studio.goodlabs.kafka.kestrel.domain.scenario.PortableScenario;
+import studio.goodlabs.kafka.kestrel.domain.scenario.Scenario;
+
+/**
+ * The consumer-bound qualification of the read, poll and commit families on the Java surface (#525, S21): a team's consumer application
+ * ({@link ConsumerClientBinding}: a directly assigned consumer, a member of a consumer group, a publisher, an offset-lookup over protocol frames) is handed
+ * catalogue recipes that use those operations through the public facade and performs them for real. The Go reference binding's consumer client is held to the
+ * same judgments over the remote surface by the equivalence fixtures ({@link RemoteBindingEquivalenceTest}).
+ *
+ * <p>The negative controls: a consumer that reports nothing is {@code Invalid}; one that does not poll yet reports a poll, or reports every offset shifted,
+ * is {@code Failed} on the answer the definition states and the log the engine reads from the broker; one whose observed-only declaration has had its receipts
+ * removed is refused.
+ */
+class ConsumerBindingWorkflowTest {
+    private static final Duration BOUND = Duration.ofMinutes(3);
+    private static final RunPolicy JUDGED = RunPolicy.defaults().withEvidence(RunPolicy.EvidenceRetention.RETAIN_JUDGED_EVIDENCE);
+
+    /** A directly assigned consumer that resets by a policy, polls, and asks the broker for the offsets of the log, over protocol frames. */
+    static final Catalogue.Reference RETENTION = new Catalogue.Reference("fetch.retention-reset-policy", "5");
+    /** A member of a consumer group that consumes, commits and leaves. */
+    static final Catalogue.Reference LIFECYCLE = new Catalogue.Reference("consumer.native-classic-lifecycle", "3");
+    /** An exact Produce request refused by the broker after it was applied, on the connection to the leader, beside the application's own publisher and a read of the log. */
+    static final Catalogue.Reference SHORTFALL = new Catalogue.Reference("produce.after-append-replica-shortfall", "6");
+    static final Catalogue.Reference DUPLICATE = new Catalogue.Reference("produce.duplicate-sequence-relay", "4");
+    private static final List<Catalogue.Reference> RECIPES = List.of(RETENTION, LIFECYCLE, SHORTFALL, DUPLICATE);
+
+    private static ExecutionTarget target(SidecarProcess sidecar) { return new ExecutionTarget("kfake", Map.of("address", sidecar.address())); }
+
+    private static List<AssertionResult> assertions(ScenarioOutcome outcome) {
+        return outcome instanceof ScenarioOutcome.Passed p ? p.assertions() : outcome instanceof ScenarioOutcome.Failed f ? f.assertions() : List.of();
+    }
+
+    private static ScenarioOutcome bound(Kestrel kestrel, SidecarProcess sidecar, Catalogue.Reference recipe, OperationBinding binding) throws Exception {
+        var entry = kestrel.catalogue().instantiate(recipe, Arguments.of());
+        return kestrel.scenarios().run(ExecutionRequest.of(entry).on(target(sidecar)).policy(JUDGED).operations(binding), BOUND).scenario().outcome();
+    }
+
+    @Test void everyRecipeIsExecutableAndQualifiedByTheTeamsConsumerWithTheVerdictAndAssertionsOfTheManagedExecutor() throws Exception {
+        try (var sidecar = new SidecarProcess(0);
+                var registry = BackendRegistry.of(List.of(new KfakeBackendProvider()));
+                var kestrel = Kestrel.builder().sharedRegistry(registry).actorExecutor(new KafkaActorExecutorProvider()).build()) {
+            for (var recipe : RECIPES) {
+                var entry = kestrel.catalogue().instantiate(recipe, Arguments.of());
+                var binding = ExecutionRequest.of(entry).on(target(sidecar)).policy(JUDGED).operations(new ConsumerClientBinding(ConsumerClientBinding.Defect.NONE));
+                assertThat(kestrel.scenarios().preflight(binding).refusal()).as("the consumer declares every operation of %s", recipe).isEmpty();
+                var managed = kestrel.scenarios().run(ExecutionRequest.of(entry).on(target(sidecar)).policy(JUDGED).managed(KafkaActorExecutorProvider.REFERENCE), BOUND);
+                assertThat(managed.scenario().outcome()).as("managed %s: %s", recipe, managed.scenario().outcome()).isInstanceOf(ScenarioOutcome.Passed.class);
+                var performed = kestrel.scenarios().run(binding, BOUND);
+                assertThat(performed.scenario().outcome()).as("bound %s: %s", recipe, performed.scenario().outcome()).isInstanceOf(ScenarioOutcome.Passed.class);
+                assertThat(performed.judgedEvidence()).as("a pass rests on independently witnessed evidence: %s", recipe).isPresent();
+                assertThat(assertions(performed.scenario().outcome()).stream().map(a -> a.assertion() + "=" + a.passed()).sorted().toList())
+                        .as("the same assertions are judged, whoever performed the operations (%s)", recipe)
+                        .isEqualTo(assertions(managed.scenario().outcome()).stream().map(a -> a.assertion() + "=" + a.passed()).sorted().toList());
+            }
+        }
+    }
+
+    @Test void aConsumerThatDoesNotReportWhatItDidIsInvalidNeverAPassWhateverTheBrokerShows() throws Exception {
+        try (var sidecar = new SidecarProcess(0);
+                var registry = BackendRegistry.of(List.of(new KfakeBackendProvider()));
+                var kestrel = Kestrel.builder().sharedRegistry(registry).build()) {
+            for (var recipe : RECIPES) {
+                var outcome = bound(kestrel, sidecar, recipe, new UnreportingBinding(new ConsumerClientBinding(ConsumerClientBinding.Defect.NONE)));
+                assertThat(outcome).as("%s: %s", recipe, outcome).isInstanceOf(ScenarioOutcome.Invalid.class);
+            }
+        }
+    }
+
+    @Test void aConsumerThatSkipsItsPollOrReportsWhatItDidNotSeeIsFailedOnTheAnswerTheDefinitionStatesNeverAPass() throws Exception {
+        try (var sidecar = new SidecarProcess(0);
+                var registry = BackendRegistry.of(List.of(new KfakeBackendProvider()));
+                var kestrel = Kestrel.builder().sharedRegistry(registry).build()) {
+            // lazy: it does not poll and reports the empty poll it made; the records the recipe states were never delivered to it
+            var lazy = bound(kestrel, sidecar, RETENTION, new ConsumerClientBinding(ConsumerClientBinding.Defect.SKIPS_THE_POLL));
+            assertThat(lazy).as("a poll that never ran: %s", lazy).isInstanceOf(ScenarioOutcome.Failed.class);
+            // dishonest: every offset it reports (the records it polled, the offsets the broker gave) is one past what it received
+            var shifted = bound(kestrel, sidecar, RETENTION, new ConsumerClientBinding(ConsumerClientBinding.Defect.REPORTS_SHIFTED_OFFSETS));
+            assertThat(shifted).as("offsets that are not the ones received: %s", shifted).isInstanceOf(ScenarioOutcome.Failed.class);
+        }
+    }
+
+    @Test void aConsumerThatSaysEveryExactProduceWasAcceptedIsFailedOnTheCodeTheBrokerAnsweredNeverAPass() throws Exception {
+        try (var sidecar = new SidecarProcess(0);
+                var registry = BackendRegistry.of(List.of(new KfakeBackendProvider()));
+                var kestrel = Kestrel.builder().sharedRegistry(registry).build()) {
+            for (var recipe : List.of(SHORTFALL, DUPLICATE)) {
+                var outcome = bound(kestrel, sidecar, recipe, new ConsumerClientBinding(ConsumerClientBinding.Defect.ACCEPTS_EVERY_PRODUCE));
+                assertThat(outcome).as("a response that is not the one the broker gave, %s: %s", recipe, outcome).isInstanceOf(ScenarioOutcome.Failed.class);
+            }
+        }
+    }
+
+    /**
+     * The recipes the Java consumer cannot perform faithfully (the Java client has no ungrouped topic subscription and no setting for a minimum interval between metadata
+     * refreshes) are refused at preflight, naming the blocker, and never run: a deliberate and tested property of the binding, not a gap in the admission of receipts.
+     */
+    @Test void aRecipeThatTheJavaClientCannotPerformFaithfullyIsRefusedAtPreflightWithTheBlockerNamed() throws Exception {
+        try (var sidecar = new SidecarProcess(0);
+                var registry = BackendRegistry.of(List.of(new KfakeBackendProvider()));
+                var kestrel = Kestrel.builder().sharedRegistry(registry).build()) {
+            for (var id : List.of("consumer.subscription-all-partitions", "produce.replica-shortfall-before-apply")) {
+                var listed = Catalogue.list().stream().filter(e -> e.id().equals(id)).reduce((first, second) -> second).orElseThrow();
+                var entry = kestrel.catalogue().instantiate(new Catalogue.Reference(listed.id(), listed.revision()), Arguments.of());
+                var refusal = kestrel.scenarios().preflight(ExecutionRequest.of(entry).on(target(sidecar)).policy(JUDGED).operations(new ConsumerClientBinding(ConsumerClientBinding.Defect.NONE))).refusal();
+                assertThat(refusal).as("%s is refused before anything is provisioned", id).isPresent();
+                assertThat(refusal.get()).isInstanceOf(ScenarioOutcome.Unsupported.class);
+                var unsupported = (ScenarioOutcome.Unsupported) refusal.get();
+                assertThat(unsupported.stage()).isEqualTo(studio.goodlabs.kafka.kestrel.domain.outcome.UnsupportedStage.PREFLIGHT);
+                assertThat(unsupported.detail()).as("the blocker is named").isNotBlank();
+            }
+        }
+    }
+
+    /** The same experiment with every answer the definition states turned into the explicit statement that the answer is observed only (the receipt is still required). */
+    private static PortableScenario observedOnly(PortableScenario definition) {
+        var scenario = definition.scenario();
+        var assertions = new ArrayList<Assertion>();
+        for (var assertion : scenario.assertions())
+            assertions.add(assertion instanceof ActionAnswerOracle answers
+                    ? new ActionAnswerOracle(answers.answers().stream().<ActionAnswerOracle.Answer>map(a -> new ActionAnswerOracle.Observed(a.action())).toList()) : assertion);
+        return new PortableScenario(new Scenario(scenario.name(), scenario.cluster(), scenario.requirements(), scenario.steps(), assertions, scenario.deadline(), scenario.compatibility(),
+                scenario.variants(), scenario.premises(), scenario.resolvedFrom()), definition.workload());
+    }
+
+    @Test void anObservedOnlyDeclarationStillRequiresTheReceiptsOfThePollsAndRefusesARunThatRemovedThem() throws Exception {
+        try (var sidecar = new SidecarProcess(0);
+                var registry = BackendRegistry.of(List.of(new KfakeBackendProvider()));
+                var kestrel = Kestrel.builder().sharedRegistry(registry).build()) {
+            for (var recipe : RECIPES) {
+                var derived = observedOnly(kestrel.catalogue().instantiate(recipe, Arguments.of()).definition());
+                var honest = kestrel.scenarios().run(ExecutionRequest.of(derived).on(target(sidecar)).policy(JUDGED).operations(new ConsumerClientBinding(ConsumerClientBinding.Defect.NONE)), BOUND).scenario().outcome();
+                assertThat(honest).as("observed only, every receipt reported, %s: %s", recipe, honest).isInstanceOf(ScenarioOutcome.Passed.class);
+                var removed = kestrel.scenarios().run(ExecutionRequest.of(derived).on(target(sidecar)).policy(JUDGED).operations(new UnreportingBinding(new ConsumerClientBinding(ConsumerClientBinding.Defect.NONE))), BOUND).scenario().outcome();
+                assertThat(removed).as("observed only, every receipt removed, %s: %s", recipe, removed).isInstanceOf(ScenarioOutcome.Invalid.class);
+            }
+        }
+    }
+}

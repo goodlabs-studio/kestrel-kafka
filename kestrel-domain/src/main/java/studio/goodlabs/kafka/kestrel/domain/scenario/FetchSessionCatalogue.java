@@ -4,6 +4,8 @@
 // -- END LICENSE HEADER --------------------------------------
 package studio.goodlabs.kafka.kestrel.domain.scenario;
 
+import studio.goodlabs.kafka.kestrel.domain.assertion.ActionAnswerOracle;
+import studio.goodlabs.kafka.kestrel.domain.identity.ActionRef;
 import java.time.Duration;
 import java.util.*;
 import studio.goodlabs.kafka.kestrel.domain.assertion.*;
@@ -26,14 +28,14 @@ final class FetchSessionCatalogue {
         List<String> first=code==0?List.of("fs-1","fs-2"):List.of("before");
         List<String> second=code==0?List.of("fs-3","fs-4"):List.of("after");
         List<String> all=new ArrayList<>(first);all.addAll(second);
-        var actions=new ArrayList<Action>();var steps=new ArrayList<Step>();var assertions=new ArrayList<Assertion>();
+        var actions=new ArrayList<Action>();var steps=new ArrayList<Step>();var assertions=new ArrayList<Assertion>();var answers=new ActionAnswers();
         var rule=new RuleId("session-error");
         steps.add(new Step.Mutate(new ClusterMutation.MoveLeader(p,new BrokerId(0))));
         steps.add(new Step.StartWorkload());
         actions.add(new Open("writer"));
         for(var value:first) actions.add(new Produce("writer",List.of(new ActorWorkload.Record(new Fixed(0),value))));
         actions.add(new Open("reader"));
-        actions.add(new PollRecords("reader",records(first,0),0,45000));
+        actions.add(new PollRecords("reader",first.size(),45000));answers.delivered(ActionRef.legacy(actions.size()),records(first,0));
         actions.add(new Checkpoint("established"));
         steps.add(new Step.AwaitWorkloadCheckpoint("established",Step.CheckpointMode.LIVE_CONTROL_LANE));
         steps.add(new Step.AwaitIncrementalFetch(0,Duration.ofSeconds(45)));
@@ -48,16 +50,17 @@ final class FetchSessionCatalogue {
             steps.add(new Step.AwaitWorkloadCheckpoint("produced",Step.CheckpointMode.LIVE_CONTROL_LANE));
             steps.add(new Step.AwaitFaultApplied(rule,Duration.ofSeconds(30)));
             steps.add(new Step.ResumeWorkload("produced"));
-            actions.add(new PollNative("reader",PollMode.CONTAINS_VALUE,"after",true,60000));
-        } else actions.add(new PollRecords("reader",records(second,first.size()),0,45000));
+            actions.add(new PollNative("reader",PollMode.CONTAINS_VALUE,"after",true,60000));answers.pollContains(ActionRef.legacy(actions.size()),"after");
+        } else {actions.add(new PollRecords("reader",second.size(),45000));answers.delivered(ActionRef.legacy(actions.size()),records(second,first.size()));}
         actions.add(new Close("reader"));actions.add(new Close("writer"));
         steps.add(new Step.AwaitWorkload());
         steps.add(new Step.Witness("durable",new StateRequest(new StateQuery.LogRead(p,16,ReadIsolation.READ_UNCOMMITTED),ConsistencyGuarantee.UNORDERED),Step.WitnessTiming.AFTER_WORKLOAD));
         assertions.add(new LogValuesOracle("durable",p,all,Set.of()));
         assertions.add(new FetchSessionOracle(0,code==0?Optional.empty():Optional.of(rule),code==0?OptionalInt.empty():OptionalInt.of(code)));
+        answers.oracle().ifPresent(assertions::add);
         var scenario=new Scenario(id,new ClusterSpecification(2,List.of(new TopicSpec(topic,1)),KafkaTarget.of(3,7)),Set.of(),steps,assertions,Duration.ofMinutes(5));
         String description=code==0?"One native subscriber establishes and reuses a Fetch session on the partition leader, consumes both ordered record batches, and agrees with the independent log.":"One native subscriber establishes an incremental Fetch session before arming a single pending-eligible top-level error "+code+". A correlated applied error and fresh session on the same leader precede the successful verdict; the same consumer receives the post-error record and the independent log is exact.";
         return new Catalogue.Entry(id,"1",description,scenario,List.of(TOPIC),Map.of("topic",topic),topic,"",List.of(description),Optional.of(PlanBuilder.legacy(topic,List.of(Actor.idempotentProducer("writer"),Actor.subscribedConsumer("reader")),actions)));
     }
-    private static List<OffsetValue> records(List<String> values,int start){return java.util.stream.IntStream.range(0,values.size()).mapToObj(i->new OffsetValue(0,start+i,values.get(i))).toList();}
+    private static List<ActionAnswerOracle.DeliveredRecord> records(List<String> values,int start){return ActionAnswers.run(0,start,values);}
 }

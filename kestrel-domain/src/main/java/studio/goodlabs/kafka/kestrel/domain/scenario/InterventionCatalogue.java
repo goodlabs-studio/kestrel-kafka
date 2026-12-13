@@ -4,8 +4,10 @@
 // -- END LICENSE HEADER --------------------------------------
 package studio.goodlabs.kafka.kestrel.domain.scenario;
 
+import studio.goodlabs.kafka.kestrel.domain.assertion.ActionAnswerOracle;
 import java.time.Duration;
 import java.util.*;
+import studio.goodlabs.kafka.kestrel.domain.identity.ActionRef;
 import studio.goodlabs.kafka.kestrel.domain.assertion.*;
 import studio.goodlabs.kafka.kestrel.domain.cluster.*;
 import studio.goodlabs.kafka.kestrel.domain.compatibility.KafkaTarget;
@@ -24,6 +26,8 @@ final class InterventionCatalogue {
     private final List<Action> actions=new ArrayList<>();
     private final List<Step> steps=new ArrayList<>();
     private final List<Assertion> assertions=new ArrayList<>();
+    private final ActionAnswers answers=new ActionAnswers();
+    private final ReadExpectations reads=new ReadExpectations();
     private final List<Actor> actors=new ArrayList<>();
     private final String topic,group; private final TopicPartition p;
     private InterventionCatalogue(String topic,String group) {this.topic=topic;this.group=group;p=new TopicPartition(topic,0);}
@@ -52,7 +56,7 @@ final class InterventionCatalogue {
             }
             write("writer","after-move");
             var seen=trigger?List.of("prime","triggering","after-move"):List.of("prime","after-move");
-            actions.add(new Readback(java.util.stream.IntStream.range(0,seen.size()).mapToObj(i->new Catalogue.ExpectedRecord(0,i,null,seen.get(i))).toList()));
+            actions.add(new Readback(studio.goodlabs.kafka.kestrel.domain.state.ReadIsolation.READ_UNCOMMITTED,ActorWorkload.ReadExtent.of(java.util.stream.IntStream.range(0,seen.size()).mapToObj(i->new Catalogue.ExpectedRecord(0,i,null,seen.get(i))).toList())));reads.readback(ActionRef.legacy(actions.size()),studio.goodlabs.kafka.kestrel.domain.state.ReadIsolation.READ_UNCOMMITTED,java.util.stream.IntStream.range(0,seen.size()).mapToObj(i->new Catalogue.ExpectedRecord(0,i,null,seen.get(i))).toList());
             at("recovered",offsets("before-external"));
             if(trigger) assertions.add(new PartitionTrafficOracle(KafkaApiKey.of(0),p,"after-trigger","before-external",1,Integer.MAX_VALUE,OptionalInt.of(1),true,Set.of(0),true));
             if(trigger) { slots=List.of("external"); at("external"); write("writer","after-proxy-replacement"); }
@@ -65,9 +69,9 @@ final class InterventionCatalogue {
         } else if(id.equals(STATIC)) {
             actors.add(Actor.producer("writer",1)); actors.add(Actor.staticConsumer("member",group,group+"-instance",15000,1500));
             steps.add(new Step.StartWorkload()); actions.add(new Open("writer"));actions.add(new Metadata("writer")); actions.add(new Open("member"));
-            write("writer","before");actions.add(new AwaitValues("member",List.of("before"),45000));
+            write("writer","before");actions.add(new AwaitValues("member",List.of("before"),45000));answers.valuesIncluding(ActionRef.legacy(actions.size()),List.of("before"));
             at("before-external",groupState("membership-before")); slots=List.of("external");at("external");
-            write("writer","after");actions.add(new AwaitValues("member",List.of("after"),60000));
+            write("writer","after");actions.add(new AwaitValues("member",List.of("after"),60000));answers.valuesIncluding(ActionRef.legacy(actions.size()),List.of("after"));
             at("recovered",groupState("membership-after"));actions.add(new Close("member"));actions.add(new Close("writer"));steps.add(new Step.AwaitWorkload());
             assertions.add(StateFacts.members(group,"membership-before",1,"",StateInvariant.MembershipRelation.ANY,""));
             // Do not require identity reuse: replays and a replacement member ID are legal.
@@ -78,12 +82,14 @@ final class InterventionCatalogue {
             steps.add(new Step.StartWorkload());actions.add(new Open("old"));actions.add(new Metadata("old"));actions.add(new BeginTransaction("old"));write("old","open");
             var rule=new RuleId("reject-end");
             at("written",offsets("written"),new Step.Inject(new FaultRule(rule,new RequestSelector(KafkaApiKey.of(26),Optional.empty(),Optional.empty(),new Occurrence(1,OccurrenceScope.CLUSTER)),RequestPhase.BEFORE_APPLY,new RuleAction.ReturnError(KafkaErrorCode.of(48)))));
-            actions.add(new FailedCommit("old",60000));actions.add(new AbandonTransaction("old",false,1000));
+            actions.add(new CommitAttempt("old",60000));answers.commitRefused(ActionRef.legacy(actions.size()));actions.add(new AbandonTransaction("old",false,1000));
             at("rejected",offsets("rejected"));assertions.add(new TransactionRequestOracle(KafkaApiKey.of(26),txn,Optional.of(true),"written",1,Integer.MAX_VALUE,Optional.of(rule),1,"rejected"));
-            actions.add(new Open("fresh"));actions.add(new BeginTransaction("fresh"));write("fresh","retry");actions.add(new EndTransaction("fresh",false,60000,0));actions.add(new Close("fresh"));actions.add(new NoCommittedRecords(0,4000));steps.add(new Step.AwaitWorkload());
+            actions.add(new Open("fresh"));actions.add(new BeginTransaction("fresh"));write("fresh","retry");actions.add(new EndTransaction("fresh",false,60000,0));actions.add(new Close("fresh"));actions.add(new NoCommittedRecords(0, 4000));reads.nothingCommitted(ActionRef.legacy(actions.size()),studio.goodlabs.kafka.kestrel.domain.identity.TopicRef.primary(),0);steps.add(new Step.AwaitWorkload());
             log("visible",ReadIsolation.READ_COMMITTED,List.of());
             description="Rejected EndTxn must not commit; a fresh producer with the same transactional ID can produce and abort, with no visible committed record.";
         }
+        reads.oracle(topic).ifPresent(assertions::add);
+        answers.oracle().ifPresent(assertions::add);
         var scenario=new Scenario(id,new ClusterSpecification(2,List.of(new TopicSpec(topic,1)),KafkaTarget.of(3,7)),Set.of(),steps,assertions,Duration.ofMinutes(6));
         return new Catalogue.Entry(id,"1",description,scenario,params,args,topic,group,List.of(description),Optional.of(PlanBuilder.legacy(topic,actors,actions,slots)));
     }

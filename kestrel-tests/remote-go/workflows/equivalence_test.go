@@ -52,6 +52,33 @@ var equivalents = []equivalent{
 	{"leader-move-retry", leaderMoveRetry, true, false, "", false},
 	{"metadata-isolation", metadataIsolation, true, false, "", false},
 	{"metadata-isolation-unreported", metadataIsolation, true, true, "", false},
+	// The remaining successors of the legacy phase recipes, performed by the order publisher (consumer-bound qualification, S7c): the honest publisher passes and the
+	// defective one, which does not retry, is judged on the same evidence.
+	{"acknowledged-durability", durability, true, false, "", false},
+	{"metadata-produce-fetch-roundtrip", roundTrip, true, false, "", false},
+	{"request-triggered-leader-move", triggeredLeader, true, false, "", false},
+	{"after-apply-timeout-retry", appliedTimeout, true, false, "", false},
+	{"after-apply-timeout-retry-defective", appliedTimeout, false, false, "", false},
+}
+
+// unreportedEquivalents are recipes performed by a publisher that performs every operation and reports none: the negative control every successor shares.
+var unreportedEquivalents = []groupEquivalent{
+	{"acknowledged-durability-unreported", durability, rb.GroupHonest},
+	{"metadata-produce-fetch-roundtrip-unreported", roundTrip, rb.GroupHonest},
+	{"request-triggered-leader-move-unreported", triggeredLeader, rb.GroupHonest},
+	{"leader-move-retry-unreported", leaderMoveRetry, rb.GroupHonest},
+}
+
+// ledgerEquivalent is the transaction recipe performed by the team's ledger: the honest one and the one that begins inside its first write and says nothing of it.
+type ledgerEquivalent struct {
+	file  string
+	ref   reference
+	lazy  bool
+}
+
+var ledgerEquivalents = []ledgerEquivalent{
+	{"transaction-commit-abort", transactionRecipe, false},
+	{"transaction-commit-abort-begins-lazily", transactionRecipe, true},
 }
 
 func refText(ref *remotev1.ActionRef) string {
@@ -62,7 +89,7 @@ func refText(ref *remotev1.ActionRef) string {
 }
 
 // shapeOf is what an outcome is, left of its transport: nothing in it is a timing, an address, a run id or a host's word for a session.
-func shapeOf(experiment reference, run *remotev1.Run, events []*remotev1.RunEvent) string {
+func shapeOf(experiment reference, run *remotev1.Run, events []*remotev1.RunEvent, lanes bool) string {
 	var out strings.Builder
 	fmt.Fprintf(&out, "experiment %s %s\n", experiment.id, experiment.revision)
 	fmt.Fprintf(&out, "digest %s\n", run.GetProvenance().GetDigest())
@@ -73,6 +100,9 @@ func shapeOf(experiment reference, run *remotev1.Run, events []*remotev1.RunEven
 		fmt.Fprintf(&out, "assertion %s %t\n", a.GetName(), a.GetPassed())
 	}
 	for _, event := range events {
+		if !lanes {
+			break
+		}
 		switch body := event.GetBody().(type) {
 		case *remotev1.RunEvent_WorkloadCheckpointChanged:
 			if body.WorkloadCheckpointChanged.GetResumed() {
@@ -91,14 +121,58 @@ func shapeOf(experiment reference, run *remotev1.Run, events []*remotev1.RunEven
 			for _, p := range m.GetPartitions() {
 				partitions = append(partitions, fmt.Sprintf("%d:%d", p.GetPartition(), p.GetErrorCode()))
 			}
+			sort.Strings(partitions) // a backend lists a topic's partitions in no promised order
 			fmt.Fprintf(&out, "metadata %s %s error=%d partitions=[%s] brokers=%d\n", refText(m.GetAction()), m.GetTopic(), m.GetTopicError(), strings.Join(partitions, " "), len(m.GetBrokers()))
 		}
+	}
+	// The exact-wire group answers, the coordinator lookups and the multi-partition offset answers the client reports (sorted: the order of the families is not part of the shape).
+	var answers []string
+	for _, response := range report.GetWireResponses() {
+		offset := "none"
+		if response.Offset != nil {
+			offset = fmt.Sprintf("%d", response.GetOffset())
+		}
+		var codes []string
+		for _, c := range response.GetErrorCodes() {
+			codes = append(codes, fmt.Sprintf("%d", c))
+		}
+		answers = append(answers, fmt.Sprintf("wire %s %s errors=[%s] offset=%s", refText(response.GetAction()), strings.TrimPrefix(response.GetKind().String(), "ACTOR_WIRE_KIND_"),
+			strings.Join(codes, ", "), offset))
+	}
+	for _, actor := range report.GetActors() {
+		for _, lookup := range actor.GetCoordinatorLookups() {
+			var keys, preceding []string
+			for _, k := range lookup.GetKeys() {
+				keys = append(keys, fmt.Sprintf("%s:%d@%d", k.GetKey(), k.GetErrorCode(), k.GetNode()))
+			}
+			for _, e := range lookup.GetPrecedingErrors() {
+				preceding = append(preceding, fmt.Sprintf("%d", e))
+			}
+			answers = append(answers, fmt.Sprintf("lookup %s %s v%d attempts=%d preceding=[%s] keys=[%s]", refText(lookup.GetAction()),
+				strings.TrimPrefix(lookup.GetKind().String(), "COORDINATOR_KIND_"), lookup.GetVersion(), lookup.GetAttempts(), strings.Join(preceding, ", "), strings.Join(keys, ", ")))
+		}
+		for _, receipt := range actor.GetPartitionedOffsets() {
+			var results []string
+			for _, r := range receipt.GetResults() {
+				if r.GetAbsent() {
+					results = append(results, fmt.Sprintf("%d:%d@absent", r.GetPartition(), r.GetError()))
+				} else {
+					results = append(results, fmt.Sprintf("%d:%d@%d", r.GetPartition(), r.GetError(), r.GetOffset()))
+				}
+			}
+			answers = append(answers, fmt.Sprintf("offsets %s [%s]", refText(receipt.GetAction()), strings.Join(results, ", ")))
+		}
+	}
+	sort.Strings(answers)
+	for _, line := range answers {
+		fmt.Fprintln(&out, line)
 	}
 	for _, read := range report.GetReads() {
 		var records []string
 		for _, r := range read.GetRecords() {
 			records = append(records, fmt.Sprintf("%d@%d=%s", r.GetPartition(), r.GetOffset(), r.GetValue()))
 		}
+		sort.Strings(records) // a read across partitions promises no order between them
 		fmt.Fprintf(&out, "read %s %s %s [%s]\n", refText(read.GetAction()), strings.TrimPrefix(read.GetKind().String(), "ACTOR_READ_KIND_"),
 			strings.TrimPrefix(read.GetIsolation().String(), "READ_ISOLATION_"), strings.Join(records, " "))
 	}
@@ -111,6 +185,12 @@ func shapeOf(experiment reference, run *remotev1.Run, events []*remotev1.RunEven
 			}
 		} else if seeded := receipt.GetSeed(); seeded != nil {
 			sent = append(sent, sentText(seeded.GetRecord()))
+		} else if begun := receipt.GetBegin(); begun != nil {
+			fmt.Fprintf(&out, "began %s completed=%t\n", refText(receipt.GetAction()), begun.GetError() == "")
+			continue
+		} else if ended := receipt.GetEnd(); ended != nil {
+			fmt.Fprintf(&out, "ended %s commit=%t completed=%t\n", refText(receipt.GetAction()), ended.GetCommit(), ended.GetError() == "")
+			continue
 		}
 		fmt.Fprintf(&out, "sent %s [%s]\n", refText(receipt.GetAction()), strings.Join(sent, " "))
 	}
@@ -124,7 +204,32 @@ func shapeOf(experiment reference, run *remotev1.Run, events []*remotev1.RunEven
 			fmt.Fprintf(&out, "acknowledged %s [%s]\n", refText(receipt.GetAction()), strings.Join(acks, " "))
 		case *remotev1.ActorControlReceipt_Quiet:
 			fmt.Fprintf(&out, "quiet %s completions=%d\n", refText(receipt.GetAction()), o.Quiet.GetCompletions())
+		case *remotev1.ActorControlReceipt_Values:
+			fmt.Fprintf(&out, "values %s [%s] errors=%d\n", refText(receipt.GetAction()), strings.Join(o.Values.GetValues(), " "), len(o.Values.GetErrors()))
 		}
+	}
+	// What the consumer reports it polled and committed, record by record (a read across partitions promises no order between them).
+	var consumed []string
+	for _, actor := range report.GetActors() {
+		for _, poll := range actor.GetNativePolls() {
+			var records []string
+			for _, r := range poll.GetRecords() {
+				records = append(records, fmt.Sprintf("%d@%d=%s", r.GetPartition(), r.GetOffset(), r.GetValue()))
+			}
+			sort.Strings(records)
+			var codes []string
+			for _, c := range poll.GetKafkaErrorCodes() {
+				codes = append(codes, fmt.Sprintf("%d", c))
+			}
+			consumed = append(consumed, fmt.Sprintf("poll %s [%s] errors=[%s]", refText(poll.GetAction()), strings.Join(records, " "), strings.Join(codes, ", ")))
+		}
+		for _, commit := range actor.GetCompletedCommit() {
+			consumed = append(consumed, fmt.Sprintf("commit %s", refText(commit)))
+		}
+	}
+	sort.Strings(consumed)
+	for _, line := range consumed {
+		fmt.Fprintln(&out, line)
 	}
 	return out.String()
 }
@@ -137,10 +242,68 @@ func sentText(r *remotev1.ActorSentRecord) string {
 	return fmt.Sprintf("%d@%d=%s", r.GetPartition(), r.GetOffset(), r.GetValue())
 }
 
+// groupEquivalent is a group recipe performed by the Go group tool (consumer-bound qualification of the S7c successors): the tool's honest form and its
+// negative controls, each held to the fixture the Java group tool produces.
+type groupEquivalent struct {
+	file   string
+	ref    reference
+	defect rb.GroupDefect
+}
+
+var groupEquivalents = []groupEquivalent{
+	{"offset-commit-retry", offsetCommitRetry, rb.GroupHonest},
+	{"offset-commit-retry-coordinator-move", offsetCommitMove, rb.GroupHonest},
+	{"offset-commit-retry-accepts-every-commit", offsetCommitRetry, rb.ReportsEveryCommitAsAccepted},
+	{"offset-commit-retry-coordinator-move-another-offset", offsetCommitMove, rb.CommitsAnotherOffset},
+	{"coordinator-discovery", coordinatorDiscovery, rb.GroupHonest},
+	{"coordinator-discovery-wrong-coordinator", coordinatorDiscovery, rb.NamesTheWrongCoordinator},
+	{"coordinator-discovery-unreported", coordinatorDiscovery, rb.ForgetsToReport},
+	{"partial-offset-commit", partialOffsetCommit, rb.GroupHonest},
+	{"partial-offset-commit-another-offset", partialOffsetCommit, rb.CommitsAnotherOffset},
+}
+
+// consumerEquivalent is a recipe of the read, poll and commit families performed by the Go consumer application: the honest consumer, its negative controls and
+// the consumer that performs everything and reports nothing.
+type consumerEquivalent struct {
+	file       string
+	ref        reference
+	defect     rb.ConsumerDefect
+	unreported bool
+}
+
+var consumerEquivalents = []consumerEquivalent{
+	{"direct-consumer-retention", directRetention, rb.ConsumerHonest, false},
+	{"direct-consumer-retention-unreported", directRetention, rb.ConsumerHonest, true},
+	{"direct-consumer-retention-skips-the-poll", directRetention, rb.SkipsThePoll, false},
+	{"direct-consumer-retention-shifted-offsets", directRetention, rb.ReportsShiftedOffsets, false},
+	{"group-member-lifecycle", groupMemberLifecycle, rb.ConsumerHonest, false},
+	{"group-member-lifecycle-unreported", groupMemberLifecycle, rb.ConsumerHonest, true},
+	// the exact Produce request over raw protocol frames, beside the application's own publisher and a read of the log
+	{"wire-produce-replica-shortfall", replicaShortfall, rb.ConsumerHonest, false},
+	{"wire-produce-replica-shortfall-unreported", replicaShortfall, rb.ConsumerHonest, true},
+	{"wire-produce-duplicate-sequence", duplicateSequence, rb.ConsumerHonest, false},
+	{"wire-produce-duplicate-sequence-unreported", duplicateSequence, rb.ConsumerHonest, true},
+	{"wire-produce-replica-shortfall-accepts-every-produce", replicaShortfall, rb.AcceptsEveryProduce, false},
+	{"wire-produce-duplicate-sequence-accepts-every-produce", duplicateSequence, rb.AcceptsEveryProduce, false},
+}
+
+// laneStoryNotCompared are the runs of a consumer that reports nothing of what it did (the lane story before the same INVALID verdict differs by a checkpoint).
+var laneStoryNotCompared = map[string]bool{"coordinator-discovery-unreported": true, "acknowledged-durability-unreported": true, "metadata-produce-fetch-roundtrip-unreported": true,
+	"request-triggered-leader-move-unreported": true, "leader-move-retry-unreported": true, "direct-consumer-retention-unreported": true, "group-member-lifecycle-unreported": true,
+	"wire-produce-replica-shortfall-unreported": true, "wire-produce-duplicate-sequence-unreported": true}
+
 func TestEquivalence_TheGoRemoteBindingIsJudgedLikeTheJavaLocalBinding(t *testing.T) {
 	s := connect(t)
 	update := os.Getenv("KESTREL_UPDATE_EQUIVALENCE") != ""
-	for i, experiment := range equivalents {
+	type bound struct {
+		file           string
+		ref            reference
+		binding        *rb.Binding
+		declaration    string
+		expectedToFail string
+	}
+	var cases []bound
+	for _, experiment := range equivalents {
 		publisher := rb.NewOrderPublisher(experiment.resilient)
 		if experiment.unreported {
 			publisher.CacheMetadata()
@@ -148,18 +311,43 @@ func TestEquivalence_TheGoRemoteBindingIsJudgedLikeTheJavaLocalBinding(t *testin
 		if experiment.impatient {
 			publisher.Impatient()
 		}
-		binding := publisher.Binding()
+		cases = append(cases, bound{experiment.file, experiment.ref, publisher.Binding(), "order-publisher", experiment.expectedToFail})
+	}
+	for _, experiment := range ledgerEquivalents {
+		ledger := rb.NewLedgerWriter()
+		if experiment.lazy {
+			ledger.BeginsLazily()
+		}
+		cases = append(cases, bound{experiment.file, experiment.ref, ledger.Binding(), "ledger-writer", ""})
+	}
+	for _, experiment := range unreportedEquivalents {
+		cases = append(cases, bound{experiment.file, experiment.ref, rb.Unreported(rb.NewOrderPublisher(true).Binding()), "order-publisher", ""})
+	}
+	for _, experiment := range groupEquivalents {
+		cases = append(cases, bound{experiment.file, experiment.ref, rb.NewGroupClient(experiment.defect).Binding(), "group-client", ""})
+	}
+	for _, experiment := range consumerEquivalents {
+		binding := rb.NewConsumerClient(experiment.defect).Binding()
+		if experiment.unreported {
+			binding = rb.Unreported(binding)
+		}
+		cases = append(cases, bound{experiment.file, experiment.ref, binding, "consumer-client", ""})
+	}
+	for i, experiment := range cases {
+		binding := experiment.binding
 		d := s.instantiate(t, experiment.ref)
 		if experiment.expectedToFail != "" {
 			expectFailure(t, d, experiment.expectedToFail)
 		}
-		run := s.createBound(t, fmt.Sprintf("equivalence-%d", i), d, binding.Declaration("order-publisher", "1.0.0"))
+		run := s.createBound(t, fmt.Sprintf("equivalence-%d", i), d, binding.Declaration(experiment.declaration, "1.0.0"))
 		ended := s.serve(s.scenarios, run, binding, rb.NewJournal())
 		result, events := s.finish(t, run.ID)
 		if err := <-ended; err != nil {
 			t.Fatalf("%s: %v", experiment.file, err)
 		}
-		got := shapeOf(experiment.ref, result, events)
+		// A receipt the tool never reported ends the remote run at the invocation that lacks it (the host admits each receipt as it arrives), while the local run is
+		// ended by the engine at the next checkpoint it reaches: the verdict and the receipts are compared, the lane story before the same INVALID verdict is not.
+		got := shapeOf(experiment.ref, result, events, !laneStoryNotCompared[experiment.file])
 		path := filepath.Join("..", "contracts", "equivalence", experiment.file+".shape")
 		if update {
 			if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {

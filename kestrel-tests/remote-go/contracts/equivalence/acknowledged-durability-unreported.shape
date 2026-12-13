@@ -1,0 +1,3 @@
+experiment produce.acknowledged-durability 3
+digest sha-256:bc898326b35ed90e93ffa787ee25a30a70f676401cf8610743bf452e474539de
+outcome INVALID

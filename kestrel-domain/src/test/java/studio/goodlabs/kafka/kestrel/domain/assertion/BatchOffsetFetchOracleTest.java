@@ -41,7 +41,7 @@ class BatchOffsetFetchOracleTest {
         assertThrows(AssertionEvidenceException.class,()->oracle.evaluate(evidence(List.of(r),MIXED)));
         assertFalse(oracle.evaluate(evidence(List.of(r,answer(codes,false)),List.of(new GroupOffsetResult("a",0,OptionalLong.of(11)),MIXED.get(1),MIXED.get(2)))).passed());
         assertThrows(IllegalArgumentException.class,()->new GroupOffsetResult("a",14,OptionalLong.of(10)));
-        assertThrows(IllegalArgumentException.class,()->new BatchOffsetFetch("reader",0,List.of(MIXED.get(0),MIXED.get(0)),20000));
+        assertThrows(IllegalArgumentException.class,()->new BatchOffsetFetch("reader",0,List.of(MIXED.get(0).group(),MIXED.get(0).group()),20000));
     }
     private static ScenarioEvent.RequestObserved request(long n,List<String> groups,String conn){return new ScenarioEvent.RequestObserved(new EventId("e"+n),n,Instant.EPOCH,new RequestId("r"+n),KafkaApiKey.of(9),(short)8,0,List.of(),false,Optional.empty(),Optional.empty(),Optional.empty(),OptionalInt.empty(),false,Optional.of(new ConnectionId(conn)),OptionalInt.empty(),RequestDetails.ofGroups(new RequestGroups(groups,false)),Optional.empty());}
     private static ScenarioEvent.ResponseWritten response(long n,long r,List<ResponseErrors.EntityError> codes){return new ScenarioEvent.ResponseWritten(new EventId("e"+n),n,Instant.EPOCH,new RequestId("r"+r),Optional.empty(),Optional.of(new ResponseErrors(Optional.empty(),codes,false)),OptionalInt.empty(),Optional.empty(),Optional.of(new EventId("e"+r)));}

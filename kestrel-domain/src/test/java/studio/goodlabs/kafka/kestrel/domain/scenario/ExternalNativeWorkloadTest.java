@@ -13,17 +13,23 @@ class ExternalNativeWorkloadTest {
         var a=Actor.external("x");
         var open=new ExternalOpen("x","native:1",ExternalRole.PRODUCER,0,1000);
         var send=new ExternalSend("x",List.of("a"),1000);
-        var finish=new ExternalFinish("x",List.of(),1000);
+        var finish=new ExternalFinish("x",1000);
         assertDoesNotThrow(()->PlanBuilder.legacy("t",List.of(a),List.of(open,send,finish)));
         assertThrows(IllegalArgumentException.class,()->PlanBuilder.legacy("t",List.of(a),List.of(open,finish)));
         assertThrows(IllegalArgumentException.class,()->PlanBuilder.legacy("t",List.of(a),List.of(open,send,new Close("x"))));
         assertThrows(IllegalArgumentException.class,()->PlanBuilder.legacy("t",List.of(a),List.of(open,send,finish,send)));
         var reader=new ExternalOpen("x","native:1",ExternalRole.CONSUMER,2,1000);
         assertThrows(IllegalArgumentException.class,()->PlanBuilder.legacy("t",List.of(a),List.of(reader,send,finish)));
-        assertThrows(IllegalArgumentException.class,()->PlanBuilder.legacy("t",List.of(a),List.of(reader,new ExternalFinish("x",List.of("a"),1000))));
-        assertDoesNotThrow(()->PlanBuilder.legacy("t",List.of(a),List.of(reader,new ExternalFinish("x",List.of("a","b"),1000))));
+        assertDoesNotThrow(()->PlanBuilder.legacy("t",List.of(a),List.of(reader,new ExternalFinish("x",1000))));
+        // the values a consumer reads are the definition's statement, and its count is the one the open declared
+        var two=PlanBuilder.legacy("t",List.of(a),List.of(reader,new ExternalFinish("x",1000))).actions();
+        var judged=new java.util.ArrayList<studio.goodlabs.kafka.kestrel.domain.assertion.Assertion>();
+        assertThrows(IllegalArgumentException.class,()->OperationJudgment.require(two,List.of(new studio.goodlabs.kafka.kestrel.domain.assertion.ActionAnswerOracle(List.of(new studio.goodlabs.kafka.kestrel.domain.assertion.ActionAnswerOracle.ExternalValues(studio.goodlabs.kafka.kestrel.domain.identity.ActionRef.legacy(2),List.of("a")))))),"a consumer opened to read two values is stated to read two");
+        assertDoesNotThrow(()->OperationJudgment.require(two,List.of(new studio.goodlabs.kafka.kestrel.domain.assertion.ActionAnswerOracle(List.of(new studio.goodlabs.kafka.kestrel.domain.assertion.ActionAnswerOracle.ExternalValues(studio.goodlabs.kafka.kestrel.domain.identity.ActionRef.legacy(2),List.of("a","b")))))));
+        var writer=PlanBuilder.legacy("t",List.of(a),List.of(open,send,finish)).actions();
+        assertThrows(IllegalArgumentException.class,()->OperationJudgment.require(writer,List.of(new studio.goodlabs.kafka.kestrel.domain.assertion.ActionAnswerOracle(List.of(new studio.goodlabs.kafka.kestrel.domain.assertion.ActionAnswerOracle.ExternalValues(studio.goodlabs.kafka.kestrel.domain.identity.ActionRef.legacy(3),List.of("a")))))),"a producer reads nothing");
     }
     @Test void allAlternateClientsRetainTheirDeclaredRuntimeAndRollPlan(){
-        for(var id:ExternalNativeCatalogue.IDS){var e=Catalogue.instantiate(id,"1",Map.of());var w=e.actorWorkload().orElseThrow();assertTrue(w.operations().stream().anyMatch(ExternalOpen.class::isInstance));assertTrue(w.operations().stream().anyMatch(ExternalFinish.class::isInstance));w.validateTopics(e.scenario().cluster().topics());}
+        for(var id:ExternalNativeCatalogue.IDS){var e=Catalogue.instantiate(id,"2",Map.of());var w=e.actorWorkload().orElseThrow();assertTrue(w.operations().stream().anyMatch(ExternalOpen.class::isInstance));assertTrue(w.operations().stream().anyMatch(ExternalFinish.class::isInstance));w.validateTopics(e.scenario().cluster().topics());}
     }
 }

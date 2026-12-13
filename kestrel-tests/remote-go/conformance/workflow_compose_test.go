@@ -39,11 +39,18 @@ func slotBefore(anchor string, covers *remotev1.InterferenceFootprint) *remotev1
 }
 
 func readbackAction(id string) *remotev1.ActorAction {
+	return &remotev1.ActorAction{Id: id, Kind: &remotev1.ActorAction_Readback{Readback: &remotev1.CatalogueReadback{
+		Isolation: remotev1.ReadIsolation_READ_ISOLATION_READ_UNCOMMITTED, Extent: []*remotev1.ReadExtent{{Partition: 0, Records: 2}}}}}
+}
+
+// readStatement is what the inserted read must return: the extension states it, because the read (a request) holds none of it.
+func readStatement(id string) *remotev1.ScenarioAssertion {
 	record := func(offset uint64, value string) *remotev1.CatalogueExpectedRecord {
 		return &remotev1.CatalogueExpectedRecord{Partition: 0, Offset: offset, Value: value}
 	}
-	return &remotev1.ActorAction{Id: id, Kind: &remotev1.ActorAction_Readback{Readback: &remotev1.CatalogueReadback{
-		Isolation: remotev1.ReadIsolation_READ_ISOLATION_READ_UNCOMMITTED, Records: []*remotev1.CatalogueExpectedRecord{record(0, "before"), record(1, "retried")}}}}
+	return &remotev1.ScenarioAssertion{Kind: &remotev1.ScenarioAssertion_ActorRead{ActorRead: &remotev1.ActorReadAssertion{Reads: []*remotev1.ActorReadExpectation{{
+		Action: named(id), Kind: remotev1.ActorReadKind_ACTOR_READ_KIND_READBACK, Isolation: remotev1.ReadIsolation_READ_ISOLATION_READ_UNCOMMITTED,
+		Topics: []*remotev1.ActorTopicPrefix{{Topic: "orders", Records: []*remotev1.CatalogueExpectedRecord{record(0, "before"), record(1, "retried")}}}}}}}}
 }
 
 func produceAction(id string) *remotev1.ActorAction {
@@ -59,7 +66,7 @@ func insertBefore(anchor string, actions ...*remotev1.ActorAction) *remotev1.Act
 func (f *fixture) workflowBase(t *testing.T, features []string) *remotev1.CatalogueScenario {
 	t.Helper()
 	base, err := remotev1.NewCatalogueClient(f.h.conn).InstantiateScenario(f.h.principal(), &remotev1.InstantiateScenarioRequest{
-		Id: lostResponseDefinition, Revision: "3", Arguments: map[string]string{"topic": "orders"}, RequiredFeatures: features})
+		Id: lostResponseDefinition, Revision: "4", Arguments: map[string]string{"topic": "orders"}, RequiredFeatures: features})
 	if err != nil {
 		t.Fatalf("instantiating the base: %v", err)
 	}
@@ -177,7 +184,7 @@ func TestWorkflowCompose_anInsertionAtADeclaredSlotKeepsEveryReferenceValid(t *t
 	}
 
 	composed, err := f.extend(slotted.GetDefinition(), &remotev1.ScenarioExtension{Name: "with-visible-check",
-		Actions: []*remotev1.ActionInsertion{insertBefore("#7", readbackAction("visible-read"))}}, features)
+		Actions: []*remotev1.ActionInsertion{insertBefore("#7", readbackAction("visible-read"))}, Assertions: []*remotev1.ScenarioAssertion{readStatement("visible-read")}}, features)
 	if err != nil {
 		t.Fatalf("an independent read at the declared slot is neutral by the base's own contract: %v", err)
 	}
@@ -225,7 +232,7 @@ func TestWorkflowCompose_aReadInsertionWithoutASlotIsRefusedEvenThoughItIsReadOn
 	f := newFixture(t)
 	features := f.hostFeatures(t)
 	base := f.workflowBase(t, features)
-	read := &remotev1.ScenarioExtension{Name: "with-visible-check", Actions: []*remotev1.ActionInsertion{insertBefore("#7", readbackAction("visible-read"))}}
+	read := &remotev1.ScenarioExtension{Name: "with-visible-check", Actions: []*remotev1.ActionInsertion{insertBefore("#7", readbackAction("visible-read"))}, Assertions: []*remotev1.ScenarioAssertion{readStatement("visible-read")}}
 
 	// The negative control: a read does not change the log, offsets, membership or topology, and it is refused all the same.
 	_, err := f.extend(base.GetDefinition(), read, features)
@@ -277,7 +284,7 @@ func TestWorkflowCompose_aNonNeutralOrEffectfulChangeIsADerivedDefinitionWithLin
 	derived, err := f.derive(slotted.GetDefinition(), &remotev1.DeriveScenario{Name: "lost-response-with-extra-write",
 		Actions:            []*remotev1.ActionInsertion{insertBefore("#7", produceAction("extra-write"))},
 		Assertions:         []*remotev1.ScenarioAssertion{stateInvariantAssertion("the application wrote at least two records", endOffsetInvariant("retry", "orders", 0, stateEq, u64(2)))},
-		RestatedAssertions: []string{"idempotent retry identity for retry-fault"}}, features)
+		RestatedAssertions: []string{"idempotent retry identity for retry-fault", "required actor reads"}}, features)
 	if err != nil {
 		t.Fatalf("a deliberate change is a derived definition: %v", err)
 	}
@@ -312,7 +319,7 @@ func TestWorkflowCompose_aFrozenLegacyCompositeRoundTripsInIdForm(t *testing.T) 
 	features := f.hostFeatures(t)
 	base := f.workflowBase(t, features)
 	slotted := f.slotted(t, base, readerFootprint(), features)
-	extension := &remotev1.ScenarioExtension{Name: "with-visible-check", Actions: []*remotev1.ActionInsertion{insertBefore("#7", readbackAction("visible-read"))}}
+	extension := &remotev1.ScenarioExtension{Name: "with-visible-check", Actions: []*remotev1.ActionInsertion{insertBefore("#7", readbackAction("visible-read"))}, Assertions: []*remotev1.ScenarioAssertion{readStatement("visible-read")}}
 
 	first, err := f.extend(slotted.GetDefinition(), extension, features)
 	if err != nil {
@@ -353,7 +360,7 @@ func TestWorkflowCompose_aFrozenLegacyCompositeRoundTripsInIdForm(t *testing.T) 
 		}
 	}
 	// The slot it carries is still the base's, so the composite can be extended again with a second use of the same fragment under another name.
-	second, err := f.extend(out, &remotev1.ScenarioExtension{Name: "with-two-checks", Actions: []*remotev1.ActionInsertion{insertBefore("#7", readbackAction("second-read"))}}, features)
+	second, err := f.extend(out, &remotev1.ScenarioExtension{Name: "with-two-checks", Actions: []*remotev1.ActionInsertion{insertBefore("#7", readbackAction("second-read"))}, Assertions: []*remotev1.ScenarioAssertion{readStatement("second-read")}}, features)
 	if err != nil {
 		t.Fatalf("extending the composite at the slot it carries: %v", err)
 	}
@@ -364,6 +371,6 @@ func TestWorkflowCompose_aFrozenLegacyCompositeRoundTripsInIdForm(t *testing.T) 
 		t.Fatalf("each composition names the definition it was made from: %v", second.GetDefinition().GetLineage())
 	}
 	// The same read twice under one id would be two actions with one name: refused.
-	_, err = f.extend(out, &remotev1.ScenarioExtension{Name: "same-name", Actions: []*remotev1.ActionInsertion{insertBefore("#7", readbackAction("visible-read"))}}, features)
+	_, err = f.extend(out, &remotev1.ScenarioExtension{Name: "same-name", Actions: []*remotev1.ActionInsertion{insertBefore("#7", readbackAction("visible-read"))}, Assertions: []*remotev1.ScenarioAssertion{readStatement("visible-read")}}, features)
 	mustBeRefusedBecause(t, err, "already an action of the plan")
 }

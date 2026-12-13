@@ -5,6 +5,7 @@
 
 package studio.goodlabs.kafka.kestrel.host;
 
+import studio.goodlabs.kafka.kestrel.domain.scenario.OperationRequest;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import com.google.protobuf.Empty;
@@ -47,9 +48,7 @@ import studio.goodlabs.kafka.kestrel.host.wire.RemoteProto;
  * features and the same digest. The host answers through the Java admission, so this is what keeps the wire mapping honest and what
  * would catch either surface growing a judgement of its own.
  *
- * <p>The single deliberate difference is a limit of the remote host and not of any plan: a plan whose completion receipts the host
- * cannot export is refused by the host's managed lane ({@code executor.host-export}) while the Java facade, which exports nothing,
- * admits it. It is asserted as that and nothing else.
+ * <p>There is no deliberate difference: the host exports every receipt family of a completion, so it refuses no plan the Java admission admits.
  */
 class PreflightEquivalenceTest {
     private static final String PRINCIPAL = "principal-secret-for-tests-0123456789";
@@ -73,7 +72,7 @@ class PreflightEquivalenceTest {
                 return new OperationBinding() {
                     @Override public Capabilities capabilities() { return Capabilities.OPERATIONS_ONLY; }
                     @Override public ClientProfile clientProfile() { return CLIENT; }
-                    @Override public Optional<String> unsupported(PortableScenario definition, ExecutionTarget target) { return Optional.empty(); }
+                    @Override public Optional<String> unsupported(OperationRequest request, ExecutionTarget target) { return Optional.empty(); }
                     @Override public Session open(ActorWorkload plan, BootstrapEndpoints endpoints, BindingContext context) { throw new AssertionError("a preflight never opens a client"); }
                 };
             }
@@ -173,7 +172,7 @@ class PreflightEquivalenceTest {
     @Test
     void javaAndRemotePreflightAnswerIdenticallyForEveryCatalogueRevisionOnEveryLaneAtBothDepths() {
         var seen = new java.util.HashSet<String>();
-        int compared = 0, hostLimited = 0;
+        int compared = 0;
         for (var entry : Catalogue.list()) {
             for (var lane : Lane.values()) {
                 for (var depth : Preflight.Depth.values()) {
@@ -185,13 +184,6 @@ class PreflightEquivalenceTest {
                         catch (StatusRuntimeException refused) { throw new AssertionError(label + ": the remote host refused the request: " + refused.getStatus(), refused); }
                         var expected = javaAnswer(entry, lane, backend, depth);
                         var actual = ofRemote(wire);
-                        if (wire.getChecksList().stream().anyMatch(c -> c.getDiagnosticsList().stream().anyMatch(d -> d.getCode().equals("executor.host-export")))) {
-                            // The one deliberate difference, and only for the managed lane: the Java facade admits the plan, the host cannot export it.
-                            assertThat(lane).as(label).isEqualTo(Lane.MANAGED);
-                            assertThat(expected.executor().status()).as(label + ": the Java admission has no refusal of the executor").isEqualTo(Preflight.Status.ESTABLISHED);
-                            hostLimited++;
-                            continue;
-                        }
                         assertThat(actual).as(label).isEqualTo(ofJava(expected));
                         seen.add(depth + ":" + actual.status() + ":" + actual.refusal());
                         compared++;
@@ -202,7 +194,6 @@ class PreflightEquivalenceTest {
         assertThat(compared).as("every catalogue revision was compared").isGreaterThan(Catalogue.list().size());
         assertThat(seen).as("the sweep covers established, refused and undeterminable answers, at both depths").contains(
                 "STRUCTURAL:ESTABLISHED:-", "TARGET:ESTABLISHED:-", "TARGET:REFUSED:UNSUPPORTED", "STRUCTURAL:REFUSED:INVALID", "TARGET:REFUSED:INVALID");
-        assertThat(hostLimited).as("the host-limited plans are few and named, never the rule").isLessThan(compared / 4);
     }
 
     @Test

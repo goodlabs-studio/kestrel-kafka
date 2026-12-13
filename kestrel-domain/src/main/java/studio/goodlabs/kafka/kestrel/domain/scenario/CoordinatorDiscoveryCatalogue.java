@@ -30,14 +30,14 @@ final class CoordinatorDiscoveryCatalogue {
         actions.add(new Close("seed"));actions.add(new Open("probe"));
         at(actions,steps,"before",topology("before",txn));
         var keys=List.of(new CoordinatorKey(txn,0));int first=actions.size()+1;
-        actions.add(new LookupCoordinator("probe",CoordinatorKind.TRANSACTION,3,keys,true,20000));
+        actions.add(new LookupCoordinator("probe",CoordinatorKind.TRANSACTION,3,keyNames(keys),true,20000));
         at(actions,steps,"lookup",topology("lookup",txn));
         assertions.add(new CoordinatorLookupOracle("probe",ActionRef.legacy(first),"before","lookup",CoordinatorKind.TRANSACTION,3,keys,Optional.empty()));
         init(actions,steps,assertions,txn,first,CoordinatorRoute.ADVERTISED,0,"lookup","correct");
         init(actions,steps,assertions,txn,first,CoordinatorRoute.OTHER,16,"correct","wrong");
         at(actions,steps,"moved",new Step.Mutate(ClusterMutation.MoveTransactionCoordinator.of(txn),Step.MutationTiming.QUIESCENT),topology("moved",txn));
         assertions.add(StateFacts.transactionCoordinatorMoved(txn,"wrong","moved"));
-        int second=actions.size()+1;actions.add(new LookupCoordinator("probe",CoordinatorKind.TRANSACTION,3,keys,true,20000));
+        int second=actions.size()+1;actions.add(new LookupCoordinator("probe",CoordinatorKind.TRANSACTION,3,keyNames(keys),true,20000));
         at(actions,steps,"rediscovered",topology("rediscovered",txn));
         assertions.add(new CoordinatorLookupOracle("probe",ActionRef.legacy(second),"moved","rediscovered",CoordinatorKind.TRANSACTION,3,keys,Optional.empty()));
         init(actions,steps,assertions,txn,second,CoordinatorRoute.ADVERTISED,0,"rediscovered","after");
@@ -47,7 +47,7 @@ final class CoordinatorDiscoveryCatalogue {
         return new Catalogue.Entry(id,"1",description,scenario,List.of(TOPIC),Map.of("topic",topic),topic,"",List.of(description),Optional.of(PlanBuilder.legacy(topic,List.of(Actor.producer("seed",1),Actor.wire("probe")),actions)));
     }
     private static void init(List<Action> a,List<Step> s,List<Assertion> verdicts,String txn,int lookup,CoordinatorRoute route,int error,String before,String after){
-        int ordinal=a.size()+1;a.add(new InitAtCoordinator("probe",ActionRef.legacy(lookup),txn,route,error,20000));
+        int ordinal=a.size()+1;a.add(new InitAtCoordinator("probe",ActionRef.legacy(lookup),txn,route,20000));
         at(a,s,after,topology(after,txn));verdicts.add(new CoordinatorInitOracle("probe",ActionRef.legacy(ordinal),before,after,ActionRef.legacy(lookup),txn,route,error));
     }
     private static void at(List<Action> a,List<Step> s,String name,Step... inside){a.add(new Checkpoint(name));s.add(new Step.AwaitWorkloadCheckpoint(name));s.addAll(List.of(inside));s.add(new Step.ResumeWorkload(name));}

@@ -12,6 +12,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.time.Duration;
 import java.util.List;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
@@ -30,7 +31,8 @@ import studio.goodlabs.kafka.kestrel.domain.identity.ActionId;
 import studio.goodlabs.kafka.kestrel.domain.outcome.FailureReason;
 import studio.goodlabs.kafka.kestrel.domain.outcome.ScenarioOutcome;
 import studio.goodlabs.kafka.kestrel.domain.outcome.UnsupportedStage;
-import studio.goodlabs.kafka.kestrel.domain.scenario.ActionInputs;
+import studio.goodlabs.kafka.kestrel.domain.scenario.OperationRequest;
+import studio.goodlabs.kafka.kestrel.domain.scenario.PerformerRequirement;
 import studio.goodlabs.kafka.kestrel.domain.scenario.ActorBinding;
 import studio.goodlabs.kafka.kestrel.domain.scenario.ActorReadAdmission;
 import studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload;
@@ -77,11 +79,12 @@ class OperationBindingTest {
         actions.addAll(between);
         actions.addAll(List.of(
                 new ActorWorkload.Checkpoint("cut"),
-                new ActorWorkload.Readback(ReadIsolation.READ_UNCOMMITTED, List.of(new Catalogue.ExpectedRecord(0, 0, null, "v"))),
+                new ActorWorkload.Readback(ReadIsolation.READ_UNCOMMITTED, List.of(new ActorWorkload.ReadExtent(0, 1))),
                 new ActorWorkload.Close("writer")));
         var plan = PlanBuilder.legacy("plain", List.of(ActorWorkload.Actor.producer("writer", 1)), actions, interventions);
         var steps = List.<Step>of(new Step.StartWorkload(), new Step.AwaitWorkloadCheckpoint("cut"), new Step.ResumeWorkload("cut"), new Step.AwaitWorkload());
-        var scenario = new Scenario("operation-binding", spec, Set.of(), steps, List.of(ActorReadAdmission.oracle(plan).orElseThrow(),
+        var scenario = new Scenario("operation-binding", spec, Set.of(), steps, List.of(new studio.goodlabs.kafka.kestrel.domain.scenario.ReadExpectations()
+                        .readback(studio.goodlabs.kafka.kestrel.domain.identity.ActionRef.legacy(4 + between.size()), ReadIsolation.READ_UNCOMMITTED, List.of(new Catalogue.ExpectedRecord(0, 0, null, "v"))).oracle("plain").orElseThrow(),
                 new studio.goodlabs.kafka.kestrel.domain.assertion.ClientOperationOracle(List.of(new studio.goodlabs.kafka.kestrel.domain.assertion.ClientOperationOracle.Expected(
                         studio.goodlabs.kafka.kestrel.domain.identity.ActionRef.legacy(2), sendOutcome)))), deadline);
         return new PortableScenario(scenario, new WorkloadContract.ActorPlan(plan));
@@ -92,7 +95,7 @@ class OperationBindingTest {
     /** What a binding does at one point: perform normally, fail, hang or report something else. */
     private enum Behaviour { NORMAL, THROW, HANG }
 
-    private static final class Script implements OperationBinding {
+    private static class Script implements OperationBinding {
         final List<String> calls = new CopyOnWriteArrayList<>();
         final List<ActorWorkload.Action> handed = new CopyOnWriteArrayList<>();
         final List<OperationBinding.InterventionContext> interventions = new CopyOnWriteArrayList<>();
@@ -176,8 +179,8 @@ class OperationBindingTest {
             // The binding is told to read, never what the engine expects to find.
             var readback = (ActorWorkload.Readback) binding.handed.get(2);
             assertEquals(ReadIsolation.READ_UNCOMMITTED, readback.isolation());
-            assertTrue(readback.records().isEmpty(), "the binding was handed an expectation");
-            assertEquals(ActionInputs.of(definition().actorPlan().orElseThrow().actions().get(3).action()), readback);
+            assertEquals(List.of(new ActorWorkload.ReadExtent(0, 1)), readback.extent(), "the binding was told how much to read and never what the records must be");
+            assertEquals(definition().actorPlan().orElseThrow().actions().get(3).action(), readback, "the action is handed as the plan states it: a request holds no expectation to clear");
             assertEquals(1, binding.opened.get());
             assertEquals(1, binding.closed.get());
             assertTrue(result.report().isPresent() && result.judgedEvidence().isPresent());
@@ -189,7 +192,7 @@ class OperationBindingTest {
         withKestrel((kestrel, backend, target) -> {
             var binding = new Script();
             var definition = definition(Duration.ofSeconds(20), List.of(), List.of(new ActorWorkload.WaitInterval(200)));
-            assertTrue(binding.unsupported(definition, target).isEmpty(), "a binding is asked to perform operations, and a wait is not one");
+            assertTrue(binding.unsupported(OperationRequest.of(definition), target).isEmpty(), "a binding is asked to perform operations, and a wait is not one");
             var result = kestrel.scenarios().run(ExecutionRequest.of(definition).on(target).operations(binding), BOUND);
             assertInstanceOf(ScenarioOutcome.Passed.class, result.scenario().outcome());
             assertEquals(4, binding.calls.size(), "open, send, read back, close: the wait is not among them: " + binding.calls);
@@ -332,13 +335,27 @@ class OperationBindingTest {
         });
     }
 
-    @Test void aPlanWithNoInputsOnlyFormIsRefusedForAConsumersBindingEvenWhenItDeclaresTheOperation() throws Exception {
+    /**
+     * A binding is never handed the experiment (#525, S21): its admission is asked about the operations and the actors that perform them, the capabilities the
+     * experiment needs of its performer (derived by the engine, typed) and the execution context, and nothing else. It cannot read what the experiment requires of
+     * any observation, so it cannot make an expectation true by reporting it.
+     */
+    @Test void aBindingIsAskedAboutTheOperationsAndTheRequirementsOfTheExperimentAndNeverHandedItsDefinition() throws Exception {
         withKestrel((kestrel, backend, target) -> {
-            var binding = new Script();
-            binding.capabilities = Capabilities.performing(ActorWorkload.Open.class, ActorWorkload.Close.class, ActorWorkload.ProtocolProbePair.class);
-            var refusal = kestrel.scenarios().preflight(ExecutionRequest.of(ExternalRunCases.managedDefinition()).on(target).operations(binding));
-            assertEquals("executor.no-inputs-only-form", refusal.executor().diagnostics().get(0).code());
-            assertInstanceOf(ScenarioOutcome.Unsupported.class, refusal.refusal().orElseThrow());
+            var asked = new java.util.ArrayList<OperationRequest>();
+            var binding = new Script() {
+                @Override public Optional<String> unsupported(OperationRequest request, ExecutionTarget t) { asked.add(request); return super.unsupported(request, t); }
+            };
+            var definition = definition();
+            var result = kestrel.scenarios().run(ExecutionRequest.of(definition).on(target).operations(binding), BOUND);
+            assertInstanceOf(ScenarioOutcome.Passed.class, result.scenario().outcome());
+            assertEquals(1, asked.size());
+            assertEquals(definition.actorPlan().orElseThrow(), asked.get(0).plan(), "the operations, as inputs");
+            assertEquals(PerformerRequirement.of(definition), asked.get(0).requirements(), "what the experiment needs of its performer, derived by the engine");
+            // nothing a binding is asked about can reach the experiment's statements: the request names no scenario, assertion or step
+            for (var component : OperationRequest.class.getRecordComponents())
+                assertTrue(!studio.goodlabs.kafka.kestrel.domain.scenario.PortableScenario.class.isAssignableFrom(component.getType())
+                        && !studio.goodlabs.kafka.kestrel.domain.scenario.Scenario.class.isAssignableFrom(component.getType()), component.getName());
         });
     }
 

@@ -50,7 +50,7 @@ import studio.goodlabs.kafka.kestrel.domain.scenario.ScenarioExtension;
  * ({@code workflow_compose_test.go}) and the host test requires the same canonical definition and digest.
  */
 class ComposeWorkflowTest {
-    private static final Catalogue.Reference LOST_RESPONSE = new Catalogue.Reference("produce.before-apply-disconnect-idempotent", "3");
+    private static final Catalogue.Reference LOST_RESPONSE = new Catalogue.Reference("produce.before-apply-disconnect-idempotent", "4");
     private static final String TOPIC = "orders";
     private static final TopicPartition PARTITION = new TopicPartition(TOPIC, 0);
     private static final RunPolicy JUDGED = RunPolicy.defaults().withEvidence(RunPolicy.EvidenceRetention.RETAIN_JUDGED_EVIDENCE);
@@ -62,10 +62,18 @@ class ComposeWorkflowTest {
     private static Catalogue.ExpectedRecord record(long offset, String value) { return new Catalogue.ExpectedRecord(0, offset, null, value); }
 
     // --8<-- [start:compose-fragment]
-    /** A reusable, parameterised fragment: an independent read of what must be visible, named by the prefix of this use. */
+    /**
+     * A reusable, parameterised fragment: an independent read of what must be visible, named by the prefix of this use. The read is a request (how much to read); what
+     * it must return is the fragment's own statement, which the extension carries beside it.
+     */
     private static ScenarioExtension.ActionInsertion visibleCheck(String prefix, ActionRef anchor, List<Catalogue.ExpectedRecord> expected) {
         return new ScenarioExtension.ActionInsertion(anchor, ScenarioExtension.Position.BEFORE,
-                List.of(new PlannedAction(ActionId.named(prefix + "-read"), new ActorWorkload.Readback(expected))));
+                List.of(new PlannedAction(ActionId.named(prefix + "-read"), new ActorWorkload.Readback(ActorWorkload.ReadExtent.of(expected)))));
+    }
+
+    private static studio.goodlabs.kafka.kestrel.domain.assertion.Assertion visibleStatement(String prefix, List<Catalogue.ExpectedRecord> expected) {
+        return new studio.goodlabs.kafka.kestrel.domain.scenario.ReadExpectations().readback(ActionRef.of(prefix + "-read"),
+                studio.goodlabs.kafka.kestrel.domain.state.ReadIsolation.READ_UNCOMMITTED, expected).oracle(TOPIC).orElseThrow();
     }
     // --8<-- [end:compose-fragment]
 
@@ -129,7 +137,8 @@ class ComposeWorkflowTest {
             // The same fragment, used twice with different parameters: each use has its own identity and its own evidence reference.
             var composed = kestrel.scenarios().compose(authored, new ScenarioExtension("lost-response-with-visible-checks", List.of(),
                     List.of(visibleCheck("early", ActionRef.legacy(5), List.of(record(0, "before"), record(1, "retried"))),
-                            visibleCheck("late", ActionRef.legacy(7), List.of(record(0, "before")))), List.of()));
+                            visibleCheck("late", ActionRef.legacy(7), List.of(record(0, "before")))),
+                    List.of(visibleStatement("early", List.of(record(0, "before"), record(1, "retried"))), visibleStatement("late", List.of(record(0, "before"))))));
             // --8<-- [end:compose-slot]
 
             var ids = composed.actorPlan().orElseThrow().ids().stream().map(ActionId::value).toList();
@@ -163,7 +172,7 @@ class ComposeWorkflowTest {
                 var kestrel = Kestrel.builder().sharedRegistry(registry).build()) {
             var entry = kestrel.catalogue().instantiate(LOST_RESPONSE, Arguments.of("topic", TOPIC));
             var read = new ScenarioExtension("with-visible-check", List.of(),
-                    List.of(visibleCheck("visible", ActionRef.legacy(7), List.of(record(0, "before")))), List.of());
+                    List.of(visibleCheck("visible", ActionRef.legacy(7), List.of(record(0, "before")))), List.of(visibleStatement("visible", List.of(record(0, "before")))));
             // The negative control: the effect filter alone would let it through (a read changes no log, offset, membership or topology).
             assertThatThrownBy(() -> kestrel.scenarios().compose(entry, read)).isInstanceOf(IllegalArgumentException.class)
                     .hasMessageContaining("action 'visible-read' " + NOT_NEUTRAL);
@@ -231,7 +240,7 @@ class ComposeWorkflowTest {
             var authored = kestrel.scenarios().derive(Derivation.from(entry).renamed("slotted").restateAll()
                     .declareSlot(InsertionSlot.before(ActionRef.legacy(7), READER, "neutrality/lost-response-reader")).build());
             var extension = new ScenarioExtension("with-visible-check", List.of(),
-                    List.of(visibleCheck("visible", ActionRef.legacy(7), List.of(record(0, "before")))), List.of());
+                    List.of(visibleCheck("visible", ActionRef.legacy(7), List.of(record(0, "before")))), List.of(visibleStatement("visible", List.of(record(0, "before")))));
             var first = kestrel.scenarios().compose(authored, extension);
             var again = kestrel.scenarios().compose(authored, extension);
             assertThat(first).as("composing is deterministic").isEqualTo(again);

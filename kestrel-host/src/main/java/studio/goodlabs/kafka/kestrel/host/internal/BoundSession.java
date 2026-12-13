@@ -14,14 +14,11 @@ import java.util.Map;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 import studio.goodlabs.kafka.kestrel.definition.internal.ActionRefs;
-import studio.goodlabs.kafka.kestrel.domain.assertion.ActorReadReport;
-import studio.goodlabs.kafka.kestrel.domain.assertion.ControlLaneReport;
-import studio.goodlabs.kafka.kestrel.domain.assertion.ClientOperationReport;
-import studio.goodlabs.kafka.kestrel.domain.assertion.ProtocolExchangeReport;
 import studio.goodlabs.kafka.kestrel.domain.assertion.WorkloadObservations;
 import studio.goodlabs.kafka.kestrel.domain.identity.ActionId;
 import studio.goodlabs.kafka.kestrel.domain.scenario.ActorReportContract;
 import studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload;
+import studio.goodlabs.kafka.kestrel.domain.scenario.ReportedReceipts;
 import studio.goodlabs.kafka.kestrel.host.BindingLimits;
 import studio.goodlabs.kafka.kestrel.host.wire.RemoteProto;
 
@@ -45,10 +42,7 @@ final class BoundSession {
     private final Supplier<RemoteProto.Run> snapshot;
     /** Receipts admitted so far, in the order the plan's actions were performed. Written on the lane, read after the last action. */
     private final Object receiptsLock = new Object();
-    private final List<ControlLaneReport.Receipt> control = new ArrayList<>();
-    private final List<ActorReadReport.Read> reads = new ArrayList<>();
-    private final List<ClientOperationReport.Receipt> operations = new ArrayList<>();
-    private final List<ProtocolExchangeReport.Receipt> exchanges = new ArrayList<>();
+    private final List<WorkloadObservations> admitted = new ArrayList<>();
     private volatile boolean cancelRequested;
     private volatile long startedMillis;
 
@@ -108,37 +102,28 @@ final class BoundSession {
                 if (fragment.getSerializedSize() > MAX_RECEIPT_BYTES || !fragment.getUnknownFields().asMap().isEmpty())
                     return "the receipt is over its bound or carries fields this host does not know";
                 ActionRefs.requireForm(fragment, ActionRefs.formOf(wirePlan));
-                // A receipt answers its own action and nothing else: the families that can be admitted one action at a time are the acknowledgments and quiet
-                // intervals of the control lane, the reads, the receipts of the operations that send records and the answer of an exact Metadata request.
-                if (fragment.getCompletedCount() > 0 || fragment.getCoordinatorsCount() > 0 || fragment.getLogsCount() > 0
-                        || fragment.getWireResponsesCount() > 0 || !onlyExactMetadata(fragment))
+                // A receipt carries the typed receipts of the action it reports and nothing else: a completion is the host's to assemble, and the whole of what an actor
+                // observed is no representation any family reads.
+                if (fragment.getCompletedCount() > 0 || fragment.getCoordinatorsCount() > 0 || FragmentReports.carriesUndecoded(fragment))
                     return "a receipt carries only the typed receipt of its own action; a completion is the host's to assemble";
-                var newControl = ControlLaneReports.domain(fragment).map(ControlLaneReport::receipts).orElse(List.of());
-                var newReads = ActorReadReports.domain(wirePlan, fragment).map(ActorReadReport::reads).orElse(List.of());
-                var newOperations = ClientOperationReports.decode(fragment).map(ClientOperationReport::receipts).orElse(List.of());
-                var newExchanges = ProtocolExchangeReports.domain(wirePlan, fragment).map(ProtocolExchangeReport::receipts).orElse(List.of());
-                for (var r : newOperations) if (!r.action().equals(id)) return "an operation receipt for '" + r.action() + "' was reported as the receipt of '" + id + "'";
-                for (var r : newExchanges) if (!r.action().equals(id)) return "a protocol receipt for '" + r.action() + "' was reported as the receipt of '" + id + "'";
-                for (var r : newControl) if (!r.action().equals(id)) return "a control receipt for '" + r.action() + "' was reported as the receipt of '" + id + "'";
-                for (var r : newReads) if (!r.action().equals(id)) return "a read receipt for '" + r.action() + "' was reported as the receipt of '" + id + "'";
-                var all = new ArrayList<WorkloadObservations>();
-                var allControl = new ArrayList<>(control);
-                allControl.addAll(newControl);
-                var allReads = new ArrayList<>(reads);
-                allReads.addAll(newReads);
-                if (!allControl.isEmpty()) all.add(new ControlLaneReport(allControl));
-                if (!allReads.isEmpty()) all.add(new ActorReadReport(allReads));
-                var allOperations = new ArrayList<>(operations);
-                allOperations.addAll(newOperations);
-                if (!allOperations.isEmpty()) all.add(new ClientOperationReport(allOperations));
-                var allExchanges = new ArrayList<>(exchanges);
-                allExchanges.addAll(newExchanges);
-                if (!allExchanges.isEmpty()) all.add(new ProtocolExchangeReport(allExchanges));
+                var invoked = plan.actions().stream().filter(p -> p.id().equals(id)).findFirst().map(studio.goodlabs.kafka.kestrel.domain.scenario.PlannedAction::action).orElse(null);
+                if (invoked == null) return "a receipt for '" + id + "', which is no action of the plan";
+                var decoded = FragmentReports.decode(wirePlan, fragment);
+                // A receipt answers the action it was reported for and nothing else: an invocation reports its own receipt, or, where a later action completes an earlier one's
+                // (the await of an outstanding request, the settlement of a native resolution), that earlier action's, and no other.
+                var owner = ActorReportContract.receiptSubject(id, invoked);
+                for (var claim : decoded)
+                    for (var named : ReportedReceipts.actions(claim))
+                        if (!owner.equals(java.util.Optional.of(named))) return "a receipt for '" + named + "' was reported as the receipt of '" + id + "'";
+                for (var claim : decoded)
+                    if (claim instanceof studio.goodlabs.kafka.kestrel.domain.assertion.NamedLogReadReport logs)
+                        for (var r : logs.reads())
+                            if (!(invoked instanceof studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload.ReadValuesWindow w && w.logWitness().equals(r.witness())))
+                                return "a window read for '" + r.witness() + "' was reported as the receipt of '" + id + "'";
+                var all = new ArrayList<WorkloadObservations>(admitted);
+                all.addAll(decoded);
                 ActorReportContract.admit(plan, id, all);
-                control.addAll(newControl);
-                reads.addAll(newReads);
-                operations.addAll(newOperations);
-                exchanges.addAll(newExchanges);
+                admitted.addAll(decoded);
                 return null;
             } catch (IllegalArgumentException | NullPointerException | StatusRuntimeException bad) {
                 return "the receipt of '" + id + "' is not admitted: " + bad.getMessage();
@@ -146,23 +131,9 @@ final class BoundSession {
         }
     }
 
-    /** Whether the only actor observations a receipt carries are exact Metadata answers: the one protocol family a binding can be handed. */
-    private static boolean onlyExactMetadata(RemoteProto.ActorCompletionReport fragment) {
-        for (var observation : fragment.getActorsList())
-            if (!observation.toBuilder().clearActor().clearWireMetadata().build().equals(RemoteProto.ActorObservation.getDefaultInstance())) return false;
-        return true;
-    }
-
     /** What the consumer reported, as the typed claims of the plan; called once, after the last action, by the engine's thread. */
     List<WorkloadObservations> reports() {
-        synchronized (receiptsLock) {
-            var all = new ArrayList<WorkloadObservations>();
-            if (!control.isEmpty()) all.add(new ControlLaneReport(control));
-            if (!reads.isEmpty()) all.add(new ActorReadReport(reads));
-            if (!operations.isEmpty()) all.add(new ClientOperationReport(operations));
-            if (!exchanges.isEmpty()) all.add(new ProtocolExchangeReport(exchanges));
-            return List.copyOf(all);
-        }
+        synchronized (receiptsLock) { return ReportedReceipts.merge(admitted); }
     }
 
     // ---- the consumer's streams ---------------------------------------------------------------------------------------------------

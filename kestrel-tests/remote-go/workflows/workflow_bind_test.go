@@ -28,16 +28,29 @@ import (
 
 var (
 	// What the order publisher can perform and passes: experiments the host selects, none of which the binding knows by name.
-	idempotentProduce = reference{"produce.before-apply-disconnect-idempotent", "3"}
-	heldHead          = reference{"produce.held-head-pipeline", "3"}
+	idempotentProduce = reference{"produce.before-apply-disconnect-idempotent", "4"}
+	heldHead          = reference{"produce.held-head-pipeline", "5"}
 	// The typed successors of the first catalogue's phase recipes (#525, S7c): the recipe a consumer once drove phase by phase is bound like any other.
-	lostAcknowledgement = reference{"produce.after-apply-response-loss-retry", "10"}
-	leaderMoveRetry     = reference{"produce.leader-move-retry", "4"}
-	metadataIsolation   = reference{"metadata.late-topic-isolation", "2"}
+	lostAcknowledgement = reference{"produce.after-apply-response-loss-retry", "11"}
+	leaderMoveRetry     = reference{"produce.leader-move-retry", "5"}
+	metadataIsolation   = reference{"metadata.late-topic-isolation", "3"}
+	durability           = reference{"produce.acknowledged-durability", "3"}
+	roundTrip            = reference{"metadata.produce-fetch-roundtrip", "5"}
+	triggeredLeader      = reference{"produce.request-triggered-leader-move", "3"}
+	appliedTimeout       = reference{"produce.after-apply-timeout-retry", "5"}
+	offsetCommitRetry    = reference{"consumer.offset-commit-after-apply-timeout", "9"}
+	offsetCommitMove     = reference{"consumer.offset-commit-after-apply-timeout", "10"}
+	coordinatorDiscovery = reference{"consumer.find-group-coordinator", "3"}
+	partialOffsetCommit  = reference{"consumer.partial-offset-commit", "4"}
+	// the read, poll and commit families performed by a team's consumer application (consumer-bound qualification, S21)
+	directRetention      = reference{"fetch.retention-reset-policy", "5"}
+	groupMemberLifecycle = reference{"consumer.native-classic-lifecycle", "3"}
+	replicaShortfall     = reference{"produce.after-append-replica-shortfall", "6"}
+	duplicateSequence    = reference{"produce.duplicate-sequence-relay", "4"}
 	unknownProducer     = reference{"produce.unknown-producer-recovery", "2"}
-	leaderMove          = reference{"produce.existing-client-leader-move", "3"}
+	leaderMove          = reference{"produce.existing-client-leader-move", "4"}
 	// An experiment that demands what the product does not do: it is idempotent, and this one asks for a producer that is not.
-	plainProduce = reference{"produce.before-apply-disconnect-plain", "3"}
+	plainProduce = reference{"produce.before-apply-disconnect-plain", "4"}
 )
 
 func TestWorkflowBind_HostDrivenSession(t *testing.T) {

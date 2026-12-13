@@ -150,18 +150,18 @@ class TransactionReceiptTest {
         assertTrue(ClientOperationAdmission.supports(new ActorWorkload.EndTransaction("w", true, 5000, 0)));
         assertTrue(ClientOperationAdmission.supports(new ActorWorkload.AbandonTransaction("w", false, 5000)));
         for (var a : List.<ActorWorkload.Action>of(new ActorWorkload.BeginTransaction("w"), new ActorWorkload.EndTransaction("w", true, 5000, 0), new ActorWorkload.AbandonTransaction("w", false, 5000)))
-            assertTrue(ActionInputs.projectable(a) && ActionInputs.of(a).equals(a), "no expectation is embedded, so the inputs are the action");
+            assertTrue(ActorReportContract.admitsIncrementally(a), "no expectation is embedded, so its receipt is admitted as it is reported");
     }
 
     @Test void thePlanIsRefusedUnlessExactlyOneAssertionJudgesExactlyItsSendsAndItsTransactionOperations() {
         var plan = plan();
         var derived = ClientOperationAdmission.oracle(plan).orElseThrow();
         assertTrue(derived.references().containsAll(List.of(new ActionRef(BEGIN1), new ActionRef(SEND1), new ActionRef(COMMIT), new ActionRef(BEGIN2), new ActionRef(SEND2), new ActionRef(ABANDON))));
-        assertDoesNotThrow(() -> ClientOperationAdmission.requireJudged(plan, List.of(derived)));
+        assertDoesNotThrow(() -> OperationJudgment.require(plan, List.of(derived)));
         var sendsOnly = new ClientOperationOracle(List.of(new ClientOperationOracle.Expected(new ActionRef(SEND1), ClientOperationOracle.Outcome.ACKNOWLEDGED),
                 new ClientOperationOracle.Expected(new ActionRef(SEND2), ClientOperationOracle.Outcome.ACKNOWLEDGED)));
-        assertThrows(IllegalArgumentException.class, () -> ClientOperationAdmission.requireJudged(plan, List.of(sendsOnly)), "the transaction operations are judged by none");
-        assertThrows(IllegalArgumentException.class, () -> ClientOperationAdmission.requireJudged(plan, List.of()));
-        assertThrows(IllegalArgumentException.class, () -> ClientOperationAdmission.requireJudged(plan, List.of(derived, derived)));
+        assertThrows(IllegalArgumentException.class, () -> OperationJudgment.require(plan, List.of(sendsOnly)), "the transaction operations are judged by none");
+        assertThrows(IllegalArgumentException.class, () -> OperationJudgment.require(plan, List.of()));
+        assertThrows(IllegalArgumentException.class, () -> OperationJudgment.require(plan, List.of(derived, derived)));
     }
 }

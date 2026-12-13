@@ -30,10 +30,19 @@ public record ActorWireReport(List<Response> responses) implements WorkloadObser
      * {@link Kind#ROUTING}, the group and the transaction lookup; one otherwise) and the offset when the response
      * answered one.
      */
-    public record Response(ActionId action, Kind kind, List<Integer> errors, OptionalLong offset) {
+    public record Response(ActionId action, Kind kind, List<Integer> errors, OptionalLong offset, Optional<Identity> identity) {
+        public Response(ActionId action, Kind kind, List<Integer> errors, OptionalLong offset) { this(action, kind, errors, offset, Optional.empty()); }
+
+        /** The producer identity a successful InitProducerId response issued (a transaction INIT only). */
+        public record Identity(long producerId, int epoch) {
+            public Identity { if (producerId < 0 || epoch < 0) throw new IllegalArgumentException("invalid producer identity"); }
+        }
+
         public Response {
             Objects.requireNonNull(kind, "kind");
             Objects.requireNonNull(offset, "offset");
+            Objects.requireNonNull(identity, "identity");
+            if (identity.isPresent() && (kind != Kind.TRANSACTION || errors.size() != 1 || errors.get(0) != 0)) throw new IllegalArgumentException("only a successful transaction response issues an identity");
             errors = List.copyOf(errors);
             if (errors.isEmpty() || errors.size() > 2 || errors.stream().anyMatch(e -> e < Short.MIN_VALUE || e > Short.MAX_VALUE)
                     || offset.isPresent() && offset.getAsLong() < 0) {

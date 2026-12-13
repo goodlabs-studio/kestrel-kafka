@@ -1,5 +1,5 @@
-experiment produce.existing-client-leader-move 3
-digest sha-256:3adc72bc42ff1d68c3b03d14d9bf2591e7d044e3812a04c0a67e76588000bfd5
+experiment produce.existing-client-leader-move 4
+digest sha-256:5cf9ce888da278d55e0dcd378ffb264512d17cfb729076be9fde21f35097c3fb
 outcome PASSED
 assertion complete log values at physical true
 assertion required actor reads true

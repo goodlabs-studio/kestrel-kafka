@@ -22,7 +22,7 @@ final class ProducerOutcomeReports {
         var id=o.getActor();var single=RemoteProto.ActorCompletionReport.newBuilder().addActors(o).build();
         ReportActions.admit(()->ProducerOutcomeAdmission.validate(plan.getTopic(),ReportActions.select(plan,a->switch(a.getKindCase()){
             case PRODUCE_ATTEMPT -> a.getProduceAttempt().getActor().equals(id);
-            case FAILED_COMMIT -> a.getFailedCommit().getActor().equals(id);
+            case COMMIT_ATTEMPT -> a.getCommitAttempt().getActor().equals(id);
             case STAGE_TRANSACTIONAL_OFFSET -> a.getStageTransactionalOffset().getTransactionActor().equals(id);
             case STABLE_OFFSET_FETCH -> a.getStableOffsetFetch().getActor().equals(id);
             case OBSERVE_PRODUCER_IDENTITY -> a.getObserveProducerIdentity().getActor().equals(id);
@@ -33,7 +33,7 @@ final class ProducerOutcomeReports {
         var values=new ArrayList<Receipt>();for(var o:report.getActorsList()){
             var id=o.getActor();
             for(var r:o.getProduceAttemptsList()){present(r.hasSucceeded());values.add(new Attempt(id,ActionRefs.idOf(r.getAction()),r.getTopic(),r.getPartition(),r.getSucceeded(),r.getError(),r.hasKafkaErrorCode()?OptionalInt.of(r.getKafkaErrorCode()):OptionalInt.empty(),r.getNativeCallback()));}
-            for(var r:o.getFailedCommitsList()){present(r.hasReturnedBeforeDeadline());values.add(new FailedCommit(id,ActionRefs.idOf(r.getAction()),r.getError(),r.hasKafkaErrorCode()?OptionalInt.of(r.getKafkaErrorCode()):OptionalInt.empty(),r.getReturnedBeforeDeadline()));}
+            for(var r:o.getCommitAttemptsList()){present(r.hasReturnedBeforeDeadline());values.add(new CommitAttempt(id,ActionRefs.idOf(r.getAction()),r.getError(),r.hasKafkaErrorCode()?OptionalInt.of(r.getKafkaErrorCode()):OptionalInt.empty(),r.getReturnedBeforeDeadline()));}
             for(var r:o.getStagedOffsetsList()){present(r.hasProducerId() && r.hasProducerEpoch() && r.hasAddOffsetsError() && r.hasTxnOffsetCommitError());values.add(new StagedOffset(id,ActionRefs.idOf(r.getAction()),r.getGroupActor(),r.getProducerId(),r.getProducerEpoch(),r.getAddOffsetsError(),r.getTxnOffsetCommitError()));}
             for(var r:o.getStableOffsetsList()){present(r.hasTopError() && r.hasPartitionError());values.add(new StableOffset(id,ActionRefs.idOf(r.getAction()),r.getTopError(),r.getPartitionError(),r.hasOffset()?OptionalLong.of(r.getOffset()):OptionalLong.empty(),r.getAttempts()));}
         }

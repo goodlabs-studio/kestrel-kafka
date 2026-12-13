@@ -26,9 +26,9 @@ final class CoordinatorDirectoryCatalogue {
         steps.add(new Step.StartWorkload());actions.add(new Open("probe"));
         at(actions,steps,"before",groups,transactions);
         int first=actions.size()+1;var groupKeys=groups.stream().map(g->new CoordinatorKey(g,0)).toList();
-        actions.add(new LookupCoordinator("probe",CoordinatorKind.GROUP,4,groupKeys,false,10000));at(actions,steps,"groups",groups,transactions);
+        actions.add(new LookupCoordinator("probe",CoordinatorKind.GROUP,4,keyNames(groupKeys),false,10000));at(actions,steps,"groups",groups,transactions);
         int second=actions.size()+1;var txnKeys=transactions.stream().map(t->new CoordinatorKey(t,0)).toList();
-        actions.add(new LookupCoordinator("probe",CoordinatorKind.TRANSACTION,4,txnKeys,false,10000));at(actions,steps,"after",groups,transactions);
+        actions.add(new LookupCoordinator("probe",CoordinatorKind.TRANSACTION,4,keyNames(txnKeys),false,10000));at(actions,steps,"after",groups,transactions);
         assertions.add(new CoordinatorLookupOracle("probe",ActionRef.legacy(first),"before","groups",CoordinatorKind.GROUP,4,groupKeys,Optional.empty()));
         assertions.add(new CoordinatorLookupOracle("probe",ActionRef.legacy(second),"groups","after",CoordinatorKind.TRANSACTION,4,txnKeys,Optional.empty()));
         for(int i=0;i<4;i++){assertions.add(StateFacts.groupPlacement(groups.get(i),i%2,"before","after"));assertions.add(StateFacts.transactionPlacement(transactions.get(i),i%2,"before","after"));}

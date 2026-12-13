@@ -18,7 +18,8 @@ class MetadataPipelineReportsTest {
         assertDoesNotThrow(()->ProtocolExchangeReports.validate(plan.build(),obs));
         assertThrows(RuntimeException.class,()->ProtocolExchangeReports.validate(plan.build(),obs.toBuilder().clearMetadataPipelines().addMetadataPipelines(send).build()));
         assertThrows(RuntimeException.class,()->ProtocolExchangeReports.validate(plan.build(),obs.toBuilder().addMetadataPipelines(send).build()));
-        assertThrows(RuntimeException.class,()->ProtocolExchangeReports.validate(plan.build(),obs.toBuilder().setMetadataPipelines(1,quiet.toBuilder().setQuiet(false)).build()));
+        // what the observation must show is the definition's statement (S21), so an honest observation of another outcome is admitted
+        assertDoesNotThrow(()->ProtocolExchangeReports.validate(plan.build(),obs.toBuilder().setMetadataPipelines(1,quiet.toBuilder().setQuiet(false)).build()));
         assertThrows(RuntimeException.class,()->ProtocolExchangeReports.validate(plan.build(),obs.toBuilder().setMetadataPipelines(2,drain.toBuilder().setResponses(0,drain.getResponses(1))).build()));
         assertThrows(RuntimeException.class,()->ProtocolExchangeReports.validate(plan.build(),obs.toBuilder().setMetadataPipelines(2,drain.toBuilder().setResponses(0,drain.getResponses(0).toBuilder().setTopic("b"))).build()));
     }

@@ -24,12 +24,12 @@ class TopicLifecycleTest {
         assertThrows(IllegalArgumentException.class,()->new OpenDiscovery("writer",false,OptionalInt.of(-2),1000,200,2000));
     }
     @Test void unorderedPollRequiresDistinctValuesAndContiguousOffsetsOnOnePartition(){
-        assertDoesNotThrow(()->new PollRecords("reader",List.of(new OffsetValue(0,0,"b"),new OffsetValue(0,1,"a")),0,1000,false,true));
-        assertThrows(IllegalArgumentException.class,()->new PollRecords("reader",List.of(new OffsetValue(0,0,"b"),new OffsetValue(0,2,"a")),0,1000,false,true));
-        assertThrows(IllegalArgumentException.class,()->new PollRecords("reader",List.of(new OffsetValue(0,0,"a"),new OffsetValue(0,1,"a")),0,1000,false,true));
+        assertDoesNotThrow(()->new studio.goodlabs.kafka.kestrel.domain.assertion.ActionAnswerOracle.UnorderedValues(List.of(ActionAnswers.at(0,0,"b"),ActionAnswers.at(0,1,"a"))));
+        assertThrows(IllegalArgumentException.class,()->new studio.goodlabs.kafka.kestrel.domain.assertion.ActionAnswerOracle.UnorderedValues(List.of(ActionAnswers.at(0,0,"b"),ActionAnswers.at(0,2,"a"))));
+        assertThrows(IllegalArgumentException.class,()->new studio.goodlabs.kafka.kestrel.domain.assertion.ActionAnswerOracle.UnorderedValues(List.of(ActionAnswers.at(0,0,"a"),ActionAnswers.at(0,1,"a"))));
     }
     @Test void theMissingTopicQuietWindowAllowsClusterDiscoveryAndNothingElse(){
-        var oracles=Catalogue.instantiate(TopicLifecycleCatalogue.MISSING,"1",Map.of()).definition().scenario().assertions().stream().filter(RequestApiAllowlistOracle.class::isInstance).map(RequestApiAllowlistOracle.class::cast).toList();
+        var oracles=Catalogue.instantiate(TopicLifecycleCatalogue.MISSING,"2",Map.of()).definition().scenario().assertions().stream().filter(RequestApiAllowlistOracle.class::isInstance).map(RequestApiAllowlistOracle.class::cast).toList();
         assertEquals(1,oracles.size());
         // Metadata, ApiVersions and DescribeCluster: no data, group or resource-mutating API may appear in the window.
         assertEquals(List.of(3,18,60),oracles.get(0).allowed().stream().map(k->(int)k.value()).toList());

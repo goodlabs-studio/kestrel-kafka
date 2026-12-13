@@ -1,0 +1,479 @@
+// -- LICENSE HEADER ------------------------------------------
+// SPDX-FileCopyrightText: 2026 GoodLabs Studio
+// SPDX-License-Identifier: Apache-2.0
+// -- END LICENSE HEADER --------------------------------------
+
+package referencebinding
+
+import (
+	"context"
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"hash/crc32"
+	"sync"
+	"time"
+
+	"github.com/twmb/franz-go/pkg/kbin"
+	"github.com/twmb/franz-go/pkg/kerr"
+	"github.com/twmb/franz-go/pkg/kgo"
+	"github.com/twmb/franz-go/pkg/kmsg"
+
+	"github.com/goodlabs-studio/kestrel-kafka/kestrel-tests/remote-go/remotev1"
+)
+
+// ConsumerDefect is what a faulty consumer does. ConsumerHonest is the consumer that reports what it received.
+type ConsumerDefect int
+
+const (
+	ConsumerHonest ConsumerDefect = iota
+	// SkipsThePoll does not poll and reports the empty poll it made.
+	SkipsThePoll
+	// ReportsShiftedOffsets reports every offset it received, and every offset a broker gave it, one past what it was.
+	ReportsShiftedOffsets
+	// AcceptsEveryProduce reports that every exact Produce was accepted, whatever code the broker answered.
+	AcceptsEveryProduce
+)
+
+// ConsumerClient is a team's consumer application: the order publisher (a publisher on franz-go), a directly assigned consumer that resets by a policy, a
+// member of a consumer group that commits what it consumed, and an offset-lookup that asks a broker for the first and last offsets of a partition over plain
+// protocol frames. It is told what to do and which kind of client each actor is (the configuration of its actors, never what the experiment expects) and
+// reports what it received, exactly as received.
+type ConsumerClient struct {
+	publisher *OrderPublisher
+	defect    ConsumerDefect
+
+	mu        sync.Mutex
+	consumers map[string]*kgo.Client
+	received  map[string][]string
+	wires     map[string]*groupWire
+}
+
+// NewConsumerClient is the application; the defect is its negative control.
+func NewConsumerClient(defect ConsumerDefect) *ConsumerClient {
+	return &ConsumerClient{publisher: NewOrderPublisher(true), defect: defect, consumers: map[string]*kgo.Client{}, received: map[string][]string{}, wires: map[string]*groupWire{}}
+}
+
+// Binding registers the publisher's operations and the consumer's.
+func (c *ConsumerClient) Binding() *Binding {
+	binding := c.publisher.Binding()
+	binding.Product = c
+	binding.Operations["open"] = c.open
+	binding.Operations["close"] = c.close
+	binding.Operations["open_direct_consumer"] = c.openDirect
+	binding.Operations["poll_records"] = c.pollRecords
+	binding.Operations["await_values"] = c.awaitValues
+	binding.Operations["commit_consumed"] = c.commitConsumed
+	binding.Operations["wire_connect"] = c.wireConnect
+	binding.Operations["wire_list_offset"] = c.wireListOffset
+	binding.Operations["wire_produce"] = c.wireProduce
+	return binding
+}
+
+// Open remembers where the cluster is.
+func (c *ConsumerClient) Open(ctx context.Context, opened Opened) error {
+	c.releaseClients()
+	return c.publisher.Open(ctx, opened)
+}
+
+// Release closes every client and connection the application opened.
+func (c *ConsumerClient) Release(ctx context.Context) error {
+	c.releaseClients()
+	return c.publisher.Release(ctx)
+}
+
+func (c *ConsumerClient) releaseClients() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for actor, client := range c.consumers {
+		client.Close()
+		delete(c.consumers, actor)
+	}
+	for actor, w := range c.wires {
+		w.close()
+		delete(c.wires, actor)
+	}
+}
+
+func (c *ConsumerClient) open(ctx context.Context, call *Call) (*remotev1.ActorCompletionReport, error) {
+	actor := call.Action.GetOpen().GetActor()
+	switch call.Opened.Role(actor) {
+	case remotev1.WorkloadActorRole_WORKLOAD_ACTOR_ROLE_CONSUMER:
+		// a member of the group the plan declares for it: it joins as it polls and keeps its membership by the client's own heartbeat
+		client, err := kgo.NewClient(kgo.SeedBrokers(call.Opened.BootstrapServers...), kgo.ClientID(call.Opened.ClientIDPrefix+"."+actor), kgo.ConsumerGroup(call.Opened.Group(actor)),
+			kgo.ConsumeTopics(call.Opened.Topic), kgo.ConsumeResetOffset(kgo.NewOffset().AtStart()), kgo.DisableAutoCommit())
+		if err != nil {
+			return nil, err
+		}
+		c.mu.Lock()
+		c.consumers[actor] = client
+		c.received[actor] = nil
+		c.mu.Unlock()
+		return nil, nil
+	case remotev1.WorkloadActorRole_WORKLOAD_ACTOR_ROLE_WIRE:
+		w, err := dialWire(call.Opened.BootstrapServers[0], 20*time.Second)
+		if err != nil {
+			return nil, err
+		}
+		c.mu.Lock()
+		c.wires[actor] = w
+		c.mu.Unlock()
+		return nil, nil
+	default:
+		return c.publisher.openPublisher(ctx, call)
+	}
+}
+
+func (c *ConsumerClient) close(ctx context.Context, call *Call) (*remotev1.ActorCompletionReport, error) {
+	actor := call.Action.GetClose().GetActor()
+	c.mu.Lock()
+	if client, ok := c.consumers[actor]; ok {
+		client.Close()
+		delete(c.consumers, actor)
+	}
+	if w, ok := c.wires[actor]; ok {
+		w.close()
+		delete(c.wires, actor)
+	}
+	c.mu.Unlock()
+	return c.publisher.closePublisher(ctx, call)
+}
+
+func (c *ConsumerClient) openDirect(_ context.Context, call *Call) (*remotev1.ActorCompletionReport, error) {
+	action := call.Action.GetOpenDirectConsumer()
+	partitions := map[int32]kgo.Offset{}
+	for _, p := range action.GetPartitions() {
+		switch {
+		case p.Offset == nil:
+			partitions[int32(p.GetPartition())] = kgo.NewOffset().AtStart()
+		case p.GetOffset() == -2:
+			partitions[int32(p.GetPartition())] = kgo.NewOffset().AtStart()
+		case p.GetOffset() == -1:
+			partitions[int32(p.GetPartition())] = kgo.NewOffset().AtEnd()
+		default:
+			partitions[int32(p.GetPartition())] = kgo.NewOffset().At(p.GetOffset())
+		}
+	}
+	opts := []kgo.Opt{kgo.SeedBrokers(call.Opened.BootstrapServers...), kgo.ClientID(call.Opened.ClientIDPrefix + "." + action.GetActor()),
+		kgo.ConsumePartitions(map[string]map[int32]kgo.Offset{call.Opened.Topic: partitions}), kgo.FetchMaxWait(500 * time.Millisecond)}
+	switch action.GetReset_() {
+	case remotev1.DirectResetPolicy_DIRECT_RESET_POLICY_LATEST:
+		opts = append(opts, kgo.ConsumeResetOffset(kgo.NewOffset().AtEnd()))
+	case remotev1.DirectResetPolicy_DIRECT_RESET_POLICY_NONE:
+		opts = append(opts, kgo.ConsumeResetOffset(kgo.NoResetOffset()))
+	default:
+		opts = append(opts, kgo.ConsumeResetOffset(kgo.NewOffset().AtStart()))
+	}
+	if action.GetMaxPartitionBytes() != 0 {
+		opts = append(opts, kgo.FetchMaxPartitionBytes(int32(action.GetMaxPartitionBytes())))
+	}
+	client, err := kgo.NewClient(opts...)
+	if err != nil {
+		return nil, err
+	}
+	c.mu.Lock()
+	c.consumers[action.GetActor()] = client
+	c.mu.Unlock()
+	return nil, nil
+}
+
+func (c *ConsumerClient) consumerOf(actor string) (*kgo.Client, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	client, ok := c.consumers[actor]
+	if !ok {
+		return nil, fmt.Errorf("actor %q has no open consumer", actor)
+	}
+	return client, nil
+}
+
+// kafkaCode is the Kafka error a client error maps to; false when it maps to none (a context ending, a transport failure).
+func kafkaCode(err error) (int32, bool) {
+	var kafka *kerr.Error
+	if errors.As(err, &kafka) {
+		return int32(kafka.Code), true
+	}
+	return 0, false
+}
+
+// pollRecords polls until the request's stop condition (a number of records, or an error) or its deadline and reports what it received and the errors it raised.
+func (c *ConsumerClient) pollRecords(ctx context.Context, call *Call) (*remotev1.ActorCompletionReport, error) {
+	action := call.Action.GetPollRecords()
+	client, err := c.consumerOf(action.GetActor())
+	if err != nil {
+		return nil, err
+	}
+	poll := &remotev1.ActorNativePollObservation{Action: call.Ref}
+	deadline := time.Now().Add(millis(action.GetTimeoutMillis()))
+	for c.defect != SkipsThePoll && time.Now().Before(deadline) {
+		if action.GetUntilError() && len(poll.Errors) > 0 || !action.GetUntilError() && len(poll.Records) >= int(action.GetStopAfterRecords()) {
+			break
+		}
+		slice, cancel := context.WithTimeout(ctx, 200*time.Millisecond)
+		fetches := client.PollFetches(slice)
+		cancel()
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		for _, failure := range fetches.Errors() {
+			code, mapped := kafkaCode(failure.Err)
+			if !mapped {
+				if errors.Is(failure.Err, context.DeadlineExceeded) || errors.Is(failure.Err, context.Canceled) {
+					continue
+				}
+				return nil, failure.Err
+			}
+			if !action.GetTolerateErrors() {
+				return nil, failure.Err
+			}
+			poll.Errors = append(poll.Errors, failure.Err.Error())
+			poll.KafkaErrorCodes = append(poll.KafkaErrorCodes, code)
+		}
+		fetches.EachRecord(func(r *kgo.Record) {
+			offset := r.Offset
+			if c.defect == ReportsShiftedOffsets {
+				offset++
+			}
+			poll.Records = append(poll.Records, &remotev1.ActorRecordObservation{Partition: r.Partition, Offset: offset, Value: string(r.Value)})
+		})
+	}
+	return &remotev1.ActorCompletionReport{Actors: []*remotev1.ActorObservation{{Actor: action.GetActor(), NativePolls: []*remotev1.ActorNativePollObservation{poll}}}}, nil
+}
+
+// awaitValues polls until every value has been received or the deadline passes, and reports every value the member has received so far and the errors it saw.
+func (c *ConsumerClient) awaitValues(ctx context.Context, call *Call) (*remotev1.ActorCompletionReport, error) {
+	action := call.Action.GetAwaitValues()
+	client, err := c.consumerOf(action.GetActor())
+	if err != nil {
+		return nil, err
+	}
+	var failures []string
+	deadline := time.Now().Add(millis(action.GetTimeoutMillis()))
+	for time.Now().Before(deadline) && !c.hasAll(action.GetActor(), action.GetValues()) {
+		slice, cancel := context.WithTimeout(ctx, 200*time.Millisecond)
+		fetches := client.PollFetches(slice)
+		cancel()
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		for _, failure := range fetches.Errors() {
+			if errors.Is(failure.Err, context.DeadlineExceeded) || errors.Is(failure.Err, context.Canceled) {
+				continue
+			}
+			failures = append(failures, failure.Err.Error())
+		}
+		fetches.EachRecord(func(r *kgo.Record) {
+			c.mu.Lock()
+			c.received[action.GetActor()] = append(c.received[action.GetActor()], string(r.Value))
+			c.mu.Unlock()
+		})
+	}
+	c.mu.Lock()
+	values := append([]string(nil), c.received[action.GetActor()]...)
+	c.mu.Unlock()
+	return &remotev1.ActorCompletionReport{ControlReceipts: []*remotev1.ActorControlReceipt{{Action: call.Ref,
+		Observation: &remotev1.ActorControlReceipt_Values{Values: &remotev1.ActorValuesSnapshot{Actor: action.GetActor(), Values: values, Errors: failures}}}}}, nil
+}
+
+func (c *ConsumerClient) hasAll(actor string, values []string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	have := map[string]bool{}
+	for _, v := range c.received[actor] {
+		have[v] = true
+	}
+	for _, v := range values {
+		if !have[v] {
+			return false
+		}
+	}
+	return true
+}
+
+// commitConsumed commits the position of everything the member has consumed, and reports that it did.
+func (c *ConsumerClient) commitConsumed(ctx context.Context, call *Call) (*remotev1.ActorCompletionReport, error) {
+	action := call.Action.GetCommitConsumed()
+	client, err := c.consumerOf(action.GetActor())
+	if err != nil {
+		return nil, err
+	}
+	bound, cancel := context.WithTimeout(ctx, millis(action.GetTimeoutMillis()))
+	defer cancel()
+	if err := client.CommitUncommittedOffsets(bound); err != nil {
+		return nil, err
+	}
+	return &remotev1.ActorCompletionReport{Actors: []*remotev1.ActorObservation{{Actor: action.GetActor(), CompletedCommit: []*remotev1.ActionRef{call.Ref}}}}, nil
+}
+
+func (c *ConsumerClient) wireOfActor(actor string) (*groupWire, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	w, ok := c.wires[actor]
+	if !ok {
+		return nil, fmt.Errorf("actor %q has no open connection", actor)
+	}
+	return w, nil
+}
+
+// wireConnect moves the connection of a wire actor to the broker that leads the partition: Metadata asked on any broker, then the leader's own address.
+func (c *ConsumerClient) wireConnect(_ context.Context, call *Call) (*remotev1.ActorCompletionReport, error) {
+	action := call.Action.GetWireConnect()
+	w, err := c.wireOfActor(action.GetActor())
+	if err != nil {
+		return nil, err
+	}
+	topic := action.GetRouteTopic()
+	if topic == "" {
+		topic = call.Opened.Topic
+	}
+	request := kmsg.NewPtrMetadataRequest()
+	request.SetVersion(9)
+	asked := kmsg.NewMetadataRequestTopic()
+	asked.Topic = &topic
+	request.Topics = []kmsg.MetadataRequestTopic{asked}
+	response, err := w.call(request, millis(action.GetTimeoutMillis()))
+	if err != nil {
+		return nil, err
+	}
+	metadata := response.(*kmsg.MetadataResponse)
+	leader := int32(-1)
+	for _, t := range metadata.Topics {
+		if t.Topic != nil && *t.Topic == topic {
+			for _, p := range t.Partitions {
+				if p.Partition == int32(action.GetPartition()) {
+					leader = p.Leader
+				}
+			}
+		}
+	}
+	for _, b := range metadata.Brokers {
+		if b.NodeID == leader {
+			next, err := dialWire(fmt.Sprintf("%s:%d", b.Host, b.Port), millis(action.GetTimeoutMillis()))
+			if err != nil {
+				return nil, err
+			}
+			c.mu.Lock()
+			c.wires[action.GetActor()] = next
+			c.mu.Unlock()
+			w.close()
+			return nil, nil
+		}
+	}
+	return nil, fmt.Errorf("the Metadata response does not name the leader %d of partition %d", leader, action.GetPartition())
+}
+
+// wireListOffset sends one ListOffsets request at the version it was handed and reports the error the broker answered and the offset it gave.
+func (c *ConsumerClient) wireListOffset(_ context.Context, call *Call) (*remotev1.ActorCompletionReport, error) {
+	action := call.Action.GetWireListOffset()
+	w, err := c.wireOfActor(action.GetActor())
+	if err != nil {
+		return nil, err
+	}
+	topic := call.Opened.Topic
+	if action.GetTopic() != "" {
+		topic = action.GetTopic()
+	}
+	request := kmsg.NewPtrListOffsetsRequest()
+	request.SetVersion(int16(action.GetVersion()))
+	request.ReplicaID = -1
+	t := kmsg.NewListOffsetsRequestTopic()
+	t.Topic = topic
+	p := kmsg.NewListOffsetsRequestTopicPartition()
+	p.Partition, p.Timestamp, p.CurrentLeaderEpoch = int32(action.GetPartition()), action.GetTimestamp(), -1
+	t.Partitions = []kmsg.ListOffsetsRequestTopicPartition{p}
+	request.Topics = []kmsg.ListOffsetsRequestTopic{t}
+	response, err := w.call(request, millis(action.GetTimeoutMillis()))
+	if err != nil {
+		return nil, err
+	}
+	for _, rt := range response.(*kmsg.ListOffsetsResponse).Topics {
+		for _, rp := range rt.Partitions {
+			if rp.Partition != int32(action.GetPartition()) {
+				continue
+			}
+			observed := &remotev1.ActorWireObservation{Action: call.Ref, Kind: remotev1.ActorWireKind_ACTOR_WIRE_KIND_LIST_OFFSET, ErrorCodes: []int32{int32(rp.ErrorCode)}}
+			if rp.Offset >= 0 {
+				offset := rp.Offset
+				if c.defect == ReportsShiftedOffsets {
+					offset++
+				}
+				observed.Offset = &offset
+			}
+			return &remotev1.ActorCompletionReport{WireResponses: []*remotev1.ActorWireObservation{observed}}, nil
+		}
+	}
+	return nil, fmt.Errorf("the ListOffsets response does not name partition %d", action.GetPartition())
+}
+
+// wireProduce sends one Produce request at the version it was handed, with one record, on the connection to the leader of the partition, and reports the error the
+// broker answered for the partition.
+func (c *ConsumerClient) wireProduce(_ context.Context, call *Call) (*remotev1.ActorCompletionReport, error) {
+	action := call.Action.GetWireProduce()
+	w, err := c.wireOfActor(action.GetActor())
+	if err != nil {
+		return nil, err
+	}
+	topic := call.Opened.Topic
+	if action.GetTopic() != "" {
+		topic = action.GetTopic()
+	}
+	request := kmsg.NewPtrProduceRequest()
+	request.SetVersion(int16(action.GetVersion()))
+	request.Acks, request.TimeoutMillis = -1, int32(action.GetTimeoutMillis())
+	t := kmsg.NewProduceRequestTopic()
+	t.Topic = topic
+	p := kmsg.NewProduceRequestTopicPartition()
+	p.Partition, p.Records = int32(action.GetPartition()), recordBatchOf(action.GetValue())
+	t.Partitions = []kmsg.ProduceRequestTopicPartition{p}
+	request.Topics = []kmsg.ProduceRequestTopic{t}
+	response, err := w.call(request, millis(action.GetTimeoutMillis()))
+	if err != nil {
+		return nil, err
+	}
+	for _, rt := range response.(*kmsg.ProduceResponse).Topics {
+		for _, rp := range rt.Partitions {
+			if rp.Partition == int32(action.GetPartition()) {
+				return &remotev1.ActorCompletionReport{WireResponses: []*remotev1.ActorWireObservation{{Action: call.Ref, Kind: remotev1.ActorWireKind_ACTOR_WIRE_KIND_PRODUCE,
+					ErrorCodes: []int32{c.reportedProduceCode(rp.ErrorCode)}}}}, nil
+			}
+		}
+	}
+	return nil, fmt.Errorf("the Produce response does not name partition %d", action.GetPartition())
+}
+
+// reportedProduceCode is the code the application reports for a Produce the broker answered with this one.
+func (c *ConsumerClient) reportedProduceCode(answered int16) int32 {
+	if c.defect == AcceptsEveryProduce {
+		return 0
+	}
+	return int32(answered)
+}
+
+// recordBatchOf is a version 2 record batch of one record with no key: the frame a Produce request carries, written as the protocol states it.
+func recordBatchOf(value string) []byte {
+	body := []byte{0}                  // record attributes
+	body = kbin.AppendVarlong(body, 0) // timestamp delta
+	body = kbin.AppendVarint(body, 0)  // offset delta
+	body = kbin.AppendVarint(body, -1) // no key
+	body = kbin.AppendVarint(body, int32(len(value)))
+	body = append(body, value...)
+	body = kbin.AppendVarint(body, 0) // no headers
+	record := kbin.AppendVarint(nil, int32(len(body)))
+	record = append(record, body...)
+	now := uint64(time.Now().UnixMilli())
+	tail := binary.BigEndian.AppendUint16(nil, 0)          // attributes
+	tail = binary.BigEndian.AppendUint32(tail, 0)          // last offset delta
+	tail = binary.BigEndian.AppendUint64(tail, now)        // first timestamp
+	tail = binary.BigEndian.AppendUint64(tail, now)        // max timestamp
+	tail = binary.BigEndian.AppendUint64(tail, ^uint64(0)) // producer id -1
+	tail = binary.BigEndian.AppendUint16(tail, 0xffff)     // producer epoch -1
+	tail = binary.BigEndian.AppendUint32(tail, ^uint32(0)) // base sequence -1
+	tail = binary.BigEndian.AppendUint32(tail, 1)          // one record
+	tail = append(tail, record...)
+	batch := binary.BigEndian.AppendUint64(nil, 0)                        // base offset
+	batch = binary.BigEndian.AppendUint32(batch, uint32(4+1+4+len(tail))) // length: leader epoch, magic, crc and the rest
+	batch = binary.BigEndian.AppendUint32(batch, ^uint32(0))              // partition leader epoch -1
+	batch = append(batch, 2)                                              // magic
+	batch = binary.BigEndian.AppendUint32(batch, crc32.Checksum(tail, crc32.MakeTable(crc32.Castagnoli)))
+	return append(batch, tail...)
+}

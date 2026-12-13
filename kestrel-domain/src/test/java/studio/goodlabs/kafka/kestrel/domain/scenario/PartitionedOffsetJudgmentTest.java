@@ -24,7 +24,7 @@ import studio.goodlabs.kafka.kestrel.domain.kafka.PartitionOffsetResult;
  * workload reports no receipt for it, or another one, is never a pass.
  */
 class PartitionedOffsetJudgmentTest {
-    private static Catalogue.Entry partial() { return Catalogue.instantiate(Catalogue.PARTIAL_COMMIT, "2", Map.of()); }
+    private static Catalogue.Entry partial() { return Catalogue.instantiate(Catalogue.PARTIAL_COMMIT, "4", Map.of()); }
 
     private static PortableScenario with(Catalogue.Entry entry, java.util.function.UnaryOperator<List<studio.goodlabs.kafka.kestrel.domain.assertion.Assertion>> change) {
         var s = entry.scenario();
@@ -47,10 +47,10 @@ class PartitionedOffsetJudgmentTest {
     @Test void anAssertionThatStatesOtherAnswersThanTheRequestDeclaresIsRefused() {
         var e = assertThrows(IllegalArgumentException.class, () -> with(partial(), a -> {
             var first = (PartitionedOffsetOracle) a.stream().filter(PartitionedOffsetOracle.class::isInstance).findFirst().orElseThrow();
-            a.set(a.indexOf(first), new PartitionedOffsetOracle(first.actor(), first.action(), List.of(new PartitionOffsetResult(0, 100, 0, false), new PartitionOffsetResult(1, 101, 0, false))));
+            a.set(a.indexOf(first), new PartitionedOffsetOracle(first.actor(), first.action(), List.of(new PartitionOffsetResult(0, 999, 0, false), new PartitionOffsetResult(1, 101, -1, false))));
             return a;
         }));
-        assertTrue(e.getMessage().contains("other answers"), e.getMessage());
+        assertTrue(e.getMessage().contains("other partitions or offsets"), e.getMessage());
     }
 
     @Test void anAssertionThatNamesNoPartitionedOffsetRequestIsRefused() {

@@ -1,0 +1,94 @@
+AbandonTransaction	VERDICT_BEARING	what the client did is stated by a ClientOperationOracle, or Observed
+AwaitAcks	VERDICT_BEARING	what its observation must show is stated by the definition (an ActionAnswerOracle answer, or Observed)
+AwaitAssignment	VERDICT_BEARING	what its observation must show is stated by the definition (an ActionAnswerOracle answer, or Observed)
+AwaitDirectFetch	NOT_VERDICT_BEARING	coordination: starts, joins or awaits another operation, or binds a name; the operation it coordinates is the one that is judged
+AwaitDiscovery	NOT_VERDICT_BEARING	coordination: starts, joins or awaits another operation, or binds a name; the operation it coordinates is the one that is judged
+AwaitMemberRequest	NOT_VERDICT_BEARING	coordination: starts, joins or awaits another operation, or binds a name; the operation it coordinates is the one that is judged
+AwaitRawProduce	JUDGED_ELSEWHERE	its response is judged by the RawDisconnectOracle of the StartRawProduce it awaits
+AwaitTransactionInit	VERDICT_BEARING	stated by its own oracle over the client report and the backend evidence
+AwaitValues	VERDICT_BEARING	what its observation must show is stated by the definition (an ActionAnswerOracle answer, or Observed)
+BatchOffsetFetch	VERDICT_BEARING	stated by a BatchOffsetFetchOracle, or Observed
+BeginTransaction	VERDICT_BEARING	what the client did is stated by a ClientOperationOracle, or Observed
+BindGroupCoordinator	VERDICT_BEARING	stated by a GroupBindingOracle, or Observed
+BindPartition	NOT_VERDICT_BEARING	coordination: starts, joins or awaits another operation, or binds a name; the operation it coordinates is the one that is judged
+CaptureLeaderEpoch	JUDGED_ELSEWHERE	a bespoke oracle judges it beside its receipt and the receipt is a claim that no verdict reads alone
+CheckConsumerErrors	VERDICT_BEARING	its answer is stated by an ActionAnswerOracle answer of its kind, or Observed
+CheckRawConnection	NOT_VERDICT_BEARING	coordination: starts, joins or awaits another operation, or binds a name; the operation it coordinates is the one that is judged
+CheckRevocations	VERDICT_BEARING	what its observation must show is stated by the definition (an ActionAnswerOracle answer, or Observed)
+Checkpoint	NOT_VERDICT_BEARING	engine-owned: a checkpoint, or time the engine performs and measures itself
+Close	NOT_VERDICT_BEARING	lifecycle or configuration of a client: it has no result to judge
+CommitAttempt	VERDICT_BEARING	its answer is stated by an ActionAnswerOracle answer of its kind, or Observed
+CommitConsumed	NOT_VERDICT_BEARING	a request whose reported result no verdict reads (setup or a claim that independent evidence judges)
+CommitRecord	NOT_VERDICT_BEARING	a request whose reported result no verdict reads (setup or a claim that independent evidence judges)
+ControllerExchange	VERDICT_BEARING	stated by its own oracle over the client report and the backend evidence
+CreateTopics	VERDICT_BEARING	its answer is stated by an ActionAnswerOracle answer of its kind, or Observed
+EndTransaction	VERDICT_BEARING	what the client did is stated by a ClientOperationOracle, or Observed
+EpochEndOffset	VERDICT_BEARING	its answer is stated by an ActionAnswerOracle answer of its kind, or Observed
+EstablishRouting	VERDICT_BEARING	its response is stated by an ActorWireOracle (Match.ANY is its explicit unrestricted form)
+ExternalFinish	VERDICT_BEARING	what its observation must show is stated by the definition (an ActionAnswerOracle answer, or Observed)
+ExternalOpen	NOT_VERDICT_BEARING	lifecycle or configuration of a client: it has no result to judge
+ExternalSend	NOT_VERDICT_BEARING	a request whose reported result no verdict reads (setup or a claim that independent evidence judges)
+FinalizedFeature	VERDICT_BEARING	what its observation must show is stated by the definition (an ActionAnswerOracle answer, or Observed)
+GroupExchange	VERDICT_BEARING	its response is stated by an ActorWireOracle (Match.ANY is its explicit unrestricted form)
+InitAtCoordinator	VERDICT_BEARING	stated by a CoordinatorInitOracle, or Observed
+JoinPollWindow	NOT_VERDICT_BEARING	coordination: starts, joins or awaits another operation, or binds a name; the operation it coordinates is the one that is judged
+LookupCoordinator	VERDICT_BEARING	stated by a CoordinatorLookupOracle, or Observed
+MemberRequest	VERDICT_BEARING	its answer is stated by an ActionAnswerOracle answer of its kind, or Observed
+Metadata	NOT_VERDICT_BEARING	ordinal-only by design: completing it is all that is required of it
+MetadataPipeline	VERDICT_BEARING	what its observation must show is stated by the definition (an ActionAnswerOracle answer, or Observed)
+NativeListOffset	VERDICT_BEARING	its answer is stated by an ActionAnswerOracle answer of its kind, or Observed
+NativeTimedProduce	VERDICT_BEARING	what its observation must show is stated by the definition (an ActionAnswerOracle answer, or Observed)
+NoAcks	VERDICT_BEARING	what its observation must show is stated by the definition (an ActionAnswerOracle answer, or Observed)
+NoCommittedRecords	VERDICT_BEARING	a data read: its records are stated by an ActorReadOracle (a read has no observed-only form)
+ObserveProducerIdentity	VERDICT_BEARING	stated by its own oracle over the client report and the backend evidence
+OffsetRequest	VERDICT_BEARING	its answer is stated by an ActionAnswerOracle answer of its kind, or Observed
+Open	NOT_VERDICT_BEARING	lifecycle or configuration of a client: it has no result to judge
+OpenAbandonablePoll	NOT_VERDICT_BEARING	lifecycle or configuration of a client: it has no result to judge
+OpenDirectConsumer	NOT_VERDICT_BEARING	lifecycle or configuration of a client: it has no result to judge
+OpenDiscovery	NOT_VERDICT_BEARING	lifecycle or configuration of a client: it has no result to judge
+OpenGroupConsumer	NOT_VERDICT_BEARING	lifecycle or configuration of a client: it has no result to judge
+OpenKeyedProducer	NOT_VERDICT_BEARING	lifecycle or configuration of a client: it has no result to judge
+OpenRawProducer	NOT_VERDICT_BEARING	lifecycle or configuration of a client: it has no result to judge
+OpenSubscription	NOT_VERDICT_BEARING	lifecycle or configuration of a client: it has no result to judge
+PartitionedOffsetCommit	VERDICT_BEARING	stated by a PartitionedOffsetOracle, or Observed
+PartitionedOffsetFetch	VERDICT_BEARING	stated by a PartitionedOffsetOracle, or Observed
+PollNative	VERDICT_BEARING	what its observation must show is stated by the definition (an ActionAnswerOracle answer, or Observed)
+PollProduced	NOT_VERDICT_BEARING	a request whose reported result no verdict reads (setup or a claim that independent evidence judges)
+PollRecords	VERDICT_BEARING	what its observation must show is stated by the definition (an ActionAnswerOracle answer, or Observed)
+PollTopicRecords	VERDICT_BEARING	what its observation must show is stated by the definition (an ActionAnswerOracle answer, or Observed)
+ProbeApiVersions	JUDGED_ELSEWHERE	a bespoke oracle judges it beside its receipt and the receipt is a claim that no verdict reads alone
+ProbeSupersededTransaction	VERDICT_BEARING	stated by its own oracle over the client report and the backend evidence
+ProcessOne	VERDICT_BEARING	what its observation must show is stated by the definition (an ActionAnswerOracle answer, or Observed)
+Produce	VERDICT_BEARING	what the client did is stated by a ClientOperationOracle, or Observed
+ProduceAttempt	VERDICT_BEARING	its answer is stated by an ActionAnswerOracle answer of its kind, or Observed
+ProduceKeyed	VERDICT_BEARING	the destinations are stated by an ActionAnswerOracle answer and the log by its own oracle over the client report and the backend evidence
+ProtocolProbePair	VERDICT_BEARING	stated by its own oracle over the client report and the backend evidence
+QueueProduce	NOT_VERDICT_BEARING	a request whose reported result no verdict reads (setup or a claim that independent evidence judges)
+ReadTopics	VERDICT_BEARING	a data read: its records are stated by an ActorReadOracle (a read has no observed-only form)
+ReadValuesWindow	VERDICT_BEARING	a data read: its records are stated by an ActorReadOracle (a read has no observed-only form)
+Readback	VERDICT_BEARING	a data read: its records are stated by an ActorReadOracle (a read has no observed-only form)
+RecoverTransaction	NOT_VERDICT_BEARING	a request whose reported result no verdict reads (setup or a claim that independent evidence judges)
+ResetAbandonablePoll	NOT_VERDICT_BEARING	lifecycle or configuration of a client: it has no result to judge
+ResolveTransaction	VERDICT_BEARING	what its observation must show is stated by the definition (an ActionAnswerOracle answer, or Observed)
+ScopedTopicExchange	VERDICT_BEARING	stated by its own oracle over the client report and the backend evidence
+SeedRecord	VERDICT_BEARING	what the client did is stated by a ClientOperationOracle, or Observed
+SetFetchPaused	NOT_VERDICT_BEARING	a request whose reported result no verdict reads (setup or a claim that independent evidence judges)
+SettleTransaction	NOT_VERDICT_BEARING	a request whose reported result no verdict reads (setup or a claim that independent evidence judges)
+ShareCoordinatorLookup	VERDICT_BEARING	stated by its own oracle over the client report and the backend evidence
+StableOffsetFetch	VERDICT_BEARING	what its observation must show is stated by the definition (an ActionAnswerOracle answer, or Observed)
+StageTransactionalOffset	VERDICT_BEARING	what its observation must show is stated by the definition (an ActionAnswerOracle answer, or Observed)
+StartPollWindow	NOT_VERDICT_BEARING	coordination: starts, joins or awaits another operation, or binds a name; the operation it coordinates is the one that is judged
+StartRawProduce	VERDICT_BEARING	stated by its own oracle over the client report and the backend evidence
+StartTransactionInit	NOT_VERDICT_BEARING	coordination: starts, joins or awaits another operation, or binds a name; the operation it coordinates is the one that is judged
+TopicAdmin	VERDICT_BEARING	its answer is stated by an ActionAnswerOracle answer of its kind, or Observed
+TransactionExchange	VERDICT_BEARING	its response is stated by an ActorWireOracle (Match.ANY is its explicit unrestricted form)
+WaitInterval	NOT_VERDICT_BEARING	engine-owned: a checkpoint, or time the engine performs and measures itself
+WireAcksProduce	VERDICT_BEARING	stated by its own oracle over the client report and the backend evidence
+WireBatchProduce	VERDICT_BEARING	its answer is stated by an ActionAnswerOracle answer of its kind, or Observed
+WireConnect	NOT_VERDICT_BEARING	lifecycle or configuration of a client: it has no result to judge
+WireInitProducerId	NOT_VERDICT_BEARING	a request whose reported result no verdict reads (setup or a claim that independent evidence judges)
+WireListOffset	VERDICT_BEARING	its response is stated by an ActorWireOracle (Match.ANY is its explicit unrestricted form)
+WireMetadata	VERDICT_BEARING	its answer is stated by an ActionAnswerOracle answer of its kind, or Observed
+WirePartitionRead	VERDICT_BEARING	its response is stated by an ActorWireOracle (Match.ANY is its explicit unrestricted form)
+WireProduce	VERDICT_BEARING	its response is stated by an ActorWireOracle (Match.ANY is its explicit unrestricted form)
+WireThrottleProbe	VERDICT_BEARING	its answer is stated by an ActionAnswerOracle answer of its kind, or Observed

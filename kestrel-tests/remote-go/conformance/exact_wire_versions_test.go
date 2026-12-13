@@ -18,14 +18,13 @@ const exactWireVersionsFeature = "scenario.exact-wire-versions.v1"
 // judged to be answered without error.
 func exactWireDefinition(name string, version uint32) *remotev1.ScenarioDefinition {
 	wire := &remotev1.ActorRef{Actor: "wire"}
-	noError := int32(0)
 	d := scenarioDefinition(name)
 	d.Workload = actorPlan(&remotev1.ActorWorkload{Topic: "t",
 		Actors: []*remotev1.WorkloadActor{{Id: "wire", Role: remotev1.WorkloadActorRole_WORKLOAD_ACTOR_ROLE_WIRE}},
 		Actions: []*remotev1.ActorAction{
 			{Kind: &remotev1.ActorAction_Open{Open: wire}},
 			{Kind: &remotev1.ActorAction_WireConnect{WireConnect: &remotev1.ActorWireConnect{Actor: "wire", Partition: 0, TimeoutMillis: 1000}}},
-			{Kind: &remotev1.ActorAction_WireProduce{WireProduce: &remotev1.ActorWireProduce{Actor: "wire", Partition: 0, Version: version, Value: "x", ExpectedError: &noError, TimeoutMillis: 1000}}},
+			{Kind: &remotev1.ActorAction_WireProduce{WireProduce: &remotev1.ActorWireProduce{Actor: "wire", Partition: 0, Version: version, Value: "x", TimeoutMillis: 1000}}},
 			{Kind: &remotev1.ActorAction_Close{Close: wire}},
 		}})
 	d.Assertions = []*remotev1.ScenarioAssertion{{Kind: &remotev1.ScenarioAssertion_ActorWire{ActorWire: &remotev1.ActorWireAssertion{

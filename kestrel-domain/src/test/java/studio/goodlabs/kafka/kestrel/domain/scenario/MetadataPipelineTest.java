@@ -18,7 +18,7 @@ class MetadataPipelineTest {
         assertThrows(IllegalArgumentException.class,()->plan(op(PipelineMode.DRAIN,TOPICS)));
         assertThrows(IllegalArgumentException.class,()->plan(op(PipelineMode.SEND,TOPICS),op(PipelineMode.DRAIN,List.of("second","first"))));
         assertThrows(IllegalArgumentException.class,()->plan(op(PipelineMode.SEND,TOPICS),op(PipelineMode.SEND,TOPICS),op(PipelineMode.DRAIN,TOPICS)));
-        assertThrows(IllegalArgumentException.class,()->plan(op(PipelineMode.SEND,TOPICS),new WireMetadata("wire","first",12,0,List.of(),List.of(),1000),op(PipelineMode.DRAIN,TOPICS)));
+        assertThrows(IllegalArgumentException.class,()->plan(op(PipelineMode.SEND,TOPICS),new WireMetadata("wire","first",12,1000),op(PipelineMode.DRAIN,TOPICS)));
         assertThrows(IllegalArgumentException.class,()->op(PipelineMode.SEND,List.of("first","first")));
     }
 }

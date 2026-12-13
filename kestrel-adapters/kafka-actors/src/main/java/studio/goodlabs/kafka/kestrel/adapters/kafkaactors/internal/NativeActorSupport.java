@@ -13,10 +13,8 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import studio.goodlabs.kafka.kestrel.api.ExecutionTarget;
-import studio.goodlabs.kafka.kestrel.domain.fault.RuleAction;
-import studio.goodlabs.kafka.kestrel.domain.kafka.KnownKafkaIds;
-import studio.goodlabs.kafka.kestrel.domain.scenario.PortableScenario;
-import studio.goodlabs.kafka.kestrel.domain.scenario.Step;
+import studio.goodlabs.kafka.kestrel.domain.scenario.PerformerRequirement;
+import studio.goodlabs.kafka.kestrel.domain.scenario.OperationRequest;
 import static studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload.*;
 
 /**
@@ -64,19 +62,18 @@ public final class NativeActorSupport {
     }
 
     /** First reason, or empty when this executor can run the plan on the target. */
-    public static Optional<String> unsupported(PortableScenario definition, ExecutionTarget target) {
-        var all = blockers(definition, target);
+    public static Optional<String> unsupported(OperationRequest request, ExecutionTarget target) {
+        var all = blockers(request, target);
         return all.isEmpty() ? Optional.empty() : Optional.of(all.get(0));
     }
 
     /** Every distinct reason, in plan order; empty exactly when {@link #unsupported} is empty. */
-    public static List<String> blockers(PortableScenario definition, ExecutionTarget target) {
+    public static List<String> blockers(OperationRequest request, ExecutionTarget target) {
         var reasons = new LinkedHashSet<String>();
-        if (definition.actorPlan().isEmpty()) return List.of("native adapter requires an actor plan");
-        if (!target.security().orElse(definition.scenario().cluster().security()).isNone())
+        if (!request.security().isNone())
             reasons.add("[not implemented] native adapter currently supports plaintext only");
-        var plan = definition.actorPlan().orElseThrow();
-        if (!plan.interventionCheckpoints().isEmpty() || !definition.externalBarriers().isEmpty())
+        var plan = request.plan();
+        if (!plan.interventionCheckpoints().isEmpty() || request.requires(PerformerRequirement.ExternalBarriers.class))
             reasons.add("[consumer binding] interventions need a binding that declares them: the plan names checkpoints at which the consumer acts on the system under test, which a generic executor cannot do; bind the plan with operations(binding, interventions...) (#361)");
         // Restrictions found only by running a plan on kfake are a statement about kfake: they apply to that target and no other. On any
         // other target the plan is admitted with no qualification claim, so it can be qualified there; admission is not support.
@@ -107,15 +104,17 @@ public final class NativeActorSupport {
         }
         for (int i = 0; i < plan.operations().size(); i++) {
             var a = plan.operations().get(i);
-            if (a instanceof PollRecords p && p.errorPolicy() != PollErrors.STRICT && kfake)
-                reasons.add("[kfake qualification] tolerated consumer-error poll policy " + p.errorPolicy() + " is not admitted on kfake: the plans declaring it did not pass there in observed runs (the truncation fault was not matched; cause not established), a temporary conservative admission blocker and not an established limit of kfake or of the client (#532)");
+            var actionId = plan.actions().get(i).id();
+            if (a instanceof PollRecords p && p.tolerateErrors() && !p.untilError() && kfake)
+                reasons.add("[kfake qualification] tolerated consumer-error poll policy is not admitted on kfake: the plans declaring it did not pass there in observed runs (the truncation fault was not matched; cause not established), a temporary conservative admission blocker and not an established limit of kfake or of the client (#532)");
             else if (a instanceof PollNative n && n.tolerateErrors() && kfake)
                 reasons.add("[kfake qualification] tolerated consumer errors in a native poll are not admitted on kfake: the declaring plan did not pass there in an observed run (no incremental Fetch was observed; cause not established), a temporary conservative admission blocker and not an established limit of kfake or of the client (#532)");
             else if (a instanceof TopicAdmin t && t.route() == AdminRoute.DIRECT_CONTROLLER)
                 reasons.add("[not implemented] exact controller administration route (DIRECT_CONTROLLER) needs a control endpoint, separate from the consumer target, that the executor is not given (it receives bootstrap addresses only); whether the framework or the consumer should supply it is not established (#363)");
             else if (a instanceof TopicAdmin t && t.route() != AdminRoute.NATIVE)
                 reasons.add("[not implemented] exact controller administration route (" + t.route() + ") is not executed (#363)");
-            else if (a instanceof FinalizedFeature f && f.feature().equals("transaction.version") && f.level() >= 2)
+            else if (a instanceof FinalizedFeature
+                    && request.requirements(PerformerRequirement.ImplicitTransactionEnrolment.class).stream().anyMatch(r -> r.action().equals(actionId)))
                 reasons.add("[client limit] transaction version 2 implicit enrolment (KIP-890) needs a Java client newer than the pinned 3.9.2, which enrols with legacy AddPartitionsToTxn; independent protocol evidence rejected it on kfake (#534)");
             else if (a instanceof OpenDiscovery d && !supports(a)) discoveryReasons(d, reasons);
             else if (a instanceof ProtocolProbePair p && !supports(a)) reasons.add("[not implemented] " + ProtocolProbe.problem(p).orElseThrow() + " (#363)");
@@ -126,12 +125,13 @@ public final class NativeActorSupport {
         reasons.addAll(KafkaActorSession.deferredInitializationProblems(plan.operations()));
         if (kfake) manualGroupFirstFetch(plan.actors(), plan.operations(), reasons);
         metadataReadiness(plan.operations(), roles, reasons);
-        if (kfake) topicIdFetchFaults(definition, reasons);
-        undeliverableDuringOutage(definition, plan.operations(), reasons);
+        if (kfake) topicIdFetchFaults(request, reasons);
+        undeliverableDuringOutage(request, reasons);
+        clientFailureAttempts(request, reasons);
         nativeCreateOnKfake(plan.operations(), target, reasons);
-        groupExpiryBeforeDefaultSession(definition, plan.actors(), reasons);
-        if (kfake) heartbeatRefusalWindow(definition, plan.actors(), reasons);
-        if (kfake) epochFetchFaultsOnNativeConsumer(definition, roles, reasons);
+        groupExpiryBeforeDefaultSession(request, plan.actors(), reasons);
+        if (kfake) heartbeatRefusalWindow(request, plan.actors(), reasons);
+        if (kfake) epochFetchFaultsOnNativeConsumer(request, roles, reasons);
         return List.copyOf(reasons);
     }
 
@@ -158,9 +158,9 @@ public final class NativeActorSupport {
             }
         }
     }
-    /** Only a commit the plan expects to succeed establishes committed group state; one expected to fail commits nothing. */
+    /** A commit the plan asks for: the request names the operation, not whether it succeeds (what it must answer is the definition's). */
     private static boolean isOffsetCommit(Action a) {
-        return a instanceof CommitRecord || a instanceof CommitConsumed || a instanceof GroupExchange g && g.operation() == GroupOperation.COMMIT && g.expectedError() == 0;
+        return a instanceof CommitRecord || a instanceof CommitConsumed || a instanceof GroupExchange g && g.operation() == GroupOperation.COMMIT;
     }
     private static Actor actorOf(Action a, Map<String, Actor> byId) {
         String id = a instanceof Open o ? o.actor() : a instanceof OpenGroupConsumer o ? o.actor() : a instanceof PollRecords p ? p.actor()
@@ -222,11 +222,9 @@ public final class NativeActorSupport {
      * pinned Java consumer in observed runs (cause not established, #532), so the plan is not admitted: a temporary conservative
      * blocker, not a finding that the client cannot express it.
      */
-    private static void topicIdFetchFaults(PortableScenario definition, Set<String> reasons) {
-        for (var step : definition.scenario().steps()) {
-            if (step instanceof Step.Inject inject && inject.rule().selector().api().equals(KnownKafkaIds.FETCH)
-                    && inject.rule().action() instanceof RuleAction.ReturnError e
-                    && (e.error().value() == 100 || e.error().value() == 103))
+    private static void topicIdFetchFaults(OperationRequest request, Set<String> reasons) {
+        for (var fault : request.requirements(PerformerRequirement.FetchErrorFault.class)) {
+            if (fault.error() == 100 || fault.error() == 103)
                 reasons.add("[kfake qualification] the declared topic ID Fetch error fault is not applied the declared number of times to the native Java consumer: the consumer sends Fetch addressed by topic ID (v17, measured) but after its first two requests its incremental Fetches name no partition, so a selector that names the partition has nothing to match until the client names it again; whether and when it does after an error is not established; this is a temporary conservative admission blocker pending investigation, not a finding that the client cannot express the fault (#532, #362)");
         }
     }
@@ -237,11 +235,14 @@ public final class NativeActorSupport {
      * states no client settings, so reaching that failure would mean choosing configuration the plan does not state. That
      * is a limit of the client's defaults, not of Kafka, and is refused rather than approximated.
      */
-    private static void undeliverableDuringOutage(PortableScenario definition, List<Action> actions, Set<String> reasons) {
-        boolean outage = definition.scenario().steps().stream().anyMatch(step -> step instanceof Step.Mutate m
-                && m.mutation() instanceof studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation.SetBrokerAvailability b
-                && b.availability() == studio.goodlabs.kafka.kestrel.domain.cluster.BrokerAvailability.UNAVAILABLE);
-        if (outage && actions.stream().anyMatch(a -> a instanceof ProduceAttempt p && p.outcome() == AttemptOutcome.FAILURE))
+    /** A native Produce required to fail in the client's own callback before its observation deadline is not executed by this adapter. */
+    private static void clientFailureAttempts(OperationRequest request, Set<String> reasons) {
+        if (request.requires(PerformerRequirement.ClientDeliveryFailure.class))
+            reasons.add("[not implemented] unsupported native outcome: a Produce attempt required to fail in the client's own callback (CLIENT_FAILURE) is not executed (#363)");
+    }
+
+    private static void undeliverableDuringOutage(OperationRequest request, Set<String> reasons) {
+        if (request.requires(PerformerRequirement.ProduceFailureDuringOutage.class))
             reasons.add("[client limit] a Java producer fails an undeliverable record only when its delivery.timeout.ms (120 s by default) expires; the plan requires a native Produce to fail within seconds and states no client settings, so the failure cannot be reached without choosing configuration the plan does not state (#534)");
     }
 
@@ -249,11 +250,10 @@ public final class NativeActorSupport {
      * Run against kfake, a pending FENCED_LEADER_EPOCH (74) Fetch fault aimed at a native Java consumer is not applied the
      * declared number of times before the step deadline. The cause is not established, so the plan is not claimed.
      */
-    private static void epochFetchFaultsOnNativeConsumer(PortableScenario definition, Map<String, Role> roles, Set<String> reasons) {
+    private static void epochFetchFaultsOnNativeConsumer(OperationRequest request, Map<String, Role> roles, Set<String> reasons) {
         if (!roles.containsValue(Role.DIRECT_CONSUMER)) return;
-        for (var step : definition.scenario().steps()) {
-            if (step instanceof Step.Inject inject && inject.rule().selector().api().equals(KnownKafkaIds.FETCH)
-                    && inject.rule().action() instanceof RuleAction.ReturnError e && e.error().value() == 74)
+        for (var fault : request.requirements(PerformerRequirement.FetchErrorFault.class)) {
+            if (fault.error() == 74)
                 reasons.add("[kfake qualification] the declared FENCED_LEADER_EPOCH Fetch fault is not applied the declared number of times to the native Java consumer: its incremental Fetches name no partition after the first two requests (measured), so the selector has nothing to match until the client names the partition again; the cause is not established beyond that; a temporary conservative admission blocker pending investigation (#532, #362)");
         }
     }
@@ -279,11 +279,11 @@ public final class NativeActorSupport {
      * declares no session timeout: the member is not expired until that timeout elapses. The plan declares no timing profile
      * for it, so the executor will not invent one.
      */
-    private static void groupExpiryBeforeDefaultSession(PortableScenario definition, List<Actor> actors, Set<String> reasons) {
+    private static void groupExpiryBeforeDefaultSession(OperationRequest request, List<Actor> actors, Set<String> reasons) {
         if (actors.stream().noneMatch(a -> a.role() == Role.CONSUMER && a.sessionTimeoutMillis() == 0)) return;
-        for (var step : definition.scenario().steps()) {
-            if (step instanceof Step.AwaitGroupEmpty wait && wait.timeout().compareTo(java.time.Duration.ofSeconds(45)) <= 0)
-                reasons.add("[client limit] group expiry within " + wait.timeout() + " cannot be met by a Java consumer with its default 45 s session timeout, which the plan does not override (run on kfake with the boundary case of a 45 s wait admitted, the group did not expire within it in three of three runs; #534)");
+        for (var wait : request.requirements(PerformerRequirement.GroupExpiryWithin.class)) {
+            if (wait.bound().compareTo(java.time.Duration.ofSeconds(45)) <= 0)
+                reasons.add("[client limit] group expiry within " + wait.bound() + " cannot be met by a Java consumer with its default 45 s session timeout, which the plan does not override (run on kfake with the boundary case of a 45 s wait admitted, the group did not expire within it in three of three runs; #534)");
         }
     }
 
@@ -292,14 +292,12 @@ public final class NativeActorSupport {
      * Java consumer heartbeats on its own cadence from a background thread; run against kfake it did not produce the declared
      * response in the window (cause not established), so the plan is not claimed.
      */
-    private static void heartbeatRefusalWindow(PortableScenario definition, List<Actor> actors, Set<String> reasons) {
+    private static void heartbeatRefusalWindow(OperationRequest request, List<Actor> actors, Set<String> reasons) {
         // Only a member on the client's default heartbeat cadence was observed not to produce the response in its window. A static member
         // declares its own session and heartbeat timing, and the plan that fences one passes on kfake, so it is not covered.
         if (actors.stream().noneMatch(a -> a.role() == Role.CONSUMER && a.instanceId().isEmpty())) return;
-        for (var assertion : definition.scenario().assertions()) {
-            if (assertion instanceof studio.goodlabs.kafka.kestrel.domain.assertion.GroupResponseOracle g && g.apis().contains(12) && g.error() > 0)
+        if (request.requires(PerformerRequirement.RefusedHeartbeatWindow.class))
                 reasons.add("[kfake qualification] the native Java consumer's own heartbeat cadence did not produce the declared refused Heartbeat response in its window (cause not established; a temporary conservative admission blocker pending investigation, #533)");
-        }
     }
 
     private static String actorOf(Action a) {
@@ -308,7 +306,7 @@ public final class NativeActorSupport {
         if (a instanceof ProduceAttempt p) return p.actor();
         if (a instanceof BeginTransaction p) return p.actor();
         if (a instanceof EndTransaction p) return p.actor();
-        if (a instanceof FailedCommit p) return p.actor();
+        if (a instanceof CommitAttempt p) return p.actor();
         if (a instanceof AbandonTransaction p) return p.actor();
         if (a instanceof AwaitAcks p) return p.actor();
         if (a instanceof NoAcks p) return p.actor();
@@ -318,9 +316,8 @@ public final class NativeActorSupport {
     private static boolean supports(Action a) {
         if (a instanceof Produce p) return p.records().stream().allMatch(NativeActorSupport::fixed);
         if (a instanceof QueueProduce p) return p.records().stream().allMatch(NativeActorSupport::fixed);
-        // A retry window is meaningful only when the attempt must end in success; the plan declares no other form.
-        if (a instanceof ProduceAttempt p) return fixed(p.record()) && (p.retryMillis() == 0 || p.outcome() == AttemptOutcome.SUCCESS)
-                && p.outcome() != AttemptOutcome.CLIENT_FAILURE;
+        // A retry window is meaningful only when the attempt must end in success: the definition is refused otherwise (ActionAnswerAdmission).
+        if (a instanceof ProduceAttempt p) return fixed(p.record());
         // Exact wire: only the stated, unretried FindCoordinator v4 batch is executed over a plain socket.
         // A Java producer cannot suppress auto-creation, retry unknown topics a declared number of times or take a discovery
         // delivery/refresh profile, so only discovery at the client's own defaults with auto-creation permitted is executed.
@@ -361,7 +358,7 @@ public final class NativeActorSupport {
                 || a instanceof NativeListOffset || a instanceof SetFetchPaused || a instanceof WaitInterval
                 // Native transactions and the producer readiness exchange (rules checked per plan above).
                 || a instanceof Metadata || a instanceof BeginTransaction || a instanceof EndTransaction
-                || a instanceof FailedCommit || a instanceof AbandonTransaction;
+                || a instanceof CommitAttempt || a instanceof AbandonTransaction;
     }
 
     private static boolean fixed(studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload.Record r) {

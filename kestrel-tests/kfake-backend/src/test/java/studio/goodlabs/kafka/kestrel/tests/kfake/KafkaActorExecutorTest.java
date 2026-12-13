@@ -5,6 +5,7 @@
 
 package studio.goodlabs.kafka.kestrel.tests.kfake;
 
+import studio.goodlabs.kafka.kestrel.domain.scenario.OperationRequest;
 import studio.goodlabs.kafka.kestrel.domain.identity.ActionId;
 import java.time.Duration;
 import java.util.List;
@@ -86,12 +87,15 @@ class KafkaActorExecutorTest {
         var queued = values.stream().map(v -> new studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload.Record(
                 new studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload.Fixed(0), v)).toList();
         var actions = new java.util.ArrayList<studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload.Action>();
+        var reads = new studio.goodlabs.kafka.kestrel.domain.scenario.ReadExpectations();
         for (var action : workload.operations()) {
             if (action instanceof studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload.QueueProduce q) {
                 actions.add(new studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload.QueueProduce(q.actor(), queued));
             } else if (action instanceof studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload.Readback r) {
-                actions.add(new studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload.Readback(r.isolation(), java.util.stream.IntStream.range(0, values.size())
-                        .mapToObj(i -> new studio.goodlabs.kafka.kestrel.domain.scenario.Catalogue.ExpectedRecord(0, i, null, values.get(i))).toList()));
+                var expectedRecords = java.util.stream.IntStream.range(0, values.size())
+                        .mapToObj(i -> new studio.goodlabs.kafka.kestrel.domain.scenario.Catalogue.ExpectedRecord(0, i, null, values.get(i))).toList();
+                actions.add(new studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload.Readback(r.isolation(), studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload.ReadExtent.of(expectedRecords)));
+                reads.readback(studio.goodlabs.kafka.kestrel.domain.identity.ActionRef.legacy(actions.size()), r.isolation(), expectedRecords);
             } else actions.add(action);
         }
         var expectedLog = java.util.stream.IntStream.range(0, values.size()).mapToObj(i -> new studio.goodlabs.kafka.kestrel.domain.state.StateValue.LogRecord(
@@ -101,7 +105,7 @@ class KafkaActorExecutorTest {
         for (var assertion : base.scenario().assertions()) {
             // the reads the authored plan declares are its own, not those of the plan it was derived from
             if (assertion instanceof studio.goodlabs.kafka.kestrel.domain.assertion.ActorReadOracle) {
-                assertions.add(studio.goodlabs.kafka.kestrel.domain.scenario.ActorReadAdmission.oracle(authoredPlan).orElseThrow());
+                assertions.add(reads.oracle(workload.topic()).orElseThrow());
             } else if (assertion instanceof studio.goodlabs.kafka.kestrel.domain.assertion.ExactLogOracle log) {
                 // the three records, then the commit marker
                 assertions.add(new studio.goodlabs.kafka.kestrel.domain.assertion.ExactLogOracle(log.witness(), partition, 0, values.size() + 1, expectedLog));
@@ -123,7 +127,7 @@ class KafkaActorExecutorTest {
         return new studio.goodlabs.kafka.kestrel.api.OperationBinding() {
             @Override public Capabilities capabilities() { return real.capabilities(); }
             @Override public studio.goodlabs.kafka.kestrel.domain.compatibility.ClientProfile clientProfile() { return real.clientProfile(); }
-            @Override public java.util.Optional<String> unsupported(studio.goodlabs.kafka.kestrel.domain.scenario.PortableScenario d, ExecutionTarget t) { return real.unsupported(d, t); }
+            @Override public java.util.Optional<String> unsupported(OperationRequest d, ExecutionTarget t) { return real.unsupported(d, t); }
             @Override public Session open(studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload plan, studio.goodlabs.kafka.kestrel.domain.cluster.BootstrapEndpoints endpoints, BindingContext context) throws Exception {
                 var session = real.open(plan, endpoints, context);
                 return new Session() {
@@ -136,7 +140,7 @@ class KafkaActorExecutorTest {
     }
 
     private static ScenarioOutcome outcomeWith(studio.goodlabs.kafka.kestrel.api.OperationBinding executor) throws Exception {
-        var definition = Catalogue.instantiate("produce.held-head-pipeline", "3", Map.of()).definition();
+        var definition = Catalogue.instantiate("produce.held-head-pipeline", "5", Map.of()).definition();
         try (var registry = BackendRegistry.of(List.of(new KfakeBackendProvider()));
                 var kestrel = Kestrel.builder().sharedRegistry(registry).actorExecutor(new Installed(executor)).build()) {
             var request = ExecutionRequest.of(definition).on(new ExecutionTarget("kfake", Map.of("address", sidecar.address())))
@@ -163,6 +167,6 @@ class KafkaActorExecutorTest {
 
     private static void assertAdmitted(String id) {
         var definition = Catalogue.list().stream().filter(e -> e.id().equals(id)).findFirst().orElseThrow().definition();
-        assertThat(new KafkaActorExecutor().unsupported(definition, ExecutionTarget.of("kfake"))).isEmpty();
+        assertThat(new KafkaActorExecutor().unsupported(OperationRequest.of(definition), ExecutionTarget.of("kfake"))).isEmpty();
     }
 }

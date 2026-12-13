@@ -417,6 +417,8 @@ public final class DefinitionEncoder {
             b.setClientOperation(AssertionWireCodec.clientOperationAssertion(sends, form));
         } else if(a instanceof studio.goodlabs.kafka.kestrel.domain.assertion.ActorWireOracle wire) {
             b.setActorWire(AssertionWireCodec.actorWireAssertion(wire, form));
+        } else if(a instanceof studio.goodlabs.kafka.kestrel.domain.assertion.ActionAnswerOracle answers) {
+            b.setActionAnswer(AssertionWireCodec.actionAnswerAssertion(answers, form));
         } else if(a instanceof TransactionVisibilityOracle v) {
             b.setTransactionVisibility(TransactionVisibilityAssertion.newBuilder().setDuring(v.during()).setAfter(v.after()).setPartition(partition(v.partition())));
         } else throw new IllegalStateException("unsupported catalogue assertion "+a);

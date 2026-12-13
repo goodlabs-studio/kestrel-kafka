@@ -149,17 +149,20 @@ func TestC253_theOperationsThatSendRecordsReportWhatTheClientDidAndAnOperationWi
 	}
 }
 
-// S13: the exact Metadata request is handed to a binding as inputs only, and the answer it reports is judged against the expectation the engine kept.
-func TestC254_anExactMetadataRequestIsHandedToABindingAsInputsOnlyAndTheAnswerItReportsIsJudgedAgainstWhatTheEngineKeptAndAnOmittedAnswerIsNeverAPass(t *testing.T) {
+// S13, S21: the exact Metadata request is handed to a binding as inputs only (it holds no expectation of its answer), and the answer it reports is judged against what the definition states.
+func TestC254_anExactMetadataRequestIsHandedToABindingAsInputsOnlyAndTheAnswerItReportsIsJudgedAgainstWhatTheDefinitionStatesAndAnOmittedAnswerIsNeverAPass(t *testing.T) {
 	f := newFixture(t)
 	zero := int32(0)
 	probe := &remotev1.ActorRef{Actor: "probe"}
 	ask, open, closeProbe := action("ask"), action("open-probe"), action("close-probe")
 	open.Kind = &remotev1.ActorAction_Open{Open: probe}
-	ask.Kind = &remotev1.ActorAction_WireMetadata{WireMetadata: &remotev1.ActorWireMetadata{Actor: "probe", Topic: "t", Version: 12, ExpectedTopicError: &zero,
-		Partitions: []*remotev1.MetadataPartitionExpectation{{Partition: 0, ErrorCode: &zero}}, TimeoutMillis: 5000}}
+	ask.Kind = &remotev1.ActorAction_WireMetadata{WireMetadata: &remotev1.ActorWireMetadata{Actor: "probe", Topic: "t", Version: 12, TimeoutMillis: 5000}}
 	closeProbe.Kind = &remotev1.ActorAction_Close{Close: probe}
 	d := scenarioDefinition("c254")
+	// what the answer must show is the definition's statement of it: the topic exists, without error, with its one partition
+	d.Assertions = []*remotev1.ScenarioAssertion{{Kind: &remotev1.ScenarioAssertion_ActionAnswer{ActionAnswer: &remotev1.ActionAnswerAssertion{Answers: []*remotev1.ActionAnswer{{
+		Action: named("ask"), Answer: &remotev1.ActionAnswer_Metadata{Metadata: &remotev1.MetadataAnswer{TopicError: 0,
+			Partitions: []*remotev1.MetadataPartitionExpectation{{Partition: 0, ErrorCode: &zero}}}}}}}}}}
 	d.Workload = actorPlan(&remotev1.ActorWorkload{Topic: "t", Actors: []*remotev1.WorkloadActor{{Id: "probe", Role: remotev1.WorkloadActorRole_WORKLOAD_ACTOR_ROLE_WIRE}},
 		Actions: []*remotev1.ActorAction{open, ask, closeProbe}})
 	declaration := func() *remotev1.BindingDeclaration {
@@ -192,12 +195,12 @@ func TestC254_anExactMetadataRequestIsHandedToABindingAsInputsOnlyAndTheAnswerIt
 	if !isRunPass(matching) {
 		t.Fatalf("an answer that is the one the plan expects passes: %v", matching.GetOutcome())
 	}
-	if len(handed) != 1 || handed[0].GetTopic() != "t" || handed[0].GetVersion() != 12 || handed[0].ExpectedTopicError != nil || len(handed[0].GetPartitions()) != 0 || len(handed[0].GetAbsentBrokers()) != 0 {
+	if len(handed) != 1 || handed[0].GetTopic() != "t" || handed[0].GetVersion() != 12 {
 		t.Fatalf("the consumer is handed the inputs of the request and no expectation: %v", handed)
 	}
 	// the answer is required: a request the engine cannot tell from a skipped one is INVALID
 	hasOutcome(t, run("c254-omitted", func(*remotev1.BindingInvoke) *remotev1.ActorCompletionReport { return nil }), remotev1.RunOutcomeKind_RUN_OUTCOME_KIND_INVALID)
-	// an answer that differs from what the plan expects is not admitted
+	// an answer that differs from what the definition states is an honest observation that fails the experiment: judged, never admitted as a pass and never refused as an invalid report
 	for i, wrong := range []*remotev1.ActorCompletionReport{answer(3), answer(0), answer(0, 0, 1)} {
 		wrong := wrong
 		hasOutcome(t, run(fmt.Sprintf("c254-differing-%d", i), func(invoke *remotev1.BindingInvoke) *remotev1.ActorCompletionReport {
@@ -205,7 +208,7 @@ func TestC254_anExactMetadataRequestIsHandedToABindingAsInputsOnlyAndTheAnswerIt
 				return wrong
 			}
 			return nil
-		}), remotev1.RunOutcomeKind_RUN_OUTCOME_KIND_INVALID)
+		}), remotev1.RunOutcomeKind_RUN_OUTCOME_KIND_FAILED)
 	}
 }
 

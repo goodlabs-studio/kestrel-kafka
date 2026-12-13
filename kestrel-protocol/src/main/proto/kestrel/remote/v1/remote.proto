@@ -2197,9 +2197,16 @@ message CatalogueExpectedRecord {
 }
 // Expected prefix through the SUT, with explicit physical offsets and isolation.
 // This is a workload obligation, not proof of absence after the prefix.
+// How much of one partition a prefix read asks for: the request (#525, S21). The records it must return are the definition's ActorReadAssertion.
+message ReadExtent {
+  uint32 partition = 1;
+  uint32 records = 2;
+}
 message CatalogueReadback {
   ReadIsolation isolation = 1;
-  repeated CatalogueExpectedRecord records = 2;
+  // The expected records are the definition's ActorReadAssertion, never the request (#525, S21): the read asks for an extent.
+  reserved 2; reserved "records";
+  repeated ReadExtent extent = 4;
   reserved 3; // use_workload_client: a phase-recipe hint, retired with the phase recipes (#525, S7c)
   reserved "use_workload_client";
 }
@@ -2763,15 +2770,20 @@ message ActorRecordInput {
 message ActorProduce { string actor = 1; repeated ActorRecordInput records = 2; uint32 timeout_millis = 3; string topic = 4; }
 message ActorWait { string actor = 1; uint32 timeout_millis = 2; }
 message ActorAssignment { string actor = 1; uint32 count = 2; }
+// The request: wait until the named members hold disjoint, non-empty assignments covering `partition_count` partitions (a coordination condition, not an expectation).
+// How many partitions each holds, and which, is the definition's ActionAnswerAssertion (assignment_shares), never the request (#525, S21).
 message ActorAssignments {
-  repeated ActorAssignment assignments = 1;
-  repeated uint32 partitions = 2;
+  reserved 1, 2; reserved "assignments", "partitions";
   uint32 timeout_millis = 3;
+  repeated string actors = 4;
+  uint32 partition_count = 5;
 }
 message ActorPartitionBinding { string actor = 1; string name = 2; }
-message ActorValues { string actor = 1; repeated string values = 2; uint32 timeout_millis = 3; bool exact = 4; }
+// The request: wait until the consumer has received every one of `values` (the stop condition). Whether they had to be exact is the definition's ActionAnswerAssertion (values_received) (#525, S21).
+message ActorValues { string actor = 1; repeated string values = 2; uint32 timeout_millis = 3; reserved 4; reserved "exact"; }
 message ActorRevocation { repeated WorkloadPartition partitions = 1; }
-message ActorRevocations { string actor = 1; repeated ActorRevocation events = 2; }
+// The request: report the revocation callbacks seen so far. Which callbacks were required is the definition's ActionAnswerAssertion (revocations) (#525, S21).
+message ActorRevocations { string actor = 1; reserved 2; reserved "events"; }
 message ActorEndTransaction {
   string actor = 1;
   optional bool commit = 2;
@@ -2780,15 +2792,17 @@ message ActorEndTransaction {
 }
 message ActorNoCommittedRecords { uint32 partition = 1; uint32 duration_millis = 2; string topic = 3; /* scenario.topic-addressing.v1; empty is the primary topic */ }
 message ActorWireConnect { string actor = 1; uint32 partition = 2; uint32 timeout_millis = 3; string route_topic = 4; }
-message ProduceEntityExpectation { TopicPartitionRef partition = 1; string value = 2; repeated int32 errors = 3; }
+// One topic-partition entity of a batched Produce and the value it carries; the error it must be answered with is the definition's ActionAnswerAssertion (#525, S21).
+message ProduceEntity { TopicPartitionRef partition = 1; string value = 2; reserved 3; reserved "errors"; }
 enum ThrottleApi { THROTTLE_API_UNSPECIFIED = 0; THROTTLE_API_PRODUCE = 1; THROTTLE_API_FETCH = 2; THROTTLE_API_METADATA = 3; }
-message ActorWireThrottleProbe { string actor = 1; ThrottleApi api = 2; uint32 partition = 3; uint32 version = 4; string value = 5; optional int32 expected_millis = 6; uint32 timeout_millis = 7; }
+message ActorWireThrottleProbe { string actor = 1; ThrottleApi api = 2; uint32 partition = 3; uint32 version = 4; string value = 5; reserved 6; reserved "expected_millis"; /* the answer it must have is the definition's ActionAnswerAssertion, never the request (#525, S21) */ uint32 timeout_millis = 7; }
 message ActorOpenAbandonablePoll { string actor = 1; uint32 fetch_max_wait_millis = 2; }
 message ActorResetPollObservation { ActionRef action = 101 [(legacy_ordinal) = {name: "action_ordinal" number: 1}]; uint32 sockets_reset = 2; bool poll_pending = 3; bool joined = 4;  reserved 1; reserved "action_ordinal"; }
-message ActorNativeTimedProduce { string actor = 1; uint32 partition = 2; string value = 3; uint32 minimum_millis = 4; optional uint32 maximum_exclusive_millis = 5; optional int32 observed_throttle_millis = 6; uint32 timeout_millis = 7; }
+// The time the acknowledgment must take and the throttle the client must observe are the definition's ActionAnswerAssertion (timed_produce), never the request (#525, S21).
+message ActorNativeTimedProduce { string actor = 1; uint32 partition = 2; string value = 3; reserved 4, 5, 6; reserved "minimum_millis", "maximum_exclusive_millis", "observed_throttle_millis"; uint32 timeout_millis = 7; }
 message ActorThrottleObservation { ActionRef action = 101 [(legacy_ordinal) = {name: "action_ordinal" number: 1}]; optional int32 millis = 2;  reserved 1; reserved "action_ordinal"; }
 message ActorTimedProduceObservation { ActionRef action = 101 [(legacy_ordinal) = {name: "action_ordinal" number: 1}]; optional uint64 elapsed_nanos = 2; optional int64 offset = 3; repeated int32 observed_throttles = 4;  reserved 1; reserved "action_ordinal"; }
-message ActorWireBatchProduce { string actor = 1; uint32 version = 2; optional int32 acks = 3; repeated ProduceEntityExpectation entities = 4; uint32 timeout_millis = 5; }
+message ActorWireBatchProduce { string actor = 1; uint32 version = 2; optional int32 acks = 3; reserved 4; reserved "entities"; /* the entities and what each must be answered with are now ProduceEntity (the request) and the ActionAnswerAssertion (the answer) */ uint32 timeout_millis = 5; repeated ProduceEntity targets = 6; }
 message ProduceEntityObservation { TopicPartitionRef partition = 1; optional int32 error_code = 2; }
 message ActorBatchProduceObservation { ActionRef action = 101 [(legacy_ordinal) = {name: "action_ordinal" number: 1}]; repeated ProduceEntityObservation entities = 2;  reserved 1; reserved "action_ordinal"; }
 message ActorWireProduce {
@@ -2796,7 +2810,7 @@ message ActorWireProduce {
   uint32 partition = 2;
   uint32 version = 3;
   string value = 4;
-  optional int32 expected_error = 5;
+  reserved 5; reserved "expected_error"; // the response it must have is the definition's ActorWireAssertion, never the request (#525, S21)
   uint32 timeout_millis = 6;
   string topic = 7; // scenario.topic-addressing.v1; empty is the primary topic
 }
@@ -2840,17 +2854,17 @@ message ActorShareCoordinatorLookup { string actor = 1; ShareCoordinatorKey key 
 message ActorShareCoordinatorReceipt { ActionRef action = 101 [(legacy_ordinal) = {name: "action_ordinal" number: 1}]; ShareCoordinatorKey key = 2; string topic_id = 3; CoordinatorKeyObservation share = 4; CoordinatorKeyObservation group = 5;  reserved 1; reserved "action_ordinal"; }
 message ShareCoordinatorAssertion { string actor = 1; ActionRef action = 102 [(legacy_ordinal) = {name: "ordinal" number: 2}]; ShareCoordinatorKey key = 3; string before = 4; string after = 5;  reserved 2; reserved "ordinal"; }
 message ActorStartTransactionInit { string actor = 1; uint32 timeout_millis = 2; }
-message ActorAwaitTransactionInit { string actor = 1; ActionRef start = 102 [(legacy_ordinal) = {name: "start_ordinal" number: 2}]; bool require_success = 3;  reserved 2; reserved "start_ordinal"; }
+message ActorAwaitTransactionInit { string actor = 1; ActionRef start = 102 [(legacy_ordinal) = {name: "start_ordinal" number: 2}]; reserved 3; reserved "require_success"; /* what each initialization must have answered is the definition's OverlappingInitAssertion (#525, S21) */ reserved 2; reserved "start_ordinal"; }
 message ActorProbeSupersededTransaction { string actor = 1; string peer_actor = 2; string value = 3; uint32 timeout_millis = 4; }
 message ActorTransactionInitReceipt { ActionRef action = 101 [(legacy_ordinal) = {name: "action_ordinal" number: 1}]; ActionRef start = 102 [(legacy_ordinal) = {name: "start_ordinal" number: 2}]; optional int32 error_code = 3; optional int64 producer_id = 4; optional int32 epoch = 5;  reserved 1, 2; reserved "action_ordinal", "start_ordinal"; }
 // Empty codes only when the older initialization was rejected; otherwise enrol, Produce, EndTxn in order.
 message ActorSupersededTransactionReceipt { ActionRef action = 101 [(legacy_ordinal) = {name: "action_ordinal" number: 1}]; repeated int32 codes = 2;  reserved 1; reserved "action_ordinal"; }
-message ActorOffsetRequest { string actor = 1; string group = 2; OffsetMode mode = 3; optional int64 offset = 4; optional int32 error_code = 5; ActionRef start = 106 [(legacy_ordinal) = {name: "start_ordinal" number: 6}]; uint32 timeout_millis = 7;  reserved 6; reserved "start_ordinal"; }
+message ActorOffsetRequest { string actor = 1; string group = 2; OffsetMode mode = 3; optional int64 offset = 4; /* COMMIT and START_COMMIT only: the offset asked to commit; a FETCH states the offset it must answer in its ActionAnswerAssertion */ reserved 5; reserved "error_code"; /* the answer it must have is the definition's ActionAnswerAssertion, never the request (#525, S21) */ ActionRef start = 106 [(legacy_ordinal) = {name: "start_ordinal" number: 6}]; uint32 timeout_millis = 7;  reserved 6; reserved "start_ordinal"; }
 message ActorGroupExchange {
   string actor = 1;
   ClassicGroupOperation operation = 2;
-  optional int32 expected_error = 3;
-  optional int64 offset = 4;
+  reserved 3; reserved "expected_error"; // the response it must have is the definition's ActorWireAssertion, never the request (#525, S21)
+  optional int64 offset = 4; // COMMIT only: the offset the commit asks for; a FETCH states the offset it must answer in its ActorWireAssertion
   bool memberless = 5;
   uint32 timeout_millis = 6;
   string coordinator_witness = 7; // DISCOVER: compare returned node with this independent topology witness
@@ -2866,14 +2880,13 @@ enum ProducerAttemptOutcome {
 message ActorProduceAttempt {
   string actor = 1;
   ActorRecordInput record = 2;
-  ProducerAttemptOutcome outcome = 3;
-  repeated int32 error_codes = 4;
+  reserved 3, 4; reserved "outcome", "error_codes"; // what became of the attempt must be is the definition's ActionAnswerAssertion, never the request (#525, S21)
   uint32 timeout_millis = 5;
   uint32 retry_millis = 6;
   string topic = 7; // empty means workload topic
 }
 message ActorAbandonTransaction { string actor = 1; optional bool attempt_abort = 2; uint32 timeout_millis = 3; }
-message ActorReadValuesWindow { uint32 partition = 1; ReadIsolation isolation = 2; repeated string values = 3; uint32 duration_millis = 4; repeated string optional_values = 5; string log_witness = 6; string topic = 7; }
+message ActorReadValuesWindow { uint32 partition = 1; ReadIsolation isolation = 2; reserved 3; reserved "values"; /* the values the window must show are the definition's ActorReadAssertion, or its log witness assertion (#525, S21) */ uint32 duration_millis = 4; reserved 5; reserved "optional_values"; string log_witness = 6; string topic = 7; }
 enum ClassicTransactionOperation {
   CLASSIC_TRANSACTION_OPERATION_UNSPECIFIED = 0;
   CLASSIC_TRANSACTION_OPERATION_DISCOVER = 1;
@@ -2882,30 +2895,25 @@ enum ClassicTransactionOperation {
   CLASSIC_TRANSACTION_OPERATION_PRODUCE = 4;
   CLASSIC_TRANSACTION_OPERATION_END = 5;
 }
-enum WireOutcome {
-  WIRE_OUTCOME_UNSPECIFIED = 0;
-  WIRE_OUTCOME_EXACT = 1;
-  WIRE_OUTCOME_NONZERO = 2;
-  WIRE_OUTCOME_ANY = 3;
-}
 message ActorTransactionExchange {
   string actor = 1;
   ClassicTransactionOperation operation = 2;
-  WireOutcome outcome = 3;
-  optional int32 error_code = 4; // EXACT only, including zero
+  reserved 3, 4, 8; reserved "outcome", "error_code", "require_new_identity"; // the response it must have is the definition's ActorWireAssertion, never the request (#525, S21)
   string value = 5;
   optional bool commit = 6; // END only
   uint32 epoch_delta = 7; // deliberate invalid-epoch probe
-  bool require_new_identity = 8; // successful INIT differs from previous tuple
   uint32 timeout_millis = 9;
   optional uint32 version = 10; // explicit v1 for INIT or END; absence retains v3
   optional uint32 transaction_timeout_millis = 11; // INIT only; absence retains 60000
 }
 message ActorStageTransactionalOffset { string transaction_actor = 1; string group_actor = 2; optional int64 offset = 3; uint32 timeout_millis = 4; }
-message ActorStableOffsetFetch { string actor = 1; optional int32 partition_error = 2; optional int64 offset = 3; uint32 timeout_millis = 4; bool retry_unstable = 5; }
+// The error and offset the partition must answer are the definition's ActionAnswerAssertion (stable_offset), never the request (#525, S21).
+message ActorStableOffsetFetch { string actor = 1; reserved 2, 3; reserved "partition_error", "offset"; uint32 timeout_millis = 4; bool retry_unstable = 5; }
 message ActorSeedRecord { string topic = 1; uint32 partition = 2; string value = 3; uint32 timeout_millis = 4; }
-message ActorProcessOne { string actor = 1; string input = 2; string output = 3; uint32 timeout_millis = 4; }
-message ActorFinalizedFeature { string feature = 1; optional uint32 level = 2; uint32 timeout_millis = 3; }
+// The record it must have consumed is the definition's ActionAnswerAssertion (processed_input), never the request (#525, S21).
+message ActorProcessOne { string actor = 1; reserved 2; reserved "input"; string output = 3; uint32 timeout_millis = 4; }
+// The level it must be finalized at is the definition's ActionAnswerAssertion (feature_level), never the request (#525, S21).
+message ActorFinalizedFeature { string feature = 1; reserved 2; reserved "level"; uint32 timeout_millis = 3; }
 enum PartitionReadOperation {
   PARTITION_READ_OPERATION_UNSPECIFIED = 0;
   PARTITION_READ_OPERATION_FETCH = 1;
@@ -2917,13 +2925,11 @@ message ActorWirePartitionRead {
   PartitionReadOperation operation = 3;
   uint32 version = 4;
   optional int32 current_epoch = 5;
-  optional int32 expected_error = 6;
+  reserved 6; reserved "expected_error"; // the response it must have is the definition's ActorWireAssertion, never the request (#525, S21)
   uint32 timeout_millis = 7;
   ActionRef metadata = 108 [(legacy_ordinal) = {name: "metadata_ordinal" number: 8}]; // explicit preceding Metadata observation, Fetch v13
   int64 fetch_offset = 9;
-  optional int64 expected_high_watermark = 10;
-  bool require_records = 11;
-  string required_token = 12;
+  reserved 10, 11, 12; reserved "expected_high_watermark", "require_records", "required_token"; // the extent it must show is the definition's TopicIdFetchAssertion (#525, S21)
   string topic = 13; // scenario.topic-addressing.v1; empty is the primary topic
   reserved 8; reserved "metadata_ordinal";
 }
@@ -2946,7 +2952,7 @@ message DirectOffsetValue { uint32 partition = 1; optional int64 offset = 2; str
 message ActorOpenGroupConsumer { string actor = 1; DirectResetPolicy reset = 2; uint32 metadata_min_age_millis = 81; uint32 metadata_max_age_millis = 82; }
 message ActorOpenKeyedProducer { string actor = 1; uint32 metadata_min_age_millis = 2; uint32 metadata_max_age_millis = 3; }
 message KeyedInputRecord { string key = 1; string value = 2; }
-message ActorProduceKeyed { string actor = 1; repeated KeyedInputRecord records = 2; uint32 batch_size = 3; uint32 partition_limit = 4; repeated uint32 required_partitions = 5; uint32 timeout_millis = 6; }
+message ActorProduceKeyed { string actor = 1; repeated KeyedInputRecord records = 2; uint32 batch_size = 3; uint32 partition_limit = 4; reserved 5; reserved "required_partitions"; uint32 timeout_millis = 6; repeated uint32 until_partitions = 7; /* a stop condition: the batches are sent until the records have reached these partitions; that they did is the definition's ActionAnswerAssertion (keyed_destinations) */ }
 message ActorPollProduced { string actor = 1; string producer = 2; ActionRef produce = 103 [(legacy_ordinal) = {name: "produce_ordinal" number: 3}]; uint32 timeout_millis = 4;  reserved 3; reserved "produce_ordinal"; }
 message KeyedRecordObservation { uint32 partition = 1; optional int64 offset = 2; string key = 3; string value = 4; }
 message ActorKeyedBatchObservation { ActionRef action = 101 [(legacy_ordinal) = {name: "action_ordinal" number: 1}]; repeated KeyedRecordObservation records = 2;  reserved 1; reserved "action_ordinal"; }
@@ -2954,37 +2960,40 @@ message KeyedLogAssertion { string actor = 1; repeated ActionRef produce = 102 [
 message ActorCommitRecord { string actor = 1; uint32 partition = 2; optional int64 offset = 3; uint32 timeout_millis = 4; }
 // Unspecified is strict; data-loss-only accepts the native client's own reset notice, never a Kafka error.
 enum PollErrorPolicy { POLL_ERROR_POLICY_UNSPECIFIED = 0; POLL_ERROR_POLICY_DATA_LOSS_ONLY = 1; POLL_ERROR_POLICY_ANY = 2; }
+// The request: poll until `stop_after_records` records have been returned, or (until_error) until a poll ended in an error, or the deadline. With
+// `tolerate_errors` the consumer records the errors its polls raise and continues. The records, their matching mode and the errors the experiment
+// requires are the definition's ActionAnswerAssertion (polled), never the request (#525, S21).
 message ActorPollRecords {
   string actor = 1;
-  repeated DirectOffsetValue records = 2;
-  optional int32 expected_error = 3;
+  reserved 2, 3, 5, 6, 7, 8;
+  reserved "records", "expected_error", "allow_trailing", "unordered_values", "error_policy", "positions_only";
   uint32 timeout_millis = 4;
-  bool allow_trailing = 5; // prefix is allowed only for manual group consumption
-  bool unordered_values = 6; // exact unique value set and contiguous offsets from zero on one partition
-  PollErrorPolicy error_policy = 7; // scenario.native-client-recovery.v1
-  bool positions_only = 8; // exact positions, no record value claim
+  uint32 stop_after_records = 9;
+  bool until_error = 10;
+  bool tolerate_errors = 11;
 }
 message ActorEstablishRouting { string actor = 1; string group = 2; string transactional_id = 3; uint32 timeout_millis = 4; }
-message ActorTopicCreation { string topic = 1; uint32 partitions = 2; optional int32 expected_error = 3; }
+message ActorTopicCreation { string topic = 1; uint32 partitions = 2; reserved 3; reserved "expected_error"; /* the answer it must have is the definition's ActionAnswerAssertion, never the request (#525, S21) */ }
 enum TopicAdminKind { TOPIC_ADMIN_KIND_UNSPECIFIED = 0; TOPIC_ADMIN_KIND_DELETE = 1; TOPIC_ADMIN_KIND_EXPAND = 2; TOPIC_ADMIN_KIND_SET_CONFIG = 3; TOPIC_ADMIN_KIND_CREATE = 4; TOPIC_ADMIN_KIND_DESCRIBE_CONFIG = 5; }
 // UNSPECIFIED (the zero default) is the native client route; the others are exact retained controller exchanges.
 enum AdminRoute { ADMIN_ROUTE_UNSPECIFIED = 0; ADMIN_ROUTE_CONTROLLER = 1; ADMIN_ROUTE_DIRECT_CONTROLLER = 2; }
-message ActorTopicAdminResource { string topic = 1; uint32 partitions = 2; string config_key = 3; string config_value = 4; optional int32 expected_error = 5; }
+message ActorTopicAdminResource { string topic = 1; uint32 partitions = 2; string config_key = 3; string config_value = 4; /* the value a SET_CONFIG sets; a DESCRIBE_CONFIG reports its value in the ActionAnswerAssertion */ reserved 5; reserved "expected_error"; /* the answer it must have is the definition's ActionAnswerAssertion, never the request (#525, S21) */ }
 // Extended fields/operations require scenario.admin-exchange.v1. Exact exchanges retain one controller socket per actor.
 message ActorTopicAdmin { string actor = 1; TopicAdminKind operation = 2; repeated ActorTopicAdminResource resources = 3; uint32 timeout_millis = 4; bool validate_only = 5; AdminRoute route = 6; optional uint32 version = 7; }
 message ActorCreateTopics { string actor = 1; repeated ActorTopicCreation topics = 2; bool validate_only = 3; uint32 timeout_millis = 4; }
 message ActorWireInitProducerId { string actor = 1; optional uint32 version = 2; uint32 timeout_millis = 3; }
-message ActorNativeListOffset { string actor = 1; uint32 partition = 2; optional int64 timestamp = 3; optional int64 expected_offset = 4; uint32 timeout_millis = 5; }
+message ActorNativeListOffset { string actor = 1; uint32 partition = 2; optional int64 timestamp = 3; reserved 4; reserved "expected_offset"; /* the answer it must have is the definition's ActionAnswerAssertion, never the request (#525, S21) */ uint32 timeout_millis = 5; }
 message ActorWireListOffset {
   string actor = 1;
   uint32 partition = 2;
   uint32 version = 3;
   optional int64 timestamp = 4;
-  optional int64 expected_offset = 5;
+  reserved 5; reserved "expected_offset"; // the response it must have is the definition's ActorWireAssertion, never the request (#525, S21)
   uint32 timeout_millis = 6;
   string topic = 7; // scenario.topic-addressing.v1; empty is the primary topic
 }
-enum ActorPollMode { ACTOR_POLL_MODE_UNSPECIFIED = 0; ACTOR_POLL_MODE_ONE_CALL = 1; ACTOR_POLL_MODE_NONEMPTY = 2; ACTOR_POLL_MODE_CONTAINS_VALUE = 3; ACTOR_POLL_MODE_EMPTY_CALL = 4; }
+// When a native poll stops: after one call, once a poll returned a record, or once it returned `value`. That a call must return nothing is the definition's statement, not a mode (#525, S21).
+enum ActorPollMode { ACTOR_POLL_MODE_UNSPECIFIED = 0; ACTOR_POLL_MODE_ONE_CALL = 1; ACTOR_POLL_MODE_NONEMPTY = 2; ACTOR_POLL_MODE_CONTAINS_VALUE = 3; reserved 4; reserved "ACTOR_POLL_MODE_EMPTY_CALL"; }
 message ActorPollNative { string actor = 1; ActorPollMode mode = 2; string value = 3; bool tolerate_errors = 4; uint32 timeout_millis = 5; }
 message MetadataPartitionExpectation {
   uint32 partition = 1;
@@ -3002,17 +3011,19 @@ message ActorOpenDiscovery {
   uint32 metadata_min_age_millis = 5;
   uint32 metadata_max_age_millis = 6;
 }
-message ActorCheckConsumerErrors { string actor = 1; optional int32 expected_error = 2; bool non_retriable = 3; uint32 timeout_millis = 4; }
+// The request's stop condition (not an expectation): wait, up to the deadline, for a consumer error with `until_error` (not retriable when `until_non_retriable`), then report the errors seen.
+message ActorCheckConsumerErrors { string actor = 1; reserved 2, 3; reserved "expected_error", "non_retriable"; /* the answer it must have is the definition's ActionAnswerAssertion, never the request (#525, S21) */ uint32 timeout_millis = 4; optional int32 until_error = 5; bool until_non_retriable = 6; }
 message ActorConsumerError { optional int32 kafka_code = 1; optional bool retriable = 2; string message = 3; }
 message ActorConsumerErrorObservation { ActionRef action = 101 [(legacy_ordinal) = {name: "action_ordinal" number: 1}]; repeated ActorConsumerError errors = 2;  reserved 1; reserved "action_ordinal"; }
 message ActorCaptureLeaderEpoch { string actor = 1; uint32 partition = 2; ActionRef prior = 103 [(legacy_ordinal) = {name: "prior_ordinal" number: 3}]; uint32 increment = 4; uint32 timeout_millis = 5;  reserved 3; reserved "prior_ordinal"; }
-message ActorEpochEndOffset { string actor = 1; uint32 partition = 2; ActionRef current = 103 [(legacy_ordinal) = {name: "current_ordinal" number: 3}]; ActionRef requested = 104 [(legacy_ordinal) = {name: "requested_ordinal" number: 4}]; int64 expected_end_offset = 5; uint32 timeout_millis = 6;  reserved 3, 4; reserved "current_ordinal", "requested_ordinal"; }
+message ActorEpochEndOffset { string actor = 1; uint32 partition = 2; ActionRef current = 103 [(legacy_ordinal) = {name: "current_ordinal" number: 3}]; ActionRef requested = 104 [(legacy_ordinal) = {name: "requested_ordinal" number: 4}]; reserved 5; reserved "expected_end_offset"; /* the answer it must have is the definition's ActionAnswerAssertion, never the request (#525, S21) */ uint32 timeout_millis = 6;  reserved 3, 4; reserved "current_ordinal", "requested_ordinal"; }
 message ActorLeaderEpochCapture { ActionRef action = 101 [(legacy_ordinal) = {name: "action_ordinal" number: 1}]; uint32 partition = 2; optional int32 broker = 3; optional int32 epoch = 4; string topic_id = 5;  reserved 1; reserved "action_ordinal"; }
 message EpochEndOffsetResult { optional int32 error_code = 1; optional int32 epoch = 2; optional int64 end_offset = 3; }
 message ActorEpochEndOffsetObservation { ActionRef action = 101 [(legacy_ordinal) = {name: "action_ordinal" number: 1}]; optional int32 current_epoch = 2; optional int32 requested_epoch = 3; EpochEndOffsetResult selected = 4; EpochEndOffsetResult direct = 5;  reserved 1; reserved "action_ordinal"; }
 message ActorOpenSubscription { string actor = 1; repeated string topics = 2; uint32 metadata_min_age_millis = 3; uint32 metadata_max_age_millis = 4; uint32 fetch_max_wait_millis = 5; }
 message TopicOffsetValue { string topic = 1; uint32 partition = 2; optional int64 offset = 3; string value = 4; }
-message ActorPollTopicRecords { string actor = 1; repeated TopicOffsetValue records = 2; bool tolerate_errors = 3; uint32 timeout_millis = 4; }
+// The request: poll until `stop_after_records` records have been returned or the deadline. The records are the definition's ActionAnswerAssertion (topic_delivery) (#525, S21).
+message ActorPollTopicRecords { string actor = 1; reserved 2; reserved "records"; bool tolerate_errors = 3; uint32 timeout_millis = 4; uint32 stop_after_records = 5; }
 message ActorTopicPollObservation { ActionRef action = 101 [(legacy_ordinal) = {name: "action_ordinal" number: 1}]; repeated TopicOffsetValue records = 2; repeated string errors = 3;  reserved 1; reserved "action_ordinal"; }
 message ActorSetFetchPaused { string actor = 1; repeated uint32 partitions = 2; bool paused = 3; }
 message ActorWaitInterval { uint32 duration_millis = 1; }
@@ -3022,9 +3033,7 @@ message ActorWireMetadata {
   string actor = 1;
   string topic = 2;
   uint32 version = 3;
-  optional int32 expected_topic_error = 4;
-  repeated MetadataPartitionExpectation partitions = 5;
-  repeated int32 absent_brokers = 6;
+  reserved 4, 5, 6; reserved "expected_topic_error", "partitions", "absent_brokers"; // what the answer must show is the definition's ActionAnswerAssertion, never the request (#525, S21)
   uint32 timeout_millis = 7;
   bool allow_auto_creation = 8;
   bool retry_fresh_transport = 9; // scenario.outage-recovery.v1: first non-creating read only
@@ -3032,7 +3041,8 @@ message ActorWireMetadata {
 message ActorReadTopics {
   message TopicRead {
     string topic = 1;
-    repeated CatalogueExpectedRecord records = 2;
+    reserved 2; reserved "records";  // what the read must return is the definition's ActorReadAssertion (#525, S21)
+    repeated ReadExtent extent = 3;
   }
   ReadIsolation isolation = 1;
   repeated TopicRead topics = 2;
@@ -3047,9 +3057,10 @@ message ActorLookupCoordinator {
   string actor = 1;
   CoordinatorKind kind = 2;
   uint32 version = 3;
-  repeated CoordinatorKeyExpectation keys = 4;
+  reserved 4; reserved "keys"; // what each key must answer is the definition's CoordinatorLookupAssertion (#525, S21)
   bool retry_retriable = 5;
   uint32 timeout_millis = 6;
+  repeated string key_names = 7;
 }
 message ActorBindGroupCoordinator { string actor = 1; string lookup_actor = 2; ActionRef lookup = 103 [(legacy_ordinal) = {name: "lookup_ordinal" number: 3}]; uint32 timeout_millis = 4;  reserved 3; reserved "lookup_ordinal"; }
 message ActorInitAtCoordinator {
@@ -3057,31 +3068,33 @@ message ActorInitAtCoordinator {
   ActionRef lookup = 102 [(legacy_ordinal) = {name: "lookup_ordinal" number: 2}];
   string key = 3;
   CoordinatorRoute route = 4;
-  optional int32 expected_error = 5;
+  reserved 5; reserved "expected_error"; // the answer it must give is the definition's CoordinatorInitAssertion (#525, S21)
   uint32 timeout_millis = 6;
   reserved 2; reserved "lookup_ordinal";
 }
 // One exact OffsetFetch v8 on an existing group connection. Success carries one offset; group errors carry none.
 message GroupOffsetResult { string group = 1; optional int32 error_code = 2; optional int64 offset = 3; }
-message ActorBatchOffsetFetch { string actor = 1; uint32 partition = 2; repeated GroupOffsetResult groups = 3; uint32 timeout_millis = 4; }
+message ActorBatchOffsetFetch { string actor = 1; uint32 partition = 2; reserved 3; reserved "groups"; uint32 timeout_millis = 4; repeated string group_names = 5; }
 message ActorBatchOffsetObservation { ActionRef action = 101 [(legacy_ordinal) = {name: "action_ordinal" number: 1}]; repeated GroupOffsetResult groups = 2;  reserved 1; reserved "action_ordinal"; }
 // What one partition of a multi-partition group offset request answers: its own Kafka error code and the committed offset. `offset` is unset for a
 // partition that has no commit (a fetch answering no offset, with no error) and for a partition whose answer was an error.
 message ActorPartitionOffset { uint32 partition = 1; optional int64 offset = 2; int32 error = 3; bool absent = 4; }
 // Feature scenario.partitioned-offsets.v1. One memberless OffsetCommit naming several partitions of the plan topic on the bound group coordinator connection.
-message ActorPartitionedOffsetCommit { string actor = 1; repeated ActorPartitionOffset checks = 2; uint32 timeout_millis = 3; }
+message ActorCommitOffset { uint32 partition = 1; int64 offset = 2; }
+message ActorPartitionedOffsetCommit { string actor = 1; reserved 2; reserved "checks"; // the answer each partition must give is the definition's PartitionedOffsetAssertion (#525, S21)
+  uint32 timeout_millis = 3; repeated ActorCommitOffset offsets = 4; }
 // Feature scenario.partitioned-offsets.v1. One OffsetFetch naming several partitions of the plan topic on the bound group coordinator connection.
-message ActorPartitionedOffsetFetch { string actor = 1; repeated ActorPartitionOffset checks = 2; uint32 timeout_millis = 3; }
+message ActorPartitionedOffsetFetch { string actor = 1; reserved 2; reserved "checks"; uint32 timeout_millis = 3; repeated uint32 partitions = 4; }
 // What the client received for the action `action`: each partition's error and offset, in the request's partition order.
 message ActorPartitionedOffsetObservation { ActionRef action = 101 [(legacy_ordinal) = {name: "action_ordinal" number: 1}]; repeated ActorPartitionOffset results = 2;  reserved 1; reserved "action_ordinal"; }
-enum AcksMode { ACKS_MODE_UNSPECIFIED = 0; ACKS_MODE_ACKED = 1; ACKS_MODE_SEND_ONLY = 2; ACKS_MODE_UNAVAILABLE = 3; ACKS_MODE_RECOVERED = 4; }
-message ActorWireAcksProduce { string actor = 1; uint32 partition = 2; uint32 version = 3; optional int32 acks = 4; string value = 5; AcksMode mode = 6; uint32 timeout_millis = 7; string topic = 8; /* scenario.topic-addressing.v1; empty is the primary topic */ }
+// `fresh_connection`: the request is sent on a new connection instead of the actor's own. The outcome it must have (acknowledged, answered no response, refused) is the definition's WireAcksAssertion, never the request (#525, S21).
+message ActorWireAcksProduce { string actor = 1; uint32 partition = 2; uint32 version = 3; optional int32 acks = 4; string value = 5; reserved 6; reserved "mode"; bool fresh_connection = 9; uint32 timeout_millis = 7; string topic = 8; /* scenario.topic-addressing.v1; empty is the primary topic */ }
 message ActorWireAcksObservation { ActionRef action = 101 [(legacy_ordinal) = {name: "action_ordinal" number: 1}]; optional bool sent = 2; optional int32 error_code = 3; string transport = 4;  reserved 1; reserved "action_ordinal"; }
-message ActorResolveTransaction { string actor = 1; ActorRecordInput last_record = 2; uint32 produce_millis = 3; uint32 produce_retry_millis = 4; uint32 commit_millis = 5; optional bool retry_commit = 6; uint32 abort_millis = 7; optional bool require_abort = 8; }
+message ActorResolveTransaction { string actor = 1; ActorRecordInput last_record = 2; uint32 produce_millis = 3; uint32 produce_retry_millis = 4; uint32 commit_millis = 5; optional bool retry_commit = 6; uint32 abort_millis = 7; reserved 8; reserved "require_abort"; /* whether the abort must have succeeded is the definition's ActionAnswerAssertion (resolution_abort) (#525, S21) */ }
 message ActorSettleTransaction { string actor = 1; ActionRef prior = 102 [(legacy_ordinal) = {name: "prior_ordinal" number: 2}];  reserved 2; reserved "prior_ordinal"; }
 message ActorRecoverTransaction { string actor = 1; string prior_actor = 2; ActionRef prior = 103 [(legacy_ordinal) = {name: "prior_ordinal" number: 3}]; ActorRecordInput record = 4; string input = 5; string output = 6; uint32 timeout_millis = 7;  reserved 3; reserved "prior_ordinal"; }
-message ActorTransactionResolutionObservation { ActionRef action = 101 [(legacy_ordinal) = {name: "action_ordinal" number: 1}]; optional bool produced = 2; string produce_error = 3; optional bool commit_attempted = 4; optional bool committed = 5; string commit_error = 6; optional bool abort_attempted = 7; string abort_error = 8; ActionRef settlement = 109 [(legacy_ordinal) = {name: "settlement_ordinal" number: 9}];  reserved 1, 9; reserved "action_ordinal", "settlement_ordinal"; }
-message ActorTransactionRecoveryObservation { ActionRef action = 101 [(legacy_ordinal) = {name: "action_ordinal" number: 1}]; ActionRef prior = 102 [(legacy_ordinal) = {name: "prior_ordinal" number: 2}]; optional bool skipped = 3; optional bool committed = 4;  reserved 1, 2; reserved "action_ordinal", "prior_ordinal"; }
+message ActorTransactionResolutionObservation { ActionRef action = 101 [(legacy_ordinal) = {name: "action_ordinal" number: 1}]; optional bool produced = 2; string produce_error = 3; optional bool commit_attempted = 4; optional bool committed = 5; string commit_error = 6; optional bool abort_attempted = 7; string abort_error = 8;  reserved 1, 9, 109; reserved "action_ordinal", "settlement_ordinal", "settlement"; /* the settling action is a fact of the plan and no observation; the receipt of a native resolution is reported at that settlement (#525, S21) */ }
+message ActorTransactionRecoveryObservation { ActionRef action = 101 [(legacy_ordinal) = {name: "action_ordinal" number: 1}]; ActionRef prior = 102 [(legacy_ordinal) = {name: "prior_ordinal" number: 2}]; optional bool skipped = 3; optional bool committed = 4; string consumed = 5; /* the value a reprocessing recovery consumed from its input topic, empty when it consumed none; the request names the input, and the performer never compares it (#525, S21) */ reserved 1, 2; reserved "action_ordinal", "prior_ordinal"; }
 enum MetadataPipelineMode { METADATA_PIPELINE_MODE_UNSPECIFIED = 0; METADATA_PIPELINE_MODE_SEND = 1; METADATA_PIPELINE_MODE_QUIET = 2; METADATA_PIPELINE_MODE_DRAIN = 3; }
 message ActorMetadataPipeline { string actor = 1; MetadataPipelineMode mode = 2; repeated string topics = 3; uint32 timeout_millis = 4; }
 message PipelineResponse { int32 correlation = 1; string topic = 2; }
@@ -3093,17 +3106,18 @@ enum ExternalNativeRole {
 }
 message ActorExternalOpen { string actor = 1; string runtime = 2; ExternalNativeRole role = 3; uint32 read_count = 4; uint32 timeout_millis = 5; }
 message ActorExternalSend { string actor = 1; repeated string values = 2; uint32 timeout_millis = 3; bool require_acknowledgments = 4; }
-message ActorExternalFinish { string actor = 1; repeated string values = 2; uint32 timeout_millis = 3; }
+// The values a consumer must have read are the definition's ActionAnswerAssertion (external_values), never the request (#525, S21).
+message ActorExternalFinish { string actor = 1; reserved 2; reserved "values"; uint32 timeout_millis = 3; }
 enum MemberOperation {
   MEMBER_OPERATION_UNSPECIFIED = 0;
   MEMBER_OPERATION_JOIN = 1;
   MEMBER_OPERATION_HEARTBEAT = 2;
   MEMBER_OPERATION_LEAVE = 3;
 }
-message ActorMemberRequest { string actor = 1; MemberOperation operation = 2; string member_actor = 3; string generation_actor = 4; optional int32 expected_error = 5; bool outstanding = 6; uint32 timeout_millis = 7; }
+message ActorMemberRequest { string actor = 1; MemberOperation operation = 2; string member_actor = 3; string generation_actor = 4; reserved 5; reserved "expected_error"; /* the answer it must have is the definition's ActionAnswerAssertion, never the request (#525, S21) */ bool outstanding = 6; uint32 timeout_millis = 7; }
 message ActorRequestReference { string actor = 1; ActionRef start = 102 [(legacy_ordinal) = {name: "start_ordinal" number: 2}];  reserved 2; reserved "start_ordinal"; }
 message ActorStartRawProduce { string actor = 1; uint32 partition = 2; string value = 3; uint32 request_millis = 4; uint32 timeout_millis = 5; }
-message ActorAwaitRawProduce { string actor = 1; ActionRef start = 102 [(legacy_ordinal) = {name: "start_ordinal" number: 2}]; optional int32 response_error = 3; uint32 disconnect_witness_millis = 4;  reserved 2; reserved "start_ordinal"; }
+message ActorAwaitRawProduce { string actor = 1; ActionRef start = 102 [(legacy_ordinal) = {name: "start_ordinal" number: 2}]; reserved 3; reserved "response_error"; /* the response it must have is the definition's RawDisconnectAssertion (#525, S21) */ uint32 disconnect_witness_millis = 4;  reserved 2; reserved "start_ordinal"; }
 message ActorMemberReceipt { ActionRef start = 101 [(legacy_ordinal) = {name: "start_ordinal" number: 1}]; string member = 2; optional int32 generation = 3; optional int32 error_code = 4; string joined_member = 5; optional int32 joined_generation = 6;  reserved 1; reserved "start_ordinal"; }
 message ActorRawProduceReceipt { ActionRef start = 101 [(legacy_ordinal) = {name: "start_ordinal" number: 1}]; optional int32 response_error = 2; optional bool peer_closed = 3; optional uint32 disconnects_before = 4; optional uint32 disconnects_observed = 5; optional uint32 disconnects_after = 6; optional uint32 elapsed_millis = 7;  reserved 1; reserved "start_ordinal"; }
 message ActorControllerExchange { string actor = 1; bool create = 2; optional int32 broker = 3; string topic_prefix = 4; uint32 attempts = 5; bool refresh = 6; uint32 timeout_millis = 7; }
@@ -3114,6 +3128,7 @@ message ActorExternalObservation { ActionRef action = 101 [(legacy_ordinal) = {n
 message ApiVersionRangeObservation { uint32 api = 1; optional int32 minimum = 2; optional int32 maximum = 3; }
 message ActorApiVersionsObservation { ActionRef action = 101 [(legacy_ordinal) = {name: "action_ordinal" number: 1}]; repeated ApiVersionRangeObservation ranges = 2;  reserved 1; reserved "action_ordinal"; }
 message ActorAction {
+  reserved 21; reserved "failed_commit"; // replaced by commit_attempt (111): the request holds no expectation of its answer (#525, S21)
   oneof kind {
     ActorOpenKeyedProducer open_keyed_producer = 81;
     ActorProduceKeyed produce_keyed = 82;
@@ -3138,7 +3153,7 @@ message ActorAction {
     ActorWireConnect wire_connect = 18;
     ActorGroupExchange group_exchange = 19;
     ActorProduceAttempt produce_attempt = 20;
-    ActorFailedCommit failed_commit = 21;
+    ActorCommitAttempt commit_attempt = 111; // the former failed_commit (21, reserved): an attempt whose refusal is the definition's expectation, never the request's
     ActorAbandonTransaction abandon_transaction = 22;
     ActorReadValuesWindow read_values_window = 23;
     ActorTransactionExchange transaction_exchange = 24;
@@ -3886,6 +3901,7 @@ message ScenarioAssertion {
     ActorWireAssertion actor_wire = 104; // scenario.actor-wire-response.v1
     PartitionedOffsetAssertion partitioned_offset = 105; // scenario.partitioned-offsets.v1
     ClientOperationAssertion client_operation = 106; // scenario.client-operation-receipts.v1
+    ActionAnswerAssertion action_answer = 107; // scenario.action-answers.v1
     NativeProducerIdentityAssertion native_producer_identity = 32; // scenario.native-producer-identity.v1
     FetchSessionWindowsAssertion fetch_session_windows = 31; // scenario.fetch-session-windows.v1
     FetchLeaderTransitionAssertion fetch_leader_transition = 30; // scenario.fetch-leader-transition.v1
@@ -4594,6 +4610,22 @@ message BindingOpen {
   // The topic the experiment's actions address when an action names none: what an in-process binding is given as the plan's topic. It is where the
   // cluster is to be used, not what the experiment expects; a consumer that reads or writes another topic leaves the experiment's evidence without it.
   string topic = 6;
+  // The configuration of the actors whose operations the consumer is asked to perform (#525, S21 consumer qualification), as an in-process binding is handed
+  // them: which group an actor commits for, which transactional identity it holds, which topic it reads. Inputs only, never an expectation: a consumer that
+  // commits or fetches for a group other than the actor's own leaves the experiment's witnesses without it, and the run ends INVALID or FAILED, never PASSED.
+  repeated BindingActor actors = 7;
+}
+
+// The configuration of one actor of the plan, as the definition declares it. An empty string is the absence of the setting.
+message BindingActor {
+  string id = 1;
+  string group = 2;
+  string transactional_id = 3;
+  string input_topic = 4;
+  string instance_id = 5;
+  // What kind of client the plan declares the actor to be: a producer, a member of a consumer group, a directly assigned consumer, an exact-wire connection.
+  // Open and Close address an actor by id only, and a consumer must know which client to create for it. Configuration only, like the rest.
+  WorkloadActorRole role = 6;
 }
 
 // Perform ONE operation. `request` is the closed typed ActorAction with its INPUTS only: every embedded expectation is cleared, and a consumer is
@@ -4791,7 +4823,7 @@ message ActorAckObservation {
   string error = 4;
 }
 message ActorRevocationObservation { repeated int32 partitions = 1; }
-message ActorProducerIdentity { int64 producer_id = 1; int32 producer_epoch = 2; uint32 version = 3; }
+message ActorProducerIdentity { int64 producer_id = 1; int32 producer_epoch = 2; uint32 version = 3; ActionRef action = 4; /* the WireInitProducerId action this identity answers: a receipt is attributed by the action it names and never by its position (#525, S21) */ }
 message ActorTopicVerdict { string topic = 1; optional int32 error_code = 2; optional string config_value = 3; }
 message ActorTopicAdminObservation { ActionRef action = 101 [(legacy_ordinal) = {name: "action_ordinal" number: 1}]; repeated ActorTopicVerdict verdicts = 2; optional uint32 wire_version = 3; AdminRoute route = 4;  reserved 1; reserved "action_ordinal"; }
 message ActorNativePollObservation { ActionRef action = 101 [(legacy_ordinal) = {name: "action_ordinal" number: 1}]; repeated ActorRecordObservation records = 2; repeated string errors = 3; repeated int32 kafka_error_codes = 4;  reserved 1; reserved "action_ordinal"; }
@@ -4855,14 +4887,15 @@ message ActorStableOffsetObservation {
   uint32 attempts = 5;
   reserved 1; reserved "action_ordinal";
 }
-// Native EndTransaction(TryCommit) returned a refusal before its deadline.
-// A native commit refusal; absent expected_error allows any actual native refusal.
-message ActorFailedCommit {
+// Attempt to commit the open transaction with the native producer and report what became of it: a refusal (observed before the deadline) leaves the
+// transaction unresolved until explicit cleanup. Whether it was required to be refused, and with which error, is the definition's ActionAnswerAssertion (#525, S21).
+message ActorCommitAttempt {
   string actor = 1;
   uint32 timeout_millis = 2;
-  optional int32 expected_error = 3;
+  reserved 3; reserved "expected_error";
 }
-message ActorFailedCommitObservation {
+// `error` is the client's refusal, or empty when the commit succeeded.
+message ActorCommitAttemptObservation {
   ActionRef action = 101 [(legacy_ordinal) = {name: "action_ordinal" number: 1}];
   string error = 2;
   optional int32 kafka_error_code = 3;
@@ -4896,6 +4929,7 @@ message ActorCoordinatorInitObservation {
 }
 message ActorOffsetReceipt { ActionRef action = 101 [(legacy_ordinal) = {name: "action_ordinal" number: 1}]; string group = 2; optional int32 error_code = 3; optional int64 offset = 4; ActionRef departed_start = 105 [(legacy_ordinal) = {name: "departed_start_ordinal" number: 5}];  reserved 1, 5; reserved "action_ordinal", "departed_start_ordinal"; }
 message ActorObservation {
+  reserved 21; reserved "failed_commits"; // replaced by commit_attempts (112) (#525, S21)
   repeated ActorTransactionInitReceipt transaction_init_receipts = 97;
   repeated ActorSupersededTransactionReceipt superseded_transaction_receipts = 98;
   repeated ActorScopedTopicReceipt scoped_topic_receipts = 100;
@@ -4908,7 +4942,7 @@ message ActorObservation {
   repeated ActorRecordObservation records = 3;
   repeated ActorAckObservation acknowledgements = 4;
   repeated ActorRevocationObservation revocations = 5;
-  repeated string errors = 6;
+  reserved 6; reserved "errors"; // the terminal error list of a consumer, which only cross-checked the receipt of a CheckConsumerErrors against itself: the receipt is the claim and the definition's statement judges it (#525, S21)
   repeated ActorProducerIdentity producer_identities = 7;
   repeated ActorTopicAdminObservation topic_admin_observations = 8;
   repeated ActorPollWindowObservation poll_windows = 9;
@@ -4925,7 +4959,7 @@ message ActorObservation {
   repeated NativeProducerIdentityObservation native_producer_identities = 18;
   repeated ActorStagedOffsetObservation staged_offsets = 19;
   repeated ActorStableOffsetObservation stable_offsets = 20;
-  repeated ActorFailedCommitObservation failed_commits = 21;
+  repeated ActorCommitAttemptObservation commit_attempts = 112;
   repeated ActorCoordinatorLookupObservation coordinator_lookups = 22;
   repeated ActorCoordinatorInitObservation coordinator_inits = 23;
   repeated ActorGroupBindingObservation group_bindings = 24;
@@ -4952,7 +4986,7 @@ message ActorObservation {
   repeated ActorProduceAttemptObservation produce_attempts = 12; // scenario.native-producer.v1
 }
 message ActorCoordinatorObservation { string witness = 1; string group = 2; int32 node = 3; }
-message ActorLogObservation { string witness = 1; repeated string values = 2; }
+message ActorLogObservation { string witness = 1; repeated string values = 2; uint64 elapsed_millis = 3; /* how long the window was read: refused when less than its declared duration, like an unnamed window (#525, S21) */ }
 message ActorControlAck { optional int32 partition = 1; optional int64 offset = 2; optional string value = 3; string error = 4; }
 message ActorQueuedCallbacks { string actor = 1; repeated ActorControlAck callbacks = 2; }
 message ActorQuietCallbacks { string actor = 1; optional uint64 elapsed_nanos = 2; optional uint32 completions = 3; }
@@ -5080,15 +5114,26 @@ message ActorWireObservation {
   ActorWireKind kind = 2;
   repeated int32 error_codes = 3;
   optional int64 offset = 4;
+  optional int64 producer_id = 5;     // a successful transaction INIT only: the identity the response issued
+  optional int32 producer_epoch = 6;  // set exactly when producer_id is
   reserved 1; reserved "action_ordinal";
 }
 
-// Feature scenario.actor-wire-response.v1: the exact-wire responses a typed plan declares, derived from the plan. EXACT: the received
+// Feature scenario.actor-wire-response.v1: the exact-wire responses a typed plan declares, as the definition states them (#525, S21: the
+// request holds no expectation). EXACT: the received
 // codes equal `error_codes`. NONZERO: the single received code is not zero. ANY: the single received code is not judged (only that a
 // response was received). When `offset` is set the response must have answered exactly it. A response that is not reported is never
 // judged: the run is INVALID, naming the missing response.
 message ActorWireAssertion {
   repeated ActorWireExpectation responses = 1;
+  repeated ActorWireDistinctIdentity distinct_identities = 2;
+}
+
+// The identity issued to the InitProducerId answered to `later` must differ from the one issued to `earlier` (both successful, both reported
+// with their identity); a response reported without its identity is missing evidence, never a pass.
+message ActorWireDistinctIdentity {
+  ActionRef later = 1;
+  ActionRef earlier = 2;
 }
 
 enum ActorWireMatch {
@@ -5106,6 +5151,102 @@ message ActorWireExpectation {
   optional int64 offset = 5;
   reserved 1; reserved "action_ordinal";
 }
+
+// Feature scenario.action-answers.v1: what the definition requires of the answer to each client operation that has one (#525, S21; the request holds
+// none of it and the receipt is only what the performer observed). Exactly one answer per such action, of the kind its action has. A receipt that was
+// not reported is missing evidence (INVALID), never a pass.
+message ActionAnswerAssertion {
+  repeated ActionAnswer answers = 1;
+}
+message ActionAnswer {
+  ActionRef action = 101 [(legacy_ordinal) = {name: "action_ordinal" number: 1}];
+  reserved 1; reserved "action_ordinal";
+  oneof answer {
+    int64 list_offset = 2;               // NativeListOffset: the offset it must answer
+    int64 epoch_end_offset = 3;          // EpochEndOffset: the end offset both routes must answer for the requested epoch
+    int32 member_error = 4;              // MemberRequest: the error it must be answered with
+    int32 offset_commit_error = 5;       // OffsetRequest COMMIT: the error it must be answered with
+    OffsetFetchAnswer offset_fetch = 6;  // OffsetRequest FETCH
+    CommitAttemptAnswer commit_attempt = 7;
+    ConsumerErrorsAnswer consumer_errors = 8;
+    ThrottleAnswer throttle = 9;
+    TopicVerdictsAnswer topic_verdicts = 10;  // CreateTopics and TopicAdmin
+    MetadataAnswer metadata = 11;
+    ProduceAttemptAnswer produce_attempt = 12;
+    BatchProduceAnswer batch_produce = 13;
+    // The explicit statement that the experiment requires nothing of what the operation answered (any operation that has a result to judge). It is the
+    // only unrestricted form: an operation with no statement at all is refused (#455, #525 S21), so an omission never replaces an intended expectation.
+    ObservedOnlyAnswer observed_only = 14;
+    ActionOutcomeAnswer all_acknowledged = 15;  // AwaitAcks: every drained callback was an acknowledgment without error
+    ActionOutcomeAnswer no_completion = 16;     // NoAcks: no send completed during the interval
+    ActionOutcomeAnswer offset_staged = 17;     // StageTransactionalOffset: both staging requests were answered without error
+    ActionOutcomeAnswer pipeline_quiet = 18;    // MetadataPipeline QUIET: no response arrived during the interval
+    FeatureLevelAnswer feature_level = 19;      // FinalizedFeature
+    TimedProduceAnswer timed_produce = 20;      // NativeTimedProduce
+    StableOffsetAnswer stable_offset = 21;      // StableOffsetFetch
+    ResolutionAbortAnswer resolution_abort = 22;  // ResolveTransaction
+    KeyedDestinationsAnswer keyed_destinations = 23;  // ProduceKeyed
+    PolledAnswer polled = 24;                         // PollRecords and PollNative
+    TopicDeliveryAnswer topic_delivery = 25;          // PollTopicRecords
+    ValuesReceivedAnswer values_received = 26;        // AwaitValues
+    RevocationsAnswer revocations = 27;               // CheckRevocations
+    AssignmentSharesAnswer assignment_shares = 28;    // AwaitAssignment
+    ExternalValuesAnswer external_values = 29;        // ExternalFinish
+    ProcessedInputAnswer processed_input = 30;        // ProcessOne
+  }
+}
+// What a native poll must have returned (`delivery`) and which errors its polls may have raised (`errors`: unspecified is strict; an `error_only` poll states no policy).
+message PolledAnswer {
+  oneof delivery {
+    PolledRecords exact = 1;             // exactly these records, per partition in order, and no others
+    PolledRecords prefix = 2;            // these records first, per partition; more may follow
+    PolledRecords positions = 3;         // exactly these positions (offsets per partition); values are not stated
+    PolledRecords unordered_values = 4;  // exactly this set of values at contiguous offsets from zero of one partition, in any order
+    int32 error_only = 5;                // no record, and every error carried this Kafka code (and there was one)
+    ActionOutcomeAnswer empty = 6;       // no record at all
+    ActionOutcomeAnswer non_empty = 7;   // at least one record
+    string contains = 8;                 // a record with this value among those returned
+    ActionOutcomeAnswer unrestricted = 9;  // nothing is required of the records
+  }
+  PollErrorPolicy errors = 10;
+}
+message PolledRecords { repeated DirectOffsetValue records = 1; }
+// Exactly these records per topic and partition, in order; errors are permitted only with `tolerate_errors`.
+message TopicDeliveryAnswer { repeated TopicOffsetValue records = 1; bool tolerate_errors = 2; }
+// Exactly these values in order with no consumer error when `exact`; otherwise at least these.
+message ValuesReceivedAnswer { repeated string values = 1; bool exact = 2; }
+// The revocation callbacks the member must have seen, in order, each as the partitions it listed.
+message RevocationsAnswer { repeated ActorRevocation events = 1; }
+// Each member holds exactly its share, and together they hold exactly `partitions`, none twice.
+message AssignmentSharesAnswer { repeated ActorAssignment shares = 1; repeated uint32 partitions = 2; }
+message ExternalValuesAnswer { repeated string values = 1; }
+message ProcessedInputAnswer { string input = 1; }
+// An answer that carries no value of its own: the operation's kind says what is required (the field of the oneof names it).
+message ActionOutcomeAnswer {}
+message FeatureLevelAnswer { uint32 level = 1; }
+// `must_abort_cleanly`: the abort the resolution attempted must have raised no error; unset: the abort is observed only.
+message ResolutionAbortAnswer { bool must_abort_cleanly = 1; }
+// The acknowledged keyed records must have reached at least these partitions.
+message KeyedDestinationsAnswer { repeated uint32 partitions = 1; }
+// `maximum_exclusive_millis` and `throttle_millis` unset: no upper time bound, no throttle required.
+message TimedProduceAnswer { uint32 minimum_millis = 1; optional uint32 maximum_exclusive_millis = 2; optional int32 throttle_millis = 3; }
+// `offset` is set exactly when `partition_error` is 0.
+message StableOffsetAnswer { int32 partition_error = 1; optional int64 offset = 2; }
+message ObservedOnlyAnswer {}
+message OffsetFetchAnswer { int32 error = 1; int64 offset = 2; }
+enum CommitResult { COMMIT_RESULT_UNSPECIFIED = 0; COMMIT_RESULT_REFUSED = 1; COMMIT_RESULT_SUCCEEDED = 2; }
+// REFUSED with `error` set: exactly that Kafka error; REFUSED without it: any refusal; SUCCEEDED: no error.
+message CommitAttemptAnswer { CommitResult result = 1; optional int32 error = 2; }
+// `error` set: a consumer error with that code (not retriable when `non_retriable`) must have been observed; unset: no consumer error may have been.
+message ConsumerErrorsAnswer { optional int32 error = 1; bool non_retriable = 2; }
+// `millis` set: the throttle time the response must have carried; unset: observed, not judged.
+message ThrottleAnswer { optional int32 millis = 1; }
+message TopicVerdictAnswer { string topic = 1; int32 error = 2; optional string config_value = 3; }
+message TopicVerdictsAnswer { repeated TopicVerdictAnswer verdicts = 1; }
+message MetadataAnswer { int32 topic_error = 1; repeated MetadataPartitionExpectation partitions = 2; repeated int32 absent_brokers = 3; }
+message ProduceAttemptAnswer { ProducerAttemptOutcome outcome = 1; repeated int32 error_codes = 2; }
+message BatchProduceEntityAnswer { TopicPartitionRef entity = 1; repeated int32 errors = 2; }
+message BatchProduceAnswer { repeated BatchProduceEntityAnswer entities = 1; }
 
 enum ActorReadKind {
   ACTOR_READ_KIND_UNSPECIFIED = 0;  // never valid

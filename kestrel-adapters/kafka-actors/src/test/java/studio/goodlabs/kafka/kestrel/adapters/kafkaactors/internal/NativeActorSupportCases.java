@@ -5,6 +5,7 @@
 
 package studio.goodlabs.kafka.kestrel.adapters.kafkaactors.internal;
 
+import studio.goodlabs.kafka.kestrel.domain.scenario.OperationRequest;
 import java.util.Set;
 import java.util.stream.Collectors;
 import studio.goodlabs.kafka.kestrel.api.ExecutionTarget;
@@ -15,21 +16,21 @@ final class NativeActorSupportCases {
     static void catalogue() {
         var target = ExecutionTarget.of("kfake");
         var plans = Catalogue.list().stream().filter(e -> e.actorWorkload().isPresent()).toList();
-        var admitted = plans.stream().filter(e -> NativeActorSupport.unsupported(e.definition(), target).isEmpty())
+        var admitted = plans.stream().filter(e -> NativeActorSupport.unsupported(OperationRequest.of(e.definition()), target).isEmpty())
                 .map(Catalogue.Entry::id).collect(Collectors.toSet());
         var original = Set.of("produce.held-head-pipeline", "produce.before-apply-disconnect-idempotent",
                 "produce.before-apply-disconnect-plain", "fetch.compaction-offset-gaps", "coordinator.ordered-directory-batches");
         var expected = admitted;
         if (plans.isEmpty() || !admitted.containsAll(original)) throw new AssertionError("native support differs: " + admitted);
         for (var e : plans) {
-            if (!expected.contains(e.id()) && NativeActorSupport.unsupported(e.definition(),target).orElseThrow().isBlank())
+            if (!expected.contains(e.id()) && NativeActorSupport.unsupported(OperationRequest.of(e.definition()), target).orElseThrow().isBlank())
                 throw new AssertionError("no refusal reason: " + e.id());
         }
         System.out.println("PASS pure native adapter preflight: " + admitted.size() + "/" + plans.size() + " default plans; other plans explicitly refused");
     }
     /** #455: a plan whose read needs a receipt the executor cannot report is refused before provisioning, never run to a completion claim. */
     static void readReceiptsTheExecutorCannotProduceAreRefused() {
-        var plan = Catalogue.instantiate("transaction.end-abort-response-loss", "4", java.util.Map.of()).actorWorkload().orElseThrow();
+        var plan = Catalogue.instantiate("transaction.end-abort-response-loss", "5", java.util.Map.of()).actorWorkload().orElseThrow();
         if (!NativeActorSupport.unproducibleReads(plan, java.util.EnumSet.allOf(studio.goodlabs.kafka.kestrel.domain.assertion.ActorReadReport.Kind.class)).isEmpty())
             throw new AssertionError("every declared read kind is reported by the executor");
         var refused = NativeActorSupport.unproducibleReads(plan, java.util.EnumSet.of(studio.goodlabs.kafka.kestrel.domain.assertion.ActorReadReport.Kind.READBACK));
@@ -40,7 +41,7 @@ final class NativeActorSupportCases {
     }
     /** #455: a plan whose exact-wire response needs a receipt the executor cannot report is refused before provisioning. */
     static void wireResponsesTheExecutorCannotProduceAreRefused() {
-        var plan = Catalogue.instantiate("transaction.wire-repeated-abort", "3", java.util.Map.of()).actorWorkload().orElseThrow();
+        var plan = Catalogue.instantiate("transaction.wire-repeated-abort", "5", java.util.Map.of()).actorWorkload().orElseThrow();
         var kinds = studio.goodlabs.kafka.kestrel.domain.assertion.ActorWireReport.Kind.class;
         if (!NativeActorSupport.unproducibleResponses(plan, java.util.EnumSet.allOf(kinds)).isEmpty())
             throw new AssertionError("every declared response kind is reported by the executor");
@@ -73,10 +74,10 @@ final class NativeActorSupportCases {
         expectRefusal("fetch.live-fenced-epoch", "FENCED_LEADER_EPOCH", target);
         // The default matrix (Produce v9 on the leader, ApiVersions v3 on a fresh connection) is executed; a cell this executor does not build is refused.
         var probe = Catalogue.instantiate("protocol.unknown-tag-equivalence", "1", java.util.Map.of("matrix", "0:9:LEADER,3:12:ANY_BROKER"));
-        var reasons = NativeActorSupport.blockers(probe.definition(), target);
+        var reasons = NativeActorSupport.blockers(OperationRequest.of(probe.definition()), target);
         if (reasons.stream().noneMatch(r -> r.startsWith("[not implemented] protocol probe of API 3 v12 via ANY_BROKER"))) throw new AssertionError("probe cell refusal: " + reasons);
         if (reasons.size() != 1) throw new AssertionError("only the unbuilt cell may be refused: " + reasons);
-        if (!NativeActorSupport.blockers(Catalogue.list().stream().filter(e -> e.id().equals("protocol.unknown-tag-equivalence")).findFirst().orElseThrow().definition(), target).isEmpty())
+        if (!NativeActorSupport.blockers(OperationRequest.of(Catalogue.list().stream().filter(e -> e.id().equals("protocol.unknown-tag-equivalence")).findFirst().orElseThrow().definition()), target).isEmpty())
             throw new AssertionError("the default probe matrix must be admitted");
     }
     /** Native versus exact-controller CreateTopics, the direct-controller route and another backend: pure admission, no sidecar. */
@@ -85,15 +86,15 @@ final class NativeActorSupportCases {
         var other = ExecutionTarget.of("kafka");
         // native CreateTopics against kfake: restricted, with the mechanism
         var nativeCreate = Catalogue.list().stream().filter(e -> e.id().equals("admin.multi-resource-create-topics")).findFirst().orElseThrow();
-        var restricted = NativeActorSupport.blockers(nativeCreate.definition(), kfake);
+        var restricted = NativeActorSupport.blockers(OperationRequest.of(nativeCreate.definition()), kfake);
         if (restricted.stream().noneMatch(r -> r.startsWith("[kfake qualification] native CreateTopics against kfake") && r.contains("null configuration list")))
             throw new AssertionError("native CreateTopics must carry the kfake restriction: " + restricted);
         // the same plan against another backend carries no kfake-specific restriction
-        var elsewhere = NativeActorSupport.blockers(nativeCreate.definition(), other);
+        var elsewhere = NativeActorSupport.blockers(OperationRequest.of(nativeCreate.definition()), other);
         if (elsewhere.stream().anyMatch(r -> r.startsWith("[kfake qualification]"))) throw new AssertionError("a kfake restriction leaked to another backend: " + elsewhere);
         // exact controller routes do not use the Admin client: no native-decoding restriction, only the missing routes
         var exact = Catalogue.list().stream().filter(e -> e.id().equals("admin.validate-only")).findFirst().orElseThrow();
-        var exactReasons = NativeActorSupport.blockers(exact.definition(), kfake);
+        var exactReasons = NativeActorSupport.blockers(OperationRequest.of(exact.definition()), kfake);
         if (exactReasons.stream().anyMatch(r -> r.contains("native CreateTopics"))) throw new AssertionError("an exact controller route is not a native CreateTopics: " + exactReasons);
         if (exactReasons.stream().noneMatch(r -> r.startsWith("[not implemented] exact controller administration route (CONTROLLER)")))
             throw new AssertionError("the exact CONTROLLER route is an unimplemented operation: " + exactReasons);
@@ -119,9 +120,9 @@ final class NativeActorSupportCases {
         for (var id : java.util.List.of("fetch.live-fenced-epoch", "fetch.live-unknown-topic-id", "consumer.isolated-coordinator-move",
                 "fetch.truncation-reset-policy", "fetch.successor-fresh-session", "consumer.group-retention-disconnected")) {
             var entry = Catalogue.list().stream().filter(e -> e.id().equals(id)).findFirst().orElseThrow();
-            if (NativeActorSupport.blockers(entry.definition(), kfake).stream().noneMatch(r -> r.startsWith("[kfake qualification]")))
+            if (NativeActorSupport.blockers(OperationRequest.of(entry.definition()), kfake).stream().noneMatch(r -> r.startsWith("[kfake qualification]")))
                 throw new AssertionError(id + " must be refused on kfake as a kfake qualification restriction");
-            var elsewhere = NativeActorSupport.blockers(entry.definition(), other);
+            var elsewhere = NativeActorSupport.blockers(OperationRequest.of(entry.definition()), other);
             if (elsewhere.stream().anyMatch(r -> r.startsWith("[kfake qualification]")))
                 throw new AssertionError(id + " carries a kfake restriction on another target: " + elsewhere);
         }
@@ -135,7 +136,7 @@ final class NativeActorSupportCases {
         int seen = 0;
         for (var entry : Catalogue.list()) {
             if (entry.actorWorkload().isEmpty()) continue;
-            for (var reason : NativeActorSupport.blockers(entry.definition(), kfake)) {
+            for (var reason : NativeActorSupport.blockers(OperationRequest.of(entry.definition()), kfake)) {
                 if (!reason.startsWith("[kfake qualification]")) continue;
                 seen++;
                 if (!java.util.regex.Pattern.compile("#\\d+").matcher(reason).find())
@@ -148,9 +149,9 @@ final class NativeActorSupportCases {
     }
     private static void expectRefusal(String id, String fragment, ExecutionTarget target) {
         var entry = Catalogue.list().stream().filter(e -> e.id().equals(id)).findFirst().orElseThrow();
-        var reasons = NativeActorSupport.blockers(entry.definition(), target);
+        var reasons = NativeActorSupport.blockers(OperationRequest.of(entry.definition()), target);
         if (reasons.stream().noneMatch(r -> r.contains(fragment))) throw new AssertionError(id + " refusal lacks '" + fragment + "': " + reasons);
-        if (NativeActorSupport.unsupported(entry.definition(), target).isEmpty()) throw new AssertionError(id + " must be refused");
+        if (NativeActorSupport.unsupported(OperationRequest.of(entry.definition()), target).isEmpty()) throw new AssertionError(id + " must be refused");
     }
     public static void main(String[] args) { catalogue(); refusalsAreExplicit(); kfakeRestrictionsAreScopedToKfake(); createTopicsAdmissionIsScopedToTheClientThatDecodesIt(); identityIsEstablishedBesideQueuedWorkForExactlyOnePlan(); }
 }

@@ -40,8 +40,7 @@ final class ProtocolExchangeReports {
             for(var r:o.getMetadataPipelinesList())values.add(new Pipeline(id,ActionRefs.idOf(r.getAction()),r.getSentCorrelationsList(),r.getResponsesList().stream().map(x->new Response(x.getCorrelation(),x.getTopic())).toList(),r.hasQuiet()?Optional.of(r.getQuiet()):Optional.empty()));
             for(var r:o.getThrottleProbesList()){present(r.hasMillis());values.add(new Throttle(id,ActionRefs.idOf(r.getAction()),r.getMillis()));}
             for(var r:o.getTimedProducesList()){present(r.hasElapsedNanos() && r.hasOffset());values.add(new TimedProduce(id,ActionRefs.idOf(r.getAction()),r.getElapsedNanos(),r.getOffset(),r.getObservedThrottlesList()));}
-            var initOrdinals=new ArrayList<studio.goodlabs.kafka.kestrel.domain.identity.ActionId>();for(int i=0;i<plan.getActionsCount();i++){var a=plan.getActions(i);if(a.hasWireInitProducerId() && a.getWireInitProducerId().getActor().equals(id))initOrdinals.add(ReportActions.planId(plan,i));}
-            present(initOrdinals.size()==o.getProducerIdentitiesCount());for(int i=0;i<initOrdinals.size();i++){var r=o.getProducerIdentities(i);values.add(new InitIdentity(id,initOrdinals.get(i),r.getProducerId(),r.getProducerEpoch(),r.getVersion()));}
+            for(var r:o.getProducerIdentitiesList()){present(r.hasAction());values.add(new InitIdentity(id,ActionRefs.idOf(r.getAction()),r.getProducerId(),r.getProducerEpoch(),r.getVersion()));}
         }
         return values.isEmpty()?Optional.empty():Optional.of(new ProtocolExchangeReport(values));
     }

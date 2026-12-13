@@ -536,6 +536,23 @@ class StepScenarioRunnerTest {
     }
 
     @Test
+    void aWorkloadWhoseObservationsAreRejectedIsInvalidHoweverTheRejectionIsWrappedWhenItReachesTheRun() {
+        // A binding's rejection reaches the run wrapped by whatever completion stage carried it; whether the run's wait or its read of the result sees the failure
+        // first is a race (a remote binding's unreported operation was once an infrastructure error in one run in a few), so each wrapping must end the same way.
+        for (Throwable thrown : List.of(new WorkloadDriver.Rejected("unreported"), new java.util.concurrent.CompletionException(new WorkloadDriver.Rejected("unreported")),
+                new java.util.concurrent.CompletionException(new java.util.concurrent.CompletionException(new WorkloadDriver.Rejected("unreported"))))) {
+            WorkloadDriver rejecting = endpoints -> {
+                if (thrown instanceof RuntimeException runtime) throw runtime;
+                throw new IllegalStateException(thrown);
+            };
+
+            ScenarioOutcome outcome = run(scenario(List.of(new Step.StartWorkload(), new Step.AwaitWorkload()), List.of(faultAppliedOnce())), StepScenarioRunner.withWorkload(rejecting));
+
+            assertThat(outcome).as(thrown.toString()).isInstanceOfSatisfying(ScenarioOutcome.Invalid.class, invalid -> assertThat(invalid.detail()).contains("unreported"));
+        }
+    }
+
+    @Test
     void aWorkloadThatFailsWhileTheRunWaitsEndsTheWaitAtOnce() throws Exception {
         WorkloadDriver crashing = endpoints -> {
             throw new IllegalStateException("client crashed");

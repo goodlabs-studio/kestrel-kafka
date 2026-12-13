@@ -5,6 +5,7 @@
 
 package studio.goodlabs.kafka.kestrel.tests.kfake;
 
+import studio.goodlabs.kafka.kestrel.domain.scenario.OperationRequest;
 import studio.goodlabs.kafka.kestrel.domain.identity.ActionId;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -50,7 +51,7 @@ import studio.goodlabs.kafka.kestrel.domain.scenario.PortableScenario;
 class ManagedQualificationTest {
     private static SidecarProcess sidecar;
     private static final Duration RUN = Duration.ofMinutes(5);
-    private static final Catalogue.Reference ONE = new Catalogue.Reference("produce.held-head-pipeline", "3");
+    private static final Catalogue.Reference ONE = new Catalogue.Reference("produce.held-head-pipeline", "5");
 
     @BeforeAll static void startSidecar() { sidecar = new SidecarProcess(0); }
     @AfterAll static void stopSidecar() { if (sidecar != null) sidecar.close(); }
@@ -70,7 +71,13 @@ class ManagedQualificationTest {
     /** One Kestrel and the real provider for the whole inventory; each run opens its own session on the shared sidecar. */
     @TestFactory Stream<DynamicTest> everyRegisteredRevisionIsPassedOrRefusedAtPreflightWithItsBlocker() {
         var registry = BackendRegistry.of(List.of(new KfakeBackendProvider()));
-        var kestrel = kestrel(registry, new KafkaActorExecutorProvider());
+        // The real executor, its final reports replayed through the incremental admission before the engine reads them: every recipe it runs also proves that the receipts
+        // an honest executor gives are admitted one action at a time, which is what a consumer's own binding is held to (#525, S21).
+        var real = new KafkaActorExecutorProvider();
+        var kestrel = kestrel(registry, new ActorExecutorProvider() {
+            @Override public Descriptor descriptor() { return real.descriptor(); }
+            @Override public OperationBinding create() { return ReceiptReplay.replaying(real.create()); }
+        });
         var seen = new ConcurrentLinkedQueue<ManagedQualification.Established>();
         var tests = ManagedQualification.inventory(kestrel, target(), policy(), KafkaActorExecutorProvider.REFERENCE, RUN, seen::add);
         // The last generated test accounts for the inventory and tears the shared instance down.
@@ -97,12 +104,12 @@ class ManagedQualificationTest {
     }
 
     /** The real executor with its reports changed and its admission replaced: how a provider can admit a plan and then not deliver. */
-    private static OperationBinding wrapping(UnaryOperator<List<WorkloadObservations>> reports, BiFunction<OperationBinding, PortableScenario, Optional<String>> admission) {
+    private static OperationBinding wrapping(UnaryOperator<List<WorkloadObservations>> reports, BiFunction<OperationBinding, OperationRequest, Optional<String>> admission) {
         var real = new KafkaActorExecutor();
         return new OperationBinding() {
             @Override public ClientProfile clientProfile() { return real.clientProfile(); }
             @Override public Capabilities capabilities() { return real.capabilities(); }
-            @Override public Optional<String> unsupported(PortableScenario d, ExecutionTarget t) { return admission.apply(real, d); }
+            @Override public Optional<String> unsupported(OperationRequest d, ExecutionTarget t) { return admission.apply(real, d); }
             @Override public Session open(ActorWorkload plan, BootstrapEndpoints endpoints, BindingContext context) throws Exception {
                 var session = real.open(plan, endpoints, context);
                 return new Session() {

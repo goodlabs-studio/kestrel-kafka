@@ -58,6 +58,30 @@ type Opened struct {
 	BootstrapServers []string
 	ClientIDPrefix   string
 	Topic            string
+	// Actors is the configuration of the actors the plan declares (the group an actor commits for, its transactional identity, the topic it reads): the
+	// same inputs an in-process binding is handed, never an expectation.
+	Actors []*remotev1.BindingActor
+}
+
+// Group is the consumer group the plan declares for the actor, empty when it declares none or the host sent no configuration.
+func (o Opened) Group(actor string) string {
+	for _, a := range o.Actors {
+		if a.GetId() == actor {
+			return a.GetGroup()
+		}
+	}
+	return ""
+}
+
+// Role is the kind of client the plan declares the actor to be (a producer, a member of a consumer group, a directly assigned consumer, an exact-wire
+// connection); unspecified when the host sent no configuration of it.
+func (o Opened) Role(actor string) remotev1.WorkloadActorRole {
+	for _, a := range o.Actors {
+		if a.GetId() == actor {
+			return a.GetRole()
+		}
+	}
+	return remotev1.WorkloadActorRole_WORKLOAD_ACTOR_ROLE_UNSPECIFIED
 }
 
 // Call is one invocation: the closed typed action with its inputs, and the reference its receipt answers to.
@@ -413,7 +437,7 @@ func (s *session) closed(stream remotev1.Scenarios_OpenBindingSessionClient, sto
 
 // open opens the clients against the cluster the host provisioned. It is idempotent: a repeated Open opens them again.
 func (s *session) open(o *remotev1.BindingOpen) {
-	s.opened = Opened{BootstrapServers: o.GetBootstrapServers(), ClientIDPrefix: o.GetClientIdPrefix(), Topic: o.GetTopic()}
+	s.opened = Opened{BootstrapServers: o.GetBootstrapServers(), ClientIDPrefix: o.GetClientIdPrefix(), Topic: o.GetTopic(), Actors: o.GetActors()}
 	s.journal.receive(o.GetOpenId(), o.GetDelivery())
 	_ = s.say(&remotev1.BindingClientMessage_DeliveryAck{DeliveryAck: &remotev1.BindingDeliveryAck{SubjectId: o.GetOpenId(), Delivery: o.GetDelivery()}})
 	if err := s.binding.Product.Open(s.operations, s.opened); err != nil {

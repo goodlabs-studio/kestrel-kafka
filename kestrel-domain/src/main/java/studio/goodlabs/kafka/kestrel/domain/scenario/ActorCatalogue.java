@@ -4,6 +4,7 @@
 // -- END LICENSE HEADER --------------------------------------
 
 package studio.goodlabs.kafka.kestrel.domain.scenario;
+import studio.goodlabs.kafka.kestrel.domain.identity.ActionRef;
 import studio.goodlabs.kafka.kestrel.domain.identity.WitnessRef;
 
 import java.nio.charset.StandardCharsets;
@@ -60,42 +61,43 @@ final class ActorCatalogue {
     private static Catalogue.Entry group(String id,List<Fragment.Parameter> parameters,Map<String,String> args) {
         String topic=args.get("topic"), group=args.get("group"); boolean coop=id.equals(COOPERATIVE);
         var actors=List.of(Actor.producer("writer",1),Actor.consumer("first",group,coop),Actor.consumer("second",group,coop));
-        List<Action> actions=new ArrayList<>(); List<Step> steps=new ArrayList<>(); List<Assertion> assertions=new ArrayList<>();
+        List<Action> actions=new ArrayList<>(); List<Step> steps=new ArrayList<>(); List<Assertion> assertions=new ArrayList<>(); var answers=new ActionAnswers();
         steps.add(new Step.StartWorkload()); actions.add(new Open("writer")); actions.add(new Metadata("writer")); actions.add(new Open("first"));
         if(coop) {
-            actions.add(assignment("first",2)); actions.add(send(new Fixed(0),"pre-0",new Fixed(1),"pre-1"));
-            actions.add(values("first","pre-0","pre-1")); actions.add(new CheckRevocations("first",List.of()));
+            assigned(actions,answers,"first",2); actions.add(send(new Fixed(0),"pre-0",new Fixed(1),"pre-1"));
+            values(actions,answers,"first","pre-0","pre-1"); actions.add(new CheckRevocations("first")); answers.revocations(ActionRef.legacy(actions.size()),List.of());
             at(actions,steps,"before-join",List.of(topology("routing-start",group)));
         }
         actions.add(new Open("second"));
-        actions.add(new AwaitAssignment(List.of(new Assignment("first",1),new Assignment("second",1)),List.of(0,1),45000));
+        actions.add(new AwaitAssignment(List.of("first","second"),2,45000)); answers.assignment(ActionRef.legacy(actions.size()),List.of(ActionAnswers.share("first",1),ActionAnswers.share("second",1)),List.of(0,1));
         // Capture the split before further traffic, so the no-rediscovery window starts at the split as in the source test.
         var split=new ArrayList<Step>(); if(!coop) split.add(topology("routing-start",group)); split.add(groupState("split",group));
         at(actions,steps,"split",split);
         if(coop) {
             actions.add(new BindPartition("second","moved")); actions.add(new BindPartition("first","kept"));
-            actions.add(new CheckRevocations("first",List.of(List.of(new Bound("moved")))));
+            actions.add(new CheckRevocations("first")); answers.revocations(ActionRef.legacy(actions.size()),List.of(List.of(ActionAnswers.bound("moved"))));
             actions.add(send(new Bound("moved"),"post-moved",new Bound("kept"),"post-kept"));
-            actions.add(values("second","post-moved")); actions.add(values("first","post-kept"));
+            values(actions,answers,"second","post-moved"); values(actions,answers,"first","post-kept");
         }
-        actions.add(new Close("second")); actions.add(assignment("first",2));
+        actions.add(new Close("second")); assigned(actions,answers,"first",2);
         if(coop) {
-            actions.add(new CheckRevocations("first",List.of(List.of(new Bound("moved")))));
+            actions.add(new CheckRevocations("first")); answers.revocations(ActionRef.legacy(actions.size()),List.of(List.of(ActionAnswers.bound("moved"))));
             actions.add(send(new Bound("moved"),"post-leave-moved",new Bound("kept"),"post-leave-kept"));
-            actions.add(values("first","post-leave-moved","post-leave-kept"));
+            values(actions,answers,"first","post-leave-moved","post-leave-kept");
         } else {
             actions.add(send(new Fixed(0),"after-leave-0",new Fixed(1),"after-leave-1"));
-            actions.add(values("first","after-leave-0","after-leave-1"));
+            values(actions,answers,"first","after-leave-0","after-leave-1");
         }
         at(actions,steps,"recovered",List.of(groupState("after",group),topology("routing-end",group)));
         actions.add(new Close("first")); actions.add(new Close("writer")); steps.add(new Step.AwaitWorkload());
         assertions.add(new GroupChurnOracle(group,topic,2,"routing-start","split","after","routing-end",!coop));
+        answers.oracle().ifPresent(assertions::add);
         String description=coop?"Cooperative member add/remove retains the unrevoked partition and the coordinator.":"Explicit LeaveGroup removes one member and the surviving member rejoins and consumes every partition on the same coordinator.";
         return entry(id,description,parameters,args,topic,group,2,steps,assertions,PlanBuilder.legacy(topic,actors,actions));
     }
     private static Catalogue.Entry pipeline(List<Fragment.Parameter> parameters,Map<String,String> args) {
         String topic=args.get("topic"); var partition=new TopicPartition(topic,0); var hold=new RuleId("held-head");
-        List<Step> steps=new ArrayList<>(); List<Action> actions=new ArrayList<>(); List<Assertion> assertions=new ArrayList<>();
+        List<Step> steps=new ArrayList<>(); List<Action> actions=new ArrayList<>(); List<Assertion> assertions=new ArrayList<>(); var reads=new ReadExpectations(); var answers=new ActionAnswers();
         steps.add(new Step.StartWorkload()); actions.add(new Open("writer"));
         actions.add(new Produce("writer",List.of(new ActorWorkload.Record(new Fixed(0),"warm"))));
         at(actions,steps,"warm",List.of(offsets("warm",partition),new Step.Inject(new FaultRule(hold,
@@ -104,12 +106,12 @@ final class ActorCatalogue {
         actions.add(new QueueProduce("writer",List.of(new ActorWorkload.Record(new Fixed(0),"b0"))));
         steps.add(new Step.AwaitHold(hold)); at(actions,steps,"head",List.of());
         List<ActorWorkload.Record> tail=new ArrayList<>(); for(int i=1;i<5;i++) tail.add(new ActorWorkload.Record(new Fixed(0),"b"+i));
-        actions.add(new QueueProduce("writer",tail)); actions.add(new NoAcks("writer",2000));
+        actions.add(new QueueProduce("writer",tail)); actions.add(new NoAcks("writer",2000));answers.noCompletion(ActionRef.legacy(actions.size()));
         at(actions,steps,"queued",List.of(offsets("held",partition))); steps.add(new Step.ReleaseHold(hold));
-        actions.add(new AwaitAcks("writer",30000));
+        actions.add(new AwaitAcks("writer",30000));answers.allAcknowledged(ActionRef.legacy(actions.size()));
         List<Catalogue.ExpectedRecord> readback=new ArrayList<>(); readback.add(new Catalogue.ExpectedRecord(0,0,null,"warm"));
         for(int i=0;i<5;i++) readback.add(new Catalogue.ExpectedRecord(0,i+1,null,"b"+i));
-        actions.add(new Readback(readback));
+        actions.add(new Readback(studio.goodlabs.kafka.kestrel.domain.state.ReadIsolation.READ_UNCOMMITTED,ActorWorkload.ReadExtent.of(readback)));reads.readback(ActionRef.legacy(actions.size()),studio.goodlabs.kafka.kestrel.domain.state.ReadIsolation.READ_UNCOMMITTED,readback);
         at(actions,steps,"acked",List.of(offsets("final",partition))); actions.add(new Close("writer")); steps.add(new Step.AwaitWorkload());
         steps.add(new Step.Witness("records",new StateRequest(new StateQuery.LogRead(partition,32,ReadIsolation.READ_UNCOMMITTED),ConsistencyGuarantee.UNORDERED),Step.WitnessTiming.AFTER_WORKLOAD));
         assertions.add(new FaultAppliedAssertion(hold,1));
@@ -120,6 +122,7 @@ final class ActorCatalogue {
         List<StateValue.LogRecord> records=new ArrayList<>(); records.add(new StateValue.LogRecord(0,null,"warm".getBytes(StandardCharsets.UTF_8)));
         for(int i=0;i<5;i++) records.add(new StateValue.LogRecord(i+1,null,("b"+i).getBytes(StandardCharsets.UTF_8)));
         assertions.add(new ExactLogOracle(WitnessRef.log("records"),partition,0,6,records));
+        reads.oracle(topic).ifPresent(assertions::add); answers.oracle().ifPresent(assertions::add);
         return entry(PIPELINE,"A non-idempotent producer pipelines five records behind an applied held response, receives no early callback, then completes in send order.",parameters,args,topic,"",1,steps,assertions,
                 PlanBuilder.legacy(topic,List.of(Actor.producer("writer",5)),actions));
     }
@@ -128,7 +131,7 @@ final class ActorCatalogue {
         boolean shortfall=id.equals(SHORTFALL), plain=id.equals(UNAPPLIED_PLAIN);
         var retry=new RuleId("retry-fault"); var raw=new RuleId("raw-fault");
         List<Actor> actors=new ArrayList<>(List.of(plain?Actor.producer("writer",1):Actor.idempotentProducer("writer")));
-        List<Action> actions=new ArrayList<>(); List<Step> steps=new ArrayList<>(); List<Assertion> assertions=new ArrayList<>();
+        List<Action> actions=new ArrayList<>(); List<Step> steps=new ArrayList<>(); List<Assertion> assertions=new ArrayList<>(); var reads=new ReadExpectations();
         steps.add(new Step.StartWorkload()); actions.add(new Open("writer"));
         actions.add(one("writer","before"));
         at(actions,steps,"baseline",List.of(offsets("before",p),new Step.Inject(new FaultRule(retry,
@@ -145,13 +148,13 @@ final class ActorCatalogue {
         if(shortfall) {
             actions.add(one("writer","next")); expected.add(expected(2,"next"));
         }
-        actions.add(new Readback(expected)); actions.add(new Close("writer"));
+        actions.add(new Readback(studio.goodlabs.kafka.kestrel.domain.state.ReadIsolation.READ_UNCOMMITTED,ActorWorkload.ReadExtent.of(expected)));reads.readback(ActionRef.legacy(actions.size()),studio.goodlabs.kafka.kestrel.domain.state.ReadIsolation.READ_UNCOMMITTED,expected); actions.add(new Close("writer"));
         if(shortfall) {
             actors.add(Actor.wire("raw")); actions.add(new Open("raw")); actions.add(new WireConnect("raw",0,20000));
             at(actions,steps,"raw-ready",List.of(offsets("before-raw",p),new Step.Inject(new FaultRule(raw,
                     RequestSelector.of(KafkaApiKey.of(0),topic,0,new Occurrence(1,OccurrenceScope.CLUSTER)),
                     RequestPhase.AFTER_APPLY_BEFORE_RESPONSE,new RuleAction.ReturnError(KafkaErrorCode.of(20))))));
-            actions.add(new WireProduce("raw",0,7,"raw-ambiguous",20,20000)); actions.add(new Close("raw"));
+            actions.add(new WireProduce("raw",0,7,"raw-ambiguous",20000)); assertions.add(WireExpectations.produceAt(actions.size(),20)); actions.add(new Close("raw"));
             at(actions,steps,"raw-done",List.of(offsets("after-raw",p)));
             assertions.add(new FaultAppliedAssertion(raw,1));
             assertions.add(new PartitionRequestWindowOracle(KafkaApiKey.of(0),p,"before-raw","after-raw",1,1));
@@ -162,6 +165,7 @@ final class ActorCatalogue {
         steps.add(new Step.AwaitWorkload()); steps.add(txLog("records",p,ReadIsolation.READ_UNCOMMITTED,Step.WitnessTiming.AFTER_WORKLOAD));
         assertions.add(new ExactLogOracle(WitnessRef.log("records"),p,0,expected.size(),logRecords(expected)));
         String description=shortfall?"Applied replica shortfall: identical retry and continued native producer, followed by one exact Produce v7 receiving the actual error despite a durable append.":"Before-apply disconnect with native retry and one durable copy, using the declared producer profile.";
+        reads.oracle(topic).ifPresent(assertions::add);
         return entry(id,description,parameters,args,topic,"",1,steps,assertions,PlanBuilder.legacy(topic,actors,actions));
     }
     private static Catalogue.Entry duplicateSequence(List<Fragment.Parameter> parameters, Map<String,String> args) {
@@ -173,7 +177,7 @@ final class ActorCatalogue {
         actions.add(one("seed","seed")); actions.add(new Close("seed"));
         actions.add(new Open("raw")); actions.add(new WireConnect("raw",0,20000));
         at(actions,steps,"raw-ready",List.of(offsets("before-raw",p),new Step.Inject(duplicateRule(raw,p))));
-        actions.add(new WireProduce("raw",0,7,"dup",46,20000)); actions.add(new Close("raw"));
+        actions.add(new WireProduce("raw",0,7,"dup",20000)); assertions.add(WireExpectations.produceAt(actions.size(),46)); actions.add(new Close("raw"));
         at(actions,steps,"raw-done",List.of(offsets("after-raw",p),new Step.Inject(duplicateRule(nativeRule,p))));
         actions.add(new Open("writer")); actions.add(one("writer","kgo-dup")); actions.add(new Close("writer"));
         at(actions,steps,"native-done",List.of(offsets("after-native",p)));
@@ -193,7 +197,7 @@ final class ActorCatalogue {
     /** A coordinator-side response loss includes broker-wide severance, not only the held socket. */
     private static Catalogue.Entry coordinatorLoss(String id,List<Fragment.Parameter> parameters,Map<String,String> args) {
         String topic=args.get("topic"), txn=topic+"-txn", value=id.equals(LOST_INIT)?"identified":"once";
-        var partition=new TopicPartition(topic,0); var rule=new RuleId("lost-coordinator-response");
+        var answers=new ActionAnswers(); var partition=new TopicPartition(topic,0); var rule=new RuleId("lost-coordinator-response");
         var api=KafkaApiKey.of(id.equals(LOST_INIT)?22:24);
         var hold=new Step.Inject(new FaultRule(rule,new RequestSelector(api,Optional.empty(),Optional.empty(),new Occurrence(1,OccurrenceScope.CLUSTER)),RequestPhase.BEFORE_SEND,new RuleAction.WithholdResponse()));
         List<Action> actions=new ArrayList<>(); List<Step> steps=new ArrayList<>();
@@ -206,10 +210,10 @@ final class ActorCatalogue {
         steps.add(topology("coordinator",txn));
         steps.add(new Step.ReleaseHold(rule,Optional.of("coordinator")));
         steps.add(new Step.ResumeWorkload("queued"));
-        actions.add(new AwaitAcks("writer",60000)); actions.add(new EndTransaction("writer",true,60000,0)); actions.add(new Close("writer"));
-        var expected=List.of(expected(0,value)); actions.add(new Readback(ReadIsolation.READ_COMMITTED,expected)); steps.add(new Step.AwaitWorkload());
+        actions.add(new AwaitAcks("writer",60000));answers.allAcknowledged(ActionRef.legacy(actions.size())); actions.add(new EndTransaction("writer",true,60000,0)); actions.add(new Close("writer"));
+        var reads=new ReadExpectations(); var expected=List.of(expected(0,value)); actions.add(new Readback(ReadIsolation.READ_COMMITTED,ActorWorkload.ReadExtent.of(expected)));reads.readback(ActionRef.legacy(actions.size()),ReadIsolation.READ_COMMITTED,expected); steps.add(new Step.AwaitWorkload());
         steps.add(txLog("visible",partition,ReadIsolation.READ_COMMITTED,Step.WitnessTiming.AFTER_WORKLOAD));
-        List<Assertion> assertions=List.of(new FaultAppliedAssertion(rule,1),new ExactLogOracle(WitnessRef.log("visible"),partition,0,2,logRecords(expected)));
+        List<Assertion> assertions=new ArrayList<>(List.of(new FaultAppliedAssertion(rule,1),new ExactLogOracle(WitnessRef.log("visible"),partition,0,2,logRecords(expected)))); reads.oracle(topic).ifPresent(assertions::add); answers.oracle().ifPresent(assertions::add);
         String description="The coordinator applies the request, all its admitted sockets are severed while the response is held, and the hold is independently proven discarded with the lost connection. Native Produce succeeds, commit succeeds, and the committed record appears exactly once.";
         var scenario=new Scenario(id,new ClusterSpecification(2,List.of(new TopicSpec(topic,1)),KafkaTarget.of(3,7)),Set.of(),steps,assertions,Duration.ofMinutes(4));
         return new Catalogue.Entry(id,"1",description,scenario,parameters,args,topic,"",List.of(description),Optional.of(PlanBuilder.legacy(topic,List.of(Actor.transactionalProducer("writer",txn)),actions)));
@@ -218,7 +222,7 @@ final class ActorCatalogue {
         String topic=args.get("topic"), txn=topic+"-txn";
         var partition=new TopicPartition(topic,0);
         List<Actor> actors=new ArrayList<>(List.of(Actor.transactionalProducer("writer",txn)));
-        List<Action> actions=new ArrayList<>(); List<Step> steps=new ArrayList<>(); List<Assertion> assertions=new ArrayList<>();
+        List<Action> actions=new ArrayList<>(); List<Step> steps=new ArrayList<>(); List<Assertion> assertions=new ArrayList<>(); var reads=new ReadExpectations();
         steps.add(new Step.StartWorkload()); actions.add(new Open("writer")); actions.add(new Metadata("writer"));
         List<Catalogue.ExpectedRecord> physical=new ArrayList<>(), visible=new ArrayList<>();
         String description;
@@ -254,7 +258,7 @@ final class ActorCatalogue {
                 assertions.add(new TransactionRequestOracle(KafkaApiKey.of(26),txn,Optional.of(false),"written",0,0,Optional.empty(),0));
                 description="Applied commit response lost; only retriable errors may be returned before successful commit, with one visible record and no abort.";
             } else {
-                actions.add(new NoCommittedRecords(0,4000));
+                actions.add(new NoCommittedRecords(0, 4000));reads.nothingCommitted(ActionRef.legacy(actions.size()),studio.goodlabs.kafka.kestrel.domain.identity.TopicRef.primary(),0);
                 at(actions,steps,"aborted",List.of(txLog("aborted",partition,ReadIsolation.READ_COMMITTED,Step.WitnessTiming.WHEN_REACHED)));
                 assertions.add(new ExactLogOracle(WitnessRef.log("aborted"),partition,0,2,List.of()));
                 txWrite(actions,"writer","kept"); actions.add(new EndTransaction("writer",true,60000,0));
@@ -263,14 +267,15 @@ final class ActorCatalogue {
             }
             actions.add(new Close("writer"));
         }
-        actions.add(new Readback(ReadIsolation.READ_UNCOMMITTED,physical));
-        actions.add(new Readback(ReadIsolation.READ_COMMITTED,visible));
+        actions.add(new Readback(ReadIsolation.READ_UNCOMMITTED,ActorWorkload.ReadExtent.of(physical)));reads.readback(ActionRef.legacy(actions.size()),ReadIsolation.READ_UNCOMMITTED,physical);
+        actions.add(new Readback(ReadIsolation.READ_COMMITTED,ActorWorkload.ReadExtent.of(visible)));reads.readback(ActionRef.legacy(actions.size()),ReadIsolation.READ_COMMITTED,visible);
         steps.add(new Step.AwaitWorkload());
         steps.add(txLog("physical",partition,ReadIsolation.READ_UNCOMMITTED,Step.WitnessTiming.AFTER_WORKLOAD));
         steps.add(txLog("visible",partition,ReadIsolation.READ_COMMITTED,Step.WitnessTiming.AFTER_WORKLOAD));
         long end=physical.size()*2L;
         assertions.add(new ExactLogOracle(WitnessRef.log("physical"),partition,0,end,logRecords(physical)));
         assertions.add(new ExactLogOracle(WitnessRef.log("visible"),partition,0,end,logRecords(visible)));
+        reads.oracle(topic).ifPresent(assertions::add);
         var scenario=new Scenario(id,new ClusterSpecification(2,List.of(new TopicSpec(topic,1)),KafkaTarget.of(3,7)),Set.of(),steps,assertions,Duration.ofMinutes(4));
         return new Catalogue.Entry(id,"1",description,scenario,parameters,args,topic,"",List.of(description),Optional.of(PlanBuilder.legacy(topic,actors,actions)));
     }
@@ -292,8 +297,14 @@ final class ActorCatalogue {
     private static void at(List<Action> actions,List<Step> steps,String name,List<Step> inside) {
         actions.add(new Checkpoint(name)); steps.add(new Step.AwaitWorkloadCheckpoint(name)); steps.addAll(inside); steps.add(new Step.ResumeWorkload(name));
     }
-    private static AwaitAssignment assignment(String actor,int count) { return new AwaitAssignment(List.of(new Assignment(actor,count)),List.of(0,1),45000); }
-    private static AwaitValues values(String actor,String... values) { return new AwaitValues(actor,List.of(values),30000); }
+    /** One member waits for the whole topic (two partitions) and is judged to hold all of it. */
+    private static void assigned(List<Action> actions,ActionAnswers answers,String actor,int count) {
+        actions.add(new AwaitAssignment(List.of(actor),count,45000)); answers.assignment(ActionRef.legacy(actions.size()),List.of(ActionAnswers.share(actor,count)),List.of(0,1));
+    }
+    /** The member waits for these values and is judged to have received them. */
+    private static void values(List<Action> actions,ActionAnswers answers,String actor,String... values) {
+        actions.add(new AwaitValues(actor,List.of(values),30000)); answers.valuesIncluding(ActionRef.legacy(actions.size()),List.of(values));
+    }
     private static Produce send(Partition first,String firstValue,Partition second,String secondValue) {
         return new Produce("writer",List.of(new ActorWorkload.Record(first,firstValue),new ActorWorkload.Record(second,secondValue)));
     }

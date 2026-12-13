@@ -23,24 +23,22 @@ final class ReceiptAdmissionCases {
     private static Map<studio.goodlabs.kafka.kestrel.domain.identity.ActionId,Action> actions(Action... values){var all=new java.util.LinkedHashMap<studio.goodlabs.kafka.kestrel.domain.identity.ActionId,Action>();for(int i=0;i<values.length;i++)all.put(studio.goodlabs.kafka.kestrel.domain.identity.ActionId.legacy(i+1),values[i]);return all;}
     static void batchAndDeparture(){
         var a=new GroupOffsetResult("g",0,OptionalLong.of(10));var b=new GroupOffsetResult("h",14,OptionalLong.empty());
-        var plan=actions(new BatchOffsetFetch("wire",0,List.of(a,b),BOUND));
+        var plan=actions(new BatchOffsetFetch("wire",0,List.of(a.group(),b.group()),BOUND));
         var r=new BatchOffsetFetchReport.Receipt("wire",ActionId.legacy(1),List.of(a,b));
         pass(()->ActorReceiptFamilies.batchOffsets(plan,List.of(r)));
         reject(()->ActorReceiptFamilies.batchOffsets(plan,List.of()));
         reject(()->ActorReceiptFamilies.batchOffsets(plan,List.of(r,r)));
         reject(()->ActorReceiptFamilies.batchOffsets(plan,List.of(new BatchOffsetFetchReport.Receipt("wire",ActionId.legacy(1),List.of(b,a)))));
         reject(()->ActorReceiptFamilies.batchOffsets(plan,List.of(new BatchOffsetFetchReport.Receipt("foreign",ActionId.legacy(1),List.of(a,b)))));
-        var departure=actions(new OffsetRequest("old","g",OffsetMode.START_COMMIT,OptionalLong.of(7),0,Optional.empty(),BOUND),new OffsetRequest("old","g",OffsetMode.DEPART,OptionalLong.empty(),0,Optional.of(ActionRef.legacy(1)),BOUND),new OffsetRequest("fresh","h",OffsetMode.FETCH,OptionalLong.of(-1),0,Optional.empty(),BOUND),new OffsetRequest("fresh","h",OffsetMode.COMMIT,OptionalLong.of(9),22,Optional.empty(),BOUND));
+        var departure=actions(new OffsetRequest("old","g",OffsetMode.START_COMMIT,OptionalLong.of(7),Optional.empty(),BOUND),new OffsetRequest("old","g",OffsetMode.DEPART,OptionalLong.empty(),Optional.of(ActionRef.legacy(1)),BOUND),new OffsetRequest("fresh","h",OffsetMode.FETCH,OptionalLong.empty(),Optional.empty(),BOUND),new OffsetRequest("fresh","h",OffsetMode.COMMIT,OptionalLong.of(9),Optional.empty(),BOUND));
         var closed=new OffsetDepartureReport.Receipt("old",ActionId.legacy(2),"g",OptionalInt.empty(),OptionalLong.empty(),Optional.of(ActionId.legacy(1)));
         var absent=new OffsetDepartureReport.Receipt("fresh",ActionId.legacy(3),"h",OptionalInt.of(69),OptionalLong.of(-1),Optional.empty());
         var refused=new OffsetDepartureReport.Receipt("fresh",ActionId.legacy(4),"h",OptionalInt.of(22),OptionalLong.empty(),Optional.empty());
         pass(()->ActorReceiptFamilies.offsetDeparture(departure,List.of(closed,absent,refused)));
         reject(()->ActorReceiptFamilies.offsetDeparture(departure,List.of(absent,refused)));
-        reject(()->ActorReceiptFamilies.offsetDeparture(departure,List.of(closed,new OffsetDepartureReport.Receipt("fresh",ActionId.legacy(3),"h",OptionalInt.of(0),OptionalLong.of(7),Optional.empty()),refused)));
-        reject(()->ActorReceiptFamilies.offsetDeparture(departure,List.of(closed,absent,new OffsetDepartureReport.Receipt("fresh",ActionId.legacy(4),"h",OptionalInt.of(0),OptionalLong.empty(),Optional.empty()))));
     }
     static void overlapping(){
-        var plan=actions(new StartTransactionInit("old",BOUND),new AwaitTransactionInit("old",ActionRef.legacy(1),false),new ProbeSupersededTransaction("old","newer","x",BOUND));
+        var plan=actions(new StartTransactionInit("old",BOUND),new AwaitTransactionInit("old",ActionRef.legacy(1)),new ProbeSupersededTransaction("old","newer","x",BOUND));
         var init=new OverlappingInitReport.Init("old",ActionId.legacy(2),ActionId.legacy(1),0,OptionalLong.of(9),OptionalInt.of(1));
         var refusal=new OverlappingInitReport.Init("old",ActionId.legacy(2),ActionId.legacy(1),47,OptionalLong.empty(),OptionalInt.empty());
         var probe=new OverlappingInitReport.Probe("old",ActionId.legacy(3),List.of(47,47,47));var skipped=new OverlappingInitReport.Probe("old",ActionId.legacy(3),List.of());
@@ -62,7 +60,7 @@ final class ReceiptAdmissionCases {
         reject(()->ActorReceiptFamilies.keyed(plan,List.of(p,new KeyedBatchReport.Receipt("reader",ActionId.legacy(2),List.of(a,new KeyedBatchReport.Record(3,0,"wrong","b"))))));
     }
     static void coordinator(){
-        var plan=actions(new LookupCoordinator("probe",CoordinatorKind.GROUP,4,List.of(new CoordinatorKey("g",0)),false,BOUND),new BindGroupCoordinator("member","probe",ActionRef.legacy(1),BOUND),new LookupCoordinator("probe",CoordinatorKind.TRANSACTION,3,List.of(new CoordinatorKey("txn",0)),false,BOUND),new InitAtCoordinator("probe",ActionRef.legacy(3),"txn",CoordinatorRoute.OTHER,16,BOUND));
+        var plan=actions(new LookupCoordinator("probe",CoordinatorKind.GROUP,4,List.of("g"),false,BOUND),new BindGroupCoordinator("member","probe",ActionRef.legacy(1),BOUND),new LookupCoordinator("probe",CoordinatorKind.TRANSACTION,3,List.of("txn"),false,BOUND),new InitAtCoordinator("probe",ActionRef.legacy(3),"txn",CoordinatorRoute.OTHER,BOUND));
         var g=new CoordinatorDiscoveryReport.Lookup("probe",ActionId.legacy(1),CoordinatorKind.GROUP,4,1,List.of(),List.of(new CoordinatorDiscoveryReport.Key("g",0,0,"zero:9092")));
         var t=new CoordinatorDiscoveryReport.Lookup("probe",ActionId.legacy(3),CoordinatorKind.TRANSACTION,3,1,List.of(),List.of(new CoordinatorDiscoveryReport.Key("txn",0,0,"zero:9092")));
         var init=new CoordinatorDiscoveryReport.Init("probe",ActionId.legacy(4),ActionId.legacy(3),"txn",1,16,"one:9092");
@@ -75,7 +73,7 @@ final class ReceiptAdmissionCases {
         reject(()->ActorReceiptFamilies.groupBindings(plan,Map.of("member","g"),List.of(g,t),List.of(new CoordinatorDiscoveryReport.GroupBinding("member",ActionId.legacy(2),"probe",ActionId.legacy(1),"g",0,"other:9092"))));
     }
     static void external(){
-        var plan=PlanBuilder.legacy("topic",List.of(Actor.external("writer"),Actor.wire("wire")),List.of(new ExternalOpen("writer","native-profile",ExternalRole.PRODUCER,0,BOUND),new ExternalSend("writer",List.of("r0"),BOUND,true),new ExternalFinish("writer",List.of(),BOUND),new Open("wire"),new ProbeApiVersions("wire",List.of(0),BOUND),new Close("wire")));
+        var plan=PlanBuilder.legacy("topic",List.of(Actor.external("writer"),Actor.wire("wire")),List.of(new ExternalOpen("writer","native-profile",ExternalRole.PRODUCER,0,BOUND),new ExternalSend("writer",List.of("r0"),BOUND,true),new ExternalFinish("writer",BOUND),new Open("wire"),new ProbeApiVersions("wire",List.of(0),BOUND),new Close("wire")));
         var open=new ExternalNativeReport.Receipt("writer",ActionId.legacy(1),"native-profile",true,List.of(),List.of());
         var sent=new ExternalNativeReport.Receipt("writer",ActionId.legacy(2),"native-profile",true,List.of("r0"),List.of("r0"));
         var finished=new ExternalNativeReport.Receipt("writer",ActionId.legacy(3),"native-profile",true,List.of(),List.of());
@@ -89,38 +87,44 @@ final class ReceiptAdmissionCases {
         reject(()->ActorReportContract.validateJava(plan,new ActorReportContract.Completion(ordinals,actors,List.of(new ExternalNativeReport(List.of(open,sent,finished)),versions,new BatchOffsetFetchReport(List.of(new BatchOffsetFetchReport.Receipt("wire",ActionId.legacy(5),List.of(new GroupOffsetResult("g",0,OptionalLong.of(0))))))))));
     }
     static void epoch(){
-        var plan=actions(new CaptureLeaderEpoch("wire",0,Optional.empty(),0,BOUND),new CaptureLeaderEpoch("wire",0,Optional.of(ActionRef.legacy(1)),1,BOUND),new EpochEndOffset("wire",0,ActionRef.legacy(2),ActionRef.legacy(1),3,BOUND));
+        var plan=actions(new CaptureLeaderEpoch("wire",0,Optional.empty(),0,BOUND),new CaptureLeaderEpoch("wire",0,Optional.of(ActionRef.legacy(1)),1,BOUND),new EpochEndOffset("wire",0,ActionRef.legacy(2),ActionRef.legacy(1),BOUND));
         var a=new LeaderEpochReport.Capture("wire",ActionId.legacy(1),0,0,5,"1".repeat(32));var b=new LeaderEpochReport.Capture("wire",ActionId.legacy(2),0,1,6,"1".repeat(32));
         var result=new LeaderEpochReport.Result(0,5,3);var query=new LeaderEpochReport.Query("wire",ActionId.legacy(3),6,5,result,result);
         pass(()->ActorReceiptFamilies.leaderEpoch(plan,List.of(a,b),List.of(query)));
         reject(()->ActorReceiptFamilies.leaderEpoch(plan,List.of(a,b),List.of()));
         reject(()->ActorReceiptFamilies.leaderEpoch(plan,List.of(b,a),List.of(query)));
-        reject(()->ActorReceiptFamilies.leaderEpoch(plan,List.of(a,b),List.of(new LeaderEpochReport.Query("wire",ActionId.legacy(3),6,5,result,new LeaderEpochReport.Result(0,5,4)))));
         reject(()->ActorReceiptFamilies.leaderEpoch(plan,List.of(a,new LeaderEpochReport.Capture("wire",ActionId.legacy(2),0,1,7,"1".repeat(32))),List.of(query)));
     }
     static void outstanding(){
-        var plan=actions(new MemberRequest("member",MemberOperation.HEARTBEAT,"member","member",25,false,BOUND),new StartRawProduce("writer",0,"v",100,BOUND),new AwaitRawProduce("writer",ActionRef.legacy(2),7,BOUND));
+        var plan=actions(new MemberRequest("member",MemberOperation.HEARTBEAT,"member","member",false,BOUND),new StartRawProduce("writer",0,"v",100,BOUND),new AwaitRawProduce("writer",ActionRef.legacy(2),BOUND));
         var member=new OutstandingRequestReport.Member("member",ActionId.legacy(1),"id",OptionalInt.of(2),25,"",OptionalInt.empty());
         var raw=new OutstandingRequestReport.Raw("writer",ActionId.legacy(2),OptionalInt.of(7),false,0,0,0,100);
         var closed=new OutstandingRequestReport.Raw("writer",ActionId.legacy(2),OptionalInt.empty(),true,0,1,1,100);
         pass(()->ActorReceiptFamilies.outstanding(plan,List.of(member),List.of(raw)));
         pass(()->ActorReceiptFamilies.outstanding(plan,List.of(member),List.of(closed)));
         reject(()->ActorReceiptFamilies.outstanding(plan,List.of(member),List.of()));
-        reject(()->ActorReceiptFamilies.outstanding(plan,List.of(member),List.of(new OutstandingRequestReport.Raw("writer",ActionId.legacy(2),OptionalInt.of(6),false,0,0,0,100))));
+        // a response other than the one the experiment expects is an honest observation: admitted, judged by the RawDisconnectOracle
+        pass(()->ActorReceiptFamilies.outstanding(plan,List.of(member),List.of(new OutstandingRequestReport.Raw("writer",ActionId.legacy(2),OptionalInt.of(6),false,0,0,0,100))));
         reject(()->ActorReceiptFamilies.outstanding(plan,List.of(member),List.of(new OutstandingRequestReport.Raw("writer",ActionId.legacy(2),OptionalInt.of(7),false,0,0,0,BOUND))));
         reject(()->ActorReceiptFamilies.outstanding(plan,List.of(new OutstandingRequestReport.Member("member",ActionId.legacy(1),"id",OptionalInt.empty(),25,"",OptionalInt.empty())),List.of(raw)));
     }
     static void transaction(){
-        var plan=actions(new ResolveTransaction("writer",Optional.empty(),0,0,BOUND,false,BOUND,true),new SettleTransaction("writer",ActionRef.legacy(1)),new RecoverTransaction("next","writer",ActionRef.legacy(1),Optional.of(new ActorWorkload.Record(new Fixed(0),"v")),"","",BOUND),new ReadValuesWindow(0,ReadIsolation.READ_COMMITTED,List.of("v"),BOUND,Set.of(),"read"));
-        var committed=new TransactionResolutionReport.Resolution("writer",ActionId.legacy(1),false,"",true,true,"",false,"",Optional.of(ActionId.legacy(2)));
-        var failed=new TransactionResolutionReport.Resolution("writer",ActionId.legacy(1),false,"",true,false,"error",true,"",Optional.of(ActionId.legacy(2)));
-        var skipped=new TransactionResolutionReport.Recovery("next",ActionId.legacy(3),ActionId.legacy(1),true,false);var recovered=new TransactionResolutionReport.Recovery("next",ActionId.legacy(3),ActionId.legacy(1),false,true);
+        var plan=actions(new ResolveTransaction("writer",Optional.empty(),0,0,BOUND,false,BOUND),new SettleTransaction("writer",ActionRef.legacy(1)),new RecoverTransaction("next","writer",ActionRef.legacy(1),Optional.of(new ActorWorkload.Record(new Fixed(0),"v")),"","",BOUND),new ReadValuesWindow(0,ReadIsolation.READ_COMMITTED,BOUND,"read"));
+        var committed=new TransactionResolutionReport.Resolution("writer",ActionId.legacy(1),false,"",true,true,"",false,"");
+        var failed=new TransactionResolutionReport.Resolution("writer",ActionId.legacy(1),false,"",true,false,"error",true,"");
+        var skipped=new TransactionResolutionReport.Recovery("next",ActionId.legacy(3),ActionId.legacy(1),true,false,"");var recovered=new TransactionResolutionReport.Recovery("next",ActionId.legacy(3),ActionId.legacy(1),false,true,"");
         pass(()->ActorReceiptFamilies.transactionResolution(plan,List.of(committed),List.of(skipped)));
         pass(()->ActorReceiptFamilies.transactionResolution(plan,List.of(failed),List.of(recovered)));
         reject(()->ActorReceiptFamilies.transactionResolution(plan,List.of(committed),List.of(recovered)));
         reject(()->ActorReceiptFamilies.transactionResolution(plan,List.of(failed),List.of(skipped)));
         reject(()->ActorReceiptFamilies.transactionResolution(plan,List.of(committed),List.of()));
-        reject(()->ActorReceiptFamilies.transactionResolution(plan,List.of(new TransactionResolutionReport.Resolution("writer",ActionId.legacy(1),false,"",true,false,"error",true,"abort failed",Optional.of(ActionId.legacy(2)))),List.of(recovered)));
+        // a recovery that reprocesses an input consumes exactly the input the request names: another value is an invalid report (never a failed session), a skipped one consumes none
+        var reprocess=actions(new ResolveTransaction("writer",Optional.empty(),0,0,BOUND,false,BOUND),new SettleTransaction("writer",ActionRef.legacy(1)),new RecoverTransaction("next","writer",ActionRef.legacy(1),Optional.empty(),"in","out",BOUND));
+        pass(()->ActorReceiptFamilies.transactionResolution(reprocess,List.of(failed),List.of(new TransactionResolutionReport.Recovery("next",ActionId.legacy(3),ActionId.legacy(1),false,true,"in"))));
+        reject(()->ActorReceiptFamilies.transactionResolution(reprocess,List.of(failed),List.of(new TransactionResolutionReport.Recovery("next",ActionId.legacy(3),ActionId.legacy(1),false,true,"other"))));
+        reject(()->ActorReceiptFamilies.transactionResolution(reprocess,List.of(failed),List.of(new TransactionResolutionReport.Recovery("next",ActionId.legacy(3),ActionId.legacy(1),false,true,""))));
+        // a failed abort is an honest observation: admitted, judged by ActionAnswerOracle.ResolutionAbort
+        pass(()->ActorReceiptFamilies.transactionResolution(plan,List.of(new TransactionResolutionReport.Resolution("writer",ActionId.legacy(1),false,"",true,false,"error",true,"abort failed")),List.of(recovered)));
     }
     static void catalogue(){
         var supported=Catalogue.list().stream().filter(e->e.actorWorkload().map(ActorReportContract::supportsJava).orElse(false)).toList();
