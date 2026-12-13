@@ -2796,7 +2796,7 @@ message ActorWireProduce {
   uint32 partition = 2;
   uint32 version = 3;
   string value = 4;
-  optional int32 expected_error = 5;
+  reserved 5; reserved "expected_error"; // the response it must have is the definition's ActorWireAssertion, never the request (#525, S21)
   uint32 timeout_millis = 6;
   string topic = 7; // scenario.topic-addressing.v1; empty is the primary topic
 }
@@ -2849,8 +2849,8 @@ message ActorOffsetRequest { string actor = 1; string group = 2; OffsetMode mode
 message ActorGroupExchange {
   string actor = 1;
   ClassicGroupOperation operation = 2;
-  optional int32 expected_error = 3;
-  optional int64 offset = 4;
+  reserved 3; reserved "expected_error"; // the response it must have is the definition's ActorWireAssertion, never the request (#525, S21)
+  optional int64 offset = 4; // COMMIT only: the offset the commit asks for; a FETCH states the offset it must answer in its ActorWireAssertion
   bool memberless = 5;
   uint32 timeout_millis = 6;
   string coordinator_witness = 7; // DISCOVER: compare returned node with this independent topology witness
@@ -2882,21 +2882,13 @@ enum ClassicTransactionOperation {
   CLASSIC_TRANSACTION_OPERATION_PRODUCE = 4;
   CLASSIC_TRANSACTION_OPERATION_END = 5;
 }
-enum WireOutcome {
-  WIRE_OUTCOME_UNSPECIFIED = 0;
-  WIRE_OUTCOME_EXACT = 1;
-  WIRE_OUTCOME_NONZERO = 2;
-  WIRE_OUTCOME_ANY = 3;
-}
 message ActorTransactionExchange {
   string actor = 1;
   ClassicTransactionOperation operation = 2;
-  WireOutcome outcome = 3;
-  optional int32 error_code = 4; // EXACT only, including zero
+  reserved 3, 4, 8; reserved "outcome", "error_code", "require_new_identity"; // the response it must have is the definition's ActorWireAssertion, never the request (#525, S21)
   string value = 5;
   optional bool commit = 6; // END only
   uint32 epoch_delta = 7; // deliberate invalid-epoch probe
-  bool require_new_identity = 8; // successful INIT differs from previous tuple
   uint32 timeout_millis = 9;
   optional uint32 version = 10; // explicit v1 for INIT or END; absence retains v3
   optional uint32 transaction_timeout_millis = 11; // INIT only; absence retains 60000
@@ -2917,13 +2909,11 @@ message ActorWirePartitionRead {
   PartitionReadOperation operation = 3;
   uint32 version = 4;
   optional int32 current_epoch = 5;
-  optional int32 expected_error = 6;
+  reserved 6; reserved "expected_error"; // the response it must have is the definition's ActorWireAssertion, never the request (#525, S21)
   uint32 timeout_millis = 7;
   ActionRef metadata = 108 [(legacy_ordinal) = {name: "metadata_ordinal" number: 8}]; // explicit preceding Metadata observation, Fetch v13
   int64 fetch_offset = 9;
-  optional int64 expected_high_watermark = 10;
-  bool require_records = 11;
-  string required_token = 12;
+  reserved 10, 11, 12; reserved "expected_high_watermark", "require_records", "required_token"; // the extent it must show is the definition's TopicIdFetchAssertion (#525, S21)
   string topic = 13; // scenario.topic-addressing.v1; empty is the primary topic
   reserved 8; reserved "metadata_ordinal";
 }
@@ -2980,7 +2970,7 @@ message ActorWireListOffset {
   uint32 partition = 2;
   uint32 version = 3;
   optional int64 timestamp = 4;
-  optional int64 expected_offset = 5;
+  reserved 5; reserved "expected_offset"; // the response it must have is the definition's ActorWireAssertion, never the request (#525, S21)
   uint32 timeout_millis = 6;
   string topic = 7; // scenario.topic-addressing.v1; empty is the primary topic
 }
@@ -5080,15 +5070,26 @@ message ActorWireObservation {
   ActorWireKind kind = 2;
   repeated int32 error_codes = 3;
   optional int64 offset = 4;
+  optional int64 producer_id = 5;     // a successful transaction INIT only: the identity the response issued
+  optional int32 producer_epoch = 6;  // set exactly when producer_id is
   reserved 1; reserved "action_ordinal";
 }
 
-// Feature scenario.actor-wire-response.v1: the exact-wire responses a typed plan declares, derived from the plan. EXACT: the received
+// Feature scenario.actor-wire-response.v1: the exact-wire responses a typed plan declares, as the definition states them (#525, S21: the
+// request holds no expectation). EXACT: the received
 // codes equal `error_codes`. NONZERO: the single received code is not zero. ANY: the single received code is not judged (only that a
 // response was received). When `offset` is set the response must have answered exactly it. A response that is not reported is never
 // judged: the run is INVALID, naming the missing response.
 message ActorWireAssertion {
   repeated ActorWireExpectation responses = 1;
+  repeated ActorWireDistinctIdentity distinct_identities = 2;
+}
+
+// The identity issued to the InitProducerId answered to `later` must differ from the one issued to `earlier` (both successful, both reported
+// with their identity); a response reported without its identity is missing evidence, never a pass.
+message ActorWireDistinctIdentity {
+  ActionRef later = 1;
+  ActionRef earlier = 2;
 }
 
 enum ActorWireMatch {

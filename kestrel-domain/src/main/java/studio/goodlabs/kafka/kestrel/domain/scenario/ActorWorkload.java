@@ -200,12 +200,12 @@ public record ActorWorkload(String topic, List<Actor> actors, List<PlannedAction
             Objects.requireNonNull(lookup);if(key.isBlank() || expectedError<0 || expectedError>Short.MAX_VALUE)throw new IllegalArgumentException("invalid coordinator-bound InitProducerID");
         }
     }
-    /** Exact ListOffsets success, with explicit earliest/latest timestamp and actual offset. */
-    public record WireListOffset(String actor,int partition,int version,long timestamp,long expectedOffset,int timeoutMillis,TopicRef topic) implements Action {
-        public WireListOffset(String actor,int partition,int version,long timestamp,long expectedOffset,int timeoutMillis){this(actor,partition,version,timestamp,expectedOffset,timeoutMillis,TopicRef.primary());}
+    /** Exact ListOffsets request, with explicit earliest/latest timestamp. What it must answer is the definition's {@link studio.goodlabs.kafka.kestrel.domain.assertion.ActorWireOracle}, not the request. */
+    public record WireListOffset(String actor,int partition,int version,long timestamp,int timeoutMillis,TopicRef topic) implements Action {
+        public WireListOffset(String actor,int partition,int version,long timestamp,int timeoutMillis){this(actor,partition,version,timestamp,timeoutMillis,TopicRef.primary());}
         public WireListOffset {
             Objects.requireNonNull(topic); name(actor); timeout(timeoutMillis);
-            if(partition<0 || !protocolVersion(version) || (timestamp!= -1 && timestamp!= -2) || expectedOffset<0) throw new IllegalArgumentException("invalid ListOffsets query");
+            if(partition<0 || !protocolVersion(version) || (timestamp!= -1 && timestamp!= -2)) throw new IllegalArgumentException("invalid ListOffsets query");
         }
     }
     /** Native polling expectations for recovery and diagnostic attempts. A single-call attempt claims no delivery result. */
@@ -494,44 +494,40 @@ public record ActorWorkload(String topic, List<Actor> actors, List<PlannedAction
         public NativeTimedProduce{name(actor);Objects.requireNonNull(value);Objects.requireNonNull(maximumExclusiveMillis);Objects.requireNonNull(observedThrottleMillis);timeout(timeoutMillis);if(partition<0 || minimumMillis<0 || minimumMillis>=timeoutMillis || maximumExclusiveMillis.isPresent() && (maximumExclusiveMillis.getAsInt()<=minimumMillis || maximumExclusiveMillis.getAsInt()>timeoutMillis) || observedThrottleMillis.orElse(1)<=0)throw new IllegalArgumentException("invalid native timing expectation");}
     }
     /** Single non-idempotent batch, in the record format its Produce version requires, on an exact-version connection to the advertised leader.
-     * No retries or downgrade; an explicit per-partition error response is required. Whether the target supports the version is judged at preflight ({@link ExactWireVersions}). */
-    public record WireProduce(String actor, int partition, int version, String value, int expectedError, int timeoutMillis, TopicRef topic) implements Action {
-        public WireProduce(String actor, int partition, int version, String value, int expectedError, int timeoutMillis) { this(actor,partition,version,value,expectedError,timeoutMillis,TopicRef.primary()); }
+     * No retries or downgrade; the explicit per-partition error of the response is reported and judged against what the definition states. Whether the target supports the version is judged at preflight ({@link ExactWireVersions}). */
+    public record WireProduce(String actor, int partition, int version, String value, int timeoutMillis, TopicRef topic) implements Action {
+        public WireProduce(String actor, int partition, int version, String value, int timeoutMillis) { this(actor,partition,version,value,timeoutMillis,TopicRef.primary()); }
         public WireProduce {
             Objects.requireNonNull(topic); name(actor); Objects.requireNonNull(value); timeout(timeoutMillis);
-            if(partition<0 || !protocolVersion(version) || expectedError<Short.MIN_VALUE || expectedError>Short.MAX_VALUE)
+            if(partition<0 || !protocolVersion(version))
                 throw new IllegalArgumentException("invalid exact Produce exchange");
         }
     }
     public enum PartitionReadOperation { FETCH, LIST_OFFSETS }
-    /** Name-addressed partition request, with explicit version and epoch. */
-    public record WirePartitionRead(String actor,int partition,PartitionReadOperation operation,int version,int currentEpoch,int expectedError,int timeoutMillis,Optional<ActionRef> metadata,long fetchOffset,OptionalLong expectedHighWatermark,boolean requireRecords,String requiredToken,TopicRef topic) implements Action {
-        public WirePartitionRead(String actor,int partition,PartitionReadOperation operation,int version,int currentEpoch,int expectedError,int timeoutMillis,Optional<ActionRef> metadata,long fetchOffset,OptionalLong expectedHighWatermark,boolean requireRecords,String requiredToken){this(actor,partition,operation,version,currentEpoch,expectedError,timeoutMillis,metadata,fetchOffset,expectedHighWatermark,requireRecords,requiredToken,TopicRef.primary());}
+    /** Name-addressed partition request, with explicit version and epoch. Its answer (the error, and for Fetch v13 the extent: high watermark, records and token) is judged by the definition's own assertions, never by the request. */
+    public record WirePartitionRead(String actor,int partition,PartitionReadOperation operation,int version,int currentEpoch,int timeoutMillis,Optional<ActionRef> metadata,long fetchOffset,TopicRef topic) implements Action {
+        public WirePartitionRead(String actor,int partition,PartitionReadOperation operation,int version,int currentEpoch,int timeoutMillis,Optional<ActionRef> metadata,long fetchOffset){this(actor,partition,operation,version,currentEpoch,timeoutMillis,metadata,fetchOffset,TopicRef.primary());}
         @Override public List<Reference> references(){return metadata.map(r->List.of(new Reference(r,WireMetadata.class))).orElse(List.of());}
-        public WirePartitionRead(String actor,int partition,PartitionReadOperation operation,int version,int currentEpoch,int expectedError,int timeoutMillis){this(actor,partition,operation,version,currentEpoch,expectedError,timeoutMillis,Optional.empty(),0,OptionalLong.empty(),false,"",TopicRef.primary());}
+        public WirePartitionRead(String actor,int partition,PartitionReadOperation operation,int version,int currentEpoch,int timeoutMillis){this(actor,partition,operation,version,currentEpoch,timeoutMillis,Optional.empty(),0,TopicRef.primary());}
         public WirePartitionRead {
-            Objects.requireNonNull(expectedHighWatermark);Objects.requireNonNull(requiredToken);Objects.requireNonNull(metadata);Objects.requireNonNull(topic);
-            if(version==13){if(operation!=PartitionReadOperation.FETCH || metadata.isEmpty() || fetchOffset<0 || expectedHighWatermark.orElse(0)<0 || expectedError!=0 && (expectedHighWatermark.isPresent() || requireRecords || !requiredToken.isEmpty()) || !requiredToken.isEmpty() && !requireRecords || requiredToken.length()>128)throw new IllegalArgumentException("invalid explicit topic-ID Fetch");}
-            else if(metadata.isPresent() || fetchOffset!=0 || expectedHighWatermark.isPresent() || requireRecords || !requiredToken.isEmpty())throw new IllegalArgumentException("explicit identity and extent require Fetch v13");
+            Objects.requireNonNull(metadata);Objects.requireNonNull(topic);
+            if(version==13){if(operation!=PartitionReadOperation.FETCH || metadata.isEmpty() || fetchOffset<0)throw new IllegalArgumentException("invalid explicit topic-ID Fetch");}
+            else if(metadata.isPresent() || fetchOffset!=0)throw new IllegalArgumentException("explicit identity and extent require Fetch v13");
             name(actor); Objects.requireNonNull(operation); timeout(timeoutMillis);
-            if(partition<0 || currentEpoch< -1 || expectedError<0 || expectedError>Short.MAX_VALUE || !protocolVersion(version)) throw new IllegalArgumentException("invalid exact partition read");
+            if(partition<0 || currentEpoch< -1 || !protocolVersion(version)) throw new IllegalArgumentException("invalid exact partition read");
         }
     }
     /** Exact classic protocol requests. The member identity belongs to the actor, not its socket.
      * DISCOVER reconnects via the advertised coordinator; all other operations use that socket.
      * JOIN_STABLE and SYNC_OR_REJOIN are explicitly bounded client recovery algorithms. */
     public enum GroupOperation { DISCOVER, JOIN_PHASE_ONE, JOIN, JOIN_STABLE, SYNC, SYNC_OR_REJOIN, HEARTBEAT, LEAVE, COMMIT, FETCH }
-    public record GroupExchange(String actor, GroupOperation operation, int expectedError, OptionalLong offset, boolean memberless, int timeoutMillis, String coordinatorWitness) implements Action {
+    /** The request of one classic group exchange; {@code offset} is the offset a COMMIT asks to commit. What the answer must be (the error and, for a FETCH, the offset) is the definition's assertion. */
+    public record GroupExchange(String actor, GroupOperation operation, OptionalLong offset, boolean memberless, int timeoutMillis, String coordinatorWitness) implements Action {
         public GroupExchange {
             name(actor); Objects.requireNonNull(operation); Objects.requireNonNull(offset); Objects.requireNonNull(coordinatorWitness); timeout(timeoutMillis);
             if ((operation==GroupOperation.DISCOVER)==coordinatorWitness.isBlank()) throw new IllegalArgumentException("discovery must name a topology witness");
-            if(expectedError<0 || expectedError>Short.MAX_VALUE) throw new IllegalArgumentException("invalid group error");
-            boolean needsOffset=operation==GroupOperation.COMMIT || operation==GroupOperation.FETCH && expectedError==0;
-            if(needsOffset!=offset.isPresent() || offset.isPresent() && offset.getAsLong()<0 || memberless && operation!=GroupOperation.COMMIT)
+            if((operation==GroupOperation.COMMIT)!=offset.isPresent() || offset.isPresent() && offset.getAsLong()<0 || memberless && operation!=GroupOperation.COMMIT)
                 throw new IllegalArgumentException("invalid group offset/memberless fields");
-            if((operation==GroupOperation.DISCOVER || operation==GroupOperation.JOIN_STABLE || operation==GroupOperation.SYNC_OR_REJOIN) && expectedError!=0
-                    || operation==GroupOperation.JOIN_PHASE_ONE && expectedError!=79)
-                throw new IllegalArgumentException("invalid group recovery expectation");
         }
     }
     /** A deliberately non-success-only application observation. Retry is allowed only when the final outcome must succeed. */
@@ -562,7 +558,6 @@ public record ActorWorkload(String topic, List<Actor> actors, List<PlannedAction
      * DISCOVER opens the advertised coordinator and leader connections; INIT adopts only a successful response.
      * ENROL, PRODUCE and END reuse the current tuple; only successful Produce advances its sequence. */
     public enum TransactionOperation { DISCOVER, INIT, ENROL, PRODUCE, END }
-    public enum WireOutcome { EXACT, NONZERO, ANY }
     /** Route of a native exact-version probe, independently resolved before the exchange. */
     public enum ProbeRoute { ANY_BROKER, LEADER, GROUP_COORDINATOR, TRANSACTION_COORDINATOR, CONNECTION_LOCAL }
     /** The same minimal protocol operation on two independent, initially unused single-partition namespaces.
@@ -588,20 +583,16 @@ public record ActorWorkload(String topic, List<Actor> actors, List<PlannedAction
         @Override public List<Reference> references(){return List.of(new Reference(start,StartTransactionInit.class));} }
     /** If the old init succeeded, use only its actual tuple to probe enrol, Produce and commit. A rejected init must not send these operations. */
     public record ProbeSupersededTransaction(String actor,String peerActor,String value,int timeoutMillis) implements Action {public ProbeSupersededTransaction{name(actor);name(peerActor);timeout(timeoutMillis);if(actor.equals(peerActor)||value.isBlank())throw new IllegalArgumentException("invalid superseded transaction probe");}}
-    public record TransactionExchange(String actor, TransactionOperation operation, WireOutcome outcome, int errorCode,
-                                      String value, Optional<Boolean> commit, int epochDelta, boolean requireNewIdentity, int timeoutMillis, OptionalInt version, OptionalInt transactionTimeoutMillis) implements Action {
-        public TransactionExchange(String actor,TransactionOperation operation,WireOutcome outcome,int errorCode,String value,Optional<Boolean> commit,int epochDelta,boolean requireNewIdentity,int timeoutMillis,OptionalInt version) {this(actor,operation,outcome,errorCode,value,commit,epochDelta,requireNewIdentity,timeoutMillis,version,OptionalInt.empty());}
-        public TransactionExchange(String actor,TransactionOperation operation,WireOutcome outcome,int errorCode,String value,Optional<Boolean> commit,int epochDelta,boolean requireNewIdentity,int timeoutMillis) {this(actor,operation,outcome,errorCode,value,commit,epochDelta,requireNewIdentity,timeoutMillis,OptionalInt.empty());}
+    public record TransactionExchange(String actor, TransactionOperation operation, String value, Optional<Boolean> commit, int epochDelta, int timeoutMillis, OptionalInt version, OptionalInt transactionTimeoutMillis) implements Action {
+        public TransactionExchange(String actor,TransactionOperation operation,String value,Optional<Boolean> commit,int epochDelta,int timeoutMillis,OptionalInt version) {this(actor,operation,value,commit,epochDelta,timeoutMillis,version,OptionalInt.empty());}
+        public TransactionExchange(String actor,TransactionOperation operation,String value,Optional<Boolean> commit,int epochDelta,int timeoutMillis) {this(actor,operation,value,commit,epochDelta,timeoutMillis,OptionalInt.empty());}
         public TransactionExchange {
             Objects.requireNonNull(version); Objects.requireNonNull(transactionTimeoutMillis);
             if(transactionTimeoutMillis.isPresent() && (operation!=TransactionOperation.INIT || transactionTimeoutMillis.getAsInt()<1 || transactionTimeoutMillis.getAsInt()>120000))throw new IllegalArgumentException("invalid transaction timeout");
             if(version.isPresent() && (version.getAsInt()!=1 || operation!=TransactionOperation.INIT && operation!=TransactionOperation.END))throw new IllegalArgumentException("explicit v1 is supported only for InitProducerID and EndTxn");
-            name(actor); Objects.requireNonNull(operation); Objects.requireNonNull(outcome); Objects.requireNonNull(value); Objects.requireNonNull(commit); timeout(timeoutMillis);
-            if(errorCode<0 || errorCode>Short.MAX_VALUE || outcome!=WireOutcome.EXACT && errorCode!=0 ||
-                    (operation==TransactionOperation.END)!=commit.isPresent() || operation!=TransactionOperation.END && epochDelta!=0 || epochDelta<0 || epochDelta>100 ||
-                    operation!=TransactionOperation.PRODUCE && !value.isEmpty() || operation==TransactionOperation.PRODUCE && value.isEmpty() ||
-                    requireNewIdentity && (operation!=TransactionOperation.INIT || outcome!=WireOutcome.EXACT || errorCode!=0) ||
-                    (operation==TransactionOperation.DISCOVER || operation==TransactionOperation.INIT || operation==TransactionOperation.ENROL) && (outcome!=WireOutcome.EXACT || errorCode!=0))
+            name(actor); Objects.requireNonNull(operation); Objects.requireNonNull(value); Objects.requireNonNull(commit); timeout(timeoutMillis);
+            if((operation==TransactionOperation.END)!=commit.isPresent() || operation!=TransactionOperation.END && epochDelta!=0 || epochDelta<0 || epochDelta>100 ||
+                    operation!=TransactionOperation.PRODUCE && !value.isEmpty() || operation==TransactionOperation.PRODUCE && value.isEmpty())
                 throw new IllegalArgumentException("invalid classic transaction exchange");
         }
     }
@@ -951,7 +942,7 @@ public record ActorWorkload(String topic, List<Actor> actors, List<PlannedAction
             } else if(action instanceof WirePartitionRead a) {
                 active(declarations,opened,closed,a.actor(),Role.WIRE);
                 if(!routedTo(a.actor(),wireRoutes,wireRouteTopics,a.topic().resolve(topic),a.partition())) throw new IllegalArgumentException("wire read requires declared route");
-                if(a.version()==13 && (!(planById.get(a.metadata().orElseThrow().id()) instanceof WireMetadata m) || !m.topic().equals(a.topic().resolve(topic)) || m.version()<10 || m.expectedTopicError()!=0 || m.partitions().stream().noneMatch(x->x.partition()==a.partition() && x.error()==0)))throw new IllegalArgumentException("Fetch requires preceding successful Metadata identity of the addressed topic");
+                if(a.version()==13 && (!(planById.get(a.metadata().orElseThrow().id()) instanceof WireMetadata m) || !m.topic().equals(a.topic().resolve(topic)) || m.version()<10))throw new IllegalArgumentException("Fetch requires preceding successful Metadata identity of the addressed topic");
             } else if(action instanceof GroupExchange a) {
                 if((memberPending.containsKey(a.actor()) || offsetPending.containsKey(a.actor())))throw new IllegalArgumentException("group connection has outstanding member request");
                 active(declarations,opened,closed,a.actor(),Role.CLASSIC_GROUP_WIRE);
@@ -961,12 +952,12 @@ public record ActorWorkload(String topic, List<Actor> actors, List<PlannedAction
                     switch(a.operation()) {
                         case JOIN_PHASE_ONE -> { if(!groupMembers.add(a.actor())) throw new IllegalArgumentException("member already issued"); }
                         case JOIN, JOIN_STABLE -> {
-                            if(!groupMembers.contains(a.actor()) && (a.operation()!=GroupOperation.JOIN || a.expectedError()==0)) throw new IllegalArgumentException("successful join before member identity");
-                            if(a.expectedError()==0) joinedMembers.add(a.actor());
+                            joinedMembers.add(a.actor());
                         }
                         case SYNC, SYNC_OR_REJOIN, HEARTBEAT, LEAVE -> {
                             if(!joinedMembers.contains(a.actor())) throw new IllegalArgumentException("group operation before successful join");
-                            if(a.operation()==GroupOperation.LEAVE && a.expectedError()==0) { joinedMembers.remove(a.actor()); groupMembers.remove(a.actor()); }
+                            // The member identity ends with a leave whatever the answer: a refused leave and a later one name the same member, and a join after either asks for a new identity.
+                            if(a.operation()==GroupOperation.LEAVE) groupMembers.remove(a.actor());
                         }
                         case COMMIT -> { if(!a.memberless() && !joinedMembers.contains(a.actor())) throw new IllegalArgumentException("member commit before successful join"); }
                         case FETCH -> { }
@@ -998,14 +989,14 @@ public record ActorWorkload(String topic, List<Actor> actors, List<PlannedAction
                 switch(a.operation()) {
                     case DISCOVER -> { if(!txnConnections.add(a.actor())) throw new IllegalArgumentException("transaction route already opened"); }
                     case INIT -> {
-                        if(!txnConnections.contains(a.actor()) || a.requireNewIdentity() && !txnIdentities.contains(a.actor())) throw new IllegalArgumentException("init before route or no previous identity");
+                        if(!txnConnections.contains(a.actor())) throw new IllegalArgumentException("init before route");
                         txnIdentities.add(a.actor()); txnEnrolled.remove(a.actor());
                     }
                     case ENROL -> { if(!txnIdentities.contains(a.actor())) throw new IllegalArgumentException("enrol before init"); txnEnrolled.add(a.actor()); }
                     case PRODUCE -> { if(!txnEnrolled.contains(a.actor())) throw new IllegalArgumentException("produce before enrolment"); }
                     case END -> {
                         if(!txnIdentities.contains(a.actor())) throw new IllegalArgumentException("EndTxn before init");
-                        if(a.outcome()==WireOutcome.EXACT && a.errorCode()==0) txnEnrolled.remove(a.actor());
+                        txnEnrolled.remove(a.actor());
                     }
                 }
             } else if(action instanceof NoCommittedRecords) {

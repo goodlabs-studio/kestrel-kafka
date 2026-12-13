@@ -12,14 +12,12 @@ import java.util.Objects;
 import java.util.Optional;
 import studio.goodlabs.kafka.kestrel.domain.assertion.ActorReadOracle;
 import studio.goodlabs.kafka.kestrel.domain.assertion.ClientOperationOracle;
-import studio.goodlabs.kafka.kestrel.domain.assertion.ActorWireOracle;
 import studio.goodlabs.kafka.kestrel.domain.assertion.Assertion;
 import studio.goodlabs.kafka.kestrel.domain.identity.ActionId;
 import studio.goodlabs.kafka.kestrel.domain.identity.ActionRef;
 import studio.goodlabs.kafka.kestrel.domain.outcome.ScenarioOutcome;
 import studio.goodlabs.kafka.kestrel.domain.scenario.ActionEffects;
 import studio.goodlabs.kafka.kestrel.domain.scenario.ActorReadAdmission;
-import studio.goodlabs.kafka.kestrel.domain.scenario.ActorWireAdmission;
 import studio.goodlabs.kafka.kestrel.domain.scenario.ClientOperationAdmission;
 import studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload;
 import studio.goodlabs.kafka.kestrel.domain.scenario.Derivation;
@@ -191,13 +189,10 @@ public final class ScenarioComposition {
 
     private static void rederive(List<Assertion> assertions, ActorWorkload before, ActorWorkload after) {
         var read = ActorReadAdmission.oracle(after);
-        var wire = ActorWireAdmission.oracle(after);
         var priorRead = ActorReadAdmission.oracle(before);
-        var priorWire = ActorWireAdmission.oracle(before);
         for (int i = 0; i < assertions.size(); i++) {
             var a = assertions.get(i);
             if (a instanceof ActorReadOracle && read.isPresent() && priorRead.map(a::equals).orElse(false)) assertions.set(i, read.get());
-            else if (a instanceof ActorWireOracle && wire.isPresent() && priorWire.map(a::equals).orElse(false)) assertions.set(i, wire.get());
         }
         if (read.isPresent() && assertions.stream().noneMatch(ActorReadOracle.class::isInstance)) assertions.add(read.get());
         // An inserted send must be judged too: the outcomes the definition already states stay as they are, in their order, and each new send is
@@ -213,7 +208,6 @@ public final class ScenarioComposition {
             var merged = new ClientOperationOracle(kept);
             if (at >= 0) assertions.set(at, merged); else assertions.add(merged);
         }
-        if (wire.isPresent() && assertions.stream().noneMatch(ActorWireOracle.class::isInstance)) assertions.add(wire.get());
     }
 
     /**

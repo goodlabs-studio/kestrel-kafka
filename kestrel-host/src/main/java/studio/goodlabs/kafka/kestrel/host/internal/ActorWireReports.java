@@ -51,8 +51,10 @@ final class ActorWireReports {
         var responses = new ArrayList<ActorWireReport.Response>();
         try {
             for (var wire : report.getWireResponsesList()) {
+                if (wire.hasProducerId() != wire.hasProducerEpoch()) throw new IllegalArgumentException("a producer identity states its id and its epoch");
                 responses.add(new ActorWireReport.Response(ActionRefs.idOf(wire.getAction()), kind(wire.getKind()), wire.getErrorCodesList(),
-                        wire.hasOffset() ? OptionalLong.of(wire.getOffset()) : OptionalLong.empty()));
+                        wire.hasOffset() ? OptionalLong.of(wire.getOffset()) : OptionalLong.empty(),
+                        wire.hasProducerId() ? java.util.Optional.of(new ActorWireReport.Response.Identity(wire.getProducerId(), wire.getProducerEpoch())) : java.util.Optional.empty()));
             }
             var actions = ReportActions.select(plan, ActorWireReports::isWire);
             ActorWireAdmission.validate(actions, responses);
@@ -66,6 +68,7 @@ final class ActorWireReports {
         var wire = RemoteProto.ActorWireObservation.newBuilder().setAction(ActionRefs.encode(response.action(), form)).setKind(wireKind(response.kind()))
                 .addAllErrorCodes(response.errors());
         response.offset().ifPresent(wire::setOffset);
+        response.identity().ifPresent(i -> wire.setProducerId(i.producerId()).setProducerEpoch(i.epoch()));
         return wire;
     }
 
@@ -91,6 +94,11 @@ final class ActorWireReports {
             responses.add(new ActorWireOracle.Expected(new studio.goodlabs.kafka.kestrel.domain.identity.ActionRef(ActionRefs.idOf(e.getAction())), kind(e.getKind()), match, errors,
                     e.hasOffset() ? OptionalLong.of(e.getOffset()) : OptionalLong.empty()));
         }
-        return new ActorWireOracle(responses);
+        var distinct = new ArrayList<ActorWireOracle.Distinct>();
+        for (var d : wire.getDistinctIdentitiesList()) {
+            distinct.add(new ActorWireOracle.Distinct(new studio.goodlabs.kafka.kestrel.domain.identity.ActionRef(ActionRefs.idOf(d.getLater())),
+                    new studio.goodlabs.kafka.kestrel.domain.identity.ActionRef(ActionRefs.idOf(d.getEarlier()))));
+        }
+        return new ActorWireOracle(responses, distinct);
     }
 }

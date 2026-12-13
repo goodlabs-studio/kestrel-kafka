@@ -67,9 +67,9 @@ func TestC221_aTypedPlansDeclaredWireResponsesAreJudgedFromTheClientsReportAndAn
 			{Kind: &remotev1.ActorAction_Open{Open: wire}},
 			{Kind: &remotev1.ActorAction_WireConnect{WireConnect: &remotev1.ActorWireConnect{Actor: "wire", Partition: 0, TimeoutMillis: 5000}}},
 			{Kind: &remotev1.ActorAction_WireListOffset{WireListOffset: &remotev1.ActorWireListOffset{Actor: "wire", Partition: 0, Version: 7,
-				Timestamp: &timestampEarliest, ExpectedOffset: &earliest, TimeoutMillis: 5000}}},
+				Timestamp: &timestampEarliest, TimeoutMillis: 5000}}},
 			{Kind: &remotev1.ActorAction_WireListOffset{WireListOffset: &remotev1.ActorWireListOffset{Actor: "wire", Partition: 0, Version: 7,
-				Timestamp: &timestampLatest, ExpectedOffset: &latest, TimeoutMillis: 5000}}},
+				Timestamp: &timestampLatest, TimeoutMillis: 5000}}},
 			{Kind: &remotev1.ActorAction_Close{Close: wire}},
 		}})
 	d.Assertions = []*remotev1.ScenarioAssertion{{Kind: &remotev1.ScenarioAssertion_ActorWire{ActorWire: &remotev1.ActorWireAssertion{Responses: []*remotev1.ActorWireExpectation{

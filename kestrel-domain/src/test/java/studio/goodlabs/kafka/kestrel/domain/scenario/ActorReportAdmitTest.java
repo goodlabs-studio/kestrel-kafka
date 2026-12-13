@@ -84,7 +84,8 @@ class ActorReportAdmitTest {
     @Test void aPlanIsAdmittedOnlyForTheActionsWhoseReceiptsTheContractCanEnforceOneAtATime() {
         assertTrue(ActorReportContract.admitsIncrementally(new ActorWorkload.Open("w")));
         assertTrue(ActorReportContract.admitsIncrementally(new ActorWorkload.Readback(ReadIsolation.READ_COMMITTED, List.of())));
-        assertFalse(ActorReportContract.admitsIncrementally(new ActorWorkload.WireProduce("wire", 0, 7, "v", 0, 1000)));
+        assertTrue(ActorReportContract.admitsIncrementally(new ActorWorkload.WireProduce("wire", 0, 7, "v", 1000)), "an exact-wire request holds no expectation, so its response is admitted as it is reported");
+        assertFalse(ActorReportContract.admitsIncrementally(new ActorWorkload.PollRecords("reader", java.util.List.of(new ActorWorkload.OffsetValue(0, 0, "v")), 0, 1000)));
         assertFalse(ActorReportContract.admitsIncrementally(new ActorWorkload.Checkpoint("c")), "a checkpoint is the engine's, never reported");
     }
 
@@ -102,6 +103,25 @@ class ActorReportAdmitTest {
         assertThrows(IllegalArgumentException.class, () -> ActorReportContract.admit(plan, meta, List.of()), "the answer was never reported");
         assertThrows(IllegalArgumentException.class, () -> ActorReportContract.admit(plan, meta, List.of(answer.apply(3))),
                 "an answer that is not the one the plan expects is refused even though the performer was never told it");
+    }
+
+    /**
+     * An exact-wire request is the input (#525, S21): the response a performer reports is admitted for its shape and attribution, whatever its error code,
+     * and whether that is the code the experiment requires is the definition's assertion, so a refusal is an honest observation and never an invalid report.
+     */
+    @Test void anExactWireResponseIsAdmittedAsItIsReportedWhateverItsErrorAndIsNeverSynthesised() {
+        var plan = PlanBuilder.legacy("t", List.of(ActorWorkload.Actor.wire("w")), List.of(new ActorWorkload.Open("w"), new ActorWorkload.WireConnect("w", 0, 1000),
+                new ActorWorkload.WireProduce("w", 0, 7, "v", 1000), new ActorWorkload.Close("w")));
+        var produce = ActionId.legacy(3);
+        java.util.function.Function<Integer, WorkloadObservations> response = code -> new studio.goodlabs.kafka.kestrel.domain.assertion.ActorWireReport(List.of(
+                new studio.goodlabs.kafka.kestrel.domain.assertion.ActorWireReport.Response(produce, studio.goodlabs.kafka.kestrel.domain.assertion.ActorWireReport.Kind.PRODUCE, List.of(code), java.util.OptionalLong.empty())));
+        assertDoesNotThrow(() -> ActorReportContract.admit(plan, produce, List.of(response.apply(0))));
+        assertDoesNotThrow(() -> ActorReportContract.admit(plan, produce, List.of(response.apply(10))), "a refusal is observed, not malformed");
+        assertThrows(IllegalArgumentException.class, () -> ActorReportContract.admit(plan, produce, List.of()), "a skipped exchange has no response");
+        assertThrows(IllegalArgumentException.class, () -> ActorReportContract.admit(plan, ActionId.legacy(2), List.of(response.apply(0))), "a response for an action that has none");
+        assertThrows(IllegalArgumentException.class, () -> ActorReportContract.admit(plan, produce, List.of(new studio.goodlabs.kafka.kestrel.domain.assertion.ActorWireReport(List.of(
+                new studio.goodlabs.kafka.kestrel.domain.assertion.ActorWireReport.Response(produce, studio.goodlabs.kafka.kestrel.domain.assertion.ActorWireReport.Kind.GROUP, List.of(0), java.util.OptionalLong.empty()))))),
+                "a response of another kind");
     }
 
     @Test void anUnknownActionIsRefused() {

@@ -44,7 +44,11 @@ final class BindingDeclarations {
             Map.entry("await_acks", ActorWorkload.AwaitAcks.class), Map.entry("no_acks", ActorWorkload.NoAcks.class), Map.entry("readback", ActorWorkload.Readback.class),
             Map.entry("seed_record", ActorWorkload.SeedRecord.class), Map.entry("wire_metadata", ActorWorkload.WireMetadata.class),
             Map.entry("begin_transaction", ActorWorkload.BeginTransaction.class), Map.entry("end_transaction", ActorWorkload.EndTransaction.class),
-            Map.entry("abandon_transaction", ActorWorkload.AbandonTransaction.class));
+            Map.entry("abandon_transaction", ActorWorkload.AbandonTransaction.class),
+            Map.entry("wire_connect", ActorWorkload.WireConnect.class), Map.entry("wire_produce", ActorWorkload.WireProduce.class),
+            Map.entry("wire_list_offset", ActorWorkload.WireListOffset.class), Map.entry("group_exchange", ActorWorkload.GroupExchange.class),
+            Map.entry("transaction_exchange", ActorWorkload.TransactionExchange.class), Map.entry("establish_routing", ActorWorkload.EstablishRouting.class),
+            Map.entry("wire_partition_read", ActorWorkload.WirePartitionRead.class));
 
     /** The kinds of action a consumer can be handed, by the name of the {@code ActorAction.kind} field. */
     static java.util.Set<String> bindableKinds() { return BINDABLE.keySet(); }

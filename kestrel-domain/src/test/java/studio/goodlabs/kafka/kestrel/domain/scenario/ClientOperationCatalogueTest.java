@@ -45,8 +45,8 @@ class ClientOperationCatalogueTest {
 
     @Test void theRevisionsThatDidNotJudgeTheirSendsAreRetired() {
         // an entry with reads, wire responses and sends is three revisions on from its recipe
-        assertFalse(Catalogue.contains("fetch.fenced-epoch-relay", "3"));
-        assertTrue(Catalogue.contains("fetch.fenced-epoch-relay", "4"));
+        assertFalse(Catalogue.contains("fetch.fenced-epoch-relay", "4"));
+        assertTrue(Catalogue.contains("fetch.fenced-epoch-relay", "5"));
         // a recipe revision is retired and replaced under the lifecycle
         for (var retired : List.of(List.of("produce.after-apply-response-loss-retry", "9"), List.of("produce.leader-move-retry", "3"), List.of("produce.acknowledged-durability", "2"))) {
             assertFalse(Catalogue.contains(retired.get(0), retired.get(1)), retired.toString());

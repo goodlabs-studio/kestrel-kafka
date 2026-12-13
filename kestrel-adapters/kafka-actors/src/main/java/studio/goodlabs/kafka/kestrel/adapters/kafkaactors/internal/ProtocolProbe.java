@@ -105,7 +105,7 @@ final class ProtocolProbe {
             var topicId = route.topicId();
             var leaderAddress = route.address();
             if (identity.discover(deadline.millis()) != 0) throw new IllegalStateException("the transaction coordinator was not found for " + transactionalId);
-            if (identity.init(3, 60_000, false, deadline.millis()) != 0) throw new IllegalStateException("no producer identity was issued for " + transactionalId);
+            if (identity.init(3, 60_000, deadline.millis()) != 0) throw new IllegalStateException("no producer identity was issued for " + transactionalId);
             var enrolCodes = List.of(identity.enrol(deadline.millis()), identity.addOffsets(group, deadline.millis()));
             int broker;
             String endpoint;

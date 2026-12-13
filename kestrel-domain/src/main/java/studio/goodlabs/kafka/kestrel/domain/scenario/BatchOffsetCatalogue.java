@@ -33,11 +33,11 @@ final class BatchOffsetCatalogue {
         actions.add(new LookupCoordinator("probe",CoordinatorKind.GROUP,4,initialKeys,false,20000));
         boundary(actions,steps,"discovered",topology("discovered",groups));
         assertions.add(new CoordinatorLookupOracle("probe",ActionRef.legacy(initialLookup),"setup","discovered",CoordinatorKind.GROUP,4,initialKeys,Optional.empty()));
-        String[] names={"first","second","third-seed"};String[] ids={a,b,c};int[] nodes={0,0,1};
+        var wire=new WireExpectations();String[] names={"first","second","third-seed"};String[] ids={a,b,c};int[] nodes={0,0,1};
         for(int i=0;i<3;i++){
             actions.add(new Open(names[i]));int ordinal=actions.size()+1;
             actions.add(new BindGroupCoordinator(names[i],"probe",ActionRef.legacy(initialLookup),20000));
-            actions.add(new GroupExchange(names[i],GroupOperation.COMMIT,0,OptionalLong.of(10+i),true,20000,""));
+            actions.add(new GroupExchange(names[i],GroupOperation.COMMIT,OptionalLong.of(10+i),true,20000,""));wire.group(ActionRef.legacy(actions.size()),0);
             assertions.add(new GroupBindingOracle(names[i],ActionRef.legacy(ordinal),"probe",ActionRef.legacy(initialLookup),ids[i],nodes[i],"discovered","before"));
         }
         actions.add(new Close("second"));actions.add(new Close("third-seed"));
@@ -65,6 +65,7 @@ final class BatchOffsetCatalogue {
         var invariants=new ArrayList<StateInvariant>();for(int i=0;i<3;i++){invariants.add(new StateInvariant.CommittedOffset("before-"+i,partition,Comparison.EXACTLY,10+i));invariants.add(new StateInvariant.CommittedOffset("after-"+i,partition,Comparison.EXACTLY,10+i));}
         assertions.add(new StateInvariantOracle("all committed offsets unchanged",invariants));
         actions.add(new Close("first"));actions.add(new Close("third"));actions.add(new Close("probe"));steps.add(new Step.AwaitWorkload());
+        wire.oracle().ifPresent(assertions::add);
         var scenario=new Scenario(id,new ClusterSpecification(2,List.of(new TopicSpec(topic,1)),KafkaTarget.of(3,7)),Set.of(),steps,assertions,Duration.ofMinutes(5));
         String description="One OffsetFetch v8 names three groups, yielding a success, a scoped loading error and a genuine wrong-coordinator error. A and B retry on their retained connection with no rediscovery, while only C discovers its own endpoint. Ordered response evidence and independent committed offsets prove per-group isolation.";
         return new Catalogue.Entry(id,"1",description,scenario,List.of(TOPIC),Map.of("topic",topic),topic,"",List.of(description),Optional.of(PlanBuilder.legacy(topic,List.of(Actor.producer("seed",1),Actor.wire("probe"),Actor.classicGroupWire("first",a),Actor.classicGroupWire("second",b),Actor.classicGroupWire("third-seed",c),Actor.classicGroupWire("third",c)),actions)));

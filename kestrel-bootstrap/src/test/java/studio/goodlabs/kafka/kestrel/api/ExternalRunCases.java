@@ -298,11 +298,11 @@ final class ExternalRunCases {
         var ordinary=new ProtocolProbeOracle(PAIR.expectation(),ActionRef.legacy(3));
         var omitting=new Scenario("omits-reads",spec,Set.of(),reads.scenario().steps(),List.of(ordinary),Duration.ofSeconds(20));
         reject(()->new PortableScenario(omitting, new WorkloadContract.ActorPlan(plan)));
-        var wirePlan=PlanBuilder.legacy("plain",List.of(Actor.wire("wire")),List.of(new Open("wire"),new WireConnect("wire",0,1000,""),new WireListOffset("wire",0,7,-1,1L,1000),new Close("wire")));
-        check(ActorWireAdmission.oracle(wirePlan).isPresent(),"the wire plan declares an exact-wire response");
+        var wirePlan=PlanBuilder.legacy("plain",List.of(Actor.wire("wire")),List.of(new Open("wire"),new WireConnect("wire",0,1000,""),new WireListOffset("wire",0,7,-1,1000),new Close("wire")));
+        check(wirePlan.operations().stream().anyMatch(ActorWireAdmission::supports),"the wire plan declares an exact-wire response");
         var omittingWire=new Scenario("omits-wire",spec,Set.of(),reads.scenario().steps(),List.of(ordinary),Duration.ofSeconds(20));
         reject(()->new PortableScenario(omittingWire, new WorkloadContract.ActorPlan(wirePlan)));
-        var stated=new Scenario("states-wire",spec,Set.of(),reads.scenario().steps(),List.of(ActorWireAdmission.oracle(wirePlan).orElseThrow()),Duration.ofSeconds(20));
+        var stated=new Scenario("states-wire",spec,Set.of(),reads.scenario().steps(),List.of(new WireExpectations().listOffset(ActionRef.legacy(3),1).oracle().orElseThrow()),Duration.ofSeconds(20));
         check(new PortableScenario(stated, new WorkloadContract.ActorPlan(wirePlan)).actorPlan().isPresent(),"a definition stating its wire assertion is valid");
         // the accepted form never passes without the observation
         var provider=new Provider();

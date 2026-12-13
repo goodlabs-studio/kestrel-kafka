@@ -4,6 +4,7 @@
 // -- END LICENSE HEADER --------------------------------------
 
 package studio.goodlabs.kafka.kestrel.domain.scenario;
+import studio.goodlabs.kafka.kestrel.domain.identity.ActionRef;
 
 import java.time.Duration;
 import java.util.*;
@@ -33,6 +34,7 @@ final class GroupWireCatalogue {
     private final List<Action> actions=new ArrayList<>();
     private final List<Step> steps=new ArrayList<>();
     private final List<Assertion> assertions=new ArrayList<>();
+    private final WireExpectations wire=new WireExpectations();
     private final List<Actor> actors=new ArrayList<>();
     private GroupWireCatalogue(String topic,String group) { this.topic=topic; this.group=group; partition=new TopicPartition(topic,0); }
     static Catalogue.Entry instantiate(String id,Map<String,String> arguments) {
@@ -162,17 +164,18 @@ final class GroupWireCatalogue {
             description="Coordinator moves before classic API "+staleApi+": stale request rejected by old broker, discovery reaches backend, operation recovers on new coordinator with independent group/offset evidence.";
         }
         actions.add(new Close("member")); steps.add(new Step.AwaitWorkload());
+        wire.oracle().ifPresent(assertions::add);
         var scenario=new Scenario(id,new ClusterSpecification(2,List.of(new TopicSpec(topic,1)),KafkaTarget.of(3,7)),Set.of(),steps,assertions,Duration.ofMinutes(4));
         return new Catalogue.Entry(id,"1",description,scenario,parameters,bound,topic,group,List.of(description),Optional.of(PlanBuilder.legacy(topic,actors,actions)));
     }
     private Step.Inject fault(RuleId id,int api,int error,RequestPhase phase) {
         return new Step.Inject(new FaultRule(id,RequestSelector.ofGroup(KafkaApiKey.of(api),group,new Occurrence(1,OccurrenceScope.CLUSTER)),phase,new RuleAction.ReturnError(KafkaErrorCode.of(error))));
     }
-    private void discover(String witness) { actions.add(new GroupExchange("member",DISCOVER,0,OptionalLong.empty(),false,20000,witness)); }
+    private void discover(String witness) { actions.add(new GroupExchange("member",DISCOVER,OptionalLong.empty(),false,20000,witness)); wire.group(ActionRef.legacy(actions.size()),0); }
     private void join() { op(JOIN_PHASE_ONE,79); op(JOIN,0); }
-    private void op(GroupOperation op,int error) { actions.add(new GroupExchange("member",op,error,OptionalLong.empty(),false,op==JOIN_STABLE||op==SYNC_OR_REJOIN?100000:20000,"")); }
-    private void commit(long offset,boolean memberless,int error) { actions.add(new GroupExchange("member",COMMIT,error,OptionalLong.of(offset),memberless,20000,"")); }
-    private void fetch(long offset) { actions.add(new GroupExchange("member",FETCH,0,OptionalLong.of(offset),false,20000,"")); }
+    private void op(GroupOperation op,int error) { actions.add(new GroupExchange("member",op,OptionalLong.empty(),false,op==JOIN_STABLE||op==SYNC_OR_REJOIN?100000:20000,"")); wire.group(ActionRef.legacy(actions.size()),error); }
+    private void commit(long offset,boolean memberless,int error) { actions.add(new GroupExchange("member",COMMIT,OptionalLong.of(offset),memberless,20000,"")); wire.group(ActionRef.legacy(actions.size()),error); }
+    private void fetch(long offset) { actions.add(new GroupExchange("member",FETCH,OptionalLong.empty(),false,20000,"")); wire.groupOffset(ActionRef.legacy(actions.size()),offset); }
     private void checkpoint(String name,Step... inside) { actions.add(new Checkpoint(name)); steps.add(new Step.AwaitWorkloadCheckpoint(name)); steps.addAll(List.of(inside)); steps.add(new Step.ResumeWorkload(name)); }
     private Step.Witness witness(String name,StateQuery q) { return new Step.Witness(name,new StateRequest(q,ConsistencyGuarantee.AT_LEAST_FRONTIER),Step.WitnessTiming.WHEN_REACHED); }
     private Step.Witness topology(String name) { return witness(name,new StateQuery.Topology(Set.of(topic),Set.of(group))); }

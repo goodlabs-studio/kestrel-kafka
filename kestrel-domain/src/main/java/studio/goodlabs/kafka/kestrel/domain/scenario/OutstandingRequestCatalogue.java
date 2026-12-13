@@ -20,7 +20,7 @@ final class OutstandingRequestCatalogue {
     static final List<String> IDS=List.of(JOIN,HEARTBEAT,RAW);
     private static final Fragment.Parameter TOPIC=Fragment.Parameter.string("topic","[A-Za-z][A-Za-z0-9_-]{0,63}",Optional.of("orders"));
     private final String topic,group;private final TopicPartition partition;
-    private final List<Actor> actors=new ArrayList<>();private final List<Action> actions=new ArrayList<>();private final List<Step> steps=new ArrayList<>();private final List<Assertion> assertions=new ArrayList<>();
+    private final WireExpectations wire=new WireExpectations();private final List<Actor> actors=new ArrayList<>();private final List<Action> actions=new ArrayList<>();private final List<Step> steps=new ArrayList<>();private final List<Assertion> assertions=new ArrayList<>();
     private OutstandingRequestCatalogue(String topic){this.topic=topic;group=topic+"-group";partition=new TopicPartition(topic,0);}
     static Catalogue.Entry instantiate(String id,Map<String,String> args){var c=new OutstandingRequestCatalogue(Fragment.binding(List.of(TOPIC),args).apply("${topic}"));return id.equals(RAW)?c.raw():c.member(id);}
     private Catalogue.Entry member(String id){
@@ -66,13 +66,13 @@ final class OutstandingRequestCatalogue {
         return entry(RAW,"The primed native producer's outstanding raw Produce completes with REQUEST_TIMED_OUT or a corroborated peer close within five seconds of starting; a successor on a fresh backend connection succeeds, without claiming the ambiguous record's durability.",1,120);
     }
     private int request(String actor,MemberOperation op,String member,String generation,int error,boolean outstanding,int millis){actions.add(new MemberRequest(actor,op,member,generation,error,outstanding,millis));return actions.size();}
-    private void discover(String actor){actions.add(new GroupExchange(actor,GroupOperation.DISCOVER,0,OptionalLong.empty(),false,20000,"route"));}
-    private void join(String actor){for(var op:List.of(GroupOperation.JOIN_PHASE_ONE,GroupOperation.JOIN,GroupOperation.SYNC))actions.add(new GroupExchange(actor,op,op==GroupOperation.JOIN_PHASE_ONE?79:0,OptionalLong.empty(),false,20000,""));}
+    private void discover(String actor){actions.add(new GroupExchange(actor,GroupOperation.DISCOVER,OptionalLong.empty(),false,20000,"route"));wire.group(ActionRef.legacy(actions.size()),0);}
+    private void join(String actor){for(var op:List.of(GroupOperation.JOIN_PHASE_ONE,GroupOperation.JOIN,GroupOperation.SYNC)){actions.add(new GroupExchange(actor,op,OptionalLong.empty(),false,20000,""));wire.group(ActionRef.legacy(actions.size()),op==GroupOperation.JOIN_PHASE_ONE?79:0);}}
     private static ActorWorkload.Record record(String value){return new ActorWorkload.Record(new Fixed(0),value);}
     private void at(String name,boolean live,Step... body){actions.add(new Checkpoint(name));steps.add(new Step.AwaitWorkloadCheckpoint(name,live?Step.CheckpointMode.LIVE_CONTROL_LANE:Step.CheckpointMode.QUIESCENT));steps.addAll(List.of(body));steps.add(new Step.ResumeWorkload(name));}
     private Step.Witness members(String name){return witness(name,new StateQuery.GroupState(group));}
     private Step.Witness topology(String name){return witness(name,new StateQuery.Topology(Set.of(topic),Set.of(group)));}
     private Step.Witness offset(String name){return witness(name,new StateQuery.PartitionOffsets(Set.of(partition)));}
     private Step.Witness witness(String name,StateQuery query){return new Step.Witness(name,new StateRequest(query,ConsistencyGuarantee.AT_LEAST_FRONTIER),Step.WitnessTiming.WHEN_REACHED);}
-    private Catalogue.Entry entry(String id,String description,int brokers,int seconds){var scenario=new Scenario(id,new ClusterSpecification(brokers,List.of(new TopicSpec(topic,1)),(id.equals(RAW)?KafkaTarget.of(4,1):KafkaTarget.of(3,7))),Set.of(),steps,assertions,Duration.ofSeconds(seconds));return new Catalogue.Entry(id,"1",description,scenario,List.of(TOPIC),Map.of("topic",topic),topic,id.equals(RAW)?"":group,List.of(description),Optional.of(PlanBuilder.legacy(topic,actors,actions)));}
+    private Catalogue.Entry entry(String id,String description,int brokers,int seconds){wire.oracle().ifPresent(assertions::add);var scenario=new Scenario(id,new ClusterSpecification(brokers,List.of(new TopicSpec(topic,1)),(id.equals(RAW)?KafkaTarget.of(4,1):KafkaTarget.of(3,7))),Set.of(),steps,assertions,Duration.ofSeconds(seconds));return new Catalogue.Entry(id,"1",description,scenario,List.of(TOPIC),Map.of("topic",topic),topic,id.equals(RAW)?"":group,List.of(description),Optional.of(PlanBuilder.legacy(topic,actors,actions)));}
 }

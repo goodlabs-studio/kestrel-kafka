@@ -89,7 +89,7 @@ class TopicAddressingTest {
         return PlanBuilder.legacy("orders", List.of(ActorWorkload.Actor.wire("w")), List.of(
                 new ActorWorkload.Open("w"),
                 new ActorWorkload.WireConnect("w", 1, 20_000, routedTo),
-                new ActorWorkload.WireProduce("w", 1, 7, "v", 0, 20_000, addressed),
+                new ActorWorkload.WireProduce("w", 1, 7, "v", 20_000, addressed),
                 new ActorWorkload.Close("w")));
     }
 

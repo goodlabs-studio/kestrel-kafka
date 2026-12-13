@@ -43,7 +43,7 @@ func TestC222_aSubmittedDefinitionThatDeclaresReadsOrWireResponsesWithoutTheAsse
 			{Kind: &remotev1.ActorAction_Open{Open: wire}},
 			{Kind: &remotev1.ActorAction_WireConnect{WireConnect: &remotev1.ActorWireConnect{Actor: "wire", Partition: 0, TimeoutMillis: 5000}}},
 			{Kind: &remotev1.ActorAction_WireListOffset{WireListOffset: &remotev1.ActorWireListOffset{Actor: "wire", Partition: 0, Version: 7,
-				Timestamp: &timestampLatest, ExpectedOffset: &latest, TimeoutMillis: 5000}}},
+				Timestamp: &timestampLatest, TimeoutMillis: 5000}}},
 			{Kind: &remotev1.ActorAction_Close{Close: wire}},
 		}})
 	wireAssertion := &remotev1.ScenarioAssertion{Kind: &remotev1.ScenarioAssertion_ActorWire{ActorWire: &remotev1.ActorWireAssertion{Responses: []*remotev1.ActorWireExpectation{
@@ -63,5 +63,47 @@ func TestC222_aSubmittedDefinitionThatDeclaresReadsOrWireResponsesWithoutTheAsse
 		if _, err := f.scenarios().ValidateScenario(f.h.principal(), &remotev1.ValidateScenarioRequest{Definition: stated, RequiredFeatures: withContract(features)}); err != nil {
 			t.Fatalf("%s states the assertion that judges what its plan declares: %v", stated.Name, err)
 		}
+	}
+}
+
+// S21: an exact-wire request is the request and nothing else; the definition states what each must answer, exactly once, in the kind of the request.
+func TestC272_anExactWireRequestHoldsNoExpectationAndTheDefinitionMustStateWhatItMustAnswerExactlyOnce(t *testing.T) {
+	f := newFixture(t)
+	features := f.hostFeatures(t)
+	wire := &remotev1.ActorRef{Actor: "wire"}
+	base := scenarioDefinition("c272")
+	base.Workload = actorPlan(&remotev1.ActorWorkload{Topic: "t",
+		Actors: []*remotev1.WorkloadActor{{Id: "wire", Role: remotev1.WorkloadActorRole_WORKLOAD_ACTOR_ROLE_WIRE}},
+		Actions: []*remotev1.ActorAction{
+			{Kind: &remotev1.ActorAction_Open{Open: wire}},
+			{Kind: &remotev1.ActorAction_WireConnect{WireConnect: &remotev1.ActorWireConnect{Actor: "wire", Partition: 0, TimeoutMillis: 5000}}},
+			{Kind: &remotev1.ActorAction_WireProduce{WireProduce: &remotev1.ActorWireProduce{Actor: "wire", Partition: 0, Version: 7, Value: "x", TimeoutMillis: 5000}}},
+			{Kind: &remotev1.ActorAction_Close{Close: wire}},
+		}})
+	states := func(ordinal uint32, kind remotev1.ActorWireKind) *remotev1.ScenarioAssertion {
+		return &remotev1.ScenarioAssertion{Kind: &remotev1.ScenarioAssertion_ActorWire{ActorWire: &remotev1.ActorWireAssertion{Responses: []*remotev1.ActorWireExpectation{
+			{Action: ord(ordinal), Kind: kind, Match: remotev1.ActorWireMatch_ACTOR_WIRE_MATCH_EXACT, ErrorCodes: []int32{0}}}}}}
+	}
+	produce := remotev1.ActorWireKind_ACTOR_WIRE_KIND_PRODUCE
+	with := func(name string, assertions ...*remotev1.ScenarioAssertion) *remotev1.ScenarioDefinition {
+		d := scenarioDefinition(name)
+		d.Workload = base.Workload
+		d.Assertions = assertions
+		return d
+	}
+	for why, definition := range map[string]*remotev1.ScenarioDefinition{
+		"no expectation":                          with("c272-none"),
+		"another kind":                            with("c272-kind", states(3, remotev1.ActorWireKind_ACTOR_WIRE_KIND_GROUP)),
+		"an action that is no exact-wire request": with("c272-foreign", states(3, produce), states(1, produce)),
+		"two statements for one request":          with("c272-twice", states(3, produce), states(3, produce)),
+	} {
+		_, err := f.scenarios().ValidateScenario(f.h.principal(), &remotev1.ValidateScenarioRequest{Definition: definition, RequiredFeatures: withContract(features)})
+		if err == nil {
+			t.Fatalf("%s was admitted", why)
+		}
+		mustBeRefusedWith(t, err, remotev1.ErrorKind_ERROR_KIND_INVALID_ARGUMENT)
+	}
+	if _, err := f.scenarios().ValidateScenario(f.h.principal(), &remotev1.ValidateScenarioRequest{Definition: with("c272-ok", states(3, produce)), RequiredFeatures: withContract(features)}); err != nil {
+		t.Fatalf("a definition that states what the request must answer is valid: %v", err)
 	}
 }

@@ -151,7 +151,7 @@ final class ActorCatalogue {
             at(actions,steps,"raw-ready",List.of(offsets("before-raw",p),new Step.Inject(new FaultRule(raw,
                     RequestSelector.of(KafkaApiKey.of(0),topic,0,new Occurrence(1,OccurrenceScope.CLUSTER)),
                     RequestPhase.AFTER_APPLY_BEFORE_RESPONSE,new RuleAction.ReturnError(KafkaErrorCode.of(20))))));
-            actions.add(new WireProduce("raw",0,7,"raw-ambiguous",20,20000)); actions.add(new Close("raw"));
+            actions.add(new WireProduce("raw",0,7,"raw-ambiguous",20000)); assertions.add(WireExpectations.produceAt(actions.size(),20)); actions.add(new Close("raw"));
             at(actions,steps,"raw-done",List.of(offsets("after-raw",p)));
             assertions.add(new FaultAppliedAssertion(raw,1));
             assertions.add(new PartitionRequestWindowOracle(KafkaApiKey.of(0),p,"before-raw","after-raw",1,1));
@@ -173,7 +173,7 @@ final class ActorCatalogue {
         actions.add(one("seed","seed")); actions.add(new Close("seed"));
         actions.add(new Open("raw")); actions.add(new WireConnect("raw",0,20000));
         at(actions,steps,"raw-ready",List.of(offsets("before-raw",p),new Step.Inject(duplicateRule(raw,p))));
-        actions.add(new WireProduce("raw",0,7,"dup",46,20000)); actions.add(new Close("raw"));
+        actions.add(new WireProduce("raw",0,7,"dup",20000)); assertions.add(WireExpectations.produceAt(actions.size(),46)); actions.add(new Close("raw"));
         at(actions,steps,"raw-done",List.of(offsets("after-raw",p),new Step.Inject(duplicateRule(nativeRule,p))));
         actions.add(new Open("writer")); actions.add(one("writer","kgo-dup")); actions.add(new Close("writer"));
         at(actions,steps,"native-done",List.of(offsets("after-native",p)));

@@ -159,7 +159,7 @@ class ActorWorkloadCodecTest {
     }
 
     @Test void mixedCoordinatorBindingRoundTripAndDigest(){
-        var entry=Catalogue.instantiate("consumer.mixed-coordinator-discovery","4",Map.of());
+        var entry=Catalogue.instantiate("consumer.mixed-coordinator-discovery","5",Map.of());
         var d=DefinitionEncoder.definition(entry);
         assertEquals(entry.actorWorkload().orElseThrow(),ActorWorkloadCodec.decode(d.getWorkload().getActorPlan()));
         assertDoesNotThrow(()->RemoteScenarios.toPlan(d,true));
@@ -242,7 +242,7 @@ class ActorWorkloadCodecTest {
         for(int i=0;i<wrong.getAssertionsCount();i++) if(wrong.getAssertions(i).hasNativeProducerIdentity()) wrong.getAssertionsBuilder(i).getNativeProducerIdentityBuilder().setAction(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.ActionRef.newBuilder().setOrdinal(1));
         assertNotEquals(Fingerprint.ofDefinition(n),Fingerprint.ofDefinition(wrong.build()));
         assertThrows(RuntimeException.class,()->RemoteScenarios.toPlan(wrong.build(),true));
-        var s=DefinitionEncoder.definition(Catalogue.instantiate("consumer.transactional-offset-stability","2",Map.of()));
+        var s=DefinitionEncoder.definition(Catalogue.instantiate("consumer.transactional-offset-stability","3",Map.of()));
         assertDoesNotThrow(()->RemoteScenarios.toPlan(s,true));
         var w=s.getWorkload().getActorPlan().toBuilder();
         for(int i=0;i<w.getActionsCount();i++) if(w.getActions(i).hasTransactionExchange() && w.getActions(i).getTransactionExchange().hasTransactionTimeoutMillis()) {
@@ -288,7 +288,7 @@ class ActorWorkloadCodecTest {
         changed=d.toBuilder();
         for(int i=0;i<changed.getAssertionsCount();i++) if(changed.getAssertions(i).hasFetchSession()) changed.getAssertionsBuilder(i).getFetchSessionBuilder().setErrorCode(71);
         assertNotEquals(Fingerprint.ofDefinition(d),Fingerprint.ofDefinition(changed.build()));
-        var move=DefinitionEncoder.definition(Catalogue.instantiate("fetch.triggered-leader-move","2",Map.of()));
+        var move=DefinitionEncoder.definition(Catalogue.instantiate("fetch.triggered-leader-move","3",Map.of()));
         var scoped=move.getStepsList().stream().filter(RemoteProto.ScenarioStep::hasArm).findFirst().orElseThrow().getArm().getRule().getSelector();
         assertTrue(scoped.hasBrokerId());assertEquals(0,scoped.getBrokerId());assertFalse(scoped.getIncludePending());
     }
@@ -410,16 +410,16 @@ class ActorWorkloadCodecTest {
             assertEquals(times,times==1&&!selector.hasOccurrenceTimes()?1:selector.getOccurrenceTimes());
         }
     }
-    @Test void exactWireErrorExpectationIsMandatoryAndFingerprintBound() {
-        var d=DefinitionEncoder.definition(Catalogue.instantiate("produce.after-append-replica-shortfall","4",Map.of()));
-        var actor=d.getWorkload().getActorPlan().toBuilder();
-        for(int i=0;i<actor.getActionsCount();i++) if(actor.getActions(i).hasWireProduce()) {
-            actor.getActionsBuilder(i).getWireProduceBuilder().setExpectedError(0);
-            assertNotEquals(Fingerprint.ofDefinition(d),Fingerprint.ofDefinition(d.toBuilder().setWorkload(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.WorkloadContract.newBuilder().setActorPlan(actor)).build()));
-            actor.getActionsBuilder(i).getWireProduceBuilder().clearExpectedError();
-            assertThrows(IllegalArgumentException.class,()->ActorWorkloadCodec.decode(actor.build()));return;
-        }
-        fail("missing exact wire operation");
+    /** The request is the action; what it must answer is the definition's assertion (#525, S21): the assertion moves the identity, and a definition without it is refused. */
+    @Test void exactWireExpectationIsTheAssertionsAndFingerprintBound() {
+        var d=DefinitionEncoder.definition(Catalogue.instantiate("produce.after-append-replica-shortfall","5",Map.of()));
+        int at=-1;for(int i=0;i<d.getAssertionsCount();i++) if(d.getAssertions(i).hasActorWire()) at=i;
+        assertTrue(at>=0,"the definition states what the exact Produce must answer");
+        var changed=d.toBuilder();
+        changed.getAssertionsBuilder(at).getActorWireBuilder().getResponsesBuilder(0).setErrorCodes(0,changed.getAssertions(at).getActorWire().getResponses(0).getErrorCodes(0)+1);
+        assertNotEquals(Fingerprint.ofDefinition(d),Fingerprint.ofDefinition(changed.build()));
+        var without=d.toBuilder().removeAssertions(at).build();
+        assertThrows(RuntimeException.class,()->RemoteScenarios.toPlan(without,true));
     }
     @Test void unknownActionAndWrongCheckpointFailClosed() {
         var definition=DefinitionEncoder.definition(Catalogue.instantiate("produce.held-head-pipeline","3",Map.of()));
@@ -429,19 +429,19 @@ class ActorWorkloadCodecTest {
         assertThrows(RuntimeException.class,()->RemoteScenarios.toPlan(definition.toBuilder().setWorkload(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.WorkloadContract.newBuilder().setActorPlan(actor)).build(),true));
     }
     @Test void groupWireErrorExpectationAndDiscoveryWitnessAreRequired() {
-        var d=DefinitionEncoder.definition(Catalogue.instantiate("consumer.coordinator-move-join","4",Map.of()));
+        var d=DefinitionEncoder.definition(Catalogue.instantiate("consumer.coordinator-move-join","5",Map.of()));
         var actor=d.getWorkload().getActorPlan().toBuilder();
         for(int i=0;i<actor.getActionsCount();i++) if(actor.getActions(i).hasGroupExchange()) {
             var a=actor.getActionsBuilder(i).getGroupExchangeBuilder();
             a.clearCoordinatorWitness();
             assertThrows(IllegalArgumentException.class,()->ActorWorkloadCodec.decode(actor.build()));
-            a.setCoordinatorWitness("start").clearExpectedError();
-            assertThrows(IllegalArgumentException.class,()->ActorWorkloadCodec.decode(actor.build()));return;
+            a.setCoordinatorWitness("start");
+            ActorWorkloadCodec.decode(actor.build());return;
         }
         fail("missing group exchange");
     }
     @Test void partitionReadVersionAndCodecAreDigestBoundAndTopicConfigSurvivesEncoding() {
-        var d=DefinitionEncoder.definition(Catalogue.instantiate("fetch.fenced-epoch-relay","4",Map.of()));
+        var d=DefinitionEncoder.definition(Catalogue.instantiate("fetch.fenced-epoch-relay","5",Map.of()));
         var a=d.getWorkload().getActorPlan().toBuilder();
         boolean seen=false;
         for(int i=0;i<a.getActionsCount();i++) if(a.getActions(i).hasWirePartitionRead()) {
@@ -474,7 +474,7 @@ class ActorWorkloadCodecTest {
         fail("missing static actor");
     }
     @Test void directConsumerOffsetsResetAndErrorsAreDigestBound() {
-        var d=DefinitionEncoder.definition(Catalogue.instantiate("fetch.retention-reset-policy","3",Map.of()));
+        var d=DefinitionEncoder.definition(Catalogue.instantiate("fetch.retention-reset-policy","4",Map.of()));
         var a=d.getWorkload().getActorPlan().toBuilder();
         boolean opened=false, polled=false, listed=false;
         for(int i=0;i<a.getActionsCount();i++) {
@@ -499,15 +499,16 @@ class ActorWorkloadCodecTest {
             }
             if(a.getActions(i).hasWireListOffset() && !listed) {
                 listed=true;
+                // the request alone is the action: the offset it must answer is the definition's assertion (#525, S21)
                 var op=a.getActionsBuilder(i).getWireListOffsetBuilder();
-                op.clearExpectedOffset();
+                op.clearTimestamp();
                 assertThrows(IllegalArgumentException.class,()->ActorWorkloadCodec.decode(a.build()));
             }
         }
         assertTrue(opened && polled && listed);
     }
     @Test void retentionMutationAndHoldSurviveEncoding() {
-        var d=DefinitionEncoder.definition(Catalogue.instantiate("fetch.retention-mid-read","3",Map.of()));
+        var d=DefinitionEncoder.definition(Catalogue.instantiate("fetch.retention-mid-read","4",Map.of()));
         assertTrue(d.getStepsList().stream().anyMatch(s->s.hasMutateDuringWorkload() && s.getMutateDuringWorkload().getAdvanceLogStart().getOffset()==15));
         assertTrue(d.getStepsList().stream().anyMatch(s->s.hasArm() && s.getArm().getRule().getAction().hasHoldRequest() && s.getArm().getRule().getSelector().getOccurrence()==6));
         assertDoesNotThrow(()->RemoteScenarios.toPlan(d,true));

@@ -58,14 +58,14 @@ class ManagedExactWireVersionTest {
         var plan = new PlanBuilder();
         plan.add("open-raw", new ActorWorkload.Open("raw"));
         plan.add("connect-raw", new ActorWorkload.WireConnect("raw", 0, 20_000));
-        plan.add("wire-produce", new ActorWorkload.WireProduce("raw", 0, version, "v", 0, 20_000));
+        var produce = plan.add("wire-produce", new ActorWorkload.WireProduce("raw", 0, version, "v", 20_000));
         plan.add("close-raw", new ActorWorkload.Close("raw"));
         var workload = plan.build("orders", List.of(ActorWorkload.Actor.wire("raw")));
         return ScenarioBuilder.named("authored.exact-wire-version")
                 .cluster(new ClusterSpecification(1, List.of(new TopicSpec("orders", 1)), KafkaTarget.of(major, minor)))
                 .steps(new Step.StartWorkload(), new Step.AwaitWorkload(),
                         Step.Witness.of("orders-log", new StateQuery.LogRead(ORDERS, 16, ReadIsolation.READ_UNCOMMITTED), Step.WitnessTiming.AFTER_WORKLOAD).step())
-                .assertions(ActorWireAdmission.oracle(workload).orElseThrow(), new LogValuesOracle("orders-log", ORDERS, List.of("v"), Set.of()))
+                .assertions(new studio.goodlabs.kafka.kestrel.domain.scenario.WireExpectations().produce(produce, 0).oracle().orElseThrow(), new LogValuesOracle("orders-log", ORDERS, List.of("v"), Set.of()))
                 .deadline(Duration.ofMinutes(5))
                 .buildPortable(workload);
     }

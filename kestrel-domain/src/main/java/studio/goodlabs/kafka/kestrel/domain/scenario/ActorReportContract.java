@@ -136,11 +136,13 @@ public final class ActorReportContract {
     public static boolean admitsIncrementally(Action a) {
         return a instanceof Open || a instanceof Close || a instanceof Metadata || a instanceof Produce || a instanceof SeedRecord || a instanceof QueueProduce
                 || a instanceof AwaitAcks || a instanceof NoAcks || a instanceof Readback || a instanceof WireMetadata
-                || a instanceof BeginTransaction || a instanceof EndTransaction || a instanceof AbandonTransaction;
+                || a instanceof BeginTransaction || a instanceof EndTransaction || a instanceof AbandonTransaction
+                || a instanceof WireConnect || ActorWireAdmission.supports(a);
     }
 
     private static boolean receiptRequired(Action a) {
-        return a instanceof AwaitAcks || a instanceof NoAcks || a instanceof Readback || a instanceof WireMetadata || ClientOperationAdmission.supports(a);
+        return a instanceof AwaitAcks || a instanceof NoAcks || a instanceof Readback || a instanceof WireMetadata || ClientOperationAdmission.supports(a)
+                || ActorWireAdmission.supports(a);
     }
 
     /**
@@ -167,8 +169,10 @@ public final class ActorReportContract {
         var reads = new ArrayList<ActorReadReport.Read>();
         var operations = new ArrayList<ClientOperationReport.Receipt>();
         var exchanges = new ArrayList<ProtocolExchangeReport.Receipt>();
+        var wires = new ArrayList<ActorWireReport.Response>();
         for (var report : reports) {
-            if (report instanceof ProtocolExchangeReport x) exchanges.addAll(x.receipts());
+            if (report instanceof ActorWireReport w) wires.addAll(w.responses());
+            else if (report instanceof ProtocolExchangeReport x) exchanges.addAll(x.receipts());
             else if (report instanceof ClientOperationReport o) operations.addAll(o.receipts());
             else if (report instanceof ControlLaneReport c) control.addAll(c.receipts());
             else if (report instanceof ActorReadReport r) reads.addAll(r.reads());
@@ -181,9 +185,11 @@ public final class ActorReportContract {
         ActorReadAdmission.validate(plan.topic(), actions, reads);
         ClientOperationAdmission.validate(plan.topic(), actions, control, operations);
         for (var receipt : exchanges) if (!actions.containsKey(receipt.action())) throw new IllegalArgumentException("a protocol receipt for '" + receipt.action() + "', which is not yet reached");
+        for (var response : wires) if (!actions.containsKey(response.action())) throw new IllegalArgumentException("a wire response for '" + response.action() + "', which is not yet reached");
+        ActorWireAdmission.validate(actions, wires);
         ProtocolExchangeAdmission.validate(actions, exchanges.isEmpty() ? Optional.empty() : Optional.of(new ProtocolExchangeReport(exchanges)));
         boolean has = exchanges.stream().anyMatch(r -> r.action().equals(action)) || control.stream().anyMatch(r -> r.action().equals(action)) || reads.stream().anyMatch(r -> r.action().equals(action))
-                || operations.stream().anyMatch(r -> r.action().equals(action));
+                || operations.stream().anyMatch(r -> r.action().equals(action)) || wires.stream().anyMatch(r -> r.action().equals(action));
         if (receiptRequired(current.action()) && !has) throw new IllegalArgumentException("missing receipt for action '" + action + "'");
         if (!receiptRequired(current.action()) && has) throw new IllegalArgumentException("action '" + action + "' has no receipt family, yet a receipt was reported for it");
     }

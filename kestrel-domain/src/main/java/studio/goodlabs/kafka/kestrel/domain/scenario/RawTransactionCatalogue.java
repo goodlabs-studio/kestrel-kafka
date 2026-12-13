@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // -- END LICENSE HEADER --------------------------------------
 package studio.goodlabs.kafka.kestrel.domain.scenario;
+import studio.goodlabs.kafka.kestrel.domain.identity.ActionRef;
 
 import java.time.Duration;
 import java.util.*;
@@ -14,7 +15,7 @@ import studio.goodlabs.kafka.kestrel.domain.kafka.*;
 import studio.goodlabs.kafka.kestrel.domain.state.*;
 import static studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload.*;
 import static studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload.TransactionOperation.*;
-import static studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload.WireOutcome.*;
+import static studio.goodlabs.kafka.kestrel.domain.assertion.ActorWireOracle.Match.*;
 import static studio.goodlabs.kafka.kestrel.domain.state.ReadIsolation.*;
 
 /** Classic transaction protocol negative controls and recovery, with explicit identity adoption. */
@@ -29,12 +30,13 @@ final class RawTransactionCatalogue {
     private final List<Action> actions=new ArrayList<>();
     private final List<Step> steps=new ArrayList<>();
     private final List<Assertion> assertions=new ArrayList<>();
+    private final WireExpectations wire=new WireExpectations();
     private RawTransactionCatalogue(String topic) { this.topic=topic; txn="txn-"+topic; partition=new TopicPartition(topic,0); }
     static Catalogue.Entry instantiate(String id,Map<String,String> args) { return new RawTransactionCatalogue(Fragment.binding(List.of(TOPIC),args).apply("${topic}")).build(id); }
     private Catalogue.Entry build(String id) {
         String description;
         steps.add(new Step.StartWorkload());
-        open("first"); init("first",false); enrol("first");
+        open("first"); init("first"); enrol("first");
         if(id.equals(NORMAL)) {
             at("start"); produce("first","commit-me",0); end("first",true,EXACT,0,0); at("committed");
             enrol("first"); produce("first","abort-me",0); end("first",false,EXACT,0,0); at("aborted");
@@ -42,7 +44,7 @@ final class RawTransactionCatalogue {
             description="Classic commit and abort reuse the same producer identity and continue the per-partition sequence without another InitProducerID.";
             visible("commit-me");
         } else if(id.equals(FENCE)) {
-            produce("first","older-open",0); open("second"); init("second",false); enrol("second"); produce("second","newer-owner",0); end("second",true,EXACT,0,0);
+            produce("first","older-open",0); open("second"); init("second"); enrol("second"); produce("second","newer-owner",0); end("second",true,EXACT,0,0);
             at("newer-committed"); end("first",true,NONZERO,0,0); at("older-refused"); count(26,true,"newer-committed","older-refused",1,1); actions.add(new Close("second"));
             description="Two independently connected clients share one transactional ID; the older socket cannot commit after the newer one commits.";
             visible("newer-owner");
@@ -67,7 +69,7 @@ final class RawTransactionCatalogue {
                 } else {
                     produce("first",id.equals(REINIT)?"fault":"fenced",error);
                     if(id.equals(REINIT)) end("first",false,ANY,0,0); else end("first",true,NONZERO,0,10);
-                    at("before-reinit"); init("first",id.equals(REINIT)); enrol("first"); at("reinitialized");
+                    at("before-reinit"); if(id.equals(REINIT)) initDistinct("first"); else init("first"); enrol("first"); at("reinitialized");
                     count(22,null,"before-reinit","reinitialized",1,1); produce("first",id.equals(REINIT)?"recovered":"after-reinit",0); end("first",true,EXACT,0,0);
                     assertions.add(new FaultAppliedAssertion(rule,1));
                     description=id.equals(REINIT)?"UNKNOWN_PRODUCER_ID is relayed; explicit InitProducerID obtains a different identity and a subsequent transaction commits.":"INVALID_PRODUCER_EPOCH is relayed; a deliberately invalid epoch cannot commit, then legitimate reinitialization recovers.";
@@ -76,15 +78,22 @@ final class RawTransactionCatalogue {
             }
         }
         actions.add(new Close("first")); steps.add(new Step.AwaitWorkload());
+        wire.oracle().ifPresent(assertions::add);
         var scenario=new Scenario(id,new ClusterSpecification(2,List.of(new TopicSpec(topic,1)),KafkaTarget.of(3,7)),Set.of(),steps,assertions,Duration.ofMinutes(4));
         return new Catalogue.Entry(id,"1",description,scenario,List.of(TOPIC),Map.of("topic",topic),topic,"",List.of(description),Optional.of(PlanBuilder.legacy(topic,actors,actions)));
     }
-    private void open(String a) { actors.add(Actor.classicTransactionWire(a,txn)); actions.add(new Open(a)); exchange(a,DISCOVER,EXACT,0,"",Optional.empty(),0,false); }
-    private void init(String a,boolean changed) { exchange(a,INIT,EXACT,0,"",Optional.empty(),0,changed); }
-    private void enrol(String a) { exchange(a,ENROL,EXACT,0,"",Optional.empty(),0,false); }
-    private void produce(String a,String value,int code) { exchange(a,PRODUCE,EXACT,code,value,Optional.empty(),0,false); }
-    private void end(String a,boolean commit,WireOutcome outcome,int code,int delta) { exchange(a,END,outcome,code,"",Optional.of(commit),delta,false); }
-    private void exchange(String actor,TransactionOperation op,WireOutcome outcome,int code,String value,Optional<Boolean> commit,int delta,boolean changed) { actions.add(new TransactionExchange(actor,op,outcome,code,value,commit,delta,changed,20000)); }
+    private void open(String a) { actors.add(Actor.classicTransactionWire(a,txn)); actions.add(new Open(a)); exchange(a,DISCOVER,EXACT,0,"",Optional.empty(),0); }
+    private final java.util.Map<String,ActionRef> inits=new java.util.HashMap<>();
+    private void init(String a) { exchange(a,INIT,EXACT,0,"",Optional.empty(),0); inits.put(a,ActionRef.legacy(actions.size())); }
+    /** An InitProducerId that must issue an identity other than the one this actor held. */
+    private void initDistinct(String a) { var earlier=inits.get(a); init(a); wire.distinctIdentity(inits.get(a),earlier); }
+    private void enrol(String a) { exchange(a,ENROL,EXACT,0,"",Optional.empty(),0); }
+    private void produce(String a,String value,int code) { exchange(a,PRODUCE,EXACT,code,value,Optional.empty(),0); }
+    private void end(String a,boolean commit,studio.goodlabs.kafka.kestrel.domain.assertion.ActorWireOracle.Match outcome,int code,int delta) { exchange(a,END,outcome,code,"",Optional.of(commit),delta); }
+    private void exchange(String actor,TransactionOperation op,studio.goodlabs.kafka.kestrel.domain.assertion.ActorWireOracle.Match outcome,int code,String value,Optional<Boolean> commit,int delta) {
+        actions.add(new TransactionExchange(actor,op,value,commit,delta,20000)); var ref=ActionRef.legacy(actions.size());
+        switch(outcome) { case EXACT -> wire.transaction(ref,code); case NONZERO -> wire.transactionRefused(ref); case ANY -> wire.transactionObserved(ref); }
+    }
     private void at(String name,Step... extra) { actions.add(new Checkpoint(name)); steps.add(new Step.AwaitWorkloadCheckpoint(name)); steps.add(new Step.Witness(name,new StateRequest(new StateQuery.PartitionOffsets(Set.of(partition)),ConsistencyGuarantee.AT_LEAST_FRONTIER),Step.WitnessTiming.WHEN_REACHED)); steps.addAll(List.of(extra));steps.add(new Step.ResumeWorkload(name)); }
     private void count(int api,Boolean commit,String from,String to,int min,int max) { assertions.add(new TransactionRequestOracle(KafkaApiKey.of(api),txn,Optional.ofNullable(commit),from,min,max,Optional.empty(),0,to)); }
     private void visible(String... values) {

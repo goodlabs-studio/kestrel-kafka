@@ -106,6 +106,9 @@ public final class AssertionWireCodec {
             expected.offset().ifPresent(e::setOffset);
             wire.addResponses(e);
         }
+        for (var d : oracle.distinct()) {
+            wire.addDistinctIdentities(RemoteProto.ActorWireDistinctIdentity.newBuilder().setLater(ActionRefs.encode(d.later().id(), form)).setEarlier(ActionRefs.encode(d.earlier().id(), form)));
+        }
         return wire.build();
     }
 

@@ -33,8 +33,9 @@ final class MixedCoordinatorCatalogue {
         actions.add(new LookupCoordinator("probe",CoordinatorKind.GROUP,4,keys,false,20000));
         at(actions,steps,"mixed",topology("mixed",groups));
         assertions.add(new CoordinatorLookupOracle("probe",ActionRef.legacy(first),"before","mixed",CoordinatorKind.GROUP,4,keys,Optional.of(fault)));
-        join(actions,steps,assertions,"member-a",a,0,first,"mixed","joined-a",groups);
-        join(actions,steps,assertions,"member-c",c,1,first,"joined-a","joined-c",groups);
+        var wire=new WireExpectations();
+        join(actions,steps,assertions,wire,"member-a",a,0,first,"mixed","joined-a",groups);
+        join(actions,steps,assertions,wire,"member-c",c,1,first,"joined-a","joined-c",groups);
         // Check the first member again after the second has joined, as in the original test.
         steps.add(steps.size()-1,witness("both-members-a",new StateQuery.GroupState(a)));
         assertions.add(StateFacts.members(a,"both-members-a",1,"joined-a-membership",StateInvariant.MembershipRelation.SAME,""));
@@ -44,15 +45,16 @@ final class MixedCoordinatorCatalogue {
         // B was deliberately failed and must later name broker 1; use an explicit placement verdict on the successful retry.
         assertions.add(StateFacts.groupPlacement(b,1,"before","recovered"));
         actions.add(new Close("member-a"));actions.add(new Close("member-c"));actions.add(new Close("probe"));steps.add(new Step.AwaitWorkload());
+        wire.oracle().ifPresent(assertions::add);
         var scenario=new Scenario(id,new ClusterSpecification(2,List.of(new TopicSpec(topic,1)),KafkaTarget.of(3,7)),Set.of(),steps,assertions,Duration.ofMinutes(5));
         String description="An exact FindCoordinator v4 batch spans two independently established group coordinators and one per-key failure. Both successful entries bind classic group actors directly, and exact JoinGroup/SyncGroup and membership evidence prove they work there. A later lookup for the failed group succeeds on its own coordinator.";
         return new Catalogue.Entry(id,"1",description,scenario,List.of(TOPIC),Map.of("topic",topic),topic,"",List.of(description),Optional.of(PlanBuilder.legacy(topic,List.of(Actor.producer("seed",1),Actor.wire("probe"),Actor.classicGroupWire("member-a",a),Actor.classicGroupWire("member-c",c)),actions)));
     }
-    private static void join(List<Action> a,List<Step> s,List<Assertion> verdicts,String actor,String group,int broker,int lookup,String before,String after,Set<String> groups){
+    private static void join(List<Action> a,List<Step> s,List<Assertion> verdicts,WireExpectations wire,String actor,String group,int broker,int lookup,String before,String after,Set<String> groups){
         a.add(new Open(actor));int ordinal=a.size()+1;a.add(new BindGroupCoordinator(actor,"probe",ActionRef.legacy(lookup),20000));
-        a.add(new GroupExchange(actor,GroupOperation.JOIN_PHASE_ONE,79,OptionalLong.empty(),false,20000,""));
-        a.add(new GroupExchange(actor,GroupOperation.JOIN,0,OptionalLong.empty(),false,20000,""));
-        a.add(new GroupExchange(actor,GroupOperation.SYNC,0,OptionalLong.empty(),false,20000,""));
+        a.add(new GroupExchange(actor,GroupOperation.JOIN_PHASE_ONE,OptionalLong.empty(),false,20000,""));wire.group(ActionRef.legacy(a.size()),79);
+        a.add(new GroupExchange(actor,GroupOperation.JOIN,OptionalLong.empty(),false,20000,""));wire.group(ActionRef.legacy(a.size()),0);
+        a.add(new GroupExchange(actor,GroupOperation.SYNC,OptionalLong.empty(),false,20000,""));wire.group(ActionRef.legacy(a.size()),0);
         at(a,s,after,topology(after,groups),witness(after+"-membership",new StateQuery.GroupState(group)));
         verdicts.add(new GroupBindingOracle(actor,ActionRef.legacy(ordinal),"probe",ActionRef.legacy(lookup),group,broker,before,after));
         verdicts.add(new GroupTrafficOracle(group,before,after,List.of(new GroupTrafficOracle.Expected(11,2,2,before,Set.of(0,79)),new GroupTrafficOracle.Expected(14,1,1,before,Set.of(0))),List.of(11,11,14),false));

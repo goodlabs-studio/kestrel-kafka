@@ -4931,7 +4931,7 @@ class HostContractTest {
     @Test
     void topologyCatalogueMapsMutationsAndTheScopedOracleWithoutProvisioning() {
         for (var spec : List.of(Map.entry("produce.leader-move-retry", "4"),
-                Map.entry("consumer.offset-commit-after-apply-timeout", "6"))) {
+                Map.entry("consumer.offset-commit-after-apply-timeout", "8"))) {
             var request = RemoteProto.InstantiateScenarioRequest.newBuilder().addRequiredFeatures("scenario.workload-contract.v1").setId(spec.getKey()).setRevision(spec.getValue())
                     .addAllRequiredFeatures(principal.host.getCapabilities(RemoteProto.GetCapabilitiesRequest.getDefaultInstance()).getSupportedFeaturesList()).addRequiredFeatures("scenario.assert.topology-recovery.v1").putArguments("topic", "moving-topic");
             var entry = principal.catalogue.instantiateScenario(request.build());
@@ -4982,7 +4982,7 @@ class HostContractTest {
     void aDefinitionThatDeclaresAPartitionedOffsetRequestMustJudgeItAndStateItsAnswers() {
         var features = principal.host.getCapabilities(RemoteProto.GetCapabilitiesRequest.getDefaultInstance()).getSupportedFeaturesList();
         var entry = principal.catalogue.instantiateScenario(RemoteProto.InstantiateScenarioRequest.newBuilder().addRequiredFeatures("scenario.workload-contract.v1")
-                .setId("consumer.partial-offset-commit").setRevision("2").addAllRequiredFeatures(features).build());
+                .setId("consumer.partial-offset-commit").setRevision("3").addAllRequiredFeatures(features).build());
         var definition = entry.getDefinition();
         assertThat(validate(definition, features).getDefinitionDigest()).isEqualTo(entry.getDefinitionDigest());
         assertThat(entry.getRequiredFeatureIdsList()).contains("scenario.partitioned-offsets.v1");
@@ -6705,7 +6705,7 @@ class HostContractTest {
                 .addActions(RemoteProto.ActorAction.newBuilder().setOpen(RemoteProto.ActorRef.newBuilder().setActor("wire")))
                 .addActions(RemoteProto.ActorAction.newBuilder().setWireConnect(RemoteProto.ActorWireConnect.newBuilder().setActor("wire").setPartition(0).setTimeoutMillis(1000)))
                 .addActions(RemoteProto.ActorAction.newBuilder().setWireListOffset(RemoteProto.ActorWireListOffset.newBuilder().setActor("wire").setPartition(0).setVersion(7)
-                        .setTimestamp(-1).setExpectedOffset(4).setTimeoutMillis(1000)))
+                        .setTimestamp(-1).setTimeoutMillis(1000)))
                 .addActions(RemoteProto.ActorAction.newBuilder().setClose(RemoteProto.ActorRef.newBuilder().setActor("wire"))).build();
         var readAssertion = RemoteProto.ScenarioAssertion.newBuilder().setActorRead(RemoteProto.ActorReadAssertion.newBuilder()
                 .addReads(RemoteProto.ActorReadExpectation.newBuilder().setAction(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.ActionRef.newBuilder().setOrdinal(2)).setKind(RemoteProto.ActorReadKind.ACTOR_READ_KIND_READBACK).setIsolation(uncommitted)
@@ -6733,6 +6733,40 @@ class HostContractTest {
         for (var stated : java.util.List.of(statingReads, statingWire)) {
             principal.scenarios.validateScenario(RemoteProto.ValidateScenarioRequest.newBuilder().setDefinition(stated).addRequiredFeatures("scenario.workload-contract.v1").addAllRequiredFeatures(features).build());
         }
+    }
+
+    /**
+     * #525, S21: an exact-wire request is the request and nothing else. What its response must be is the definition's assertion, so a definition that
+     * declares the request without stating it exactly once, in the kind of the request, for the request, is refused before any run.
+     */
+    @Test
+    void c272_anExactWireRequestHoldsNoExpectationAndTheDefinitionMustStateWhatItMustAnswerExactlyOnce() {
+        var wire = RemoteProto.ActorRef.newBuilder().setActor("wire");
+        var plan = RemoteProto.ActorWorkload.newBuilder().setTopic("t")
+                .addActors(RemoteProto.WorkloadActor.newBuilder().setId("wire").setRole(RemoteProto.WorkloadActorRole.WORKLOAD_ACTOR_ROLE_WIRE))
+                .addActions(RemoteProto.ActorAction.newBuilder().setOpen(wire))
+                .addActions(RemoteProto.ActorAction.newBuilder().setWireConnect(RemoteProto.ActorWireConnect.newBuilder().setActor("wire").setPartition(0).setTimeoutMillis(1000)))
+                .addActions(RemoteProto.ActorAction.newBuilder().setWireProduce(RemoteProto.ActorWireProduce.newBuilder().setActor("wire").setPartition(0).setVersion(7).setValue("x").setTimeoutMillis(1000)))
+                .addActions(RemoteProto.ActorAction.newBuilder().setClose(wire)).build();
+        java.util.function.BiFunction<Integer, RemoteProto.ActorWireKind, RemoteProto.ScenarioAssertion> states = (ordinal, kind) -> RemoteProto.ScenarioAssertion.newBuilder()
+                .setActorWire(RemoteProto.ActorWireAssertion.newBuilder().addResponses(RemoteProto.ActorWireExpectation.newBuilder()
+                        .setAction(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.ActionRef.newBuilder().setOrdinal(ordinal)).setKind(kind)
+                        .setMatch(RemoteProto.ActorWireMatch.ACTOR_WIRE_MATCH_EXACT).addErrorCodes(0))).build();
+        var features = java.util.List.of("scenario.actor-workload.v1", "scenario.action-ids.v1", ACTOR_REPORT_FEATURE, "scenario.actor-wire-response.v1", "scenario.protocol-actors.v1", EXACT_WIRE_VERSIONS_FEATURE);
+        var base = definition("c272").addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep())
+                .setWorkload(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.WorkloadContract.newBuilder().setActorPlan(plan)).build();
+        var produce = RemoteProto.ActorWireKind.ACTOR_WIRE_KIND_PRODUCE;
+        var refused = java.util.Map.of(
+                "no expectation", base,
+                "another kind", base.toBuilder().addAssertions(states.apply(3, RemoteProto.ActorWireKind.ACTOR_WIRE_KIND_GROUP)).build(),
+                "an action that is no exact-wire request", base.toBuilder().addAssertions(states.apply(3, produce)).addAssertions(states.apply(1, produce)).build(),
+                "two statements for one request", base.toBuilder().addAssertions(states.apply(3, produce)).addAssertions(states.apply(3, produce)).build());
+        refused.forEach((why, definition) -> {
+            var validate = RemoteProto.ValidateScenarioRequest.newBuilder().setDefinition(definition).addRequiredFeatures("scenario.workload-contract.v1").addAllRequiredFeatures(features).build();
+            assertThat(refusedWith(() -> principal.scenarios.validateScenario(validate))).as(why).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        });
+        principal.scenarios.validateScenario(RemoteProto.ValidateScenarioRequest.newBuilder().setDefinition(base.toBuilder().addAssertions(states.apply(3, produce)).build())
+                .addRequiredFeatures("scenario.workload-contract.v1").addAllRequiredFeatures(features).build());
     }
 
     // ---- C223 .. C226: run synchronization (#525, S3; feature scenario.run-sync.v1) ---------------------------------------------
@@ -7000,9 +7034,9 @@ class HostContractTest {
                 .addActions(RemoteProto.ActorAction.newBuilder().setOpen(RemoteProto.ActorRef.newBuilder().setActor("wire")))
                 .addActions(RemoteProto.ActorAction.newBuilder().setWireConnect(RemoteProto.ActorWireConnect.newBuilder().setActor("wire").setPartition(0).setTimeoutMillis(1000)))
                 .addActions(RemoteProto.ActorAction.newBuilder().setWireProduce(RemoteProto.ActorWireProduce.newBuilder().setActor("wire").setPartition(0).setVersion(7)
-                        .setValue("x").setExpectedError(10).setTimeoutMillis(1000)))
+                        .setValue("x").setTimeoutMillis(1000)))
                 .addActions(RemoteProto.ActorAction.newBuilder().setWireListOffset(RemoteProto.ActorWireListOffset.newBuilder().setActor("wire").setPartition(0).setVersion(7)
-                        .setTimestamp(-1).setExpectedOffset(4).setTimeoutMillis(1000)))
+                        .setTimestamp(-1).setTimeoutMillis(1000)))
                 .addActions(RemoteProto.ActorAction.newBuilder().setClose(RemoteProto.ActorRef.newBuilder().setActor("wire")));
         var declared = RemoteProto.ActorWireAssertion.newBuilder()
                 .addResponses(RemoteProto.ActorWireExpectation.newBuilder().setAction(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.ActionRef.newBuilder().setOrdinal(3)).setKind(produce).setMatch(RemoteProto.ActorWireMatch.ACTOR_WIRE_MATCH_EXACT).addErrorCodes(10))
@@ -10333,7 +10367,7 @@ class HostContractTest {
                 .addActions(RemoteProto.ActorAction.newBuilder().setOpen(RemoteProto.ActorRef.newBuilder().setActor("wire")))
                 .addActions(RemoteProto.ActorAction.newBuilder().setWireConnect(RemoteProto.ActorWireConnect.newBuilder().setActor("wire").setPartition(0).setTimeoutMillis(1000)))
                 .addActions(RemoteProto.ActorAction.newBuilder().setWireProduce(RemoteProto.ActorWireProduce.newBuilder().setActor("wire").setPartition(0).setVersion(version)
-                        .setValue("x").setExpectedError(0).setTimeoutMillis(1000)))
+                        .setValue("x").setTimeoutMillis(1000)))
                 .addActions(RemoteProto.ActorAction.newBuilder().setClose(RemoteProto.ActorRef.newBuilder().setActor("wire")));
         var declared = RemoteProto.ActorWireAssertion.newBuilder().addResponses(RemoteProto.ActorWireExpectation.newBuilder()
                 .setAction(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.ActionRef.newBuilder().setOrdinal(3)).setKind(RemoteProto.ActorWireKind.ACTOR_WIRE_KIND_PRODUCE)

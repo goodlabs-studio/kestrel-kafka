@@ -25,7 +25,7 @@ class WireVersionFieldsTest {
     }
 
     @Test void aLeaderEpochIsNeverDroppedFromAFetchRequestOfAVersionWithoutOne() {
-        var read = new WirePartitionRead("raw", 0, PartitionReadOperation.FETCH, 8, 7, 0, 1000);
+        var read = new WirePartitionRead("raw", 0, PartitionReadOperation.FETCH, 8, 7, 1000);
         var refused = assertThrows(IllegalStateException.class, () -> WireOperations.fetch(null, "orders", read));
         assertTrue(refused.getMessage().contains("Fetch") && refused.getMessage().contains("8") && refused.getMessage().contains("epoch"), refused.getMessage());
     }
@@ -34,8 +34,8 @@ class WireVersionFieldsTest {
         // the guard is only about the epoch: with none stated (-1), the request goes on to the connection (here absent, so it fails there and not in the guard)
         assertDoesNotThrowGuard(() -> WireOperations.listOffset(null, "orders", 0, 3, -1, -1, 1000));
         assertDoesNotThrowGuard(() -> WireOperations.listOffset(null, "orders", 0, 4, -1, 5, 1000));
-        assertDoesNotThrowGuard(() -> WireOperations.fetch(null, "orders", new WirePartitionRead("raw", 0, PartitionReadOperation.FETCH, 8, -1, 0, 1000)));
-        assertDoesNotThrowGuard(() -> WireOperations.fetch(null, "orders", new WirePartitionRead("raw", 0, PartitionReadOperation.FETCH, 9, 7, 0, 1000)));
+        assertDoesNotThrowGuard(() -> WireOperations.fetch(null, "orders", new WirePartitionRead("raw", 0, PartitionReadOperation.FETCH, 8, -1, 1000)));
+        assertDoesNotThrowGuard(() -> WireOperations.fetch(null, "orders", new WirePartitionRead("raw", 0, PartitionReadOperation.FETCH, 9, 7, 1000)));
     }
 
     private static void assertDoesNotThrowGuard(org.junit.jupiter.api.function.Executable call) {

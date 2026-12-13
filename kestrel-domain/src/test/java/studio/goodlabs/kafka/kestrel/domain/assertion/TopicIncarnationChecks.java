@@ -53,12 +53,13 @@ public final class TopicIncarnationChecks {
     }
     private static void lifecycle(){
         var wire=Actor.wire("wire");var metadata=new WireMetadata("wire","t",12,0,List.of(new MetadataPartition(0,0,OptionalInt.empty(),List.of(),List.of())),List.of(),10000);
-        var fetch=new WirePartitionRead("wire",0,PartitionReadOperation.FETCH,13,-1,0,1000,Optional.of(ActionRef.legacy(2)),0,OptionalLong.of(2),true,"new1");
+        var fetch=new WirePartitionRead("wire",0,PartitionReadOperation.FETCH,13,-1,1000,Optional.of(ActionRef.legacy(2)),0);
         check(PlanBuilder.legacy("t",List.of(wire),List.of(new Open("wire"),metadata,new WireConnect("wire",0,1000),fetch,new Close("wire"))).requiresTopicIncarnation());
         reject(()->PlanBuilder.legacy("t",List.of(wire),List.of(new Open("wire"),new WireConnect("wire",0,1000),fetch,new Close("wire"))));
-        reject(()->new WirePartitionRead("wire",0,PartitionReadOperation.FETCH,13,-1,0,1000,Optional.empty(),0,OptionalLong.empty(),false,""));
-        reject(()->new WirePartitionRead("wire",0,PartitionReadOperation.FETCH,16,-1,0,1000,Optional.of(ActionRef.legacy(2)),0,OptionalLong.empty(),false,""));
-        reject(()->new WirePartitionRead("wire",0,PartitionReadOperation.FETCH,13,-1,100,1000,Optional.of(ActionRef.legacy(2)),0,OptionalLong.of(2),false,""));
+        reject(()->new WirePartitionRead("wire",0,PartitionReadOperation.FETCH,13,-1,1000,Optional.empty(),0));
+        reject(()->new WirePartitionRead("wire",0,PartitionReadOperation.FETCH,16,-1,1000,Optional.of(ActionRef.legacy(2)),0));
+        // an extent claimed beside a refusal is the assertion's to refuse, not the request's (#525, S21)
+        reject(()->new TopicIdFetchOracle("wire",ActionRef.legacy(4),P,"source","current","before","after",100,OptionalLong.of(2),false,""));
         reject(()->new PollRecords("reader",List.of(new OffsetValue(0,0,"value")),0,1000,false,false,PollErrors.STRICT,true));
         reject(()->new PollRecords("reader",List.of(new OffsetValue(0,0,"")),0,1000,true,false,PollErrors.STRICT,true));
         reject(()->new TopicIdFetchReport.Receipt("wire",ActionId.legacy(1),0,"00000000000000000000000000000000",0,2,10,"x"));

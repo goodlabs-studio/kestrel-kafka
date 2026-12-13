@@ -51,7 +51,7 @@ class ActionInputsTest {
     }
 
     @Test void anActionThatEmbedsAnExpectationHasNoInputsOnlyFormAndIsNeverHandedOverIntact() {
-        Action wire = new ActorWorkload.WireProduce("wire", 0, 7, "v", 0, 1000);
+        Action wire = new ActorWorkload.PollRecords("reader", java.util.List.of(new ActorWorkload.OffsetValue(0, 0, "v")), 0, 1000);
         assertFalse(ActionInputs.projectable(wire));
         assertThrows(IllegalArgumentException.class, () -> ActionInputs.of(wire));
         assertFalse(ActionInputs.projectable(new ActorWorkload.Checkpoint("c")), "a checkpoint is the engine's, never handed to a performer");

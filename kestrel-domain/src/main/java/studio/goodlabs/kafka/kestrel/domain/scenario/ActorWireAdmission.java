@@ -14,9 +14,9 @@ import static studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload.*;
 
 /**
  * The exact-wire responses a typed plan declares (WireProduce, WireListOffset, WirePartitionRead other than Fetch v13 and v16,
- * GroupExchange, TransactionExchange, EstablishRouting) and the receipts that answer them (#455). The obligation is derived from
- * the plan, never restated by an author. Admission checks that a receipt is for exactly such an action, of its kind, with the
- * shape the response can have (the error codes it states, an offset only where the response answers one); whether the received codes and offset are the declared ones is judged by {@link ActorWireOracle},
+ * GroupExchange, TransactionExchange, EstablishRouting) and the receipts that answer them (#455). The request states no expectation
+ * (#525, S21): the definition states one per request ({@link #requireJudged}), as an author does. Admission checks that a receipt is for exactly such an action, of its kind, with the
+ * shape the response can have (the error codes it states, an offset only where the response answers one); whether the received codes and offset are the ones the definition states is judged by {@link ActorWireOracle},
  * and a receipt that is absent is not an admission failure: the oracle finds the evidence missing and the run is invalid.
  * Fetch v13 and v16 have their own receipts ({@link TopicIdFetchAdmission}).
  */
@@ -38,39 +38,54 @@ public final class ActorWireAdmission {
 
     public static boolean supports(Action a) { return kind(a) != null; }
 
-    private static ActorWireOracle.Expected expected(ActionId id, Action a) {
-        var kind = kind(a);
-        var exact = ActorWireOracle.Match.EXACT;
-        if (a instanceof WireProduce p) return new ActorWireOracle.Expected(new ActionRef(id), kind, exact, List.of(p.expectedError()), OptionalLong.empty());
-        if (a instanceof WireListOffset l) return new ActorWireOracle.Expected(new ActionRef(id), kind, exact, List.of(0), OptionalLong.of(l.expectedOffset()));
-        if (a instanceof WirePartitionRead r) return new ActorWireOracle.Expected(new ActionRef(id), kind, exact, List.of(r.expectedError()), OptionalLong.empty());
-        if (a instanceof GroupExchange g) {
-            boolean fetched = g.operation() == GroupOperation.FETCH && g.expectedError() == 0;
-            return new ActorWireOracle.Expected(new ActionRef(id), kind, exact, List.of(g.expectedError()), fetched ? g.offset() : OptionalLong.empty());
-        }
-        if (a instanceof TransactionExchange t) {
-            return switch (t.outcome()) {
-                case EXACT -> new ActorWireOracle.Expected(new ActionRef(id), kind, exact, List.of(t.errorCode()), OptionalLong.empty());
-                case NONZERO -> new ActorWireOracle.Expected(new ActionRef(id), kind, ActorWireOracle.Match.NONZERO, List.of(), OptionalLong.empty());
-                case ANY -> new ActorWireOracle.Expected(new ActionRef(id), kind, ActorWireOracle.Match.ANY, List.of(), OptionalLong.empty());
-            };
-        }
-        return new ActorWireOracle.Expected(new ActionRef(id), kind, exact, List.of(0, 0), OptionalLong.empty());
+    /**
+     * The kind of response the definition states an expectation for: every exact-wire request of {@link #kind}, and a Fetch v16, whose answer is
+     * reported by its own receipt ({@link TopicIdFetchAdmission}) but whose error is judged here like any other partition read. A Fetch v13 is judged by
+     * its {@code TopicIdFetchOracle}, which also states the extent.
+     */
+    public static ActorWireReport.Kind judgedKind(Action a) {
+        if (a instanceof WirePartitionRead r && r.version() == 16) return ActorWireReport.Kind.PARTITION_READ;
+        return kind(a);
     }
 
-    /** The obligation every exact-wire response of the plan states, by action ordinal; empty when the plan declares none. */
-    public static Optional<ActorWireOracle> oracle(Map<ActionId, Action> actions) {
-        var responses = new ArrayList<ActorWireOracle.Expected>();
-        for (var entry : new LinkedHashMap<>(actions).entrySet()) {
-            if (kind(entry.getValue()) != null) responses.add(expected(entry.getKey(), entry.getValue()));
-        }
-        return responses.isEmpty() ? Optional.empty() : Optional.of(new ActorWireOracle(responses));
-    }
+    /**
+     * Whether the definition states, for every exact-wire request of the plan, what its response must be, and for nothing else (#525, S21).
+     * The request holds no expectation: a plan that declares a request the definition does not judge would let the run pass without the
+     * observation, and an assertion for an action that is not such a request judges nothing. Each statement is checked for the shape the
+     * response can have (the number of error codes, an offset only where the response answers one) and the group recovery exchanges for what
+     * their algorithm can end in.
+     */
+    public static void requireJudged(ActorWorkload plan, List<ActorWireOracle> oracles) { requireJudged(plan.actions(), oracles); }
 
-    public static Optional<ActorWireOracle> oracle(ActorWorkload plan) {
-        var indexed = new LinkedHashMap<ActionId, Action>();
-        for (var planned : plan.actions()) indexed.put(planned.id(), planned.action());
-        return oracle(indexed);
+    public static void requireJudged(List<PlannedAction> actions, List<ActorWireOracle> oracles) {
+        var order = new HashMap<ActionId, Integer>();
+        for (int i = 0; i < actions.size(); i++) order.put(actions.get(i).id(), i);
+        var stated = new LinkedHashMap<ActionId, ActorWireOracle.Expected>();
+        for (var oracle : oracles) for (var e : oracle.responses()) require(stated.put(e.action().id(), e) == null, "two assertions state what the response of action " + e.action() + " must be");
+        for (var planned : actions) {
+            var kind = judgedKind(planned.action());
+            if (kind == null) continue;
+            var e = stated.remove(planned.id());
+            require(e != null, "the plan declares the exact-wire request '" + planned.id() + "' but the definition states no expectation of its response");
+            require(e.kind() == kind, "the assertion for action '" + planned.id() + "' states a " + e.kind() + " response, but the action is a " + kind + " request");
+            boolean success = e.match() == ActorWireOracle.Match.EXACT && e.errors().stream().allMatch(c -> c == 0);
+            boolean answersOffset = planned.action() instanceof WireListOffset || planned.action() instanceof GroupExchange g && g.operation() == GroupOperation.FETCH;
+            require(e.offset().isPresent() == (answersOffset && success), "the expectation of action '" + planned.id() + "' must state an offset exactly when the response answers one successfully");
+            if (planned.action() instanceof GroupExchange g) {
+                boolean exact = e.match() == ActorWireOracle.Match.EXACT;
+                require(g.operation() != GroupOperation.DISCOVER && g.operation() != GroupOperation.JOIN_STABLE && g.operation() != GroupOperation.SYNC_OR_REJOIN || exact && e.errors().equals(List.of(0)),
+                        "a group recovery exchange ends in success: action '" + planned.id() + "'");
+                require(g.operation() != GroupOperation.JOIN_PHASE_ONE || exact && e.errors().equals(List.of(79)), "a first join is answered MEMBER_ID_REQUIRED: action '" + planned.id() + "'");
+            }
+        }
+        for (var oracle : oracles) for (var d : oracle.distinct()) {
+            var later = order.containsKey(d.later().id()) ? actions.get(order.get(d.later().id())).action() : null;
+            var earlier = order.containsKey(d.earlier().id()) ? actions.get(order.get(d.earlier().id())).action() : null;
+            require(later instanceof TransactionExchange l && l.operation() == TransactionOperation.INIT && earlier instanceof TransactionExchange e && e.operation() == TransactionOperation.INIT
+                    && l.actor().equals(e.actor()) && order.get(d.earlier().id()) < order.get(d.later().id()),
+                    "a distinct identity names " + d.later() + " and " + d.earlier() + ", which are not two InitProducerId exchanges of one actor in that order");
+        }
+        require(stated.isEmpty(), "an exact-wire assertion names action(s) " + stated.keySet() + ", which are not exact-wire requests of the plan");
     }
 
     /** Admit exactly the receipts the plan's exact-wire requests can have. A missing receipt is left to the oracle. */
@@ -80,12 +95,12 @@ public final class ActorWireAdmission {
             var action = actions.get(response.action());
             require(action != null && response.kind() == kind(action) && seen.add(response.action()),
                     "foreign or misattributed wire response receipt " + response.action());
-            var declared = expected(response.action(), action);
-            int answers = declared.kind() == ActorWireReport.Kind.ROUTING ? 2 : 1;
+            int answers = kind(action) == ActorWireReport.Kind.ROUTING ? 2 : 1;
             require(response.errors().size() == answers, "wire response receipt " + response.action() + " must state " + answers + " error code(s)");
             // A response answers an offset only to ListOffsets and to a group offset fetch; whether it is the declared one is the oracle's verdict.
             boolean carries = action instanceof WireListOffset || action instanceof GroupExchange g && g.operation() == GroupOperation.FETCH;
             require(carries || response.offset().isEmpty(), "wire response receipt " + response.action() + " carries an offset the response cannot have");
+            require(response.identity().isEmpty() || action instanceof TransactionExchange t && t.operation() == TransactionOperation.INIT, "wire response receipt " + response.action() + " carries an identity the response cannot have");
         }
     }
 }

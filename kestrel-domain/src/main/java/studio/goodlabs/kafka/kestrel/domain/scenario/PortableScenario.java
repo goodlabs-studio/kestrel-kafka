@@ -32,8 +32,8 @@ import studio.goodlabs.kafka.kestrel.domain.cluster.ClusterSecurity;
  * Bound, transport-independent experiment and its declared workload contract. No target or client implementation.
  *
  * <p>Declared observations must be judged (#455). A typed plan that declares a verdict-bearing data read or exact-wire response is
- * valid only if the definition states the assertion that judges it ({@link ActorReadAdmission#oracle}, {@link ActorWireAdmission#oracle}),
- * exactly as the plan derives it. The contract rejects a definition that omits one rather than deriving it: the definition digest then
+ * valid only if the definition states the assertion that judges it ({@link ActorReadAdmission#oracle}, {@link ActorWireAdmission#requireJudged}).
+ * An exact-wire request holds no expectation of its response (#525, S21): the definition states one, and the plan is refused without it. The contract rejects a definition that omits one rather than deriving it: the definition digest then
  * always names the assertions that judge the run, and no derived-versus-explicit pair of definitions can differ in identity.
  * Catalogue construction states the assertions explicitly. Every Produce and SeedRecord is judged by a client operation assertion that states the outcome it requires (acknowledged or failed). Actions that remain completion ordinals (
  * Begin/End/AbandonTransaction, Metadata) claim no response and are scheduled to #526. The elapsed-time obligations (WaitInterval and the observation
@@ -159,12 +159,10 @@ public record PortableScenario(Scenario scenario, WorkloadContract workload, Lis
         }
         actorWorkload.validateTopics(scenario.cluster().topics());
         actorWorkload.validateAgainst(scenario.steps(), actorWorkload.partitionCount(scenario.cluster().topics()));
-        for(var assertion:assertions) if(assertion instanceof ActorWireOracle w && !ActorWireAdmission.oracle(actorWorkload).equals(java.util.Optional.of(w)))throw new IllegalArgumentException("actor wire assertion differs from the exact-wire responses the plan declares");
+        ActorWireAdmission.requireJudged(actorWorkload, assertions.stream().filter(ActorWireOracle.class::isInstance).map(ActorWireOracle.class::cast).toList());
         for(var assertion:assertions) if(assertion instanceof ActorReadOracle r && !ActorReadAdmission.oracle(actorWorkload).equals(java.util.Optional.of(r)))throw new IllegalArgumentException("actor read assertion differs from the reads the plan declares");
         // The correspondence between what the plan declares and what is judged is part of the contract, not of catalogue construction (#455):
         // a declared exact-wire response or data read whose assertion is omitted would let the run pass without the observation.
-        if (ActorWireAdmission.oracle(actorWorkload).isPresent() && assertions.stream().noneMatch(ActorWireOracle.class::isInstance))
-            throw new IllegalArgumentException("the plan declares exact-wire responses but the definition has no actor wire assertion judging them");
         if (ActorReadAdmission.oracle(actorWorkload).isPresent() && assertions.stream().noneMatch(ActorReadOracle.class::isInstance))
             throw new IllegalArgumentException("the plan declares data reads but the definition has no actor read assertion judging them");
         // Admission checks what a client reported is attributable; the outcome each send must have had is a judgment the definition states (#455).
@@ -215,7 +213,7 @@ public record PortableScenario(Scenario scenario, WorkloadContract workload, Lis
             if(!(actorWorkload.find(m.action()).orElse(null) instanceof ActorWorkload.WireMetadata observation) || !observation.actor().equals(m.actor()) || !observation.topic().equals(m.topic()) || observation.version()<10 || observation.expectedTopicError()!=0 || observation.partitions().isEmpty())throw new IllegalArgumentException("Metadata topology assertion has no matching successful identity-bearing action");
         }
         for(var assertion:assertions) if(assertion instanceof TopicIdFetchOracle f){
-            if(!(actorWorkload.find(f.action()).orElse(null) instanceof ActorWorkload.WirePartitionRead a) || !f.actor().equals(a.actor()) || a.version()!=13 || !f.partition().topic().equals(actorWorkload.topic()) || f.partition().partition()!=a.partition() || f.error()!=a.expectedError() || !f.watermark().equals(a.expectedHighWatermark()) || f.requireRecords()!=a.requireRecords() || !f.token().equals(a.requiredToken()))throw new IllegalArgumentException("topic-ID Fetch assertion requires matching exact action");
+            if(!(actorWorkload.find(f.action()).orElse(null) instanceof ActorWorkload.WirePartitionRead a) || !f.actor().equals(a.actor()) || a.version()!=13 || !f.partition().topic().equals(actorWorkload.topic()) || f.partition().partition()!=a.partition())throw new IllegalArgumentException("topic-ID Fetch assertion requires matching exact action");
         }
         for(var assertion: assertions) if(assertion instanceof NativeProducerIdentityOracle n) {
             if(!(actorWorkload.find(n.action()).orElse(null) instanceof ActorWorkload.ObserveProducerIdentity observation) || !observation.actor().equals(n.actor()) || actorWorkload.actors().stream().noneMatch(a->a.id().equals(n.actor()) && a.transactionalId().equals(n.transactionalId()) && a.role()==ActorWorkload.Role.TRANSACTIONAL_PRODUCER))throw new IllegalArgumentException("native identity assertion has no matching producer observation action");

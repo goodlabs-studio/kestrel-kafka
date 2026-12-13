@@ -4,6 +4,7 @@
 // -- END LICENSE HEADER --------------------------------------
 
 package studio.goodlabs.kafka.kestrel.domain.scenario;
+import studio.goodlabs.kafka.kestrel.domain.identity.ActionRef;
 
 import java.time.Duration;
 import java.util.*;
@@ -24,7 +25,7 @@ final class PartitionRecoveryCatalogue {
     static final List<String> IDS=List.of(PLAIN_ROLL,IDEMPOTENT_ROLL,REPEATED,UNKNOWN,OVERSIZED,FENCED,FUTURE,GZIP,SNAPPY,LZ4,ZSTD);
     private static final Fragment.Parameter TOPIC=Fragment.Parameter.string("topic","[A-Za-z][A-Za-z0-9_-]{0,63}",Optional.of("orders"));
     private final String topic; private final TopicPartition partition;
-    private final List<Action> actions=new ArrayList<>(); private final List<Step> steps=new ArrayList<>(); private final List<Assertion> assertions=new ArrayList<>();
+    private final List<Action> actions=new ArrayList<>();    private final WireExpectations wire=new WireExpectations(); private final List<Step> steps=new ArrayList<>(); private final List<Assertion> assertions=new ArrayList<>();
     private final List<Actor> actors=new ArrayList<>(); private final List<String> values=new ArrayList<>();
     private PartitionRecoveryCatalogue(String topic) {this.topic=topic;partition=new TopicPartition(topic,0);}
     static Catalogue.Entry instantiate(String id,Map<String,String> args) {return new PartitionRecoveryCatalogue(Fragment.binding(List.of(TOPIC),args).apply("${topic}")).build(id);}
@@ -90,16 +91,16 @@ final class PartitionRecoveryCatalogue {
         } else {
             boolean fenced=id.equals(FENCED);write(fenced?"prime":"seed");actors.add(Actor.wire("wire"));actions.add(new Open("wire"));actions.add(new WireConnect("wire",0,20000));
             if(fenced) {
-                actions.add(new WirePartitionRead("wire",0,PartitionReadOperation.FETCH,12,-1,0,20000));
+                actions.add(new WirePartitionRead("wire",0,PartitionReadOperation.FETCH,12,-1,20000)); wire.partitionRead(ActionRef.legacy(actions.size()),0);
                 at("before",offset("before"),new Step.Mutate(new ClusterMutation.MoveLeader(partition,new BrokerId(0))));
-                actions.add(new WirePartitionRead("wire",0,PartitionReadOperation.FETCH,12,0,74,20000));
+                actions.add(new WirePartitionRead("wire",0,PartitionReadOperation.FETCH,12,0,20000)); wire.partitionRead(ActionRef.legacy(actions.size()),74);
                 at("fenced",offset("fenced"));
                 assertions.add(new PartitionTrafficOracle(KafkaApiKey.of(1),partition,"before","fenced",1,1,OptionalInt.of(0),false,Set.of(74)));
-                actions.add(new WirePartitionRead("wire",0,PartitionReadOperation.FETCH,12,-1,0,20000));
+                actions.add(new WirePartitionRead("wire",0,PartitionReadOperation.FETCH,12,-1,20000)); wire.partitionRead(ActionRef.legacy(actions.size()),0);
             } else {
                 at("before",offset("before"));
-                actions.add(new WirePartitionRead("wire",0,PartitionReadOperation.FETCH,12,1000000,75,20000));
-                actions.add(new WirePartitionRead("wire",0,PartitionReadOperation.LIST_OFFSETS,7,1000000,75,20000));
+                actions.add(new WirePartitionRead("wire",0,PartitionReadOperation.FETCH,12,1000000,20000)); wire.partitionRead(ActionRef.legacy(actions.size()),75);
+                actions.add(new WirePartitionRead("wire",0,PartitionReadOperation.LIST_OFFSETS,7,1000000,20000)); wire.partitionRead(ActionRef.legacy(actions.size()),75);
                 at("future",offset("future"));
                 assertions.add(new PartitionTrafficOracle(KafkaApiKey.of(1),partition,"before","future",1,1,OptionalInt.of(0),false,Set.of(75)));
                 // ListOffsets has topic attribution but not partition attribution in the current backend trace. Its exact client response is checked by the binding.
@@ -112,6 +113,7 @@ final class PartitionRecoveryCatalogue {
         assertions.add(new LogValuesOracle("complete-log",partition,values,Set.of()));
         steps.add(new Step.Witness("complete-offset",new StateRequest(new StateQuery.PartitionOffsets(Set.of(partition)),ConsistencyGuarantee.AT_LEAST_FRONTIER),Step.WitnessTiming.AFTER_WORKLOAD));
         assertions.add(new StateInvariantOracle("no missing or extra appends",List.of(new StateInvariant.EndOffset("complete-offset",partition,Comparison.EXACTLY,values.size()))));
+        wire.oracle().ifPresent(assertions::add);
         var scenario=new Scenario(id,new ClusterSpecification(2,List.of(spec),KafkaTarget.of(3,7)),Set.of(),steps,assertions,Duration.ofMinutes(6));
         return new Catalogue.Entry(id,"1",description,scenario,List.of(TOPIC),Map.of("topic",topic),topic,"",List.of(description),Optional.of(PlanBuilder.legacy(topic,actors,actions)));
     }

@@ -73,7 +73,8 @@ class InputsOnlyInvocationTest {
                 .doesNotContainAnyElementsOf(carriers.stream().filter(k -> !k.equals("wire_metadata")).toList());
         assertThat(carriers).as("the exact Metadata request embeds an expectation and has a projection that clears it").contains("wire_metadata");
         // and the domain projection agrees: none of them has an inputs-only form, so the engine's admission refuses the plan
-        assertThat(ActionInputs.projectable(new ActorWorkload.WireProduce("wire", 0, 7, "v", 0, 1000))).isFalse();
+        assertThat(ActionInputs.projectable(new ActorWorkload.PollRecords("reader", List.of(new ActorWorkload.OffsetValue(0, 0, "v")), 0, 1000))).isFalse();
+        assertThat(ActionInputs.projectable(new ActorWorkload.WireProduce("wire", 0, 7, "v", 1000))).as("an exact-wire request is the input, its response is reported").isTrue();
     }
 
     @Test void theExactMetadataRequestHasWhatItExpectsOfTheAnswerClearedBeforeItIsSent() {

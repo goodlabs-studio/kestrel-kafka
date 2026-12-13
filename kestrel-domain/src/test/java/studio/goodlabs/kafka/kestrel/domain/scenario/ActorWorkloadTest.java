@@ -57,11 +57,11 @@ class ActorWorkloadTest {
         assertDoesNotThrow(()->plan.validateTopics(List.of(new studio.goodlabs.kafka.kestrel.domain.cluster.TopicSpec("t",1),new studio.goodlabs.kafka.kestrel.domain.cluster.TopicSpec("other",1))));
     }
     @Test void exactWireOperationsRequireAnOpenedMatchingRoute() {
-        var raw=Actor.wire("raw"); var send=new WireProduce("raw",0,7,"x",20,1000);
+        var raw=Actor.wire("raw"); var send=new WireProduce("raw",0,7,"x",1000);
         assertThrows(IllegalArgumentException.class,()->PlanBuilder.legacy("t",List.of(raw),List.of(new Open("raw"),send,new Close("raw"))));
         assertThrows(IllegalArgumentException.class,()->PlanBuilder.legacy("t",List.of(raw),List.of(new Open("raw"),new WireConnect("raw",1,1000),send,new Close("raw"))));
         // which Produce versions exist is the target's to state at preflight (ExactWireVersions), not a constructor's
-        assertDoesNotThrow(()->new WireProduce("raw",0,9,"x",20,1000));
+        assertDoesNotThrow(()->new WireProduce("raw",0,9,"x",1000));
         assertDoesNotThrow(()->PlanBuilder.legacy("t",List.of(raw),List.of(new Open("raw"),new WireConnect("raw",0,1000),send,new Close("raw"))));
     }
     @Test void transactionalActorLifecycleIsChecked() {
@@ -104,8 +104,8 @@ class ActorWorkloadTest {
     }
     @Test void exactPartitionReadsAndCompressionAreExplicitAndBounded() {
         var raw=Actor.wire("raw");
-        var read=new WirePartitionRead("raw",0,PartitionReadOperation.FETCH,12,7,74,1000);
-        assertThrows(IllegalArgumentException.class,()->new WirePartitionRead("raw",0,PartitionReadOperation.FETCH,13,7,74,1000));
+        var read=new WirePartitionRead("raw",0,PartitionReadOperation.FETCH,12,7,1000);
+        assertThrows(IllegalArgumentException.class,()->new WirePartitionRead("raw",0,PartitionReadOperation.FETCH,13,7,1000));
         assertThrows(IllegalArgumentException.class,()->PlanBuilder.legacy("t",List.of(raw),List.of(new Open("raw"),read,new Close("raw"))));
         assertDoesNotThrow(()->PlanBuilder.legacy("t",List.of(raw),List.of(new Open("raw"),new WireConnect("raw",0,1000),read,new Close("raw"))));
         assertThrows(IllegalArgumentException.class,()->new Actor("w",Role.WIRE,"",false,0,"","",1));

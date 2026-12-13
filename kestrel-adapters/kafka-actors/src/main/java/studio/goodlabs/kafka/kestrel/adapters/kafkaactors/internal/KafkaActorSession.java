@@ -715,7 +715,7 @@ public final class KafkaActorSession implements OperationBinding.Session {
      */
     private void startTransactionInit(ActionId ordinal, StartTransactionInit a) {
         var wire = txnWire(a.actor());
-        operations.launch(ordinal, a.actor(), "kestrel-txn-init-" + a.actor(), () -> wire.init(3, 60_000, false, a.timeoutMillis()), wire::close, a.timeoutMillis());
+        operations.launch(ordinal, a.actor(), "kestrel-txn-init-" + a.actor(), () -> wire.init(3, 60_000, a.timeoutMillis()), wire::close, a.timeoutMillis());
     }
     private void awaitTransactionInit(ActionId ordinal, AwaitTransactionInit a) throws Exception {
         var tracked = Objects.requireNonNull(operations.get(a.start().id()), "no outstanding initialization at " + a.start().id());
@@ -758,9 +758,12 @@ public final class KafkaActorSession implements OperationBinding.Session {
      * the plan's expectation. The engine judges the report; a plan that expected another answer is Failed there, not here.
      */
     private void wireResponse(ActionId ordinal, Action action, ActorWireReport.Kind kind, OptionalLong offset, int... errors) {
+        wireResponse(ordinal, action, kind, offset, Optional.empty(), errors);
+    }
+    private void wireResponse(ActionId ordinal, Action action, ActorWireReport.Kind kind, OptionalLong offset, Optional<ActorWireReport.Response.Identity> identity, int... errors) {
         var codes = new ArrayList<Integer>();
         for (int error : errors) codes.add(error);
-        var response = new ActorWireReport.Response(ordinal, kind, codes, offset);
+        var response = new ActorWireReport.Response(ordinal, kind, codes, offset, identity);
         ActorWireAdmission.validate(Map.of(ordinal, action), List.of(response));
         wireResponses.add(response);
     }
@@ -1004,7 +1007,7 @@ public final class KafkaActorSession implements OperationBinding.Session {
         try {
             error = switch (a.operation()) {
                 case DISCOVER -> wire.discover(t);
-                case INIT -> wire.init(a.version().orElse(3), a.transactionTimeoutMillis().orElse(60_000), a.requireNewIdentity(), t);
+                case INIT -> wire.init(a.version().orElse(3), a.transactionTimeoutMillis().orElse(60_000), t);
                 case ENROL -> wire.enrol(t);
                 case PRODUCE -> wire.produce(a.value(), t);
                 case END -> wire.end(a.commit().orElseThrow(), a.epochDelta(), a.version().orElse(3), t);
@@ -1012,7 +1015,8 @@ public final class KafkaActorSession implements OperationBinding.Session {
         } catch (java.io.IOException failed) {
             throw new IllegalStateException("exact " + a.operation() + " transport failure: " + failed, failed);
         }
-        wireResponse(ordinal, a, ActorWireReport.Kind.TRANSACTION, OptionalLong.empty(), error);
+        var identity = a.operation() == TransactionOperation.INIT && error == 0 ? wire.issued() : Optional.<ActorWireReport.Response.Identity>empty();
+        wireResponse(ordinal, a, ActorWireReport.Kind.TRANSACTION, OptionalLong.empty(), identity, error);
     }
     private void commitConsumed(ActionId ordinal, CommitConsumed a) throws Exception {
         member(a.actor()).commit(a.timeoutMillis());

@@ -57,7 +57,7 @@ class PortableScenarioJudgedObligationsTest {
         int checked = 0;
         for (var entry : Catalogue.list()) {
             var plan = entry.actorWorkload();
-            if (plan.isEmpty() || ActorWireAdmission.oracle(plan.get()).isEmpty()) continue;
+            if (plan.isEmpty() || plan.get().operations().stream().noneMatch(ActorWireAdmission::supports)) continue;
             var stripped = without(entry.scenario(), ActorWireOracle.class, other(entry));
             var e = assertThrows(IllegalArgumentException.class, () -> new PortableScenario(stripped, new WorkloadContract.ActorPlan(plan.get())), entry.id());
             assertTrue(e.getMessage().contains("wire"), e.getMessage());
@@ -67,15 +67,15 @@ class PortableScenarioJudgedObligationsTest {
     }
 
     @Test void aDefinitionThatStatesTheObligationsExplicitlyIsAcceptedAndKeepsItsIdentity() {
-        var entry = Catalogue.instantiate("fetch.fenced-epoch-relay", "4", Map.of());
+        var entry = Catalogue.instantiate("fetch.fenced-epoch-relay", "5", Map.of());
         var plan = entry.actorWorkload().orElseThrow();
-        assertTrue(ActorReadAdmission.oracle(plan).isPresent() && ActorWireAdmission.oracle(plan).isPresent());
+        assertTrue(ActorReadAdmission.oracle(plan).isPresent() && plan.operations().stream().anyMatch(ActorWireAdmission::supports));
         var again = new PortableScenario(entry.scenario(), new WorkloadContract.ActorPlan(plan));
         assertEquals(entry.definition(), again);
     }
 
     @Test void anUnreportedObservationOfAnExplicitOracleIsInvalidNotPassed() {
-        var entry = Catalogue.instantiate("fetch.fenced-epoch-relay", "4", Map.of());
+        var entry = Catalogue.instantiate("fetch.fenced-epoch-relay", "5", Map.of());
         for (var a : entry.scenario().assertions()) {
             if (a instanceof ActorReadOracle || a instanceof ActorWireOracle)
                 assertThrows(AssertionEvidenceException.class, () -> ((studio.goodlabs.kafka.kestrel.domain.assertion.EvidenceAssertion) a).evaluate(new Evidence(List.of(), Map.of(), Optional.empty())));

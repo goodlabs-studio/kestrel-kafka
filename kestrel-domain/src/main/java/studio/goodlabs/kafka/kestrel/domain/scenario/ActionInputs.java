@@ -29,7 +29,12 @@ public final class ActionInputs {
                 || action instanceof ActorWorkload.Produce || action instanceof ActorWorkload.QueueProduce
                 || action instanceof ActorWorkload.AwaitAcks || action instanceof ActorWorkload.NoAcks
                 || action instanceof ActorWorkload.Readback || action instanceof ActorWorkload.SeedRecord || action instanceof ActorWorkload.WireMetadata
-                || action instanceof ActorWorkload.BeginTransaction || action instanceof ActorWorkload.EndTransaction || action instanceof ActorWorkload.AbandonTransaction;
+                || action instanceof ActorWorkload.BeginTransaction || action instanceof ActorWorkload.EndTransaction || action instanceof ActorWorkload.AbandonTransaction
+                // The exact-wire requests hold no expectation of their response (#525, S21): the request is the input, and the response is reported. A Fetch v13 and v16
+                // answer in their own receipts, which are admitted with the whole completion, so they are not handed to a binding.
+                || action instanceof ActorWorkload.WireConnect || action instanceof ActorWorkload.WireProduce || action instanceof ActorWorkload.WireListOffset
+                || action instanceof ActorWorkload.GroupExchange || action instanceof ActorWorkload.TransactionExchange || action instanceof ActorWorkload.EstablishRouting
+                || action instanceof ActorWorkload.WirePartitionRead && !TopicIdFetchAdmission.typed(action);
     }
 
     /**

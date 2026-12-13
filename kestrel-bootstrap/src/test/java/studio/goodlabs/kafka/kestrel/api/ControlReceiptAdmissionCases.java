@@ -46,7 +46,7 @@ final class ControlReceiptAdmissionCases {
         reject(()->new ControlLaneReport(List.of(ack,ack)));
     }
     static void fetch(){
-        var a=actions(new WireMetadata("r","topic",12,0,List.of(),List.of(),1000),new WirePartitionRead("r",0,PartitionReadOperation.FETCH,13,-1,100,1000,Optional.of(ActionRef.legacy(1)),0,OptionalLong.empty(),false,""),new WirePartitionRead("r",0,PartitionReadOperation.FETCH,16,-1,0,1000),new WirePartitionRead("r",0,PartitionReadOperation.FETCH,16,-1,0,1000));
+        var a=actions(new WireMetadata("r","topic",12,0,List.of(),List.of(),1000),new WirePartitionRead("r",0,PartitionReadOperation.FETCH,13,-1,1000,Optional.of(ActionRef.legacy(1)),0),new WirePartitionRead("r",0,PartitionReadOperation.FETCH,16,-1,1000),new WirePartitionRead("r",0,PartitionReadOperation.FETCH,16,-1,1000));
         String id="1".repeat(32),other="2".repeat(32);
         var meta=new ProtocolExchangeReport.Metadata("r",ActionId.legacy(1),"topic",0,List.of(),List.of(),id,OptionalInt.empty());
         var retired=new TopicIdFetchReport.Receipt("r",ActionId.legacy(2),0,id,100,-1,0,"");

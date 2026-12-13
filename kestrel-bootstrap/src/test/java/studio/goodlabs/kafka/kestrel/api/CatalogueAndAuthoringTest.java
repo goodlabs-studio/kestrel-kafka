@@ -88,7 +88,7 @@ class CatalogueAndAuthoringTest {
             var bound = k.catalogue().instantiate(ref, Arguments.of("topic", "orders"));
             assertEquals(Map.of("topic", "orders", "prefix", ""), bound.arguments());
             assertEquals("10", bound.revision());
-            assertEquals("5", k.catalogue().instantiate(new Catalogue.Reference(Catalogue.OFFSET, "5"), Arguments.none()).revision());
+            assertEquals("7", k.catalogue().instantiate(new Catalogue.Reference(Catalogue.OFFSET, "7"), Arguments.none()).revision());
         }
     }
 
@@ -100,7 +100,7 @@ class CatalogueAndAuthoringTest {
             var ref = new Catalogue.Reference(Catalogue.PRODUCE, "10");
             assertThrows(IllegalArgumentException.class, () -> k.catalogue().instantiate(ref, Arguments.of("nope", "x")));
             assertThrows(IllegalArgumentException.class, () -> k.catalogue().instantiate(ref, Arguments.of("topic", "9 bad topic")));
-            var offset = new Catalogue.Reference(Catalogue.OFFSET, "5");
+            var offset = new Catalogue.Reference(Catalogue.OFFSET, "7");
             assertThrows(IllegalArgumentException.class, () -> k.catalogue().instantiate(offset, Arguments.of("offset", "999")));
         }
     }

@@ -27,9 +27,9 @@ class LegacyPhaseRetirementTest {
     private static final List<Retirement> RETIRED = List.of(
             retire(Catalogue.PRODUCE, "5", "10"), retire(Catalogue.PRODUCE, "6", "10"), retire(Catalogue.PRODUCE, "7", "10"), retire(Catalogue.PRODUCE, "8", "10"),
             retire(Catalogue.TRANSACTION, "3", "7"), retire(Catalogue.TRANSACTION, "4", "7"),
-            retire(Catalogue.OFFSET, "1", "5"), retire(Catalogue.OFFSET, "2", "6"), retire(Catalogue.LEADER, "2", "4"),
+            retire(Catalogue.OFFSET, "1", "7"), retire(Catalogue.OFFSET, "2", "8"), retire(Catalogue.LEADER, "2", "4"),
             retire(Catalogue.DURABILITY, "1", "3"), retire(Catalogue.ROUNDTRIP, "2", "4"), retire(Catalogue.DISCOVERY, "1", "2"),
-            retire(Catalogue.METADATA_ISOLATION, "1", "2"), retire(Catalogue.TRIGGERED_LEADER, "1", "3"), retire(Catalogue.PARTIAL_COMMIT, "1", "2"),
+            retire(Catalogue.METADATA_ISOLATION, "1", "2"), retire(Catalogue.TRIGGERED_LEADER, "1", "3"), retire(Catalogue.PARTIAL_COMMIT, "1", "3"),
             retire(Catalogue.APPLIED_TIMEOUT, "2", "4"),
             retire(Catalogue.TRANSACTION, "6", "7"));
 
@@ -61,7 +61,7 @@ class LegacyPhaseRetirementTest {
 
     /**
      * Consumer-bound qualification is outstanding for the successors whose actions have no inputs-only form yet (S7c; S13 gave the exact Metadata request and the
-     * seeded record theirs, which brings metadata isolation in; the transaction, the two offset commits, discovery and the partial commit wait for S14 and S21):
+     * seeded record theirs, which brings metadata isolation in; the transaction followed with S14, and the exact-wire family (the two offset commits) with S21; discovery and the partial commit still wait for their own embedded expectations):
      * a consumer's own binding, Java or remote, can be handed only the successors below. This states the boundary; when the projection grows,
      * this test changes with it, and the claim that a successor is consumer-bindable never outruns it.
      */
@@ -72,6 +72,7 @@ class LegacyPhaseRetirementTest {
             if (plan.operations().stream().allMatch(a -> a instanceof ActorWorkload.Checkpoint || ActionInputs.projectable(a))) bindable.add(r.successor().id() + "@" + r.successor().revision());
         }
         assertEquals(java.util.List.of(Catalogue.APPLIED_TIMEOUT + "@4", Catalogue.DURABILITY + "@3", Catalogue.LEADER + "@4", Catalogue.PRODUCE + "@10",
-                Catalogue.TRIGGERED_LEADER + "@3", Catalogue.ROUNDTRIP + "@4", Catalogue.METADATA_ISOLATION + "@2", Catalogue.TRANSACTION + "@7").stream().sorted().toList(), List.copyOf(bindable));
+                Catalogue.TRIGGERED_LEADER + "@3", Catalogue.ROUNDTRIP + "@4", Catalogue.METADATA_ISOLATION + "@2", Catalogue.TRANSACTION + "@7",
+                Catalogue.OFFSET + "@7", Catalogue.OFFSET + "@8").stream().sorted().toList(), List.copyOf(bindable));
     }
 }

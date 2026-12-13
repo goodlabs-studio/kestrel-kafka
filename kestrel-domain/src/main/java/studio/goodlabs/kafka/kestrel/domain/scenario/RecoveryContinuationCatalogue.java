@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // -- END LICENSE HEADER --------------------------------------
 package studio.goodlabs.kafka.kestrel.domain.scenario;
+import studio.goodlabs.kafka.kestrel.domain.identity.ActionRef;
 
 import java.time.Duration;
 import java.util.*;
@@ -24,6 +25,7 @@ final class RecoveryContinuationCatalogue {
     private final List<Action> actions=new ArrayList<>();
     private final List<Step> steps=new ArrayList<>();
     private final List<Assertion> assertions=new ArrayList<>();
+    private final WireExpectations wire=new WireExpectations();
     private RecoveryContinuationCatalogue(String topic){this.topic=topic;p=new TopicPartition(topic,0);}
     static Catalogue.Entry instantiate(String id,Map<String,String> args){
         var params=List.of(TOPIC);var b=Fragment.binding(params,args);String topic=b.apply("${topic}");
@@ -73,10 +75,10 @@ final class RecoveryContinuationCatalogue {
             var move=new RuleId("fetch-moves-leader");
             at("armed",false,offsets("armed"),topology("old"),new Step.Inject(new FaultRule(move,RequestSelector.of(KafkaApiKey.of(1),topic,0,new Occurrence(1,OccurrenceScope.CLUSTER)).onBroker(0),RequestPhase.BEFORE_APPLY,new RuleAction.ApplyMutation(new ClusterMutation.MoveLeader(p,new BrokerId(1))))));
             // The counted mutation happens after the native Fetch is handled, before the triggering response is written. The priming subscriber is closed, so the trigger is explicit.
-            actions.add(new WirePartitionRead("stale",0,PartitionReadOperation.FETCH,16,-1,0,30000));
+            actions.add(new WirePartitionRead("stale",0,PartitionReadOperation.FETCH,16,-1,30000)); wire.partitionRead(ActionRef.legacy(actions.size()),0);
             steps.add(new Step.AwaitFaultApplied(move,Duration.ofSeconds(30)));
             at("moved",false,topology("new"),offsets("moved"));
-            actions.add(new WirePartitionRead("stale",0,PartitionReadOperation.FETCH,16,-1,6,30000));actions.add(new Close("stale"));
+            actions.add(new WirePartitionRead("stale",0,PartitionReadOperation.FETCH,16,-1,30000)); wire.partitionRead(ActionRef.legacy(actions.size()),6);actions.add(new Close("stale"));
             actions.add(new Open("fresh-reader"));actions.add(new PollNative("fresh-reader",PollMode.NONEMPTY,"",false,45000));actions.add(new Close("fresh-reader"));at("finished",false,offsets("finished"));
             assertions.add(new FaultAppliedAssertion(move,1));
             assertions.add(new StateInvariantOracle("observed old and new leader",List.of(new StateInvariant.LeaderIs("old",p,0),new StateInvariant.LeaderIs("new",p,1))));
@@ -92,9 +94,9 @@ final class RecoveryContinuationCatalogue {
             actions.add(new Open("raw"));actions.add(new WireConnect("raw",0,20000));
             var raw=new RuleId("raw-replica-shortfall");var nativeRule=new RuleId("native-replica-shortfall");
             at("raw-fault",false,new Step.Inject(new FaultRule(raw,RequestSelector.of(KafkaApiKey.of(0),topic,0,new Occurrence(1,OccurrenceScope.CLUSTER)),RequestPhase.BEFORE_APPLY,new RuleAction.ReturnError(KafkaErrorCode.of(19)))));
-            actions.add(new WireProduce("raw",0,10,"refused",19,15000));
+            actions.add(new WireProduce("raw",0,10,"refused",15000)); wire.produce(ActionRef.legacy(actions.size()),19);
             steps.add(new Step.AwaitFaultApplied(raw,Duration.ofSeconds(5)));
-            actions.add(new WireProduce("raw",0,10,"accepted",0,15000));actions.add(new Close("raw"));
+            actions.add(new WireProduce("raw",0,10,"accepted",15000)); wire.produce(ActionRef.legacy(actions.size()),0);actions.add(new Close("raw"));
             at("native-fault",false,offsets("native-before"),topology("leader-before"),new Step.Inject(new FaultRule(nativeRule,RequestSelector.of(KafkaApiKey.of(0),topic,0,new Occurrence(1,OccurrenceScope.CLUSTER,2)),RequestPhase.BEFORE_APPLY,new RuleAction.ReturnError(KafkaErrorCode.of(19)))));
             actions.add(new Open("native"));actions.add(new ProduceAttempt("native",new ActorWorkload.Record(new Fixed(0),"client"),AttemptOutcome.SUCCESS,Set.of(),60000,0));
             steps.add(new Step.AwaitFaultApplied(nativeRule,Duration.ofSeconds(60)));
@@ -111,6 +113,7 @@ final class RecoveryContinuationCatalogue {
             description="Exact Produce v10 relays NOT_ENOUGH_REPLICAS before apply and accepts the next record on the same socket. A native idempotent producer with a 200 ms metadata minimum age rides out exactly two refusals in 3–8 Produce requests, all on the unchanged leader, with at most 12 Metadata requests and exactly the accepted records durable.";
         } else throw new IllegalArgumentException("unknown recovery continuation recipe");
         steps.add(new Step.AwaitWorkload());
+        wire.oracle().ifPresent(assertions::add);
         var scenario=new Scenario(id,new ClusterSpecification(2,List.of(new TopicSpec(topic,1)),KafkaTarget.of(3,7)),Set.of(),steps,assertions,Duration.ofMinutes(7));
         return new Catalogue.Entry(id,"1",description,scenario,params,bound,topic,"",List.of(description),Optional.of(PlanBuilder.legacy(topic,actors,actions)));
     }

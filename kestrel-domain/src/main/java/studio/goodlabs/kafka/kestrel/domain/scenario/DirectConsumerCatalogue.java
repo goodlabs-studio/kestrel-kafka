@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // -- END LICENSE HEADER --------------------------------------
 package studio.goodlabs.kafka.kestrel.domain.scenario;
+import studio.goodlabs.kafka.kestrel.domain.identity.ActionRef;
 import studio.goodlabs.kafka.kestrel.domain.identity.WitnessRef;
 
 import java.nio.charset.StandardCharsets;
@@ -28,6 +29,7 @@ final class DirectConsumerCatalogue {
     private final List<Actor> actors=new ArrayList<>();
     private final List<Step> steps=new ArrayList<>();
     private final List<Assertion> assertions=new ArrayList<>();
+    private final WireExpectations wire=new WireExpectations();
     private DirectConsumerCatalogue(String topic) { this.topic=topic; p=new TopicPartition(topic,0); }
     static Catalogue.Entry instantiate(String id,Map<String,String> args) {
         return new DirectConsumerCatalogue(Fragment.binding(List.of(TOPIC),args).apply("${topic}")).build(id);
@@ -75,7 +77,7 @@ final class DirectConsumerCatalogue {
                 actors.add(Actor.wire("wire")); actions.add(new Open("wire")); actions.add(new WireConnect("wire",0,20000));
                 var list=new RuleId("list-offsets-error");
                 boundary("raw-offset",false,new Step.Inject(new FaultRule(list,new RequestSelector(KafkaApiKey.of(2),Optional.empty(),Optional.empty(),new Occurrence(1,OccurrenceScope.CLUSTER)),RequestPhase.BEFORE_APPLY,new RuleAction.ReturnError(KafkaErrorCode.of(error)))));
-                actions.add(new WirePartitionRead("wire",0,PartitionReadOperation.LIST_OFFSETS,7,-1,error,20000)); actions.add(new Close("wire"));
+                actions.add(new WirePartitionRead("wire",0,PartitionReadOperation.LIST_OFFSETS,7,-1,20000)); wire.partitionRead(ActionRef.legacy(actions.size()),error); actions.add(new Close("wire"));
                 assertions.add(new FaultAppliedAssertion(list,1));
             }
             description="The same directly assigned consumer recovers from two scoped Fetch errors "+error+", delivers the next record at offset 1 without surfaced errors, and does not loop (at most 40 attributed Fetches).";
@@ -84,6 +86,7 @@ final class DirectConsumerCatalogue {
         steps.add(new Step.Witness("durable",new StateRequest(new StateQuery.LogRead(p,end+1,ReadIsolation.READ_UNCOMMITTED),ConsistencyGuarantee.UNORDERED),Step.WitnessTiming.AFTER_WORKLOAD));
         var records=new ArrayList<StateValue.LogRecord>(); for(int i=start;i<end;i++) records.add(new StateValue.LogRecord(i,null,("r"+i).getBytes(StandardCharsets.UTF_8)));
         assertions.add(new ExactLogOracle(WitnessRef.log("durable"),p,start,end,records));
+        wire.oracle().ifPresent(assertions::add);
         var scenario=new Scenario(id,new ClusterSpecification(2,List.of(new TopicSpec(topic,1)),KafkaTarget.of(3,7)),Set.of(),steps,assertions,Duration.ofMinutes(5));
         return new Catalogue.Entry(id,"1",description,scenario,List.of(TOPIC),Map.of("topic",topic),topic,"",List.of(description),Optional.of(PlanBuilder.legacy(topic,actors,actions)));
     }
@@ -92,7 +95,7 @@ final class DirectConsumerCatalogue {
     private void poll(String id,int start,int end,int timeout) { actions.add(new PollRecords(id,java.util.stream.IntStream.range(start,end).mapToObj(i->new OffsetValue(0,i,"r"+i)).toList(),0,timeout)); }
     private void offsets(int earliest,int latest) {
         actors.add(Actor.wire("wire")); actions.add(new Open("wire")); actions.add(new WireConnect("wire",0,20000));
-        actions.add(new WireListOffset("wire",0,7,-2,earliest,20000)); actions.add(new WireListOffset("wire",0,7,-1,latest,20000)); actions.add(new Close("wire"));
+        actions.add(new WireListOffset("wire",0,7,-2,20000)); wire.listOffset(ActionRef.legacy(actions.size()),earliest); actions.add(new WireListOffset("wire",0,7,-1,20000)); wire.listOffset(ActionRef.legacy(actions.size()),latest); actions.add(new Close("wire"));
     }
     private void boundary(String name,boolean live,Step... body) {
         actions.add(new Checkpoint(name)); steps.add(new Step.AwaitWorkloadCheckpoint(name,live?Step.CheckpointMode.LIVE_CONTROL_LANE:Step.CheckpointMode.QUIESCENT)); steps.addAll(List.of(body)); steps.add(new Step.ResumeWorkload(name));

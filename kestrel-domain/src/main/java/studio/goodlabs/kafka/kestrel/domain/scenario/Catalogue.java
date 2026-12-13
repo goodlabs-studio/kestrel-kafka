@@ -110,7 +110,6 @@ public final class Catalogue {
             if (plan.isEmpty()) return scenario;
             var assertions = new ArrayList<>(scenario.assertions());
             if (assertions.stream().noneMatch(ActorReadOracle.class::isInstance)) ActorReadAdmission.oracle(plan.get()).ifPresent(assertions::add);
-            if (assertions.stream().noneMatch(ActorWireOracle.class::isInstance)) ActorWireAdmission.oracle(plan.get()).ifPresent(assertions::add);
             if (assertions.stream().noneMatch(ClientOperationOracle.class::isInstance)) ClientOperationAdmission.oracle(plan.get()).ifPresent(assertions::add);
             if (assertions.size() == scenario.assertions().size()) return scenario;
             return new Scenario(scenario.name(), scenario.cluster(), scenario.requirements(), scenario.steps(), assertions, scenario.deadline(),
@@ -255,9 +254,27 @@ public final class Catalogue {
     static final String WIRE_INSTRUCTION = "Exact-wire responses are judged: for each exact-wire request of the plan (Produce, ListOffsets, partition read, group, transaction or routing request), "
             + "report the Kafka error code(s) of the response you actually received and, where the response answers an offset, that offset. "
             + "Completing without that report, or with a differing response, is never a pass.";
+    /**
+     * The entries whose actions no longer embed the response they expect and whose definitions state it instead (#525, S21) are registered only as the
+     * revision that does, one revision after the one whose digest named the expectation inside the request. The recipes build the statements themselves, so
+     * like {@link #STATE_FACT_IDS} this adds no obligation: it records that the definition, and with it its digest, changed, and the earlier revision is retired.
+     */
+    private static final Set<String> EXPECTATION_IDS = Set.of(
+            "produce.after-append-replica-shortfall", "produce.duplicate-sequence-relay", "consumer.coordinator-move-join",
+            "consumer.coordinator-move-sync", "consumer.coordinator-move-commit", "consumer.coordinator-move-fetch",
+            "consumer.coordinator-move-leave", "consumer.classic-wire-lifecycle", "consumer.coordinator-loading-retained",
+            "consumer.coordinator-unavailable-rediscovery", "consumer.group-authorization-retained", "consumer.applied-commit-timeout-retained",
+            "transaction.wire-commit-abort-continuity", "transaction.wire-repeated-abort", "transaction.wire-competing-sockets",
+            "transaction.wire-unknown-producer-reinit", "transaction.wire-wrong-epoch-recovery", "transaction.wire-fenced-end-relay",
+            "fetch.fenced-epoch-relay", "fetch.future-epoch-relay", "consumer.transactional-offset-stability",
+            "consumer.mixed-coordinator-discovery", "consumer.mixed-offset-fetch", "fetch.triggered-leader-move",
+            "produce.replica-shortfall-before-apply", "consumer.group-capacity-retained", "transaction.overlapping-init-fencing",
+            "consumer.departed-offset-commit", "metadata.topic-incarnation", "consumer.late-join-after-removal",
+            "consumer.retired-generation-late-heartbeat", "fetch.live-fenced-epoch", "fetch.retention-reset-policy",
+            "fetch.retention-mid-read");
     private static int enforcements(String id) {
         return (ACTOR_READ_IDS.contains(id) ? 1 : 0) + (ACTOR_WIRE_IDS.contains(id) ? 1 : 0) + (ACTOR_SEND_IDS.contains(id) ? 1 : 0) + (ACTOR_TRANSACTION_IDS.contains(id) ? 1 : 0)
-                + (STATE_FACT_IDS.contains(id) ? 1 : 0);
+                + (STATE_FACT_IDS.contains(id) ? 1 : 0) + (EXPECTATION_IDS.contains(id) ? 1 : 0);
     }
     private static String enforcedRevision(String id, String recipeRevision) {
         return Integer.toString(Integer.parseInt(recipeRevision) + enforcements(id));
@@ -424,7 +441,6 @@ public final class Catalogue {
             instructions.add(READ_INSTRUCTION);
         }
         if (ACTOR_WIRE_IDS.contains(id)) {
-            if (assertions.stream().noneMatch(ActorWireOracle.class::isInstance)) assertions.add(ActorWireAdmission.oracle(plan).orElseThrow());
             instructions.add(WIRE_INSTRUCTION);
         }
         if (ACTOR_SEND_IDS.contains(id)) {

@@ -35,11 +35,11 @@ final class RecipeCatalogue {
     /** The successor revision of each recipe: exactly the typed plans this class builds. */
     static final List<Catalogue.Reference> REFERENCES = List.of(
             new Catalogue.Reference(Catalogue.PRODUCE, "10"), new Catalogue.Reference(Catalogue.TRANSACTION, "7"),
-            new Catalogue.Reference(Catalogue.OFFSET, "5"), new Catalogue.Reference(Catalogue.OFFSET, "6"),
+            new Catalogue.Reference(Catalogue.OFFSET, "7"), new Catalogue.Reference(Catalogue.OFFSET, "8"),
             new Catalogue.Reference(Catalogue.LEADER, "4"), new Catalogue.Reference(Catalogue.DURABILITY, "3"),
             new Catalogue.Reference(Catalogue.ROUNDTRIP, "4"), new Catalogue.Reference(Catalogue.DISCOVERY, "2"),
             new Catalogue.Reference(Catalogue.METADATA_ISOLATION, "2"), new Catalogue.Reference(Catalogue.TRIGGERED_LEADER, "3"),
-            new Catalogue.Reference(Catalogue.PARTIAL_COMMIT, "2"), new Catalogue.Reference(Catalogue.APPLIED_TIMEOUT, "4"));
+            new Catalogue.Reference(Catalogue.PARTIAL_COMMIT, "3"), new Catalogue.Reference(Catalogue.APPLIED_TIMEOUT, "4"));
 
     private static final RuleId MOVED_LEADER = new RuleId("leader-retry");
     private static final RuleId LOST = new RuleId("lost");
@@ -63,7 +63,7 @@ final class RecipeCatalogue {
         return switch (id) {
             case Catalogue.PRODUCE -> lostAcknowledgement(arguments);
             case Catalogue.TRANSACTION -> transaction(arguments);
-            case Catalogue.OFFSET -> offsetCommit(revision.equals("6"), arguments);
+            case Catalogue.OFFSET -> offsetCommit(revision.equals("8"), arguments);
             case Catalogue.LEADER -> leaderMove(arguments);
             case Catalogue.DURABILITY -> durability(arguments);
             case Catalogue.ROUNDTRIP -> roundTrip(arguments);
@@ -80,6 +80,7 @@ final class RecipeCatalogue {
 
     private static final class Recipe {
         final PlanBuilder plan = new PlanBuilder();
+        final WireExpectations wire = new WireExpectations();
         final List<Step> steps = new ArrayList<>();
         final List<Assertion> assertions = new ArrayList<>();
         private final Map<String,Integer> counts = new HashMap<>();
@@ -104,12 +105,13 @@ final class RecipeCatalogue {
 
     private static Catalogue.Entry entry(String id, String revision, String description, List<Fragment.Parameter> params, Map<String,String> args, String topic, String group,
             int brokers, int partitions, Recipe recipe, List<Actor> actors) {
+        recipe.wire.oracle().ifPresent(recipe.assertions::add);
         var scenario = new Scenario(id, new ClusterSpecification(brokers, List.of(new TopicSpec(topic, partitions)), KafkaTarget.of(3, 7)), Set.of(),
                 recipe.steps, recipe.assertions, Duration.ofMinutes(3));
         var plan = recipe.plan.build(topic, actors);
         var instructions = new ArrayList<>(List.of(description));
         if (ActorReadAdmission.oracle(plan).isPresent()) instructions.add(Catalogue.READ_INSTRUCTION);
-        if (ActorWireAdmission.oracle(plan).isPresent()) instructions.add(Catalogue.WIRE_INSTRUCTION);
+        if (plan.operations().stream().anyMatch(ActorWireAdmission::supports)) instructions.add(Catalogue.WIRE_INSTRUCTION);
         if (ClientOperationAdmission.sends(plan)) instructions.add(Catalogue.SEND_INSTRUCTION);
         if (ClientOperationAdmission.movesTransaction(plan)) instructions.add(Catalogue.TRANSACTION_INSTRUCTION);
         return new Catalogue.Entry(id, revision, description, scenario, params, args, topic, group, instructions, Optional.of(plan));
@@ -217,15 +219,15 @@ final class RecipeCatalogue {
         var r = new Recipe(); r.steps.add(new Step.StartWorkload());
         r.act(new Open("writer")); r.act(new Open("committer"));
         r.checkpoint("ready", witness("coordinator-start", topology, ConsistencyGuarantee.AT_LEAST_FRONTIER, Step.WitnessTiming.WHEN_REACHED));
-        r.act(new GroupExchange("committer", GroupOperation.DISCOVER, 0, OptionalLong.empty(), false, 20000, "coordinator-start"));
+        r.wire.group(r.act(new GroupExchange("committer", GroupOperation.DISCOVER, OptionalLong.empty(), false, 20000, "coordinator-start")), 0);
         List<ActorWorkload.Record> seeded = new ArrayList<>(); List<StateValue.LogRecord> logged = new ArrayList<>();
         for (int i = 0; i < offset; i++) { String v = "record-" + i; seeded.add(record(0, v, v)); byte[] b = v.getBytes(StandardCharsets.UTF_8); logged.add(new StateValue.LogRecord(i, b, b)); }
         r.act(new Produce("writer", seeded));
-        r.act(new GroupExchange("committer", GroupOperation.COMMIT, 0, OptionalLong.of(0), true, 20000, ""));
+        r.wire.group(r.act(new GroupExchange("committer", GroupOperation.COMMIT, OptionalLong.of(0), true, 20000, "")), 0);
         r.checkpoint("baseline", witness("baseline-commit", query, ConsistencyGuarantee.UNORDERED, Step.WitnessTiming.WHEN_REACHED), new Step.Inject(new FaultRule(COMMIT,
                 RequestSelector.ofGroup(KafkaApiKey.of(8), group, new Occurrence(1, OccurrenceScope.CLUSTER)),
                 RequestPhase.AFTER_APPLY_BEFORE_RESPONSE, new RuleAction.ReturnError(KafkaErrorCode.of(7)))));
-        r.act(new GroupExchange("committer", GroupOperation.COMMIT, 7, OptionalLong.of(offset), true, 20000, ""));
+        r.wire.group(r.act(new GroupExchange("committer", GroupOperation.COMMIT, OptionalLong.of(offset), true, 20000, "")), 7);
         var inside = new ArrayList<Step>(); inside.add(witness("ambiguous-commit", query, ConsistencyGuarantee.AT_LEAST_FRONTIER, Step.WitnessTiming.WHEN_REACHED));
         if (move) {
             inside.add(witness("coordinator-before", topology, ConsistencyGuarantee.AT_LEAST_FRONTIER, Step.WitnessTiming.WHEN_REACHED));
@@ -234,8 +236,8 @@ final class RecipeCatalogue {
             inside.add(witness("moved-commit", query, ConsistencyGuarantee.AT_LEAST_FRONTIER, Step.WitnessTiming.WHEN_REACHED));
         }
         r.checkpoint("ambiguous", inside.toArray(Step[]::new));
-        if (move) r.act(new GroupExchange("committer", GroupOperation.DISCOVER, 0, OptionalLong.empty(), false, 20000, "coordinator-after"));
-        r.act(new GroupExchange("committer", GroupOperation.COMMIT, 0, OptionalLong.of(offset), true, 20000, ""));
+        if (move) r.wire.group(r.act(new GroupExchange("committer", GroupOperation.DISCOVER, OptionalLong.empty(), false, 20000, "coordinator-after")), 0);
+        r.wire.group(r.act(new GroupExchange("committer", GroupOperation.COMMIT, OptionalLong.of(offset), true, 20000, "")), 0);
         r.act(prefix(ReadIsolation.READ_COMMITTED, seeded.toArray(ActorWorkload.Record[]::new)));
         r.act(new Close("committer")); r.act(new Close("writer"));
         r.steps.add(new Step.AwaitWorkload()); r.steps.add(witness("final-commit", query, ConsistencyGuarantee.AT_LEAST_FRONTIER, Step.WitnessTiming.AFTER_WORKLOAD));
@@ -250,7 +252,7 @@ final class RecipeCatalogue {
         r.steps.add(log("records", p, ReadIsolation.READ_COMMITTED, Step.WitnessTiming.AFTER_WORKLOAD));
         r.assertions.add(new ExactLogOracle(WitnessRef.log("records"), p, 0, offset, logged));
         if (move) r.assertions.add(new TopologyRecoveryOracle(p, Optional.of(group), "coordinator-before", "coordinator-after", "coordinator-final"));
-        return entry(Catalogue.OFFSET, move ? "6" : "5", move ? "After-apply OffsetCommit timeout, coordinator move and explicit rediscovery before retry, as a typed plan"
+        return entry(Catalogue.OFFSET, move ? "8" : "7", move ? "After-apply OffsetCommit timeout, coordinator move and explicit rediscovery before retry, as a typed plan"
                         : "After-apply OffsetCommit timeout; same group retries the same next offset, as a typed plan",
                 params, args, topic, group, move ? 2 : 1, 1, r, List.of(Actor.idempotentProducer("writer"), Actor.classicGroupWire("committer", group)));
     }
@@ -401,7 +403,7 @@ final class RecipeCatalogue {
         var r = new Recipe(); r.steps.add(new Step.StartWorkload());
         r.act(new Open("committer")); r.act(new Open("probe"));
         r.checkpoint("ready", witness("coordinator-start", topology, ConsistencyGuarantee.AT_LEAST_FRONTIER, Step.WitnessTiming.WHEN_REACHED));
-        r.act(new GroupExchange("committer", GroupOperation.DISCOVER, 0, OptionalLong.empty(), false, 20000, "coordinator-start"));
+        r.wire.group(r.act(new GroupExchange("committer", GroupOperation.DISCOVER, OptionalLong.empty(), false, 20000, "coordinator-start")), 0);
         // The topic is discovered before the commit (the recipe's priming Metadata): both partitions exist and are answered without error.
         r.act(new WireMetadata("probe", topic, 12, 0, List.of(new MetadataPartition(0, 0, OptionalInt.empty(), List.of(), List.of()),
                 new MetadataPartition(1, 0, OptionalInt.empty(), List.of(), List.of())), List.of(), 20000));
@@ -418,7 +420,7 @@ final class RecipeCatalogue {
         r.assertions.addAll(List.of(new PartitionedOffsetOracle("committer", commit, committed), new PartitionedOffsetOracle("committer", fetch, fetched)));
         r.assertions.addAll(List.of(new FaultAppliedAssertion(PARTIAL, 1), new StateInvariantOracle("only successful partition commit is stored", List.of(
                 new StateInvariant.CommittedOffset("committed-offsets", p, Comparison.EXACTLY, 100), new StateInvariant.CommittedAbsent("committed-offsets", rejected)))));
-        return entry(Catalogue.PARTIAL_COMMIT, "2", "One two-partition OffsetCommit accepts partition zero and rejects partition one; only the accepted offset is stored and visible, as a typed plan.",
+        return entry(Catalogue.PARTIAL_COMMIT, "3", "One two-partition OffsetCommit accepts partition zero and rejects partition one; only the accepted offset is stored and visible, as a typed plan.",
                 params, args, topic, group, 2, 2, r, List.of(Actor.classicGroupWire("committer", group), Actor.wire("probe")));
     }
 

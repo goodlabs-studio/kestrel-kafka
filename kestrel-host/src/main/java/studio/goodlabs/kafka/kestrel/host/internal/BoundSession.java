@@ -17,6 +17,7 @@ import studio.goodlabs.kafka.kestrel.definition.internal.ActionRefs;
 import studio.goodlabs.kafka.kestrel.domain.assertion.ActorReadReport;
 import studio.goodlabs.kafka.kestrel.domain.assertion.ControlLaneReport;
 import studio.goodlabs.kafka.kestrel.domain.assertion.ClientOperationReport;
+import studio.goodlabs.kafka.kestrel.domain.assertion.ActorWireReport;
 import studio.goodlabs.kafka.kestrel.domain.assertion.ProtocolExchangeReport;
 import studio.goodlabs.kafka.kestrel.domain.assertion.WorkloadObservations;
 import studio.goodlabs.kafka.kestrel.domain.identity.ActionId;
@@ -49,6 +50,7 @@ final class BoundSession {
     private final List<ActorReadReport.Read> reads = new ArrayList<>();
     private final List<ClientOperationReport.Receipt> operations = new ArrayList<>();
     private final List<ProtocolExchangeReport.Receipt> exchanges = new ArrayList<>();
+    private final List<ActorWireReport.Response> wires = new ArrayList<>();
     private volatile boolean cancelRequested;
     private volatile long startedMillis;
 
@@ -111,12 +113,14 @@ final class BoundSession {
                 // A receipt answers its own action and nothing else: the families that can be admitted one action at a time are the acknowledgments and quiet
                 // intervals of the control lane, the reads, the receipts of the operations that send records and the answer of an exact Metadata request.
                 if (fragment.getCompletedCount() > 0 || fragment.getCoordinatorsCount() > 0 || fragment.getLogsCount() > 0
-                        || fragment.getWireResponsesCount() > 0 || !onlyExactMetadata(fragment))
+                        || !onlyExactMetadata(fragment))
                     return "a receipt carries only the typed receipt of its own action; a completion is the host's to assemble";
                 var newControl = ControlLaneReports.domain(fragment).map(ControlLaneReport::receipts).orElse(List.of());
                 var newReads = ActorReadReports.domain(wirePlan, fragment).map(ActorReadReport::reads).orElse(List.of());
                 var newOperations = ClientOperationReports.decode(fragment).map(ClientOperationReport::receipts).orElse(List.of());
                 var newExchanges = ProtocolExchangeReports.domain(wirePlan, fragment).map(ProtocolExchangeReport::receipts).orElse(List.of());
+                var newWires = ActorWireReports.domain(wirePlan, fragment).map(ActorWireReport::responses).orElse(List.of());
+                for (var r : newWires) if (!r.action().equals(id)) return "a wire response for '" + r.action() + "' was reported as the receipt of '" + id + "'";
                 for (var r : newOperations) if (!r.action().equals(id)) return "an operation receipt for '" + r.action() + "' was reported as the receipt of '" + id + "'";
                 for (var r : newExchanges) if (!r.action().equals(id)) return "a protocol receipt for '" + r.action() + "' was reported as the receipt of '" + id + "'";
                 for (var r : newControl) if (!r.action().equals(id)) return "a control receipt for '" + r.action() + "' was reported as the receipt of '" + id + "'";
@@ -134,11 +138,15 @@ final class BoundSession {
                 var allExchanges = new ArrayList<>(exchanges);
                 allExchanges.addAll(newExchanges);
                 if (!allExchanges.isEmpty()) all.add(new ProtocolExchangeReport(allExchanges));
+                var allWires = new ArrayList<>(wires);
+                allWires.addAll(newWires);
+                if (!allWires.isEmpty()) all.add(new ActorWireReport(allWires));
                 ActorReportContract.admit(plan, id, all);
                 control.addAll(newControl);
                 reads.addAll(newReads);
                 operations.addAll(newOperations);
                 exchanges.addAll(newExchanges);
+                wires.addAll(newWires);
                 return null;
             } catch (IllegalArgumentException | NullPointerException | StatusRuntimeException bad) {
                 return "the receipt of '" + id + "' is not admitted: " + bad.getMessage();
@@ -161,6 +169,7 @@ final class BoundSession {
             if (!reads.isEmpty()) all.add(new ActorReadReport(reads));
             if (!operations.isEmpty()) all.add(new ClientOperationReport(operations));
             if (!exchanges.isEmpty()) all.add(new ProtocolExchangeReport(exchanges));
+            if (!wires.isEmpty()) all.add(new ActorWireReport(wires));
             return List.copyOf(all);
         }
     }

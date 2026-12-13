@@ -72,8 +72,8 @@ class CatalogueTest {
                 && e.error().value() == 6));
         assertArrayEquals("move-moved".getBytes(java.nio.charset.StandardCharsets.UTF_8), exactLog(leader, "records").records().get(1).value());
 
-        var old = Catalogue.instantiate(Catalogue.OFFSET, "5", Map.of());
-        var moved = Catalogue.instantiate(Catalogue.OFFSET, "6", Map.of("group", "moving-group", "offset", "3"));
+        var old = Catalogue.instantiate(Catalogue.OFFSET, "7", Map.of());
+        var moved = Catalogue.instantiate(Catalogue.OFFSET, "8", Map.of("group", "moving-group", "offset", "3"));
         assertEquals(1, old.scenario().cluster().brokers());
         assertEquals(2, moved.scenario().cluster().brokers());
         assertFalse(old.scenario().steps().stream().anyMatch(Step.Mutate.class::isInstance));
@@ -135,9 +135,9 @@ class CatalogueTest {
     @Test void invalidAndUnknownArgumentsAreRefused() {
         assertThrows(IllegalArgumentException.class, () -> Catalogue.instantiate(Catalogue.PRODUCE, "10", Map.of("topic", "bad topic")));
         assertThrows(IllegalArgumentException.class, () -> Catalogue.instantiate(Catalogue.PRODUCE, "10", Map.of("unknown", "x")));
-        assertThrows(IllegalArgumentException.class, () -> Catalogue.instantiate(Catalogue.OFFSET, "5", Map.of("offset", "0")));
-        assertThrows(IllegalArgumentException.class, () -> Catalogue.instantiate(Catalogue.OFFSET, "5", Map.of("offset", "abc")));
-        assertEquals("2", Catalogue.instantiate(Catalogue.OFFSET, "5", Map.of("offset", "02")).arguments().get("offset"));
+        assertThrows(IllegalArgumentException.class, () -> Catalogue.instantiate(Catalogue.OFFSET, "7", Map.of("offset", "0")));
+        assertThrows(IllegalArgumentException.class, () -> Catalogue.instantiate(Catalogue.OFFSET, "7", Map.of("offset", "abc")));
+        assertEquals("2", Catalogue.instantiate(Catalogue.OFFSET, "7", Map.of("offset", "02")).arguments().get("offset"));
     }
 
     @Test void portableBaselinesPreserveDistinctFaultAndClientContracts() {
@@ -148,7 +148,7 @@ class CatalogueTest {
         var leader = Catalogue.instantiate(Catalogue.TRIGGERED_LEADER, "3", Map.of());
         assertTrue(leader.scenario().steps().stream().anyMatch(s -> s instanceof Step.Inject i
                 && i.rule().action() instanceof studio.goodlabs.kafka.kestrel.domain.fault.RuleAction.ApplyMutation));
-        var partial = Catalogue.instantiate(Catalogue.PARTIAL_COMMIT, "2", Map.of());
+        var partial = Catalogue.instantiate(Catalogue.PARTIAL_COMMIT, "3", Map.of());
         assertEquals(2, partial.scenario().cluster().topics().get(0).partitions());
         assertTrue(actions(partial).stream().anyMatch(a -> a instanceof ActorWorkload.PartitionedOffsetCommit c && c.checks().size() == 2));
         var timeout = Catalogue.instantiate(Catalogue.APPLIED_TIMEOUT, "4", Map.of());
