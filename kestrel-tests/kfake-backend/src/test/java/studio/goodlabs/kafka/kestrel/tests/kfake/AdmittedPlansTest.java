@@ -25,8 +25,8 @@ class AdmittedPlansTest {
     }
 
     @Test void everyAdmittedRevisionOfOneIdIsSelectedWithItsOwnDefinition() {
-        var second = Catalogue.instantiate(ID, "3", Map.of());
-        var third = atRevision(Catalogue.instantiate(ID, "3", Map.of("topic", "another-topic")), "4");
+        var second = Catalogue.instantiate(ID, "4", Map.of());
+        var third = atRevision(Catalogue.instantiate(ID, "4", Map.of("topic", "another-topic")), "5");
         assertThat(third.definition()).as("the two revisions are different definitions").isNotEqualTo(second.definition());
 
         var plans = AdmittedPlans.of(List.of(second, third), e -> true);
@@ -38,9 +38,9 @@ class AdmittedPlansTest {
     }
 
     @Test void aRevisionTheExecutorDoesNotAdmitIsNotSelectedAndItsSiblingIs() {
-        var second = Catalogue.instantiate(ID, "3", Map.of());
-        var third = atRevision(Catalogue.instantiate(ID, "3", Map.of("topic", "another-topic")), "4");
-        var plans = AdmittedPlans.of(List.of(second, third), e -> e.revision().equals("4"));
+        var second = Catalogue.instantiate(ID, "4", Map.of());
+        var third = atRevision(Catalogue.instantiate(ID, "4", Map.of("topic", "another-topic")), "5");
+        var plans = AdmittedPlans.of(List.of(second, third), e -> e.revision().equals("5"));
         assertThat(plans).extracting(AdmittedPlans.Plan::label).containsExactly(ID + "@4");
     }
 
