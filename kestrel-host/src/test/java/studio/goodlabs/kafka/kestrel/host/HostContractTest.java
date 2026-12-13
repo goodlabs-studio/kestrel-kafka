@@ -11042,6 +11042,54 @@ class HostContractTest {
     }
 
     @Test
+    void c277_aRemoteBindingPerformsAPollAndItsReceiptIsAdmittedForThatPollAloneAndNeverAsAnotherPollsOrAsNoneAtAll() {
+        var declaration = RemoteProto.BindingDeclaration.newBuilder().addOperations("open").addOperations("produce").addOperations("close").addOperations("open_direct_consumer")
+                .addOperations("poll_records").setImplementationName("poller").setImplementationVersion("1.0.0");
+        var partitionZero = RemoteProto.WorkloadPartition.newBuilder().setFixed(0);
+        var plan = RemoteProto.ActorWorkload.newBuilder().setTopic("t")
+                .addActors(RemoteProto.WorkloadActor.newBuilder().setId("writer").setRole(RemoteProto.WorkloadActorRole.WORKLOAD_ACTOR_ROLE_PRODUCER).setMaxInflight(1))
+                .addActors(RemoteProto.WorkloadActor.newBuilder().setId("reader").setRole(RemoteProto.WorkloadActorRole.WORKLOAD_ACTOR_ROLE_DIRECT_CONSUMER))
+                .addActions(RemoteProto.ActorAction.newBuilder().setOpen(RemoteProto.ActorRef.newBuilder().setActor("writer")))
+                .addActions(RemoteProto.ActorAction.newBuilder().setProduce(RemoteProto.ActorProduce.newBuilder().setActor("writer")
+                        .addRecords(RemoteProto.ActorRecordInput.newBuilder().setValue("a").setPartition(partitionZero))))
+                .addActions(RemoteProto.ActorAction.newBuilder().setOpenDirectConsumer(RemoteProto.ActorOpenDirectConsumer.newBuilder().setActor("reader")
+                        .addPartitions(RemoteProto.DirectPartitionPosition.newBuilder().setPartition(0).setOffset(0)).setReset(RemoteProto.DirectResetPolicy.DIRECT_RESET_POLICY_EARLIEST)))
+                .addActions(RemoteProto.ActorAction.newBuilder().setPollRecords(RemoteProto.ActorPollRecords.newBuilder().setActor("reader").setStopAfterRecords(1).setTimeoutMillis(30000)))
+                .addActions(RemoteProto.ActorAction.newBuilder().setClose(RemoteProto.ActorRef.newBuilder().setActor("reader")))
+                .addActions(RemoteProto.ActorAction.newBuilder().setClose(RemoteProto.ActorRef.newBuilder().setActor("writer")));
+        var polled = RemoteProto.ScenarioAssertion.newBuilder().setActionAnswer(RemoteProto.ActionAnswerAssertion.newBuilder().addAnswers(RemoteProto.ActionAnswer.newBuilder()
+                .setAction(ordinalRef(4)).setPolled(RemoteProto.PolledAnswer.newBuilder().setExact(RemoteProto.PolledRecords.newBuilder()
+                        .addRecords(RemoteProto.DirectOffsetValue.newBuilder().setPartition(0).setOffset(0).setValue("a")))))).build();
+        var definition = definition("c277").addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep())
+                .setWorkload(RemoteProto.WorkloadContract.newBuilder().setActorPlan(plan)).addAssertions(sendOutcomes(MUST_ACKNOWLEDGE, ordinalRef(2))).addAssertions(polled).build();
+        java.util.function.Function<java.util.function.Function<RemoteProto.BindingInvoke, RemoteProto.ActorCompletionReport>, RemoteProto.Run> run = observe -> {
+            String id = createBound("poll-" + java.util.UUID.randomUUID(), definition, declaration);
+            serve(attach(id, 1, "process-1"), new java.util.HashMap<>(), observe);
+            return awaitTerminal(id);
+        };
+        java.util.function.BiFunction<RemoteProto.BindingInvoke, String, RemoteProto.ActorCompletionReport> observed = (invoke, pollReceiptFor) -> {
+            if (invoke.getRequest().hasProduce())
+                return RemoteProto.ActorCompletionReport.newBuilder().addOperationReceipts(producedReceipt(0, "writer", sent("t", 0, 0, null, "a")).setAction(invoke.getAction())).build();
+            if (!invoke.getRequest().hasPollRecords()) return null;
+            var poll = RemoteProto.ActorNativePollObservation.newBuilder().setAction(pollReceiptFor == null ? invoke.getAction() : ordinalRef(2))
+                    .addRecords(RemoteProto.ActorRecordObservation.newBuilder().setPartition(0).setOffset(0).setValue("a"));
+            return RemoteProto.ActorCompletionReport.newBuilder().addActors(RemoteProto.ActorObservation.newBuilder().setActor("reader").addNativePolls(poll)).build();
+        };
+        // the poll is handed as a request (when to stop, never what it must return) and its receipt, for that poll, passes
+        var handed = new ArrayList<RemoteProto.BindingInvoke>();
+        var passed = run.apply(invoke -> { handed.add(invoke); return observed.apply(invoke, null); });
+        assertThat(RUNS.isRunPass(passed)).as(passed.toString()).isTrue();
+        var request = handed.stream().filter(i -> i.getRequest().hasPollRecords()).findFirst().orElseThrow().getRequest().getPollRecords();
+        assertThat(request.getStopAfterRecords()).isEqualTo(1);
+        assertThat(RemoteProto.ActorPollRecords.getDescriptor().getFields()).extracting(com.google.protobuf.Descriptors.FieldDescriptor::getName)
+                .as("the request holds no record, value or error the poll must return").doesNotContain("records", "expected_error", "values");
+        // a receipt that answers another action than the poll it was reported for is misattributed: refused, and the run is Invalid
+        assertThat(run.apply(invoke -> observed.apply(invoke, "another")).getOutcome().getKind()).isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_INVALID);
+        // no receipt for the poll is a poll that was skipped, whatever the rest says
+        assertThat(run.apply(invoke -> invoke.getRequest().hasPollRecords() ? null : observed.apply(invoke, null)).getOutcome().getKind()).isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_INVALID);
+    }
+
+    @Test
     void c276_aRemoteBindingIsToldTheConfigurationOfTheActorsItPerformsForAsInputsAndNeverWhatTheExperimentExpects() {
         var declaration = RemoteProto.BindingDeclaration.newBuilder().addOperations("open").addOperations("produce").addOperations("close")
                 .setImplementationName("group-client").setImplementationVersion("1.0.0");

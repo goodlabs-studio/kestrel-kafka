@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 
+	"google.golang.org/protobuf/proto"
+
 	"github.com/goodlabs-studio/kestrel-kafka/kestrel-tests/remote-go/remotev1"
 )
 
@@ -103,6 +105,72 @@ func TestC261_aDataAddressingActionNamesItsTopicAndTheReceiptOfASendIsAdmittedOn
 	}
 	_, err = start("c261-undeclared-feature", multiTopicDefinition("c261-undeclared-feature", "audit"), without)
 	mustBeRefusedWith(t, err, remotev1.ErrorKind_ERROR_KIND_UNSUPPORTED)
+}
+
+// S21 consumer qualification: a poll is handed to a remote binding as a request (when to stop, never what it must return) and the receipt it reports is admitted as
+// it is reported, for that poll alone: a receipt for another action is refused and a poll with no receipt is a poll that was skipped.
+func TestC277_aRemoteBindingPerformsAPollAndItsReceiptIsAdmittedForThatPollAloneAndNeverAsAnotherPollsOrAsNoneAtAll(t *testing.T) {
+	f := newFixture(t)
+	partitionZero := &remotev1.WorkloadPartition{Selector: &remotev1.WorkloadPartition_Fixed{Fixed: 0}}
+	d := scenarioDefinition("c277")
+	d.Workload = actorPlan(&remotev1.ActorWorkload{Topic: "t",
+		Actors: []*remotev1.WorkloadActor{{Id: "writer", Role: remotev1.WorkloadActorRole_WORKLOAD_ACTOR_ROLE_PRODUCER, MaxInflight: 1},
+			{Id: "reader", Role: remotev1.WorkloadActorRole_WORKLOAD_ACTOR_ROLE_DIRECT_CONSUMER}},
+		Actions: []*remotev1.ActorAction{
+			{Kind: &remotev1.ActorAction_Open{Open: &remotev1.ActorRef{Actor: "writer"}}},
+			{Kind: &remotev1.ActorAction_Produce{Produce: &remotev1.ActorProduce{Actor: "writer", Records: []*remotev1.ActorRecordInput{{Partition: partitionZero, Value: "a"}}}}},
+			{Kind: &remotev1.ActorAction_OpenDirectConsumer{OpenDirectConsumer: &remotev1.ActorOpenDirectConsumer{Actor: "reader",
+				Partitions: []*remotev1.DirectPartitionPosition{{Partition: 0, Offset: proto.Int64(0)}}, Reset_: remotev1.DirectResetPolicy_DIRECT_RESET_POLICY_EARLIEST}}},
+			{Kind: &remotev1.ActorAction_PollRecords{PollRecords: &remotev1.ActorPollRecords{Actor: "reader", StopAfterRecords: 1, TimeoutMillis: 30000}}},
+			{Kind: &remotev1.ActorAction_Close{Close: &remotev1.ActorRef{Actor: "reader"}}},
+			{Kind: &remotev1.ActorAction_Close{Close: &remotev1.ActorRef{Actor: "writer"}}},
+		}})
+	d.Assertions = []*remotev1.ScenarioAssertion{sendOutcomes(mustAcknowledge, ord(2)), {Kind: &remotev1.ScenarioAssertion_ActionAnswer{ActionAnswer: &remotev1.ActionAnswerAssertion{
+		Answers: []*remotev1.ActionAnswer{{Action: ord(4), Answer: &remotev1.ActionAnswer_Polled{Polled: &remotev1.PolledAnswer{Delivery: &remotev1.PolledAnswer_Exact{
+			Exact: &remotev1.PolledRecords{Records: []*remotev1.DirectOffsetValue{{Partition: 0, Offset: proto.Int64(0), Value: "a"}}}}}}}}}}}}
+	declaration := &remotev1.BindingDeclaration{Operations: []string{"open", "produce", "close", "open_direct_consumer", "poll_records"}, ImplementationName: "poller", ImplementationVersion: "1.0.0"}
+	run := func(key string, observe func(*remotev1.BindingInvoke) *remotev1.ActorCompletionReport) *remotev1.Run {
+		id := f.createBound(t, key, d, declaration)
+		consumer := f.attachBound(t, id, 1, "process-1")
+		consumer.openAndServe(t, true)
+		consumer.serve(t, map[string]int{}, observe)
+		return f.awaitTerminal(t, id)
+	}
+	observed := func(i *remotev1.BindingInvoke, pollFor *remotev1.ActionRef) *remotev1.ActorCompletionReport {
+		if i.GetRequest().GetProduce() != nil {
+			return &remotev1.ActorCompletionReport{OperationReceipts: []*remotev1.ActorClientOperationReceipt{producedReceipt(i.GetAction(), "writer", sentOn("t", 0, 0, "a"))}}
+		}
+		if i.GetRequest().GetPollRecords() == nil {
+			return nil
+		}
+		if pollFor == nil {
+			pollFor = i.GetAction()
+		}
+		return &remotev1.ActorCompletionReport{Actors: []*remotev1.ActorObservation{{Actor: "reader", NativePolls: []*remotev1.ActorNativePollObservation{{Action: pollFor,
+			Records: []*remotev1.ActorRecordObservation{{Partition: 0, Offset: 0, Value: "a"}}}}}}}
+	}
+	var stopAfter uint32
+	passed := run("c277-honest", func(i *remotev1.BindingInvoke) *remotev1.ActorCompletionReport {
+		if i.GetRequest().GetPollRecords() != nil {
+			stopAfter = i.GetRequest().GetPollRecords().GetStopAfterRecords()
+		}
+		return observed(i, nil)
+	})
+	if !isRunPass(passed) {
+		t.Fatalf("a poll whose receipt is its own passes: %v", passed.GetOutcome())
+	}
+	if stopAfter != 1 {
+		t.Fatalf("the poll is handed as a request that says when to stop: %d", stopAfter)
+	}
+	// a receipt that answers another action than the poll it was reported for is misattributed: refused, and the run is INVALID
+	hasOutcome(t, run("c277-misattributed", func(i *remotev1.BindingInvoke) *remotev1.ActorCompletionReport { return observed(i, ord(2)) }), remotev1.RunOutcomeKind_RUN_OUTCOME_KIND_INVALID)
+	// no receipt for the poll is a poll that was skipped, whatever the rest says
+	hasOutcome(t, run("c277-skipped", func(i *remotev1.BindingInvoke) *remotev1.ActorCompletionReport {
+		if i.GetRequest().GetPollRecords() != nil {
+			return nil
+		}
+		return observed(i, nil)
+	}), remotev1.RunOutcomeKind_RUN_OUTCOME_KIND_INVALID)
 }
 
 // S21 consumer qualification: a remote binding is told the configuration of its actors as an in-process binding is, so that it commits for the group the plan
