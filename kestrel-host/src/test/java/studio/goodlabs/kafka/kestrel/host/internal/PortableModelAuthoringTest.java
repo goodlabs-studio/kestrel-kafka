@@ -90,8 +90,8 @@ class PortableModelAuthoringTest {
         plan.add("write-e", write("e"));
         plan.add("pause-new", new Checkpoint("new-epoch"));
         plan.add("connect-probe", new WireConnect("probe", 0, 20_000));
-        plan.add("end-offset-current", new EpochEndOffset("probe", 0, captureNew, captureNew, 5, 20_000));
-        plan.add("end-offset-previous", new EpochEndOffset("probe", 0, captureNew, captureOld, 3, 20_000));
+        var endCurrent = plan.add("end-offset-current", new EpochEndOffset("probe",0,captureNew,captureNew,20_000));
+        var endPrevious = plan.add("end-offset-previous", new EpochEndOffset("probe",0,captureNew,captureOld,20_000));
         plan.add("close-probe", new Close("probe"));
         plan.add("close-writer", new Close("writer"));
         var workload = plan.build(TOPIC, List.of(Actor.producer("writer", 1), Actor.wire("probe")));
@@ -111,6 +111,8 @@ class PortableModelAuthoringTest {
                 new StateInvariantOracle("end offsets across epoch advance", List.of(
                         new StateInvariant.EndOffset("old-end", P, Comparison.EXACTLY, 3), new StateInvariant.EndOffset("new-end", P, Comparison.EXACTLY, 5))),
                 new LogValuesOracle("log", P, List.of("a", "b", "c", "d", "e"), Set.of()),
+                // what each epoch lookup must answer (on the retained route and on the direct one) is stated here, never in the request
+                new studio.goodlabs.kafka.kestrel.domain.scenario.ActionAnswers().epochEndOffset(endCurrent, 5).epochEndOffset(endPrevious, 3).oracle().orElseThrow(),
                 // every send is required to be acknowledged: the definition states it, the contract refuses a definition that does not
                 studio.goodlabs.kafka.kestrel.domain.scenario.ClientOperationAdmission.oracle(workload).orElseThrow());
         var scenario = new Scenario("authored.leader-epoch-history", new ClusterSpecification(2, List.of(new TopicSpec(TOPIC, 1)), KafkaTarget.of(3, 7)),
@@ -173,7 +175,7 @@ class PortableModelAuthoringTest {
         // an action reference of the wrong action kind: an epoch query names a Produce
         var actions = new ArrayList<>(plan.actions());
         var at = actions.indexOf(actions.stream().filter(a -> a.id().value().equals("end-offset-current")).findFirst().orElseThrow());
-        actions.set(at, new PlannedAction(ActionId.named("end-offset-current"), new EpochEndOffset("probe", 0, writeA, plain.captureOld(), 5, 20_000)));
+        actions.set(at, new PlannedAction(ActionId.named("end-offset-current"), new EpochEndOffset("probe",0,writeA,plain.captureOld(),20_000)));
         assertThatThrownBy(() -> new ActorWorkload(plan.topic(), plan.actors(), actions, plan.interventionCheckpoints(), 0))
                 .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("references 'write-a'").hasMessageContaining("Produce")
                 .hasMessageContaining("CaptureLeaderEpoch");

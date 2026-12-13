@@ -6,6 +6,7 @@ package studio.goodlabs.kafka.kestrel.domain.scenario;
 
 import java.time.Duration;
 import java.util.*;
+import studio.goodlabs.kafka.kestrel.domain.identity.ActionRef;
 import studio.goodlabs.kafka.kestrel.domain.assertion.*;
 import studio.goodlabs.kafka.kestrel.domain.cluster.*;
 import studio.goodlabs.kafka.kestrel.domain.compatibility.KafkaTarget;
@@ -24,6 +25,7 @@ final class InterventionCatalogue {
     private final List<Action> actions=new ArrayList<>();
     private final List<Step> steps=new ArrayList<>();
     private final List<Assertion> assertions=new ArrayList<>();
+    private final ActionAnswers answers=new ActionAnswers();
     private final List<Actor> actors=new ArrayList<>();
     private final String topic,group; private final TopicPartition p;
     private InterventionCatalogue(String topic,String group) {this.topic=topic;this.group=group;p=new TopicPartition(topic,0);}
@@ -78,12 +80,13 @@ final class InterventionCatalogue {
             steps.add(new Step.StartWorkload());actions.add(new Open("old"));actions.add(new Metadata("old"));actions.add(new BeginTransaction("old"));write("old","open");
             var rule=new RuleId("reject-end");
             at("written",offsets("written"),new Step.Inject(new FaultRule(rule,new RequestSelector(KafkaApiKey.of(26),Optional.empty(),Optional.empty(),new Occurrence(1,OccurrenceScope.CLUSTER)),RequestPhase.BEFORE_APPLY,new RuleAction.ReturnError(KafkaErrorCode.of(48)))));
-            actions.add(new FailedCommit("old",60000));actions.add(new AbandonTransaction("old",false,1000));
+            actions.add(new CommitAttempt("old",60000));answers.commitRefused(ActionRef.legacy(actions.size()));actions.add(new AbandonTransaction("old",false,1000));
             at("rejected",offsets("rejected"));assertions.add(new TransactionRequestOracle(KafkaApiKey.of(26),txn,Optional.of(true),"written",1,Integer.MAX_VALUE,Optional.of(rule),1,"rejected"));
             actions.add(new Open("fresh"));actions.add(new BeginTransaction("fresh"));write("fresh","retry");actions.add(new EndTransaction("fresh",false,60000,0));actions.add(new Close("fresh"));actions.add(new NoCommittedRecords(0,4000));steps.add(new Step.AwaitWorkload());
             log("visible",ReadIsolation.READ_COMMITTED,List.of());
             description="Rejected EndTxn must not commit; a fresh producer with the same transactional ID can produce and abort, with no visible committed record.";
         }
+        answers.oracle().ifPresent(assertions::add);
         var scenario=new Scenario(id,new ClusterSpecification(2,List.of(new TopicSpec(topic,1)),KafkaTarget.of(3,7)),Set.of(),steps,assertions,Duration.ofMinutes(6));
         return new Catalogue.Entry(id,"1",description,scenario,params,args,topic,group,List.of(description),Optional.of(PlanBuilder.legacy(topic,actors,actions,slots)));
     }

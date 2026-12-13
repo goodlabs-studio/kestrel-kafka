@@ -168,7 +168,7 @@ public final class KafkaActorSession implements OperationBinding.Session {
             for (int i = begin; i < actions.size(); i++) {
                 var a = actions.get(i);
                 if (a instanceof AwaitAcks x && x.actor().equals(actor) || a instanceof EndTransaction x1 && x1.actor().equals(actor)
-                        || a instanceof FailedCommit x2 && x2.actor().equals(actor) || a instanceof AbandonTransaction x3 && x3.actor().equals(actor)
+                        || a instanceof CommitAttempt x2 && x2.actor().equals(actor) || a instanceof AbandonTransaction x3 && x3.actor().equals(actor)
                         || a instanceof ResolveTransaction x4 && x4.actor().equals(actor)
                         || a instanceof ObserveProducerIdentity x5 && x5.actor().equals(actor) || a instanceof ProcessOne x6 && x6.actor().equals(actor)) break;
                 String blocked = a instanceof Produce x ? x.actor() : a instanceof NoAcks x ? x.actor() : a instanceof ProduceAttempt x ? x.actor()
@@ -333,7 +333,7 @@ public final class KafkaActorSession implements OperationBinding.Session {
                 if (a instanceof ProduceAttempt p && id.equals(p.actor())) longest = Math.max(longest, p.timeoutMillis());
                 if (a instanceof AwaitAcks p && id.equals(p.actor())) longest = Math.max(longest, p.timeoutMillis());
                 if (a instanceof EndTransaction p && id.equals(p.actor())) longest = Math.max(longest, Math.max(p.timeoutMillis(), p.retryMillis()));
-                if (a instanceof FailedCommit p && id.equals(p.actor())) longest = Math.max(longest, p.timeoutMillis());
+                if (a instanceof CommitAttempt p && id.equals(p.actor())) longest = Math.max(longest, p.timeoutMillis());
                 if (a instanceof ResolveTransaction p && id.equals(p.actor())) longest = Math.max(longest, Math.max(p.produceMillis() + p.produceRetryMillis(), Math.max(p.commitMillis(), p.abortMillis())));
                 if (a instanceof RecoverTransaction p && id.equals(p.actor())) longest = Math.max(longest, p.timeoutMillis());
                 if (a instanceof AbandonTransaction p && id.equals(p.actor()) && p.attemptAbort()) longest = Math.max(longest, p.timeoutMillis());
@@ -928,7 +928,6 @@ public final class KafkaActorSession implements OperationBinding.Session {
                 case HEARTBEAT -> on.heartbeatNamed(id, generation, a.timeoutMillis());
                 case LEAVE -> on.leaveNamed(id, a.timeoutMillis());
             };
-            require(error == a.expectedError(), "exact member " + a.operation() + " answered error " + error + ", expected " + a.expectedError());
             boolean joinedOk = a.operation() == MemberOperation.JOIN && error == 0;
             return new OutstandingRequestReport.Member(a.actor(), ordinal, id,
                     a.operation() == MemberOperation.HEARTBEAT ? OptionalInt.of(generation) : OptionalInt.empty(), error,
@@ -1019,9 +1018,10 @@ public final class KafkaActorSession implements OperationBinding.Session {
     }
     private void checkConsumerErrors(ActionId ordinal, CheckConsumerErrors a) throws Exception {
         var m = member(a.actor());
-        if (a.expectedError().isPresent()) {
-            m.await(() -> m.faultsSoFar().stream().anyMatch(f -> f.code().isPresent() && f.code().getAsInt() == a.expectedError().getAsInt()
-                    && (!a.nonRetriable() || !f.retriable().orElse(true))), a.timeoutMillis(), "its declared consumer error");
+        if (a.untilError().isPresent()) {
+            // The stop condition of the observation, not an expectation: a consumer error that never comes is reported as the absence it is, and judged by the definition.
+            m.awaitOrDeadline(() -> m.faultsSoFar().stream().anyMatch(f -> f.code().isPresent() && f.code().getAsInt() == a.untilError().getAsInt()
+                    && (!a.untilNonRetriable() || !f.retriable().orElse(true))), a.timeoutMillis());
         }
         var faults = m.faultsSoFar();
         var observed = faults.stream().map(f -> new NativeConsumerReport.Error(f.message(), f.code(), f.retriable())).toList();
@@ -1387,23 +1387,28 @@ public final class KafkaActorSession implements OperationBinding.Session {
         if (w.input != null) w.input.ended(a.commit());
         sends.add(new ClientOperationReport.Ended(ordinal, a.actor(), a.commit(), heldIdentity(w), ""));
     }
-    /** The commit must be refused by the client before its deadline; success or a local timeout is not a refusal. */
-    private void failedCommit(ActionId ordinal, FailedCommit a) throws Exception {
+    /**
+     * Attempt the commit and report what became of it: a refusal the client returned before its deadline (a local timeout is neither a refusal nor
+     * a success, and ends the run), or a success. Whether the experiment required the refusal is the definition's judgment, never this executor's.
+     * The producer is left to be abandoned (or its transaction aborted) by the plan, whichever way the attempt ended.
+     */
+    private void commitAttempt(ActionId ordinal, CommitAttempt a) throws Exception {
         var w = identifiedWriter(a.actor());
-        require(w.transactional && w.inTransaction && w.drained(), "FailedCommit needs an active transaction with no outstanding callbacks");
+        require(w.transactional && w.inTransaction && w.drained(), "CommitAttempt needs an active transaction with no outstanding callbacks");
         var deadline = new Deadline(a.timeoutMillis());
-        try { w.producer.commitTransaction(); }
-        catch (KafkaException refusal) {
-            require(!localOutcome(refusal), "commit did not return a refusal before its deadline: " + refusal.getClass().getName());
+        ProducerOutcomeReport.CommitAttempt receipt;
+        try {
+            w.producer.commitTransaction();
+            receipt = new ProducerOutcomeReport.CommitAttempt(a.actor(), ordinal, "", OptionalInt.empty(), true);
+        } catch (KafkaException refusal) {
+            require(!localOutcome(refusal), "commit did not return before its deadline: " + refusal.getClass().getName());
             deadline.remaining();
-            w.inTransaction = false; // unresolved until an explicit abort or abandonment
-            w.failed = true;
-            var receipt = new ProducerOutcomeReport.FailedCommit(a.actor(), ordinal, refusal.getClass().getName(), kafkaCode(refusal), true);
-            ProducerOutcomeAdmission.validate(plan.topic(), Map.of(ordinal, a), Optional.of(new ProducerOutcomeReport(List.of(receipt))), List.of());
-            outcomes.add(receipt);
-            return;
+            receipt = new ProducerOutcomeReport.CommitAttempt(a.actor(), ordinal, refusal.getClass().getName(), kafkaCode(refusal), true);
         }
-        throw new IllegalStateException("commit succeeded where a refusal was required");
+        w.inTransaction = false; // unresolved by the plan until an explicit abort or abandonment
+        w.failed = true;
+        ProducerOutcomeAdmission.validate(plan.topic(), Map.of(ordinal, a), Optional.of(new ProducerOutcomeReport(List.of(receipt))), List.of());
+        outcomes.add(receipt);
     }
     /** Dispose of the producer. An optional abort is an attempt only; it is never reported as an outcome. */
     private void abandon(ActionId ordinal, AbandonTransaction a) throws Exception {
@@ -1630,7 +1635,7 @@ public final class KafkaActorSession implements OperationBinding.Session {
         else if (action instanceof Metadata a) metadata(a);
         else if (action instanceof BeginTransaction a) begin(ordinal, a);
         else if (action instanceof EndTransaction a) end(ordinal, a);
-        else if (action instanceof FailedCommit a) failedCommit(ordinal, a);
+        else if (action instanceof CommitAttempt a) commitAttempt(ordinal, a);
         else if (action instanceof AbandonTransaction a) abandon(ordinal, a);
         else if (action instanceof Produce a) {
             var deadline = new Deadline(a.timeoutMillis() == 0 ? DEFAULT_SEND_MILLIS : a.timeoutMillis());

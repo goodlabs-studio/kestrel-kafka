@@ -273,9 +273,33 @@ public final class Catalogue {
             "consumer.departed-offset-commit", "metadata.topic-incarnation", "consumer.late-join-after-removal",
             "consumer.retired-generation-late-heartbeat", "fetch.live-fenced-epoch", "fetch.retention-reset-policy",
             "fetch.retention-mid-read");
+    /**
+     * The entries whose client operations no longer embed the answer they expect (#525, S21, second tranche: native offset lookups, member and offset requests,
+     * epoch lookups, exact Metadata, topic administration, throttle probes, batched Produce, Produce attempts, commit attempts and consumer errors) and whose
+     * definitions state it in an action answer assertion are registered only as the revision that does, one revision after the revision that named the answer
+     * inside the request; the earlier revision is retired.
+     */
+    private static final Set<String> ACTION_ANSWER_IDS = Set.of(
+            "admin.expand-alter-topic", "admin.multi-resource-create-topics", "admin.multi-resource-delete-topics",
+            "admin.not-controller-recovery", "admin.validate-only", "client.throttle-response-and-recovery",
+            "consumer.departed-offset-commit", "consumer.duplicate-static-fencing", "consumer.group-retention-disconnected",
+            "consumer.isolated-coordinator-move", "consumer.late-join-after-removal", "consumer.native-broker-outage",
+            "consumer.retired-generation-late-heartbeat", "fetch.compaction-offset-gaps", "metadata.absent-leader-recovery",
+            "metadata.auto-create-transient", "metadata.broker-directory-omission", "metadata.deleted-subscription-topic",
+            "metadata.election-window", "metadata.leader-epoch-history", "metadata.missing-topic-bounded",
+            "metadata.offline-replica-routing", "metadata.partition-growth-live-clients", "metadata.pipeline-fifo",
+            "metadata.pipeline-isolation", "metadata.topic-incarnation", "produce.delivery-timeout-outage",
+            "produce.graceful-leader-restart", "produce.invalid-epoch-recovery", "produce.leader-outage-bootstrap-up",
+            "produce.mixed-topic-outcomes", "produce.native-all-broker-outage", "produce.native-broker-outage",
+            "produce.oversized-terminal", "produce.replica-shortfall-before-apply", "produce.spurious-unknown-topic",
+            "produce.topic-authorization-isolation", "produce.two-topic-leader-move", "transaction.abortable-end-recovery",
+            "transaction.abortable-produce-recovery", "transaction.broker-timeout-recovery", "transaction.classic-coordinator-move",
+            "transaction.competing-producer-fencing", "transaction.invalid-epoch-end", "transaction.invalid-epoch-enrol",
+            "transaction.invalid-state-end", "transaction.invalid-state-enrol", "transaction.producer-fenced-end",
+            "transaction.producer-fenced-enrol", "transaction.rejected-end-reuse");
     private static int enforcements(String id) {
         return (ACTOR_READ_IDS.contains(id) ? 1 : 0) + (ACTOR_WIRE_IDS.contains(id) ? 1 : 0) + (ACTOR_SEND_IDS.contains(id) ? 1 : 0) + (ACTOR_TRANSACTION_IDS.contains(id) ? 1 : 0)
-                + (STATE_FACT_IDS.contains(id) ? 1 : 0) + (EXPECTATION_IDS.contains(id) ? 1 : 0);
+                + (STATE_FACT_IDS.contains(id) ? 1 : 0) + (EXPECTATION_IDS.contains(id) ? 1 : 0) + (ACTION_ANSWER_IDS.contains(id) ? 1 : 0);
     }
     private static String enforcedRevision(String id, String recipeRevision) {
         return Integer.toString(Integer.parseInt(recipeRevision) + enforcements(id));

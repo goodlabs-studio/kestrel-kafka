@@ -110,13 +110,9 @@ final class RemoteOperationBinding implements OperationBinding {
         return new IllegalStateException("the binding session answered with " + resolved.getClass().getSimpleName() + ", which is not what was asked");
     }
 
-    /**
-     * The wire form of the inputs of an action: the plan's own encoding of {@link ActionInputs}, with a field that states an expectation left
-     * unset rather than set to its neutral value (an exact Metadata request does not even say that it expects no error).
-     */
+    /** The wire form of an action as the performer is handed it: the request, which holds no expectation of its answer (#525, S21), in the plan's own encoding. */
     static RemoteProto.ActorAction request(ActionId id, ActorWorkload.Action inputs, ActionRefs.Form form) {
-        var wire = ActorWorkloadCodec.action(new PlannedAction(id, inputs), form);
-        return wire.hasWireMetadata() ? wire.toBuilder().setWireMetadata(wire.getWireMetadata().toBuilder().clearExpectedTopicError()).build() : wire;
+        return ActorWorkloadCodec.action(new PlannedAction(id, inputs), form);
     }
 
     private final class Performed implements Session {

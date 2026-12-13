@@ -21,7 +21,7 @@ class ProducerRoutingContinuationCatalogueTest {
         assertEquals(1,plan.actors().stream().filter(a->a.role()==ActorWorkload.Role.IDEMPOTENT_PRODUCER).count());
     }
     @Test void absentLeaderPatchIsRelativeAndFiniteAndWithdrawnBeforeNativeProduce() {
-        var entry=Catalogue.instantiate("metadata.absent-leader-recovery","3",Map.of());
+        var entry=Catalogue.instantiate("metadata.absent-leader-recovery","4",Map.of());
         var steps=entry.scenario().steps();
         var inject=steps.stream().filter(Step.Inject.class::isInstance).map(Step.Inject.class::cast).findFirst().orElseThrow();
         assertEquals(4,inject.rule().selector().occurrence().times());

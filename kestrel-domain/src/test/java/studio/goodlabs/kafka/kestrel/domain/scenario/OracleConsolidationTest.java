@@ -47,12 +47,12 @@ class OracleConsolidationTest {
             Map.entry("consumer.mixed-coordinator-discovery", new String[] {"3", "5"}),
             Map.entry("coordinator.ordered-directory-batches", new String[] {"1", "3"}),
             Map.entry("consumer.group-capacity-retained", new String[] {"2", "4"}),
-            Map.entry("consumer.late-join-after-removal", new String[] {"2", "4"}),
-            Map.entry("consumer.retired-generation-late-heartbeat", new String[] {"2", "4"}),
+            Map.entry("consumer.late-join-after-removal", new String[] {"2", "5"}),
+            Map.entry("consumer.retired-generation-late-heartbeat", new String[] {"2", "5"}),
             Map.entry("transaction.leader-crash-atomicity", new String[] {"3", "4"}),
             Map.entry("transaction.coordinator-restart-atomicity", new String[] {"3", "4"}),
             Map.entry("transaction.coordinator-restart-abort", new String[] {"4", "5"}),
-            Map.entry("consumer.duplicate-static-fencing", new String[] {"2", "3"}),
+            Map.entry("consumer.duplicate-static-fencing", new String[] {"2", "4"}),
             Map.entry("consumer.coordinator-outage-expiry", new String[] {"2", "3"})));
 
     @Test
@@ -87,6 +87,8 @@ class OracleConsolidationTest {
             var entry = Catalogue.instantiate(id, CONSOLIDATED.get(id)[1], Map.of());
             int index = 0;
             for (var a : entry.scenario().assertions()) {
+                // the statement of what each client operation must answer (S21) is a later addition that the predecessors could not have recorded
+                if (a instanceof studio.goodlabs.kafka.kestrel.domain.assertion.ActionAnswerOracle) continue;
                 var evidence = a instanceof studio.goodlabs.kafka.kestrel.domain.assertion.EvidenceAssertion e ? e : null;
                 String witnesses = evidence == null ? "-" : evidence.witnesses().stream().map(r -> r.name() + ":" + r.kind() + ":" + r.minimum())
                         .collect(java.util.stream.Collectors.joining(","));

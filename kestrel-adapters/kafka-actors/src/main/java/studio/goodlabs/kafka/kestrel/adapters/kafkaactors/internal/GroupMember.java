@@ -230,6 +230,22 @@ final class GroupMember implements AutoCloseable {
         check();
     }
 
+    /**
+     * Wait until {@code condition} holds or the deadline passes, and say which: the caller reports what was observed either way, because
+     * whether the observation was what the experiment required is the definition's judgment, not the performer's. A member that failed still raises.
+     */
+    synchronized boolean awaitOrDeadline(java.util.function.BooleanSupplier condition, long timeoutMillis) throws InterruptedException {
+        long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMillis);
+        while (!condition.getAsBoolean()) {
+            check();
+            long left = deadline - System.nanoTime();
+            if (left <= 0) return false;
+            TimeUnit.NANOSECONDS.timedWait(this, left);
+        }
+        check();
+        return true;
+    }
+
     synchronized List<Integer> assignment() { return assigned; }
     synchronized List<String> received() { return List.copyOf(values); }
     synchronized List<String> errorsSoFar() { requireEvidence(); return List.copyOf(errors); }

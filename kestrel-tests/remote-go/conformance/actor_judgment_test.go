@@ -107,3 +107,45 @@ func TestC272_anExactWireRequestHoldsNoExpectationAndTheDefinitionMustStateWhatI
 		t.Fatalf("a definition that states what the request must answer is valid: %v", err)
 	}
 }
+
+// S21: an operation that has an answer is the request and nothing else; the definition states what it must answer, exactly once, in the kind of the operation.
+func TestC273_anOperationWithAnAnswerHoldsNoExpectationAndTheDefinitionMustStateItExactlyOnceInItsKind(t *testing.T) {
+	f := newFixture(t)
+	features := append(f.hostFeatures(t), "scenario.action-answers.v1")
+	probe := &remotev1.ActorRef{Actor: "probe"}
+	base := scenarioDefinition("c273")
+	base.Workload = actorPlan(&remotev1.ActorWorkload{Topic: "t",
+		Actors: []*remotev1.WorkloadActor{{Id: "probe", Role: remotev1.WorkloadActorRole_WORKLOAD_ACTOR_ROLE_WIRE}},
+		Actions: []*remotev1.ActorAction{
+			{Kind: &remotev1.ActorAction_Open{Open: probe}},
+			{Kind: &remotev1.ActorAction_WireMetadata{WireMetadata: &remotev1.ActorWireMetadata{Actor: "probe", Topic: "t", Version: 12, TimeoutMillis: 5000}}},
+			{Kind: &remotev1.ActorAction_Close{Close: probe}},
+		}})
+	metadata := func(ordinal uint32) *remotev1.ScenarioAssertion {
+		return &remotev1.ScenarioAssertion{Kind: &remotev1.ScenarioAssertion_ActionAnswer{ActionAnswer: &remotev1.ActionAnswerAssertion{Answers: []*remotev1.ActionAnswer{{
+			Action: ord(ordinal), Answer: &remotev1.ActionAnswer_Metadata{Metadata: &remotev1.MetadataAnswer{TopicError: 0}}}}}}}
+	}
+	listOffset := &remotev1.ScenarioAssertion{Kind: &remotev1.ScenarioAssertion_ActionAnswer{ActionAnswer: &remotev1.ActionAnswerAssertion{Answers: []*remotev1.ActionAnswer{{
+		Action: ord(2), Answer: &remotev1.ActionAnswer_ListOffset{ListOffset: 1}}}}}}
+	with := func(name string, assertions ...*remotev1.ScenarioAssertion) *remotev1.ScenarioDefinition {
+		d := scenarioDefinition(name)
+		d.Workload = base.Workload
+		d.Assertions = assertions
+		return d
+	}
+	for why, definition := range map[string]*remotev1.ScenarioDefinition{
+		"no answer":                       with("c273-none"),
+		"another kind":                    with("c273-kind", listOffset),
+		"an action that has no answer":    with("c273-foreign", metadata(2), metadata(1)),
+		"two statements for one operation": with("c273-twice", metadata(2), metadata(2)),
+	} {
+		_, err := f.scenarios().ValidateScenario(f.h.principal(), &remotev1.ValidateScenarioRequest{Definition: definition, RequiredFeatures: withContract(features)})
+		if err == nil {
+			t.Fatalf("%s was admitted", why)
+		}
+		mustBeRefusedWith(t, err, remotev1.ErrorKind_ERROR_KIND_INVALID_ARGUMENT)
+	}
+	if _, err := f.scenarios().ValidateScenario(f.h.principal(), &remotev1.ValidateScenarioRequest{Definition: with("c273-ok", metadata(2)), RequiredFeatures: withContract(features)}); err != nil {
+		t.Fatalf("a definition that states what the operation must answer is valid: %v", err)
+	}
+}

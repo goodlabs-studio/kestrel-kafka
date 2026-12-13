@@ -13,7 +13,7 @@ import studio.goodlabs.kafka.kestrel.domain.fault.*;
 
 class AdminExchangeCatalogueTest {
     @Test void validationOnlyUsesExactControllerRequestsAndIndependentMutationControls() {
-        var entry=Catalogue.instantiate("admin.validate-only", "1", Map.of());
+        var entry=Catalogue.instantiate("admin.validate-only", "2", Map.of());
         var actions=entry.actorWorkload().orElseThrow().operations().stream().filter(TopicAdmin.class::isInstance).map(TopicAdmin.class::cast).toList();
         assertEquals(List.of(7,7,7,7,3,3,3,4,1,4,1,4),actions.stream().map(a->a.version().orElseThrow()).toList());
         assertEquals(AdminRoute.DIRECT_CONTROLLER,actions.get(2).route());
@@ -26,13 +26,13 @@ class AdminExchangeCatalogueTest {
         assertTrue(entry.scenario().assertions().stream().anyMatch(StateInvariantOracle.class::isInstance));
     }
     @Test void invalidModesDoNotBecomeNativeRequestsOrMutations() {
-        var resource=new TopicAdminResource("orders",1,"","",0);
+        var resource=new TopicAdminResource("orders",1,"","");
         assertThrows(IllegalArgumentException.class,()->new TopicAdmin("a",TopicAdminKind.EXPAND,List.of(resource),20000,false,AdminRoute.CONTROLLER,OptionalInt.empty()));
-        assertThrows(IllegalArgumentException.class,()->new TopicAdmin("a",TopicAdminKind.DELETE,List.of(new TopicAdminResource("orders",0,"","",0)),20000,true,AdminRoute.NATIVE,OptionalInt.empty()));
+        assertThrows(IllegalArgumentException.class,()->new TopicAdmin("a",TopicAdminKind.DELETE,List.of(new TopicAdminResource("orders",0,"","")),20000,true,AdminRoute.NATIVE,OptionalInt.empty()));
         assertThrows(IllegalArgumentException.class,()->new TopicAdmin("a",TopicAdminKind.EXPAND,List.of(resource),20000,false,AdminRoute.CONTROLLER,OptionalInt.of(7)));
     }
     @Test void eachScopedRetryHasASeparateDecoyAndTargetEvidenceWindow() {
-        var entry=Catalogue.instantiate(AdminExchangeCatalogue.RETRY,"2",Map.of());
+        var entry=Catalogue.instantiate(AdminExchangeCatalogue.RETRY,"3",Map.of());
         var windows=entry.scenario().assertions().stream().filter(FaultApplicationWindowOracle.class::isInstance).map(FaultApplicationWindowOracle.class::cast).toList();
         assertEquals(6,windows.size());
         for(int i=0;i<6;i+=2){

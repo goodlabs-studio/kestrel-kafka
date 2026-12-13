@@ -116,7 +116,7 @@ public final class ActionEffects {
         effectful(Effect.WRITES_LOG, Produce.class, QueueProduce.class, ProduceAttempt.class, ProduceKeyed.class, SeedRecord.class,
                 WireProduce.class, WireBatchProduce.class, WireAcksProduce.class, NativeTimedProduce.class, StartRawProduce.class,
                 ExternalSend.class);
-        effectful(Effect.TRANSACTION, BeginTransaction.class, EndTransaction.class, AbandonTransaction.class, FailedCommit.class,
+        effectful(Effect.TRANSACTION, BeginTransaction.class, EndTransaction.class, AbandonTransaction.class, CommitAttempt.class,
                 ResolveTransaction.class, SettleTransaction.class, RecoverTransaction.class, ProcessOne.class, TransactionExchange.class,
                 StartTransactionInit.class, AwaitTransactionInit.class, ProbeSupersededTransaction.class, WireInitProducerId.class,
                 InitAtCoordinator.class, StageTransactionalOffset.class);

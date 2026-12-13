@@ -136,8 +136,9 @@ final class ExternalRunCases {
         var acks=new WireAcksReport.Receipt("wire",ActionId.legacy(1),true,OptionalInt.empty(),"");
         ActorReportContract.validateAcks("wire",AcksMode.SEND_ONLY,acks);reject(()->ActorReportContract.validateAcks("wire",AcksMode.ACKED,acks));
         var p=new TopicPartition("t",0);var q=new TopicPartition("u",0);var batch=new BatchProduceReport.Receipt("wire",ActionId.legacy(1),Map.of(p,0,q,6));
-        var entities=List.of(new ProduceEntity(p,"x",Set.of(0)),new ProduceEntity(q,"x",Set.of(6)));
-        ActorReportContract.validateBatchProduce("wire",entities,batch);reject(()->ActorReportContract.validateBatchProduce("wire",entities,new BatchProduceReport.Receipt("wire",ActionId.legacy(1),Map.of(p,0,q,0))));
+        var entities=List.of(new ProduceEntity(p,"x"),new ProduceEntity(q,"x"));
+        ActorReportContract.validateBatchProduce("wire",entities,batch);// what each entity was answered is the definition's statement (ActionAnswerOracle.BatchProduce), so a different answer is admitted
+        ActorReportContract.validateBatchProduce("wire",entities,new BatchProduceReport.Receipt("wire",ActionId.legacy(1),Map.of(p,0,q,0)));
         var supported=Catalogue.list().stream().filter(e->e.actorWorkload().map(ActorReportContract::supportsJava).orElse(false)).map(Catalogue.Entry::id).toList();
         check(supported.containsAll(List.of("authorization.scoped-topic-batch","protocol.unknown-tag-equivalence","coordinator.share-partition-isolation","metadata.controller-advertisement-follow")),"expected families not supported: "+supported);
         System.out.println("Java typed report vocabulary covers "+supported.size()+" default catalogue actor plans: "+supported);

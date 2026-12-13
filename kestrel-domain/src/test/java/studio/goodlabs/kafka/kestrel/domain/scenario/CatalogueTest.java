@@ -148,7 +148,7 @@ class CatalogueTest {
         var leader = Catalogue.instantiate(Catalogue.TRIGGERED_LEADER, "3", Map.of());
         assertTrue(leader.scenario().steps().stream().anyMatch(s -> s instanceof Step.Inject i
                 && i.rule().action() instanceof studio.goodlabs.kafka.kestrel.domain.fault.RuleAction.ApplyMutation));
-        var partial = Catalogue.instantiate(Catalogue.PARTIAL_COMMIT, "3", Map.of());
+        var partial = Catalogue.instantiate(Catalogue.PARTIAL_COMMIT, "4", Map.of());
         assertEquals(2, partial.scenario().cluster().topics().get(0).partitions());
         assertTrue(actions(partial).stream().anyMatch(a -> a instanceof ActorWorkload.PartitionedOffsetCommit c && c.offsets().size() == 2));
         var timeout = Catalogue.instantiate(Catalogue.APPLIED_TIMEOUT, "4", Map.of());

@@ -54,7 +54,7 @@ class ClientOperationCatalogueTest {
         }
         assertTrue(Catalogue.contains("produce.after-apply-response-loss-retry", "10"));
         // an entry that sends nothing keeps its revision
-        assertTrue(Catalogue.contains("metadata.late-topic-isolation", "2"));
+        assertTrue(Catalogue.contains("metadata.late-topic-isolation", "3"));
     }
 
     @Test void everyTypedEntryThatMovesATransactionJudgesEachBeginEndAndAbandonAndRequiresThemToComplete() {

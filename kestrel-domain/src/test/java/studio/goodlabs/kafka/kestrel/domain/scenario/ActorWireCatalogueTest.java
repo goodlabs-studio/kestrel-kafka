@@ -47,7 +47,7 @@ class ActorWireCatalogueTest {
             assertTrue(Catalogue.contains(id, id.equals("consumer.classic-wire-lifecycle") ? "5" : "2"), id);
         }
         // an entry with no exact-wire request keeps its revision, and one that only reads keeps the read revision
-        assertTrue(Catalogue.contains("fetch.compaction-offset-gaps", "2"));
+        assertTrue(Catalogue.contains("fetch.compaction-offset-gaps", "3"));
         assertTrue(Catalogue.contains("produce.held-head-pipeline", "3"));
         assertFalse(Catalogue.contains("produce.held-head-pipeline", "2"));
     }

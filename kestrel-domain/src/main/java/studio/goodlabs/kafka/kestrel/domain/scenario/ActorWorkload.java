@@ -98,7 +98,7 @@ public record ActorWorkload(String topic, List<Actor> actors, List<PlannedAction
     }
     /** An earlier action of the same plan that an action refers to, and the kind it must be (resolved when the plan is built). */
     public record Reference(ActionRef ref,Class<? extends Action> kind){public Reference{Objects.requireNonNull(ref);Objects.requireNonNull(kind);}}
-    public sealed interface Action permits Open, Close, Metadata, Produce, QueueProduce, AwaitAcks, NoAcks, AwaitAssignment, BindPartition, AwaitValues, CheckRevocations, Readback, Checkpoint, BeginTransaction, EndTransaction, NoCommittedRecords, WireConnect, WireProduce, GroupExchange, ProduceAttempt, FailedCommit, AbandonTransaction, ReadValuesWindow, TransactionExchange, SeedRecord, ProcessOne, FinalizedFeature, WirePartitionRead, OpenDirectConsumer, PollRecords, WireListOffset, WireInitProducerId, EstablishRouting, CreateTopics, TopicAdmin, CommitConsumed, StartPollWindow, JoinPollWindow, PollNative, OpenGroupConsumer, CommitRecord, NativeListOffset, WireMetadata, AwaitDirectFetch, ObserveProducerIdentity, StageTransactionalOffset, StableOffsetFetch, ReadTopics, LookupCoordinator, InitAtCoordinator, BindGroupCoordinator, BatchOffsetFetch, OpenDiscovery, AwaitDiscovery, WaitInterval, SetFetchPaused, OpenSubscription, PollTopicRecords, CaptureLeaderEpoch, EpochEndOffset, CheckConsumerErrors, WireBatchProduce, WireThrottleProbe, NativeTimedProduce, OpenAbandonablePoll, ResetAbandonablePoll, ResolveTransaction, SettleTransaction, RecoverTransaction, WireAcksProduce, OpenKeyedProducer, ProduceKeyed, PollProduced, MetadataPipeline, ExternalOpen, ExternalSend, ExternalFinish, ProbeApiVersions, ControllerExchange, MemberRequest, AwaitMemberRequest, OpenRawProducer, StartRawProduce, AwaitRawProduce, CheckRawConnection, OffsetRequest, StartTransactionInit, AwaitTransactionInit, ProbeSupersededTransaction, ShareCoordinatorLookup, ScopedTopicExchange, ProtocolProbePair, PartitionedOffsetCommit, PartitionedOffsetFetch { default List<Reference> references(){return List.of();} }
+    public sealed interface Action permits Open, Close, Metadata, Produce, QueueProduce, AwaitAcks, NoAcks, AwaitAssignment, BindPartition, AwaitValues, CheckRevocations, Readback, Checkpoint, BeginTransaction, EndTransaction, NoCommittedRecords, WireConnect, WireProduce, GroupExchange, ProduceAttempt, CommitAttempt, AbandonTransaction, ReadValuesWindow, TransactionExchange, SeedRecord, ProcessOne, FinalizedFeature, WirePartitionRead, OpenDirectConsumer, PollRecords, WireListOffset, WireInitProducerId, EstablishRouting, CreateTopics, TopicAdmin, CommitConsumed, StartPollWindow, JoinPollWindow, PollNative, OpenGroupConsumer, CommitRecord, NativeListOffset, WireMetadata, AwaitDirectFetch, ObserveProducerIdentity, StageTransactionalOffset, StableOffsetFetch, ReadTopics, LookupCoordinator, InitAtCoordinator, BindGroupCoordinator, BatchOffsetFetch, OpenDiscovery, AwaitDiscovery, WaitInterval, SetFetchPaused, OpenSubscription, PollTopicRecords, CaptureLeaderEpoch, EpochEndOffset, CheckConsumerErrors, WireBatchProduce, WireThrottleProbe, NativeTimedProduce, OpenAbandonablePoll, ResetAbandonablePoll, ResolveTransaction, SettleTransaction, RecoverTransaction, WireAcksProduce, OpenKeyedProducer, ProduceKeyed, PollProduced, MetadataPipeline, ExternalOpen, ExternalSend, ExternalFinish, ProbeApiVersions, ControllerExchange, MemberRequest, AwaitMemberRequest, OpenRawProducer, StartRawProduce, AwaitRawProduce, CheckRawConnection, OffsetRequest, StartTransactionInit, AwaitTransactionInit, ProbeSupersededTransaction, ShareCoordinatorLookup, ScopedTopicExchange, ProtocolProbePair, PartitionedOffsetCommit, PartitionedOffsetFetch { default List<Reference> references(){return List.of();} }
     /** A retained all-topics Metadata v12 probe, or a native controller-routed CreateTopics operation.
      * Create retries use distinct topic names, never replay an uncertain creation. */
     public record ControllerExchange(String actor,boolean create,int broker,String topicPrefix,int attempts,boolean refresh,int timeoutMillis) implements Action {
@@ -143,8 +143,9 @@ public record ActorWorkload(String topic, List<Actor> actors, List<PlannedAction
         public PollProduced {name(actor);name(producer);timeout(timeoutMillis);Objects.requireNonNull(produce);if(actor.equals(producer))throw new IllegalArgumentException("invalid produced-record reference");}
     }
     /** Commit the actual consumed record at this offset, not the last record in a fetched batch. */
-    public record NativeListOffset(String actor,int partition,long timestamp,long expectedOffset,int timeoutMillis) implements Action {
-        public NativeListOffset { name(actor);timeout(timeoutMillis);if(partition<0 || timestamp!= -2 && timestamp!= -1 || expectedOffset<0)throw new IllegalArgumentException("invalid native ListOffsets"); }
+    /** A native consumer's offset lookup (earliest -2 or latest -1) of one partition. The offset it must answer is the definition's {@code ActionAnswerOracle.ListOffset}. */
+    public record NativeListOffset(String actor,int partition,long timestamp,int timeoutMillis) implements Action {
+        public NativeListOffset { name(actor);timeout(timeoutMillis);if(partition<0 || timestamp!= -2 && timestamp!= -1)throw new IllegalArgumentException("invalid native ListOffsets"); }
     }
     public record CommitRecord(String actor,int partition,long offset,int timeoutMillis) implements Action { public CommitRecord { name(actor); timeout(timeoutMillis); if(partition<0 || offset<0 || offset==Long.MAX_VALUE) throw new IllegalArgumentException("invalid commit record"); } }
     public enum PollErrors { STRICT, DATA_LOSS_ONLY, ANY }
@@ -282,18 +283,18 @@ public record ActorWorkload(String topic, List<Actor> actors, List<PlannedAction
     /** A classic member request with explicit, independently selected connection, member and generation sources.
      * A started request owns its connection until its ordinal is joined. The caller may use other actors meanwhile. */
     public enum MemberOperation { JOIN, HEARTBEAT, LEAVE }
-    public record MemberRequest(String actor,MemberOperation operation,String memberActor,String generationActor,int expectedError,boolean outstanding,int timeoutMillis) implements Action {
+    /** The request: which connection, member and generation to send, and whether to leave it outstanding. The error it must be answered with is the definition's {@code ActionAnswerOracle.MemberError}. */
+    public record MemberRequest(String actor,MemberOperation operation,String memberActor,String generationActor,boolean outstanding,int timeoutMillis) implements Action {
         public MemberRequest {name(actor);name(memberActor);Objects.requireNonNull(operation);Objects.requireNonNull(generationActor);timeout(timeoutMillis);
             if(operation==MemberOperation.HEARTBEAT)name(generationActor);else if(!generationActor.isEmpty())throw new IllegalArgumentException("generation only belongs to Heartbeat");
-            if(expectedError<0 || expectedError>Short.MAX_VALUE || operation==MemberOperation.JOIN && expectedError==0 && !actor.equals(memberActor))throw new IllegalArgumentException("invalid member request expectation");
         }
     }
     public enum OffsetMode { START_COMMIT, DEPART, COMMIT, FETCH }
-    /** Exact memberless v3 commit/fetch on a retained coordinator socket. DEPART closes and joins the selected outstanding commit. */
-    public record OffsetRequest(String actor,String group,OffsetMode mode,OptionalLong offset,int error,Optional<ActionRef> start,int timeoutMillis) implements Action {
+    /** Exact memberless v3 commit/fetch on a retained coordinator socket. DEPART closes and joins the selected outstanding commit. {@code offset} is the offset a commit asks to commit; a fetch asks for none, and what it must answer is the definition's {@code ActionAnswerOracle.OffsetFetch}, as the answer to a commit is its {@code OffsetCommit}. */
+    public record OffsetRequest(String actor,String group,OffsetMode mode,OptionalLong offset,Optional<ActionRef> start,int timeoutMillis) implements Action {
         @Override public List<Reference> references(){return start.map(r->List.of(new Reference(r,OffsetRequest.class))).orElse(List.of());}
         public OffsetRequest {name(actor);if(group.isBlank())throw new IllegalArgumentException("group required");Objects.requireNonNull(mode);Objects.requireNonNull(offset);Objects.requireNonNull(start);timeout(timeoutMillis);
-            if(error<0 || error>Short.MAX_VALUE || (mode==OffsetMode.DEPART)!=start.isPresent() || (mode!=OffsetMode.DEPART)!=offset.isPresent() || offset.orElse(0)<(mode==OffsetMode.FETCH?-1:0) || mode!=OffsetMode.COMMIT && error!=0)throw new IllegalArgumentException("invalid offset request");}
+            if((mode==OffsetMode.DEPART)!=start.isPresent() || (mode==OffsetMode.START_COMMIT || mode==OffsetMode.COMMIT)!=offset.isPresent() || offset.orElse(0)<0)throw new IllegalArgumentException("invalid offset request");}
     }
     public record AwaitMemberRequest(String actor,ActionRef start) implements Action {public AwaitMemberRequest {name(actor);Objects.requireNonNull(start);}
         @Override public List<Reference> references(){return List.of(new Reference(start,MemberRequest.class));}}
@@ -317,8 +318,9 @@ public record ActorWorkload(String topic, List<Actor> actors, List<PlannedAction
     public record EstablishRouting(String actor,String group,String transactionalId,int timeoutMillis) implements Action {
         public EstablishRouting { name(actor); if(group.isBlank() || transactionalId.isBlank()) throw new IllegalArgumentException("routing keys required"); timeout(timeoutMillis); }
     }
-    public record TopicCreation(String topic,int partitions,int expectedError) {
-        public TopicCreation { if(topic.isBlank() || partitions<0 || expectedError<0 || expectedError>Short.MAX_VALUE) throw new IllegalArgumentException("invalid topic creation"); }
+    /** One topic to create. What each must be answered with is the definition's {@code ActionAnswerOracle.TopicVerdicts}. */
+    public record TopicCreation(String topic,int partitions) {
+        public TopicCreation { if(topic.isBlank() || partitions<0) throw new IllegalArgumentException("invalid topic creation"); }
     }
     /** One native multi-resource request, never split into per-topic operations. */
     public record CreateTopics(String actor,List<TopicCreation> topics,boolean validateOnly,int timeoutMillis) implements Action {
@@ -326,8 +328,9 @@ public record ActorWorkload(String topic, List<Actor> actors, List<PlannedAction
     }
     public enum TopicAdminKind { DELETE, EXPAND, SET_CONFIG, CREATE, DESCRIBE_CONFIG }
     public enum AdminRoute { NATIVE, CONTROLLER, DIRECT_CONTROLLER }
-    public record TopicAdminResource(String topic, int partitions, String configKey, String configValue, int expectedError) {
-        public TopicAdminResource { if(topic.isBlank() || partitions<0 || expectedError<0 || expectedError>Short.MAX_VALUE) throw new IllegalArgumentException("invalid topic administration resource"); Objects.requireNonNull(configKey); Objects.requireNonNull(configValue); }
+    /** One topic an administration exchange addresses, with the partition count or configuration it asks for. The answer to it (its error, and the value a configuration description must report) is the definition's {@code ActionAnswerOracle.TopicVerdicts}. */
+    public record TopicAdminResource(String topic, int partitions, String configKey, String configValue) {
+        public TopicAdminResource { if(topic.isBlank() || partitions<0) throw new IllegalArgumentException("invalid topic administration resource"); Objects.requireNonNull(configKey); Objects.requireNonNull(configValue); }
     }
     /** One multi-resource administration exchange. Native routing uses the retained native client;
      * exact routing uses a retained socket to the independently discovered controller. DIRECT_CONTROLLER
@@ -343,7 +346,7 @@ public record ActorWorkload(String topic, List<Actor> actors, List<PlannedAction
                 case EXPAND -> r.partitions()<1 || !r.configKey().isEmpty() || !r.configValue().isEmpty();
                 case SET_CONFIG -> r.partitions()!=0 || r.configKey().isBlank();
                 case CREATE -> !r.configKey().isEmpty() || !r.configValue().isEmpty();
-                case DESCRIBE_CONFIG -> r.partitions()!=0 || r.configKey().isBlank() || r.expectedError()!=0;
+                case DESCRIBE_CONFIG -> r.partitions()!=0 || r.configKey().isBlank() || !r.configValue().isEmpty();
             }) throw new IllegalArgumentException("invalid resource for admin operation");
         }
     }
@@ -353,30 +356,23 @@ public record ActorWorkload(String topic, List<Actor> actors, List<PlannedAction
     /** Wait for the direct actor’s first successful Fetch write. No records or non-cancellation errors may be discarded. */
     public record ObserveProducerIdentity(String actor,int timeoutMillis) implements Action { public ObserveProducerIdentity { name(actor); timeout(timeoutMillis); } }
     public record AwaitDirectFetch(String actor,int timeoutMillis) implements Action { public AwaitDirectFetch { name(actor); timeout(timeoutMillis); } }
-    /** Exact named Metadata request with auto-creation disabled. All response partitions must be declared. */
-    public record MetadataPartition(int partition,int error,OptionalInt leader,List<Integer> requiredReplicas,List<Integer> requiredOfflineReplicas) {
-        public MetadataPartition {
-            Objects.requireNonNull(leader); requiredReplicas=List.copyOf(requiredReplicas); requiredOfflineReplicas=List.copyOf(requiredOfflineReplicas);
-            if(partition<0 || error<0 || error>Short.MAX_VALUE || leader.isPresent() && leader.getAsInt()< -1 || !brokerIds(requiredReplicas) || !brokerIds(requiredOfflineReplicas)) throw new IllegalArgumentException("invalid Metadata partition expectation");
-        }
-    }
-    private static boolean brokerIds(List<Integer> ids) { return ids.size()<=256 && ids.stream().allMatch(i->i>=0) && ids.stream().distinct().count()==ids.size(); }
     /** A fresh exact Metadata v12 read. A later capture may await a declared delta from a preceding capture. */
     public record CaptureLeaderEpoch(String actor,int partition,Optional<ActionRef> prior,int increment,int timeoutMillis) implements Action {
         @Override public List<Reference> references(){return prior.map(r->List.of(new Reference(r,CaptureLeaderEpoch.class))).orElse(List.of());}
         public CaptureLeaderEpoch {name(actor);timeout(timeoutMillis);Objects.requireNonNull(prior);if(partition<0 || increment<0 || prior.isEmpty()==(increment!=0))throw new IllegalArgumentException("invalid epoch capture");}
     }
     /** Exact OffsetForLeaderEpoch v4 using actual captured epochs, on retained leader route and an independent direct route. */
-    public record EpochEndOffset(String actor,int partition,ActionRef current,ActionRef requested,long expectedEndOffset,int timeoutMillis) implements Action {
+    public record EpochEndOffset(String actor,int partition,ActionRef current,ActionRef requested,int timeoutMillis) implements Action {
         @Override public List<Reference> references(){return List.of(new Reference(current,CaptureLeaderEpoch.class),new Reference(requested,CaptureLeaderEpoch.class));}
-        public EpochEndOffset {name(actor);timeout(timeoutMillis);Objects.requireNonNull(current);Objects.requireNonNull(requested);if(partition<0 || expectedEndOffset<0)throw new IllegalArgumentException("invalid epoch lookup");}
+        public EpochEndOffset {name(actor);timeout(timeoutMillis);Objects.requireNonNull(current);Objects.requireNonNull(requested);if(partition<0)throw new IllegalArgumentException("invalid epoch lookup");}
     }
-    public record WireMetadata(String actor,String topic,int version,int expectedTopicError,List<MetadataPartition> partitions,List<Integer> absentBrokers,int timeoutMillis,boolean allowAutoCreation,boolean retryFreshTransport) implements Action {
-        public WireMetadata(String actor,String topic,int version,int expectedTopicError,List<MetadataPartition> partitions,List<Integer> absentBrokers,int timeoutMillis,boolean allowAutoCreation){this(actor,topic,version,expectedTopicError,partitions,absentBrokers,timeoutMillis,allowAutoCreation,false);}
-        public WireMetadata(String actor,String topic,int version,int expectedTopicError,List<MetadataPartition> partitions,List<Integer> absentBrokers,int timeoutMillis){this(actor,topic,version,expectedTopicError,partitions,absentBrokers,timeoutMillis,false);}
+    /** An exact named Metadata request at a pinned version. What the answer must show (the topic's error, its partitions, the brokers that must be absent) is the definition's {@code ActionAnswerOracle.Metadata}. */
+    public record WireMetadata(String actor,String topic,int version,int timeoutMillis,boolean allowAutoCreation,boolean retryFreshTransport) implements Action {
+        public WireMetadata(String actor,String topic,int version,int timeoutMillis,boolean allowAutoCreation){this(actor,topic,version,timeoutMillis,allowAutoCreation,false);}
+        public WireMetadata(String actor,String topic,int version,int timeoutMillis){this(actor,topic,version,timeoutMillis,false);}
         public WireMetadata {
-            name(actor); Objects.requireNonNull(topic); if(retryFreshTransport && allowAutoCreation)throw new IllegalArgumentException("cannot retry creating Metadata"); partitions=List.copyOf(partitions); absentBrokers=List.copyOf(absentBrokers); timeout(timeoutMillis);
-            if(topic.isBlank() || !protocolVersion(version) || expectedTopicError<0 || expectedTopicError>Short.MAX_VALUE || partitions.size()>256 || partitions.stream().map(MetadataPartition::partition).distinct().count()!=partitions.size() || !brokerIds(absentBrokers) || version<5 && partitions.stream().anyMatch(p->!p.requiredOfflineReplicas().isEmpty())) throw new IllegalArgumentException("invalid exact Metadata operation");
+            name(actor); Objects.requireNonNull(topic); if(retryFreshTransport && allowAutoCreation)throw new IllegalArgumentException("cannot retry creating Metadata"); timeout(timeoutMillis);
+            if(topic.isBlank() || !protocolVersion(version)) throw new IllegalArgumentException("invalid exact Metadata operation");
         }
     }
     public record Metadata(String actor) implements Action {}
@@ -405,9 +401,13 @@ public record ActorWorkload(String topic, List<Actor> actors, List<PlannedAction
         public AwaitValues(String actor,List<String> values,int timeoutMillis) { this(actor,values,timeoutMillis,false); }
     }
     /** Exact nonempty revocation callbacks in observation order; empty callbacks are ignored. */
-    /** Check cumulative background poll errors at a declared action; optional expected code waits for a matching native error. */
-    public record CheckConsumerErrors(String actor,OptionalInt expectedError,boolean nonRetriable,int timeoutMillis) implements Action {
-        public CheckConsumerErrors {name(actor);Objects.requireNonNull(expectedError);timeout(timeoutMillis);if(expectedError.isPresent() && (expectedError.getAsInt()<1 || expectedError.getAsInt()>Short.MAX_VALUE) || expectedError.isEmpty() && nonRetriable)throw new IllegalArgumentException("invalid consumer error expectation");}
+    /**
+     * Report the cumulative background poll errors of a consumer at a declared action. {@code untilError} is the request's stop condition, not an expectation:
+     * the observation waits (up to the deadline) for a native error with that code (not retriable when {@code untilNonRetriable}) and then reports whatever the
+     * client has seen. Whether the experiment required such an error is the definition's {@code ActionAnswerOracle.ConsumerErrors}.
+     */
+    public record CheckConsumerErrors(String actor,OptionalInt untilError,boolean untilNonRetriable,int timeoutMillis) implements Action {
+        public CheckConsumerErrors {name(actor);Objects.requireNonNull(untilError);timeout(timeoutMillis);if(untilError.isPresent() && (untilError.getAsInt()<1 || untilError.getAsInt()>Short.MAX_VALUE) || untilError.isEmpty() && untilNonRetriable)throw new IllegalArgumentException("invalid consumer error stop condition");}
     }
     public record CheckRevocations(String actor, List<List<Partition>> events) implements Action {
         public CheckRevocations { events=events.stream().map(ActorWorkload::nonempty).toList(); }
@@ -478,8 +478,9 @@ public record ActorWorkload(String topic, List<Actor> actors, List<PlannedAction
         public WireConnect(String actor,int partition,int timeoutMillis){this(actor,partition,timeoutMillis,"");}
         public WireConnect { name(actor); timeout(timeoutMillis); Objects.requireNonNull(routeTopic); if(partition<0 || !routeTopic.isEmpty() && routeTopic.isBlank()) throw new IllegalArgumentException("invalid wire route"); }
     }
-    public record ProduceEntity(studio.goodlabs.kafka.kestrel.domain.kafka.TopicPartition partition,String value,Set<Integer> errors) {
-        public ProduceEntity {Objects.requireNonNull(partition);Objects.requireNonNull(value);errors=Set.copyOf(errors);if(errors.isEmpty() || errors.stream().anyMatch(e->e<0 || e>Short.MAX_VALUE))throw new IllegalArgumentException("invalid Produce entity expectation");}
+    /** One topic-partition entity of a batched Produce and the value it carries. The error it must be answered with is the definition's {@code ActionAnswerOracle.BatchProduce}. */
+    public record ProduceEntity(studio.goodlabs.kafka.kestrel.domain.kafka.TopicPartition partition,String value) {
+        public ProduceEntity {Objects.requireNonNull(partition);Objects.requireNonNull(value);}
     }
     /** One exact name-addressed Produce on the retained socket, without retries or fan-out. */
     public record WireBatchProduce(String actor,int version,int acks,List<ProduceEntity> entities,int timeoutMillis) implements Action {
@@ -493,8 +494,8 @@ public record ActorWorkload(String topic, List<Actor> actors, List<PlannedAction
     }
     public enum ThrottleApi { PRODUCE, FETCH, METADATA }
     /** Exact response-field observation on an existing connection. No sleeping or retry based on the response value. */
-    public record WireThrottleProbe(String actor,ThrottleApi api,int partition,int version,String value,OptionalInt expectedMillis,int timeoutMillis) implements Action {
-        public WireThrottleProbe{name(actor);Objects.requireNonNull(api);Objects.requireNonNull(value);Objects.requireNonNull(expectedMillis);timeout(timeoutMillis);if(partition<0 || expectedMillis.orElse(0)<0 || (api==ThrottleApi.PRODUCE?version!=7:version!=12) || api!=ThrottleApi.PRODUCE && !value.isEmpty() || api==ThrottleApi.PRODUCE && expectedMillis.isEmpty())throw new IllegalArgumentException("invalid exact throttle probe");}
+    public record WireThrottleProbe(String actor,ThrottleApi api,int partition,int version,String value,int timeoutMillis) implements Action {
+        public WireThrottleProbe{name(actor);Objects.requireNonNull(api);Objects.requireNonNull(value);timeout(timeoutMillis);if(partition<0 || (api==ThrottleApi.PRODUCE?version!=7:version!=12) || api!=ThrottleApi.PRODUCE && !value.isEmpty())throw new IllegalArgumentException("invalid exact throttle probe");}
     }
     /** Native producer acknowledgement plus measured elapsed duration and observed client throttle hook. */
     public record NativeTimedProduce(String actor,int partition,String value,int minimumMillis,OptionalInt maximumExclusiveMillis,OptionalInt observedThrottleMillis,int timeoutMillis) implements Action {
@@ -537,21 +538,25 @@ public record ActorWorkload(String topic, List<Actor> actors, List<PlannedAction
                 throw new IllegalArgumentException("invalid group offset/memberless fields");
         }
     }
-    /** A deliberately non-success-only application observation. Retry is allowed only when the final outcome must succeed. */
-    public enum AttemptOutcome { EITHER, FAILURE, ERROR_CODES, SUCCESS, CLIENT_FAILURE }
-    public record ProduceAttempt(String actor,Record record,AttemptOutcome outcome,Set<Integer> errorCodes,int timeoutMillis,int retryMillis,String topic) implements Action {
-        public ProduceAttempt(String actor,Record record,AttemptOutcome outcome,Set<Integer> errorCodes,int timeoutMillis,int retryMillis) { this(actor,record,outcome,errorCodes,timeoutMillis,retryMillis,""); }
+    /**
+     * One native Produce of one record, whose result (acknowledged, or failed with the client's error) is reported and never judged here; what the experiment requires of
+     * it is the definition's {@code ActionAnswerOracle.ProduceAttempt}. A non-zero {@code retryMillis} retries within that bound until the record is acknowledged, which
+     * only an experiment that requires an acknowledgment can ask for (the definition is refused otherwise).
+     */
+    public record ProduceAttempt(String actor,Record record,int timeoutMillis,int retryMillis,String topic) implements Action {
+        public ProduceAttempt(String actor,Record record,int timeoutMillis,int retryMillis) { this(actor,record,timeoutMillis,retryMillis,""); }
         public ProduceAttempt {
             Objects.requireNonNull(topic); if(!topic.isEmpty() && (!(record.partition() instanceof Fixed) || topic.isBlank())) throw new IllegalArgumentException("explicit topic requires a fixed partition");
-            name(actor); Objects.requireNonNull(record); Objects.requireNonNull(outcome); errorCodes=Set.copyOf(errorCodes); timeout(timeoutMillis);
-            if((outcome==AttemptOutcome.ERROR_CODES)!=!errorCodes.isEmpty() || errorCodes.stream().anyMatch(e->e<=0||e>Short.MAX_VALUE) || retryMillis!=0 && outcome!=AttemptOutcome.SUCCESS) throw new IllegalArgumentException("invalid Produce outcome");
+            name(actor); Objects.requireNonNull(record); timeout(timeoutMillis);
             if(retryMillis!=0) timeout(retryMillis);
         }
     }
-    /** Commit must return an error; the transaction is unresolved until explicit cleanup. */
-    public record FailedCommit(String actor,int timeoutMillis,OptionalInt expectedError) implements Action {
-        public FailedCommit(String actor,int timeoutMillis) { this(actor,timeoutMillis,OptionalInt.empty()); }
-        public FailedCommit { name(actor); timeout(timeoutMillis); Objects.requireNonNull(expectedError); if(expectedError.isPresent() && (expectedError.getAsInt()<=0 || expectedError.getAsInt()>Short.MAX_VALUE)) throw new IllegalArgumentException("invalid commit refusal code"); }
+    /**
+     * Attempt to commit the open transaction and report what became of it: a refusal leaves the transaction unresolved until explicit cleanup, and a success
+     * resolves it. Whether the experiment required the commit to be refused (and with which Kafka error) is the definition's {@code ActionAnswerOracle.CommitAttempt}.
+     */
+    public record CommitAttempt(String actor,int timeoutMillis) implements Action {
+        public CommitAttempt { name(actor); timeout(timeoutMillis); }
     }
     /** Dispose of a failed or fenced producer. Optional abort is an attempt, not proof that the transaction ended. */
     public record AbandonTransaction(String actor,boolean attemptAbort,int timeoutMillis) implements Action { public AbandonTransaction { name(actor); timeout(timeoutMillis); } }
@@ -915,10 +920,9 @@ public record ActorWorkload(String topic, List<Actor> actors, List<PlannedAction
                 partition(a.record().partition(),bound);
                 var actor=declarations.get(a.actor());
                 if(!a.topic().isEmpty() && !Set.of(Role.PRODUCER,Role.IDEMPOTENT_PRODUCER,Role.TRANSACTIONAL_PRODUCER).contains(actor.role())) throw new IllegalArgumentException("explicit topic requires native producer");
-                if(a.outcome()==AttemptOutcome.CLIENT_FAILURE && (!(a.record().partition() instanceof Fixed) || actor.producerProfile().isEmpty() || a.timeoutMillis()<=actor.producerProfile().orElseThrow().deliveryMillis())) throw new IllegalArgumentException("client failure requires delivery profile and longer observation deadline");
-            } else if(action instanceof FailedCommit a) {
+            } else if(action instanceof CommitAttempt a) {
                 active(declarations,opened,closed,a.actor(),Role.TRANSACTIONAL_PRODUCER);
-                if(pending.containsKey(a.actor()) || !transactions.remove(a.actor()) || !failedTransactions.add(a.actor())) throw new IllegalArgumentException("failed commit without active transaction");
+                if(pending.containsKey(a.actor()) || !transactions.remove(a.actor()) || !failedTransactions.add(a.actor())) throw new IllegalArgumentException("commit attempt without active transaction");
             } else if(action instanceof AbandonTransaction a) {
                 active(declarations,opened,closed,a.actor(),Role.TRANSACTIONAL_PRODUCER);
                 if(pending.containsKey(a.actor()) || unsettledResolutions.containsKey(a.actor()) || !transactions.remove(a.actor()) && !failedTransactions.remove(a.actor())) throw new IllegalArgumentException("abandonment without active or failed transaction");
@@ -1070,7 +1074,7 @@ public record ActorWorkload(String topic, List<Actor> actors, List<PlannedAction
             else if(action instanceof QueueProduce a) outstanding.add(a.actor());
             else if(action instanceof AwaitAcks a) outstanding.remove(a.actor());
             else if(action instanceof Checkpoint a) quiet.put(a.name(), consumers.isEmpty() && outstanding.isEmpty());
-            if(action instanceof TopicAdmin a && a.kind()==TopicAdminKind.EXPAND && !a.validateOnly())for(var r:a.resources())if(r.topic().equals(topic) && r.expectedError()==0)keyedPartitionLimit=Math.max(keyedPartitionLimit,r.partitions());
+            if(action instanceof TopicAdmin a && a.kind()==TopicAdminKind.EXPAND && !a.validateOnly())for(var r:a.resources())if(r.topic().equals(topic))keyedPartitionLimit=Math.max(keyedPartitionLimit,r.partitions());
             if(action instanceof ProduceKeyed a && a.partitionLimit()!=keyedPartitionLimit)throw new IllegalArgumentException("keyed partition limit must match declared layout");
             if(action instanceof SetFetchPaused a && a.partitions().stream().anyMatch(p->p>=partitionCount))throw new IllegalArgumentException("paused partition outside topic");
             if(action instanceof PollRecords a && a.records().stream().anyMatch(r->r.partition()>=partitionCount)) throw new IllegalArgumentException("poll partition outside topic");
@@ -1181,7 +1185,7 @@ public record ActorWorkload(String topic, List<Actor> actors, List<PlannedAction
         return operations().stream().anyMatch(a->a instanceof NativeListOffset n && actors.stream().anyMatch(x->x.id().equals(n.actor()) && x.role()!=Role.MANUAL_GROUP_CONSUMER));
     }
     public boolean requiresManualGroup() {return actors.stream().anyMatch(a->a.role()==Role.MANUAL_GROUP_CONSUMER);}
-    public boolean requiresNativeProducer() { return actors.stream().anyMatch(a->a.producerProfile().isPresent()) || operations().stream().anyMatch(a->a instanceof ProduceAttempt p && (!p.topic().isEmpty() || p.outcome()==AttemptOutcome.CLIENT_FAILURE) || a instanceof ReadValuesWindow r && !r.topic().isEmpty()); }
+    public boolean requiresNativeProducer() { return actors.stream().anyMatch(a->a.producerProfile().isPresent()) || operations().stream().anyMatch(a->a instanceof ProduceAttempt p && !p.topic().isEmpty() || a instanceof ReadValuesWindow r && !r.topic().isEmpty()); }
     public boolean requiresNativeConsumer() { return actors.stream().anyMatch(a->a.role()==Role.SUBSCRIBED_CONSUMER) || operations().stream().anyMatch(a->a instanceof CommitConsumed || a instanceof StartPollWindow || a instanceof JoinPollWindow || a instanceof PollNative); }
     public boolean requiresAdminExchange() {return operations().stream().anyMatch(a->a instanceof TopicAdmin x && (x.route()!=AdminRoute.NATIVE || x.validateOnly() || x.kind()==TopicAdminKind.CREATE || x.kind()==TopicAdminKind.DESCRIBE_CONFIG));}
     public boolean requiresNativeAdmin() { return operations().stream().anyMatch(a->a instanceof EstablishRouting || a instanceof CreateTopics || a instanceof TopicAdmin); }
@@ -1196,13 +1200,13 @@ public record ActorWorkload(String topic, List<Actor> actors, List<PlannedAction
     public boolean requiresTransactionRecovery() {
         Set<String> failed=new HashSet<>();
         for(var action:operations()) {
-            if(action instanceof FailedCommit a) { if(a.expectedError().isPresent()) return true; failed.add(a.actor()); }
+            if(action instanceof CommitAttempt a) failed.add(a.actor());
             if(action instanceof EndTransaction a && !a.commit() && failed.remove(a.actor())) return true;
             if(action instanceof ProduceAttempt a && !a.topic().isEmpty() && actors.stream().anyMatch(x->x.id().equals(a.actor()) && x.role()==Role.TRANSACTIONAL_PRODUCER)) return true;
         }
         return false;
     }
-    public boolean requiresOutcomes() { return operations().stream().anyMatch(a->a instanceof ProduceAttempt || a instanceof FailedCommit || a instanceof AbandonTransaction || a instanceof ReadValuesWindow); }
+    public boolean requiresOutcomes() { return operations().stream().anyMatch(a->a instanceof ProduceAttempt || a instanceof CommitAttempt || a instanceof AbandonTransaction || a instanceof ReadValuesWindow); }
     public boolean requiresGroupWire() {
         return actors.stream().anyMatch(a->a.role()==Role.CLASSIC_GROUP_WIRE) || operations().stream().anyMatch(a->a instanceof GroupExchange || a instanceof AwaitValues v && v.exact());
     }

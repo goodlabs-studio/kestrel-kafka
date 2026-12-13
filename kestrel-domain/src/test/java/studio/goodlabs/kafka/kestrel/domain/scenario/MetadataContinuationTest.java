@@ -13,8 +13,8 @@ import static studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload.*;
 
 class MetadataContinuationTest {
     @Test void givenMetadataExpectation_whenPartitionIsDuplicated_thenDefinitionIsRefused() {
-        var partition = new MetadataPartition(0,0,OptionalInt.of(-1),List.of(),List.of());
-        assertThrows(IllegalArgumentException.class, () -> new WireMetadata("wire","orders",12,0,List.of(partition,partition),List.of(),1000));
+        var partition = new studio.goodlabs.kafka.kestrel.domain.assertion.ActionAnswerOracle.MetadataPartition(0,0,OptionalInt.of(-1),List.of(),List.of());
+        assertThrows(IllegalArgumentException.class, () -> new studio.goodlabs.kafka.kestrel.domain.assertion.ActionAnswerOracle.Metadata(studio.goodlabs.kafka.kestrel.domain.identity.ActionRef.legacy(2),0,List.of(partition,partition),List.of()));
     }
     @Test void givenUnarmedRule_whenDisarming_thenScenarioIsInvalid() {
         assertTrue(Steps.problem(List.of(new Step.StartWorkload(),new Step.AwaitWorkloadCheckpoint("ready"),new Step.DisarmFault(new RuleId("absent")),new Step.ResumeWorkload("ready"),new Step.AwaitWorkload())).isPresent());
@@ -25,7 +25,7 @@ class MetadataContinuationTest {
         assertTrue(Steps.problem(List.of(new Step.Inject(rule),new Step.StartWorkload(),new Step.AwaitWorkloadCheckpoint("ready"),new Step.DisarmFault(id),new Step.ResumeWorkload("ready"),new Step.AwaitWorkload())).isPresent());
     }
     @Test void givenNewDefinitions_whenInstantiated_thenTypedMetadataAndDisarmAreDeclared() {
-        var election=Catalogue.instantiate("metadata.election-window","2",Map.of());
+        var election=Catalogue.instantiate("metadata.election-window","3",Map.of());
         assertTrue(election.actorWorkload().orElseThrow().operations().stream().anyMatch(WireMetadata.class::isInstance));
         assertTrue(election.scenario().steps().stream().anyMatch(Step.DisarmFault.class::isInstance));
     }

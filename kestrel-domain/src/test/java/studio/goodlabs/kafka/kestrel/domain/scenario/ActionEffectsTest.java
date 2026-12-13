@@ -73,9 +73,9 @@ class ActionEffectsTest {
     }
 
     @Test void aMetadataRequestThatMayCreateATopicIsAnAdminEffectNotARead() {
-        var creating = new ActorWorkload.WireMetadata("probe", "orders", 12, 0, List.of(), List.of(), 1000, true, false);
+        var creating = new ActorWorkload.WireMetadata("probe","orders",12,1000,true,false);
         assertEquals(Effect.ADMIN, ActionEffects.classify(creating, "orders").effect());
-        var reading = new ActorWorkload.WireMetadata("probe", "orders", 12, 0, List.of(), List.of(), 1000, false, false);
+        var reading = new ActorWorkload.WireMetadata("probe","orders",12,1000,false,false);
         assertEquals(Effect.READ_ONLY, ActionEffects.classify(reading, "orders").effect());
     }
 }

@@ -38,8 +38,8 @@ final class RecipeCatalogue {
             new Catalogue.Reference(Catalogue.OFFSET, "7"), new Catalogue.Reference(Catalogue.OFFSET, "8"),
             new Catalogue.Reference(Catalogue.LEADER, "4"), new Catalogue.Reference(Catalogue.DURABILITY, "3"),
             new Catalogue.Reference(Catalogue.ROUNDTRIP, "4"), new Catalogue.Reference(Catalogue.DISCOVERY, "3"),
-            new Catalogue.Reference(Catalogue.METADATA_ISOLATION, "2"), new Catalogue.Reference(Catalogue.TRIGGERED_LEADER, "3"),
-            new Catalogue.Reference(Catalogue.PARTIAL_COMMIT, "3"), new Catalogue.Reference(Catalogue.APPLIED_TIMEOUT, "4"));
+            new Catalogue.Reference(Catalogue.METADATA_ISOLATION, "3"), new Catalogue.Reference(Catalogue.TRIGGERED_LEADER, "3"),
+            new Catalogue.Reference(Catalogue.PARTIAL_COMMIT, "4"), new Catalogue.Reference(Catalogue.APPLIED_TIMEOUT, "4"));
 
     private static final RuleId MOVED_LEADER = new RuleId("leader-retry");
     private static final RuleId LOST = new RuleId("lost");
@@ -81,6 +81,7 @@ final class RecipeCatalogue {
     private static final class Recipe {
         final PlanBuilder plan = new PlanBuilder();
         final WireExpectations wire = new WireExpectations();
+        final ActionAnswers answers = new ActionAnswers();
         final List<Step> steps = new ArrayList<>();
         final List<Assertion> assertions = new ArrayList<>();
         private final Map<String,Integer> counts = new HashMap<>();
@@ -106,6 +107,7 @@ final class RecipeCatalogue {
     private static Catalogue.Entry entry(String id, String revision, String description, List<Fragment.Parameter> params, Map<String,String> args, String topic, String group,
             int brokers, int partitions, Recipe recipe, List<Actor> actors) {
         recipe.wire.oracle().ifPresent(recipe.assertions::add);
+        recipe.answers.oracle().ifPresent(recipe.assertions::add);
         var scenario = new Scenario(id, new ClusterSpecification(brokers, List.of(new TopicSpec(topic, partitions)), KafkaTarget.of(3, 7)), Set.of(),
                 recipe.steps, recipe.assertions, Duration.ofMinutes(3));
         var plan = recipe.plan.build(topic, actors);
@@ -355,19 +357,20 @@ final class RecipeCatalogue {
         var r = new Recipe(); r.steps.add(new Step.StartWorkload());
         r.act(new Open("probe"));
         r.checkpoint("ready");
-        r.act(known("probe", topic));
+        known(r, "probe", topic);
         r.checkpoint("early", new Step.Mutate(new ClusterMutation.CreateTopic(new TopicSpec(late, 1))));
-        r.act(known("probe", late)); r.act(known("probe", topic));
+        known(r, "probe", late); known(r, "probe", topic);
         r.act(new Close("probe"));
         r.steps.add(new Step.AwaitWorkload());
         // The Metadata answers are judged exactly (the topic exists, without error); the trace independently proves traffic reached Kafka.
         r.assertions.add(new RequestObservedAssertion(Optional.of(KafkaApiKey.of(3)), 1));
-        return entry(Catalogue.METADATA_ISOLATION, "2", "Discover a topic, create a different topic, discover it, then rediscover the first topic without errors, as a typed plan.",
+        return entry(Catalogue.METADATA_ISOLATION, "3", "Discover a topic, create a different topic, discover it, then rediscover the first topic without errors, as a typed plan.",
                 params, args, topic, "", 2, 1, r, List.of(Actor.wire("probe")));
     }
 
-    private static WireMetadata known(String actor, String topic) {
-        return new WireMetadata(actor, topic, 12, 0, List.of(new MetadataPartition(0, 0, OptionalInt.empty(), List.of(), List.of())), List.of(), 20000);
+    /** An exact Metadata request for a topic that exists, with the statement that it is answered without error and lists its one partition. */
+    private static void known(Recipe r, String actor, String topic) {
+        r.answers.metadata(r.act(new WireMetadata(actor, topic, 12, 20000)), 0, List.of(new ActionAnswerOracle.MetadataPartition(0, 0, OptionalInt.empty(), List.of(), List.of())), List.of());
     }
 
     // ---- produce.request-triggered-leader-move ----
@@ -405,8 +408,8 @@ final class RecipeCatalogue {
         r.checkpoint("ready", witness("coordinator-start", topology, ConsistencyGuarantee.AT_LEAST_FRONTIER, Step.WitnessTiming.WHEN_REACHED));
         r.wire.group(r.act(new GroupExchange("committer", GroupOperation.DISCOVER, OptionalLong.empty(), false, 20000, "coordinator-start")), 0);
         // The topic is discovered before the commit (the recipe's priming Metadata): both partitions exist and are answered without error.
-        r.act(new WireMetadata("probe", topic, 12, 0, List.of(new MetadataPartition(0, 0, OptionalInt.empty(), List.of(), List.of()),
-                new MetadataPartition(1, 0, OptionalInt.empty(), List.of(), List.of())), List.of(), 20000));
+        r.answers.metadata(r.act(new WireMetadata("probe", topic, 12, 20000)), 0, List.of(new ActionAnswerOracle.MetadataPartition(0, 0, OptionalInt.empty(), List.of(), List.of()),
+                new ActionAnswerOracle.MetadataPartition(1, 0, OptionalInt.empty(), List.of(), List.of())), List.of());
         r.act(new Close("probe"));
         r.checkpoint("primed", new Step.Inject(new FaultRule(PARTIAL, new RequestSelector(KafkaApiKey.of(8), Optional.of(topic), Optional.of(1), Optional.of(group),
                 new Occurrence(1, OccurrenceScope.CLUSTER)), RequestPhase.BEFORE_APPLY, new RuleAction.ReturnPartitionError(KafkaErrorCode.of(-1)))));
@@ -420,7 +423,7 @@ final class RecipeCatalogue {
         r.assertions.addAll(List.of(new PartitionedOffsetOracle("committer", commit, committed), new PartitionedOffsetOracle("committer", fetch, fetched)));
         r.assertions.addAll(List.of(new FaultAppliedAssertion(PARTIAL, 1), new StateInvariantOracle("only successful partition commit is stored", List.of(
                 new StateInvariant.CommittedOffset("committed-offsets", p, Comparison.EXACTLY, 100), new StateInvariant.CommittedAbsent("committed-offsets", rejected)))));
-        return entry(Catalogue.PARTIAL_COMMIT, "3", "One two-partition OffsetCommit accepts partition zero and rejects partition one; only the accepted offset is stored and visible, as a typed plan.",
+        return entry(Catalogue.PARTIAL_COMMIT, "4", "One two-partition OffsetCommit accepts partition zero and rejects partition one; only the accepted offset is stored and visible, as a typed plan.",
                 params, args, topic, group, 2, 2, r, List.of(Actor.classicGroupWire("committer", group), Actor.wire("probe")));
     }
 

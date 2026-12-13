@@ -6,6 +6,7 @@ package studio.goodlabs.kafka.kestrel.domain.scenario;
 
 import java.time.Duration;
 import java.util.*;
+import studio.goodlabs.kafka.kestrel.domain.identity.ActionRef;
 import studio.goodlabs.kafka.kestrel.domain.assertion.*;
 import studio.goodlabs.kafka.kestrel.domain.cluster.*;
 import studio.goodlabs.kafka.kestrel.domain.compatibility.KafkaTarget;
@@ -27,6 +28,7 @@ final class NativeConsumerCatalogue {
     private final List<Action> actions=new ArrayList<>();
     private final List<Step> steps=new ArrayList<>();
     private final List<Assertion> assertions=new ArrayList<>();
+    private final ActionAnswers answers=new ActionAnswers();
     private NativeConsumerCatalogue(String topic,String group) {this.topic=topic;this.group=group;p=new TopicPartition(topic,0);}
     static Catalogue.Entry instantiate(String id,Map<String,String> args) {
         var params=Set.of(LIFECYCLE,MOVE).contains(id)?List.of(TOPIC,GROUP):List.of(TOPIC);
@@ -65,9 +67,9 @@ final class NativeConsumerCatalogue {
             }
             at("outage",consuming,down.toArray(Step[]::new));
             if(consuming) actions.add(new PollNative("reader",PollMode.ONE_CALL,"",true,5000));
-            else actions.add(new ProduceAttempt("writer",new ActorWorkload.Record(new Fixed(0),"during-outage"),AttemptOutcome.EITHER,Set.of(),5000,0));
+            else {actions.add(new ProduceAttempt("writer",new ActorWorkload.Record(new Fixed(0),"during-outage"),5000,0));answers.outcome(ActionRef.legacy(actions.size()),ActionAnswerOracle.AttemptOutcome.EITHER,Set.of());}
             up.add(offsets("restored",1)); at("restored",consuming,up.toArray(Step[]::new));
-            actions.add(new ProduceAttempt("writer",new ActorWorkload.Record(new Fixed(0),"after-recovery"),AttemptOutcome.SUCCESS,Set.of(),15000,all?90000:60000));
+            actions.add(new ProduceAttempt("writer",new ActorWorkload.Record(new Fixed(0),"after-recovery"),15000,all?90000:60000));answers.outcome(ActionRef.legacy(actions.size()),ActionAnswerOracle.AttemptOutcome.SUCCESS,Set.of());
             if(!consuming) actions.add(new Open("reader"));
             if(consuming) actions.add(new PollNative("reader",PollMode.CONTAINS_VALUE,"after-recovery",true,60000));
             else if(all) actions.add(new PollRecords("reader",List.of(new OffsetValue(0,0,"before-outage"),new OffsetValue(0,1,"after-recovery")),0,60000));
@@ -108,6 +110,7 @@ final class NativeConsumerCatalogue {
             description="An established classic consumer's own Heartbeat triggers a coordinator move. The same client consumes exactly the next record and commits; independent topology and post-move Heartbeat traffic prove recovery to the new coordinator.";
         } else throw new IllegalArgumentException("unknown native consumer recipe");
         actions.add(new Close("writer"));steps.add(new Step.AwaitWorkload());
+        answers.oracle().ifPresent(assertions::add);
         var scenario=new Scenario(id,new ClusterSpecification(2,List.of(new TopicSpec(topic,partitions)),KafkaTarget.of(3,7)),Set.of(),steps,assertions,Duration.ofMinutes(5));
         return new Catalogue.Entry(id,"1",description,scenario,params,bound,topic,group,List.of(description),Optional.of(PlanBuilder.legacy(topic,List.of(grouped?Actor.idempotentProducer("writer"):Actor.producer("writer",1),grouped?Actor.consumer("reader",group,false):Actor.subscribedConsumer("reader")),actions)));
     }

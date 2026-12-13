@@ -89,10 +89,9 @@ class ActorReportAdmitTest {
         assertFalse(ActorReportContract.admitsIncrementally(new ActorWorkload.Checkpoint("c")), "a checkpoint is the engine's, never reported");
     }
 
-    @Test void anExactMetadataAnswerIsAdmittedAsItIsReportedAndJudgedAgainstWhatTheEngineKept() {
+    @Test void anExactMetadataAnswerIsAdmittedAsItIsReportedWhateverItShowsAndJudgedByTheDefinition() {
         var probe = ActorWorkload.Actor.wire("probe");
-        var expected = new ActorWorkload.WireMetadata("probe", "t", 12, 0,
-                List.of(new ActorWorkload.MetadataPartition(0, 0, java.util.OptionalInt.empty(), List.of(), List.of())), List.of(), 20000);
+        var expected = new ActorWorkload.WireMetadata("probe","t",12,20000);
         var plan = PlanBuilder.legacy("t", List.of(probe), List.of(new ActorWorkload.Open("probe"), expected, new ActorWorkload.Close("probe")));
         var meta = ActionId.legacy(2);
         assertTrue(ActorReportContract.admitsIncrementally(expected));
@@ -101,8 +100,8 @@ class ActorReportAdmitTest {
                         new studio.goodlabs.kafka.kestrel.domain.assertion.ProtocolExchangeReport.Partition(0, errorOfPartition, 1, List.of(1), List.of())), List.of(1), "", java.util.OptionalInt.empty())));
         assertDoesNotThrow(() -> ActorReportContract.admit(plan, meta, List.of(answer.apply(0))));
         assertThrows(IllegalArgumentException.class, () -> ActorReportContract.admit(plan, meta, List.of()), "the answer was never reported");
-        assertThrows(IllegalArgumentException.class, () -> ActorReportContract.admit(plan, meta, List.of(answer.apply(3))),
-                "an answer that is not the one the plan expects is refused even though the performer was never told it");
+        assertDoesNotThrow(() -> ActorReportContract.admit(plan, meta, List.of(answer.apply(3))),
+                "an answer that is not the one the experiment requires is an honest observation: the definition's assertion judges it, admission never does");
     }
 
     /**

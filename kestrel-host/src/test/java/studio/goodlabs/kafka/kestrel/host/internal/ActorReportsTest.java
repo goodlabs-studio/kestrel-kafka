@@ -44,15 +44,14 @@ class ActorReportsTest {
         assertThrows(RuntimeException.class,()->NativeConsumerReports.validate(w,obs.toBuilder().setResetPolls(0,r.toBuilder().setPollPending(false)).build()));
         assertThrows(RuntimeException.class,()->NativeConsumerReports.validate(w,obs.toBuilder().setResetPolls(0,r.toBuilder().setJoined(false)).build()));
     }
-    @Test void batchProduceReceiptsMustMatchCompleteDeclaredEntityVerdicts(){
+    @Test void batchProduceReceiptsMustAnswerExactlyTheDeclaredEntities(){
         var p=TopicPartitionRef.newBuilder().setTopic("t").setPartition(0).build();var q=p.toBuilder().setTopic("u").build();
-        var w=ActorWorkload.newBuilder().setTopic("t").addActions(ActorAction.newBuilder().setWireBatchProduce(ActorWireBatchProduce.newBuilder().setActor("wire").setVersion(7).setAcks(-1).setTimeoutMillis(1000).addEntities(ProduceEntityExpectation.newBuilder().setPartition(p).addErrors(0)).addEntities(ProduceEntityExpectation.newBuilder().setPartition(q).addErrors(6)))).build();
+        var w=ActorWorkload.newBuilder().setTopic("t").addActions(ActorAction.newBuilder().setWireBatchProduce(ActorWireBatchProduce.newBuilder().setActor("wire").setVersion(7).setAcks(-1).setTimeoutMillis(1000).addTargets(ProduceEntity.newBuilder().setPartition(p)).addTargets(ProduceEntity.newBuilder().setPartition(q)))).build();
         var r=ActorBatchProduceObservation.newBuilder().setAction(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.ActionRef.newBuilder().setOrdinal(1)).addEntities(ProduceEntityObservation.newBuilder().setPartition(p).setErrorCode(0)).addEntities(ProduceEntityObservation.newBuilder().setPartition(q).setErrorCode(6)).build();
         var obs=ActorObservation.newBuilder().setActor("wire").addBatchProduces(r).build();
         assertDoesNotThrow(()->BatchProduceReports.validate(w,obs));
         assertThrows(RuntimeException.class,()->BatchProduceReports.validate(w,obs.toBuilder().clearBatchProduces().build()));
         assertThrows(RuntimeException.class,()->BatchProduceReports.validate(w,obs.toBuilder().setBatchProduces(0,r.toBuilder().setEntities(1,r.getEntities(0))).build()));
-        assertThrows(RuntimeException.class,()->BatchProduceReports.validate(w,obs.toBuilder().setBatchProduces(0,r.toBuilder().setEntities(1,r.getEntities(1).toBuilder().setErrorCode(0))).build()));
         assertThrows(RuntimeException.class,()->BatchProduceReports.validate(w,obs.toBuilder().setBatchProduces(0,r.toBuilder().setEntities(1,r.getEntities(1).toBuilder().clearErrorCode())).build()));
     }
     @Test void exactNativePollErrorsDistinguishClientResetFromKafkaFailure(){
@@ -68,7 +67,7 @@ class ActorReportsTest {
         assertFalse(ActorReports.allowedExactPollErrors(exact.build(),receipt.toBuilder().setKafkaErrorCodes(0,-99).build()));
     }
     @Test void nativeConsumerErrorReceiptsMustBeOrderedTypedAndTerminalConsistent(){
-        var check=ActorCheckConsumerErrors.newBuilder().setActor("member").setExpectedError(82).setNonRetriable(true).setTimeoutMillis(1000);
+        var check=ActorCheckConsumerErrors.newBuilder().setActor("member").setUntilError(82).setUntilNonRetriable(true).setTimeoutMillis(1000);
         var w=ActorWorkload.newBuilder().setTopic("t").addActions(ActorAction.newBuilder().setCheckConsumerErrors(check)).build();
         var e=ActorConsumerError.newBuilder().setMessage("fenced").setKafkaCode(82).setRetriable(false).build();
         var receipt=ActorConsumerErrorObservation.newBuilder().setAction(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.ActionRef.newBuilder().setOrdinal(1)).addErrors(e).build();
@@ -76,11 +75,8 @@ class ActorReportsTest {
         assertDoesNotThrow(()->NativeConsumerReports.validate(w,obs));
         assertThrows(RuntimeException.class,()->NativeConsumerReports.validate(w,obs.toBuilder().clearConsumerErrors().build()));
         assertThrows(RuntimeException.class,()->NativeConsumerReports.validate(w,obs.toBuilder().clearErrors().build()));
-        assertThrows(RuntimeException.class,()->NativeConsumerReports.validate(w,obs.toBuilder().setConsumerErrors(0,receipt.toBuilder().setErrors(0,e.toBuilder().setRetriable(true))).build()));
         assertThrows(RuntimeException.class,()->NativeConsumerReports.validate(w,obs.toBuilder().setConsumerErrors(0,receipt.toBuilder().setErrors(0,e.toBuilder().clearRetriable())).build()));
         assertThrows(RuntimeException.class,()->NativeConsumerReports.validate(w,obs.toBuilder().addConsumerErrors(receipt).build()));
-        var none=w.toBuilder().setActions(0,ActorAction.newBuilder().setCheckConsumerErrors(check.clearExpectedError().setNonRetriable(false))).build();
-        assertThrows(RuntimeException.class,()->NativeConsumerReports.validate(none,obs));
     }
     private static ActorWorkload workload() {
         return ActorWorkload.newBuilder().setTopic("orders").addActors(WorkloadActor.newBuilder().setId("wire").setRole(WorkloadActorRole.WORKLOAD_ACTOR_ROLE_WIRE))
@@ -98,7 +94,7 @@ class ActorReportsTest {
         assertThrows(RuntimeException.class,()->NativeConsumerReports.validate(w,obs.toBuilder().setTopicPolls(0,receipt.toBuilder().setRecords(0,b.toBuilder().clearOffset())).build()));
     }
     @Test void epochLookupRequiresActualBoundEpochsAndIndependentDirectAnswer(){
-        var w=ActorWorkload.newBuilder().setTopic("a").addActions(ActorAction.newBuilder().setCaptureLeaderEpoch(ActorCaptureLeaderEpoch.newBuilder().setTimeoutMillis(1000).setActor("wire"))).addActions(ActorAction.newBuilder().setCaptureLeaderEpoch(ActorCaptureLeaderEpoch.newBuilder().setTimeoutMillis(1000).setActor("wire").setPrior(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.ActionRef.newBuilder().setOrdinal(1)).setIncrement(1))).addActions(ActorAction.newBuilder().setEpochEndOffset(ActorEpochEndOffset.newBuilder().setTimeoutMillis(1000).setActor("wire").setCurrent(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.ActionRef.newBuilder().setOrdinal(2)).setRequested(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.ActionRef.newBuilder().setOrdinal(1)).setExpectedEndOffset(3))).build();
+        var w=ActorWorkload.newBuilder().setTopic("a").addActions(ActorAction.newBuilder().setCaptureLeaderEpoch(ActorCaptureLeaderEpoch.newBuilder().setTimeoutMillis(1000).setActor("wire"))).addActions(ActorAction.newBuilder().setCaptureLeaderEpoch(ActorCaptureLeaderEpoch.newBuilder().setTimeoutMillis(1000).setActor("wire").setPrior(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.ActionRef.newBuilder().setOrdinal(1)).setIncrement(1))).addActions(ActorAction.newBuilder().setEpochEndOffset(ActorEpochEndOffset.newBuilder().setTimeoutMillis(1000).setActor("wire").setCurrent(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.ActionRef.newBuilder().setOrdinal(2)).setRequested(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.ActionRef.newBuilder().setOrdinal(1)))).build();
         var first=ActorLeaderEpochCapture.newBuilder().setAction(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.ActionRef.newBuilder().setOrdinal(1)).setBroker(0).setEpoch(5).setTopicId("0123456789abcdef0123456789abcdef").build();var second=first.toBuilder().setAction(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.ActionRef.newBuilder().setOrdinal(2)).setEpoch(6).build();
         var result=EpochEndOffsetResult.newBuilder().setErrorCode(0).setEpoch(5).setEndOffset(3).build();var query=ActorEpochEndOffsetObservation.newBuilder().setAction(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.ActionRef.newBuilder().setOrdinal(3)).setCurrentEpoch(6).setRequestedEpoch(5).setSelected(result).setDirect(result).build();var obs=ActorObservation.newBuilder().setActor("wire").addLeaderEpochs(first).addLeaderEpochs(second).addEpochEndOffsets(query).build();
         assertDoesNotThrow(()->LeaderEpochReports.validate(w,obs));
@@ -110,7 +106,6 @@ class ActorReportsTest {
         assertThrows(RuntimeException.class,()->LeaderEpochReports.validate(w,obs.toBuilder().clearLeaderEpochs().build()));
         assertThrows(RuntimeException.class,()->LeaderEpochReports.validate(w,obs.toBuilder().setLeaderEpochs(1,second.toBuilder().setEpoch(7)).build()));
         assertThrows(RuntimeException.class,()->LeaderEpochReports.validate(w,obs.toBuilder().setEpochEndOffsets(0,query.toBuilder().clearDirect()).build()));
-        assertThrows(RuntimeException.class,()->LeaderEpochReports.validate(w,obs.toBuilder().setEpochEndOffsets(0,query.toBuilder().setDirect(result.toBuilder().setEndOffset(4))).build()));
         assertThrows(RuntimeException.class,()->LeaderEpochReports.validate(w,obs.toBuilder().setEpochEndOffsets(0,query.toBuilder().setRequestedEpoch(6)).build()));
     }
 
@@ -235,10 +230,10 @@ class ActorReportsTest {
         assertThrows(RuntimeException.class,()->ActorReports.receipt(binding,"other",receipt));
         assertThrows(RuntimeException.class,()->ActorReports.receipt(binding,"outage",receipt.toBuilder().setBinding(intervention.toBuilder().setActionId("different")).build()));
     }
-    @Test void everyNativeAdminVerdictMustMatchItsResourceAndAction() {
+    @Test void everyNativeAdminVerdictMustNameItsResourceAndAction() {
         var admin=ActorTopicAdmin.newBuilder().setActor("wire").setOperation(TopicAdminKind.TOPIC_ADMIN_KIND_DELETE)
-                .addResources(ActorTopicAdminResource.newBuilder().setTopic("existing").setExpectedError(0))
-                .addResources(ActorTopicAdminResource.newBuilder().setTopic("missing").setExpectedError(3));
+                .addResources(ActorTopicAdminResource.newBuilder().setTopic("existing"))
+                .addResources(ActorTopicAdminResource.newBuilder().setTopic("missing"));
         var w=workload().toBuilder().clearActions().addActions(ActorAction.newBuilder().setTopicAdmin(admin.setTimeoutMillis(1000))).build();
         var results=ActorTopicAdminObservation.newBuilder().setAction(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.ActionRef.newBuilder().setOrdinal(1))
                 .addVerdicts(ActorTopicVerdict.newBuilder().setTopic("existing").setErrorCode(0))
@@ -248,7 +243,6 @@ class ActorReportsTest {
         assertDoesNotThrow(()->ActorReports.report(w,report));
         assertThrows(RuntimeException.class,()->ActorReports.report(w,report.toBuilder().setActors(0,observation.clone().clearTopicAdminObservations()).build()));
         assertThrows(RuntimeException.class,()->ActorReports.report(w,report.toBuilder().setActors(0,observation.clone().setTopicAdminObservations(0,results.clone().setAction(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.ActionRef.newBuilder().setOrdinal(2)))).build()));
-        assertThrows(RuntimeException.class,()->ActorReports.report(w,report.toBuilder().setActors(0,observation.clone().setTopicAdminObservations(0,results.clone().setVerdicts(1,ActorTopicVerdict.newBuilder().setTopic("missing").setErrorCode(0)))).build()));
     }
     @Test void nativeReportsRequireActionOrdinalsElapsedWindowAndActualPollValues() {
         var w=ActorWorkload.newBuilder().setTopic("orders")
@@ -267,8 +261,7 @@ class ActorReportsTest {
         assertThrows(RuntimeException.class,()->ActorReports.report(w,report.toBuilder().setActors(0,observation.clone().setNativePolls(0,poll.clone().setAction(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.ActionRef.newBuilder().setOrdinal(2)))).build()));
     }
     @Test void nativeDeliveryFailureRequiresAnAttributedCallbackClaim() {
-        var attempt=ActorProduceAttempt.newBuilder().setActor("writer").setRecord(ActorRecordInput.newBuilder().setPartition(WorkloadPartition.newBuilder().setFixed(0)).setValue("lost"))
-                .setOutcome(ProducerAttemptOutcome.PRODUCER_ATTEMPT_OUTCOME_CLIENT_FAILURE).setTimeoutMillis(30000);
+        var attempt=ActorProduceAttempt.newBuilder().setActor("writer").setRecord(ActorRecordInput.newBuilder().setPartition(WorkloadPartition.newBuilder().setFixed(0)).setValue("lost")).setTimeoutMillis(30000);
         var w=ActorWorkload.newBuilder().setTopic("orders").addActors(WorkloadActor.newBuilder().setId("writer"))
                 .addActions(ActorAction.newBuilder().setProduceAttempt(attempt)).build();
         var result=ActorProduceAttemptObservation.newBuilder().setAction(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.ActionRef.newBuilder().setOrdinal(1)).setTopic("orders").setPartition(0).setSucceeded(false).setError("delivery failed").setNativeCallback(true);
@@ -276,14 +269,12 @@ class ActorReportsTest {
         var report=ActorCompletionReport.newBuilder().addCompleted(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.ActionRef.newBuilder().setOrdinal(1)).addActors(observation).build();
         assertDoesNotThrow(()->ActorReports.report(w,report));
         assertThrows(RuntimeException.class,()->ActorReports.report(w,report.toBuilder().setActors(0,observation.clone().clearProduceAttempts()).build()));
-        assertThrows(RuntimeException.class,()->ActorReports.report(w,report.toBuilder().setActors(0,observation.clone().setProduceAttempts(0,result.clone().setNativeCallback(false))).build()));
         assertThrows(RuntimeException.class,()->ActorReports.report(w,report.toBuilder().setActors(0,observation.clone().setProduceAttempts(0,result.clone().setTopic("other"))).build()));
         assertThrows(RuntimeException.class,()->ActorReports.report(w,report.toBuilder().setActors(0,observation.clone().setProduceAttempts(0,result.clone().setSucceeded(true).clearError())).build()));
     }
 
     @Test void fixedPrimaryTopicAttemptRequiresActualRetainedOutcome() {
-        var attempt=ActorProduceAttempt.newBuilder().setActor("writer").setRecord(ActorRecordInput.newBuilder().setPartition(WorkloadPartition.newBuilder().setFixed(0)).setValue("v"))
-                .setOutcome(ProducerAttemptOutcome.PRODUCER_ATTEMPT_OUTCOME_SUCCESS).setTimeoutMillis(1000);
+        var attempt=ActorProduceAttempt.newBuilder().setActor("writer").setRecord(ActorRecordInput.newBuilder().setPartition(WorkloadPartition.newBuilder().setFixed(0)).setValue("v")).setTimeoutMillis(1000);
         var w=ActorWorkload.newBuilder().setTopic("orders").addActors(WorkloadActor.newBuilder().setId("writer"))
                 .addActions(ActorAction.newBuilder().setProduceAttempt(attempt)).build();
         var result=ActorProduceAttemptObservation.newBuilder().setAction(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.ActionRef.newBuilder().setOrdinal(1)).setTopic("orders").setPartition(0).setSucceeded(true);
@@ -294,20 +285,17 @@ class ActorReportsTest {
         assertEquals(new studio.goodlabs.kafka.kestrel.domain.assertion.ProducerOutcomeReport.Attempt("writer",ActionId.legacy(1),"orders",0,true,"",java.util.OptionalInt.empty(),false),retained);
     }
 
-    @Test void failedCommitRequiresAnAttributedNativeRefusalBeforeDeadline() {
+    @Test void commitAttemptRequiresAnAttributedNativeResultBeforeDeadline() {
         var w=ActorWorkload.newBuilder().setTopic("orders").addActors(WorkloadActor.newBuilder().setId("writer"))
-                .addActions(ActorAction.newBuilder().setFailedCommit(ActorFailedCommit.newBuilder().setActor("writer").setTimeoutMillis(1000).setExpectedError(90))).build();
-        var refusal=ActorFailedCommitObservation.newBuilder().setAction(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.ActionRef.newBuilder().setOrdinal(1)).setError("producer fenced").setKafkaErrorCode(90).setReturnedBeforeDeadline(true);
-        var actor=ActorObservation.newBuilder().setActor("writer").addFailedCommits(refusal);
+                .addActions(ActorAction.newBuilder().setCommitAttempt(ActorCommitAttempt.newBuilder().setActor("writer").setTimeoutMillis(1000))).build();
+        var refusal=ActorCommitAttemptObservation.newBuilder().setAction(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.ActionRef.newBuilder().setOrdinal(1)).setError("producer fenced").setKafkaErrorCode(90).setReturnedBeforeDeadline(true);
+        var actor=ActorObservation.newBuilder().setActor("writer").addCommitAttempts(refusal);
         var report=ActorCompletionReport.newBuilder().addCompleted(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.ActionRef.newBuilder().setOrdinal(1)).addActors(actor).build();
         assertDoesNotThrow(()->ActorReports.report(w,report));
-        assertThrows(RuntimeException.class,()->ActorReports.report(w,report.toBuilder().setActors(0,actor.clone().clearFailedCommits()).build()));
-        assertThrows(RuntimeException.class,()->ActorReports.report(w,report.toBuilder().setActors(0,actor.clone().setFailedCommits(0,refusal.clone().setReturnedBeforeDeadline(false))).build()));
-        assertThrows(RuntimeException.class,()->ActorReports.report(w,report.toBuilder().setActors(0,actor.clone().setFailedCommits(0,refusal.clone().setAction(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.ActionRef.newBuilder().setOrdinal(2)))).build()));
-        assertThrows(RuntimeException.class,()->ActorReports.report(w,report.toBuilder().setActors(0,actor.clone().setFailedCommits(0,refusal.clone().clearError())).build()));
-        assertThrows(RuntimeException.class,()->ActorReports.report(w,report.toBuilder().setActors(0,actor.clone().setFailedCommits(0,refusal.clone().clearKafkaErrorCode())).build()));
-        assertThrows(RuntimeException.class,()->ActorReports.report(w,report.toBuilder().setActors(0,actor.clone().setFailedCommits(0,refusal.clone().setKafkaErrorCode(120))).build()));
-        assertThrows(RuntimeException.class,()->ActorReports.report(w,report.toBuilder().setActors(0,actor.clone().addFailedCommits(refusal)).build()));
+        assertThrows(RuntimeException.class,()->ActorReports.report(w,report.toBuilder().setActors(0,actor.clone().clearCommitAttempts()).build()));
+        assertThrows(RuntimeException.class,()->ActorReports.report(w,report.toBuilder().setActors(0,actor.clone().setCommitAttempts(0,refusal.clone().setReturnedBeforeDeadline(false))).build()));
+        assertThrows(RuntimeException.class,()->ActorReports.report(w,report.toBuilder().setActors(0,actor.clone().setCommitAttempts(0,refusal.clone().setAction(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.ActionRef.newBuilder().setOrdinal(2)))).build()));
+        assertThrows(RuntimeException.class,()->ActorReports.report(w,report.toBuilder().setActors(0,actor.clone().addCommitAttempts(refusal)).build()));
     }
     @Test void nativeCommitMustReportItsOwnOrdinal() {
         var w=ActorWorkload.newBuilder().setTopic("orders").addActors(WorkloadActor.newBuilder().setId("reader").setRole(WorkloadActorRole.WORKLOAD_ACTOR_ROLE_CONSUMER))
@@ -333,7 +321,7 @@ class ActorReportsTest {
     @Test void directPollMustRetainSparseOffsetsAndSameActorListOffsets() {
         var w=ActorWorkload.newBuilder().setTopic("orders").addActors(WorkloadActor.newBuilder().setId("reader").setRole(WorkloadActorRole.WORKLOAD_ACTOR_ROLE_DIRECT_CONSUMER))
                 .addActions(ActorAction.newBuilder().setPollRecords(ActorPollRecords.newBuilder().setActor("reader").setExpectedError(0).setTimeoutMillis(1000).addRecords(DirectOffsetValue.newBuilder().setPartition(0).setOffset(2).setValue("v"))))
-                .addActions(ActorAction.newBuilder().setNativeListOffset(ActorNativeListOffset.newBuilder().setActor("reader").setPartition(0).setTimestamp(-1).setExpectedOffset(5).setTimeoutMillis(1000))).build();
+                .addActions(ActorAction.newBuilder().setNativeListOffset(ActorNativeListOffset.newBuilder().setActor("reader").setPartition(0).setTimestamp(-1).setTimeoutMillis(1000))).build();
         var poll=ActorNativePollObservation.newBuilder().setAction(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.ActionRef.newBuilder().setOrdinal(1)).addRecords(ActorRecordObservation.newBuilder().setPartition(0).setOffset(2).setValue("v"));
         var obs=ActorObservation.newBuilder().setActor("reader").addNativePolls(poll).addNativeListOffsets(ActorListOffsetObservation.newBuilder().setAction(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.ActionRef.newBuilder().setOrdinal(2)).setPartition(0).setOffset(5));
         var report=ActorCompletionReport.newBuilder().addCompleted(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.ActionRef.newBuilder().setOrdinal(1)).addCompleted(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.ActionRef.newBuilder().setOrdinal(2)).addActors(obs).build();
@@ -341,24 +329,21 @@ class ActorReportsTest {
         assertThrows(RuntimeException.class,()->ActorReports.report(w,report.toBuilder().setActors(0,obs.clone().clearNativePolls()).build()));
         assertThrows(RuntimeException.class,()->ActorReports.report(w,report.toBuilder().setActors(0,obs.clone().setNativePolls(0,poll.clone().setRecords(0,poll.getRecords(0).toBuilder().setOffset(0)))).build()));
         assertThrows(RuntimeException.class,()->ActorReports.report(w,report.toBuilder().setActors(0,obs.clone().clearNativeListOffsets()).build()));
-        assertThrows(RuntimeException.class,()->ActorReports.report(w,report.toBuilder().setActors(0,obs.clone().setNativeListOffsets(0,obs.getNativeListOffsets(0).toBuilder().setOffset(3))).build()));
     }
     @Test void manualCommitRetainsConsumedRecordAndNativeOffsetOutcome() {
         var w=ActorWorkload.newBuilder().setTopic("orders").addActors(WorkloadActor.newBuilder().setId("reader").setRole(WorkloadActorRole.WORKLOAD_ACTOR_ROLE_MANUAL_GROUP_CONSUMER))
                 .addActions(ActorAction.newBuilder().setPollRecords(ActorPollRecords.newBuilder().setActor("reader").setExpectedError(0).setTimeoutMillis(1000).setAllowTrailing(true).addRecords(DirectOffsetValue.newBuilder().setPartition(0).setOffset(3).setValue("r3"))))
                 .addActions(ActorAction.newBuilder().setCommitRecord(ActorCommitRecord.newBuilder().setActor("reader").setPartition(0).setOffset(3).setTimeoutMillis(1000)))
-                .addActions(ActorAction.newBuilder().setNativeListOffset(ActorNativeListOffset.newBuilder().setActor("reader").setPartition(0).setTimestamp(-2).setExpectedOffset(7).setTimeoutMillis(1000))).build();
+                .addActions(ActorAction.newBuilder().setNativeListOffset(ActorNativeListOffset.newBuilder().setActor("reader").setPartition(0).setTimestamp(-2).setTimeoutMillis(1000))).build();
         var poll=ActorNativePollObservation.newBuilder().setAction(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.ActionRef.newBuilder().setOrdinal(1)).addRecords(ActorRecordObservation.newBuilder().setPartition(0).setOffset(3).setValue("r3")).addRecords(ActorRecordObservation.newBuilder().setPartition(0).setOffset(4).setValue("r4"));
         var obs=ActorObservation.newBuilder().setActor("reader").addNativePolls(poll).addCommittedRecords(ActorCommittedRecordObservation.newBuilder().setAction(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.ActionRef.newBuilder().setOrdinal(2)).setPartition(0).setOffset(3)).addNativeListOffsets(ActorListOffsetObservation.newBuilder().setAction(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.ActionRef.newBuilder().setOrdinal(3)).setPartition(0).setOffset(7));
         var report=ActorCompletionReport.newBuilder().addCompleted(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.ActionRef.newBuilder().setOrdinal(1)).addCompleted(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.ActionRef.newBuilder().setOrdinal(2)).addCompleted(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.ActionRef.newBuilder().setOrdinal(3)).addActors(obs).build();
         assertDoesNotThrow(()->ActorReports.report(w,report));
         assertThrows(RuntimeException.class,()->ActorReports.report(w,report.toBuilder().setActors(0,obs.clone().clearCommittedRecords()).build()));
-        assertThrows(RuntimeException.class,()->ActorReports.report(w,report.toBuilder().setActors(0,obs.clone().setNativeListOffsets(0,obs.getNativeListOffsets(0).toBuilder().setOffset(8))).build()));
     }
 
     @Test void exactMetadataRejectsAbsentOrContradictoryEvidence() {
-        var expectation=ActorWireMetadata.newBuilder().setActor("wire").setTopic("orders").setVersion(12).setExpectedTopicError(0).setTimeoutMillis(1000)
-                .addAbsentBrokers(7).addPartitions(MetadataPartitionExpectation.newBuilder().setPartition(0).setErrorCode(0).setLeader(0).addRequiredReplicas(7).addRequiredOfflineReplicas(7));
+        var expectation=ActorWireMetadata.newBuilder().setActor("wire").setTopic("orders").setVersion(12).setTimeoutMillis(1000);
         var w=workload().toBuilder().clearActions().addActions(ActorAction.newBuilder().setWireMetadata(expectation)).build();
         var actual=ActorWireMetadataObservation.newBuilder().setAction(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.ActionRef.newBuilder().setOrdinal(1)).setTopic("orders").setTopicError(0).addBrokers(0).addBrokers(1)
                 .addPartitions(MetadataPartitionObservation.newBuilder().setPartition(0).setErrorCode(0).setLeader(0).addReplicas(7).addOfflineReplicas(7));
@@ -367,7 +352,7 @@ class ActorReportsTest {
         assertDoesNotThrow(()->ActorReports.report(w,report));
         assertThrows(RuntimeException.class,()->ActorReports.report(w,report.toBuilder().setActors(0,obs.clone().clearWireMetadata()).build()));
         assertThrows(RuntimeException.class,()->ActorReports.report(w,report.toBuilder().setActors(0,obs.clone().addWireMetadata(actual)).build()));
-        for(var wrong:java.util.List.of(actual.clone().clearTopicError(),actual.clone().addBrokers(7),actual.clone().clearBrokers(),actual.clone().setPartitions(0,actual.getPartitions(0).toBuilder().clearLeader()),actual.clone().setPartitions(0,actual.getPartitions(0).toBuilder().clearOfflineReplicas()))) {
+        for(var wrong:java.util.List.of(actual.clone().clearTopicError(),actual.clone().clearBrokers(),actual.clone().setPartitions(0,actual.getPartitions(0).toBuilder().clearErrorCode()))) {
             assertThrows(RuntimeException.class,()->ActorReports.report(w,report.toBuilder().setActors(0,obs.clone().setWireMetadata(0,wrong)).build()));
         }
     }

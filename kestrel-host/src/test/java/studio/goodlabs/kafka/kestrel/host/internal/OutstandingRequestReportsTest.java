@@ -15,7 +15,7 @@ import java.util.Map;
 
 class OutstandingRequestReportsTest {
     @Test void memberReceiptsAreCompleteAndBoundToTheDeclaredAction(){
-        var p=RemoteProto.ActorWorkload.newBuilder().addActions(RemoteProto.ActorAction.newBuilder().setMemberRequest(RemoteProto.ActorMemberRequest.newBuilder().setActor("a").setOperation(RemoteProto.MemberOperation.MEMBER_OPERATION_HEARTBEAT).setMemberActor("a").setGenerationActor("a").setExpectedError(25).setTimeoutMillis(1000))).build();
+        var p=RemoteProto.ActorWorkload.newBuilder().addActions(RemoteProto.ActorAction.newBuilder().setMemberRequest(RemoteProto.ActorMemberRequest.newBuilder().setActor("a").setOperation(RemoteProto.MemberOperation.MEMBER_OPERATION_HEARTBEAT).setMemberActor("a").setGenerationActor("a").setTimeoutMillis(1000))).build();
         var r=RemoteProto.ActorMemberReceipt.newBuilder().setStart(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.ActionRef.newBuilder().setOrdinal(1)).setMember("member").setGeneration(2).setErrorCode(25).build();
         var a=RemoteProto.ActorObservation.newBuilder().setActor("a").addMemberReceipts(r).build();
         assertDoesNotThrow(()->OutstandingRequestReports.validate(p,a));
@@ -23,7 +23,6 @@ class OutstandingRequestReportsTest {
         assertThrows(RuntimeException.class,()->OutstandingRequestReports.validate(p,a.toBuilder().addMemberReceipts(r).build()));
         assertThrows(RuntimeException.class,()->OutstandingRequestReports.validate(p,a.toBuilder().setMemberReceipts(0,r.toBuilder().clearGeneration()).build()));
         assertThrows(RuntimeException.class,()->OutstandingRequestReports.validate(p,a.toBuilder().setMemberReceipts(0,r.toBuilder().clearErrorCode()).build()));
-        assertThrows(RuntimeException.class,()->OutstandingRequestReports.validate(p,a.toBuilder().setMemberReceipts(0,r.toBuilder().setErrorCode(0)).build()));
         assertThrows(RuntimeException.class,()->OutstandingRequestReports.validate(p,a.toBuilder().setMemberReceipts(0,r.toBuilder().setStart(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.ActionRef.newBuilder().setOrdinal(2))).build()));
     }
     @Test void rawReceiptsRequireActualBoundedExclusiveOutcome(){

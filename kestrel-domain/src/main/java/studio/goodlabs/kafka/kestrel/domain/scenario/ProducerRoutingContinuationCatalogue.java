@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // -- END LICENSE HEADER --------------------------------------
 package studio.goodlabs.kafka.kestrel.domain.scenario;
+import studio.goodlabs.kafka.kestrel.domain.identity.ActionRef;
 
 import java.time.Duration;
 import java.util.*;
@@ -24,6 +25,7 @@ final class ProducerRoutingContinuationCatalogue {
     private final List<Action> actions=new ArrayList<>();
     private final List<Step> steps=new ArrayList<>();
     private final List<Assertion> assertions=new ArrayList<>();
+    private final ActionAnswers answers=new ActionAnswers();
     private final List<Actor> actors=new ArrayList<>();
     private ProducerRoutingContinuationCatalogue(String topic) {this.topic=topic;p=new TopicPartition(topic,0);}
     static Catalogue.Entry instantiate(String id,Map<String,String> args) {
@@ -56,14 +58,14 @@ final class ProducerRoutingContinuationCatalogue {
         } else if(id.equals(ABSENT)) {
             write("before",30000);
             actors.add(Actor.wire("probe"));actions.add(new Open("probe"));
-            actions.add(metadata(OptionalInt.of(0)));
+            metadata(OptionalInt.of(0));
             at("arm",topology("initial-leader"),offsets("before"),new Step.Inject(new FaultRule(rule,new RequestSelector(KafkaApiKey.of(3),Optional.of(topic),Optional.empty(),new Occurrence(1,OccurrenceScope.CLUSTER,4)),RequestPhase.BEFORE_SEND,new RuleAction.PatchResponse(List.of(new ResponsePatch.SetPartitionLeader(topic,0,99),new ResponsePatch.AdvanceLeaderEpoch(topic,0,5))))));
             // The native producer may refresh concurrently. Four exact probes drive the finite rule,
             // without requiring that all four were the selected requests; actual application is mandatory.
-            for(int i=0;i<4;i++)actions.add(metadata(OptionalInt.empty()));
+            for(int i=0;i<4;i++)metadata(OptionalInt.empty());
             steps.add(new Step.AwaitFaultApplied(rule,Duration.ofSeconds(10)));
             at("withdraw",new Step.DisarmFault(rule),topology("recovered-leader"));
-            actions.add(metadata(OptionalInt.of(0)));actions.add(new Close("probe"));
+            metadata(OptionalInt.of(0));actions.add(new Close("probe"));
             write("after",30000);
             values=List.of("before","after");
             assertions.add(new FaultAppliedAssertion(rule,4));
@@ -75,10 +77,11 @@ final class ProducerRoutingContinuationCatalogue {
         steps.add(new Step.Witness("final-offset",new StateRequest(new StateQuery.PartitionOffsets(Set.of(p)),ConsistencyGuarantee.AT_LEAST_FRONTIER),Step.WitnessTiming.AFTER_WORKLOAD));
         assertions.add(new LogValuesOracle("durable",p,values,Set.of()));
         assertions.add(new StateInvariantOracle("exact durable end",List.of(new StateInvariant.EndOffset("final-offset",p,Comparison.EXACTLY,values.size()))));
+        answers.oracle().ifPresent(assertions::add);
         var scenario=new Scenario(id,new ClusterSpecification(2,List.of(new TopicSpec(topic,1)),KafkaTarget.of(3,7)),Set.of(),steps,assertions,Duration.ofMinutes(5));
         return new Catalogue.Entry(id,"1",description,scenario,List.of(TOPIC),Map.of("topic",topic),topic,"",List.of(description),Optional.of(PlanBuilder.legacy(topic,actors,actions,slots)));
     }
-    private WireMetadata metadata(OptionalInt leader){return new WireMetadata("probe",topic,12,0,List.of(new MetadataPartition(0,0,leader,List.of(),List.of())),List.of(99),15000);}
+    private void metadata(OptionalInt leader){actions.add(new WireMetadata("probe",topic,12,15000));answers.metadata(ActionRef.legacy(actions.size()),0,List.of(new ActionAnswerOracle.MetadataPartition(0,0,leader,List.of(),List.of())),List.of(99));}
     private void write(String value,int bound){actions.add(new Produce("writer",List.of(new ActorWorkload.Record(new Fixed(0),value)),bound));}
     private void readback(List<String> values){actions.add(new Readback(java.util.stream.IntStream.range(0,values.size()).mapToObj(i->new Catalogue.ExpectedRecord(0,i,null,values.get(i))).toList()));}
     private void at(String name,Step... inside){actions.add(new Checkpoint(name));steps.add(new Step.AwaitWorkloadCheckpoint(name));steps.addAll(List.of(inside));steps.add(new Step.ResumeWorkload(name));}

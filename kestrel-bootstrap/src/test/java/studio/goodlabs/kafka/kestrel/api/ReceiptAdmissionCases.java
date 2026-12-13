@@ -30,14 +30,12 @@ final class ReceiptAdmissionCases {
         reject(()->ActorReceiptFamilies.batchOffsets(plan,List.of(r,r)));
         reject(()->ActorReceiptFamilies.batchOffsets(plan,List.of(new BatchOffsetFetchReport.Receipt("wire",ActionId.legacy(1),List.of(b,a)))));
         reject(()->ActorReceiptFamilies.batchOffsets(plan,List.of(new BatchOffsetFetchReport.Receipt("foreign",ActionId.legacy(1),List.of(a,b)))));
-        var departure=actions(new OffsetRequest("old","g",OffsetMode.START_COMMIT,OptionalLong.of(7),0,Optional.empty(),BOUND),new OffsetRequest("old","g",OffsetMode.DEPART,OptionalLong.empty(),0,Optional.of(ActionRef.legacy(1)),BOUND),new OffsetRequest("fresh","h",OffsetMode.FETCH,OptionalLong.of(-1),0,Optional.empty(),BOUND),new OffsetRequest("fresh","h",OffsetMode.COMMIT,OptionalLong.of(9),22,Optional.empty(),BOUND));
+        var departure=actions(new OffsetRequest("old","g",OffsetMode.START_COMMIT,OptionalLong.of(7),Optional.empty(),BOUND),new OffsetRequest("old","g",OffsetMode.DEPART,OptionalLong.empty(),Optional.of(ActionRef.legacy(1)),BOUND),new OffsetRequest("fresh","h",OffsetMode.FETCH,OptionalLong.empty(),Optional.empty(),BOUND),new OffsetRequest("fresh","h",OffsetMode.COMMIT,OptionalLong.of(9),Optional.empty(),BOUND));
         var closed=new OffsetDepartureReport.Receipt("old",ActionId.legacy(2),"g",OptionalInt.empty(),OptionalLong.empty(),Optional.of(ActionId.legacy(1)));
         var absent=new OffsetDepartureReport.Receipt("fresh",ActionId.legacy(3),"h",OptionalInt.of(69),OptionalLong.of(-1),Optional.empty());
         var refused=new OffsetDepartureReport.Receipt("fresh",ActionId.legacy(4),"h",OptionalInt.of(22),OptionalLong.empty(),Optional.empty());
         pass(()->ActorReceiptFamilies.offsetDeparture(departure,List.of(closed,absent,refused)));
         reject(()->ActorReceiptFamilies.offsetDeparture(departure,List.of(absent,refused)));
-        reject(()->ActorReceiptFamilies.offsetDeparture(departure,List.of(closed,new OffsetDepartureReport.Receipt("fresh",ActionId.legacy(3),"h",OptionalInt.of(0),OptionalLong.of(7),Optional.empty()),refused)));
-        reject(()->ActorReceiptFamilies.offsetDeparture(departure,List.of(closed,absent,new OffsetDepartureReport.Receipt("fresh",ActionId.legacy(4),"h",OptionalInt.of(0),OptionalLong.empty(),Optional.empty()))));
     }
     static void overlapping(){
         var plan=actions(new StartTransactionInit("old",BOUND),new AwaitTransactionInit("old",ActionRef.legacy(1),false),new ProbeSupersededTransaction("old","newer","x",BOUND));
@@ -89,17 +87,16 @@ final class ReceiptAdmissionCases {
         reject(()->ActorReportContract.validateJava(plan,new ActorReportContract.Completion(ordinals,actors,List.of(new ExternalNativeReport(List.of(open,sent,finished)),versions,new BatchOffsetFetchReport(List.of(new BatchOffsetFetchReport.Receipt("wire",ActionId.legacy(5),List.of(new GroupOffsetResult("g",0,OptionalLong.of(0))))))))));
     }
     static void epoch(){
-        var plan=actions(new CaptureLeaderEpoch("wire",0,Optional.empty(),0,BOUND),new CaptureLeaderEpoch("wire",0,Optional.of(ActionRef.legacy(1)),1,BOUND),new EpochEndOffset("wire",0,ActionRef.legacy(2),ActionRef.legacy(1),3,BOUND));
+        var plan=actions(new CaptureLeaderEpoch("wire",0,Optional.empty(),0,BOUND),new CaptureLeaderEpoch("wire",0,Optional.of(ActionRef.legacy(1)),1,BOUND),new EpochEndOffset("wire",0,ActionRef.legacy(2),ActionRef.legacy(1),BOUND));
         var a=new LeaderEpochReport.Capture("wire",ActionId.legacy(1),0,0,5,"1".repeat(32));var b=new LeaderEpochReport.Capture("wire",ActionId.legacy(2),0,1,6,"1".repeat(32));
         var result=new LeaderEpochReport.Result(0,5,3);var query=new LeaderEpochReport.Query("wire",ActionId.legacy(3),6,5,result,result);
         pass(()->ActorReceiptFamilies.leaderEpoch(plan,List.of(a,b),List.of(query)));
         reject(()->ActorReceiptFamilies.leaderEpoch(plan,List.of(a,b),List.of()));
         reject(()->ActorReceiptFamilies.leaderEpoch(plan,List.of(b,a),List.of(query)));
-        reject(()->ActorReceiptFamilies.leaderEpoch(plan,List.of(a,b),List.of(new LeaderEpochReport.Query("wire",ActionId.legacy(3),6,5,result,new LeaderEpochReport.Result(0,5,4)))));
         reject(()->ActorReceiptFamilies.leaderEpoch(plan,List.of(a,new LeaderEpochReport.Capture("wire",ActionId.legacy(2),0,1,7,"1".repeat(32))),List.of(query)));
     }
     static void outstanding(){
-        var plan=actions(new MemberRequest("member",MemberOperation.HEARTBEAT,"member","member",25,false,BOUND),new StartRawProduce("writer",0,"v",100,BOUND),new AwaitRawProduce("writer",ActionRef.legacy(2),7,BOUND));
+        var plan=actions(new MemberRequest("member",MemberOperation.HEARTBEAT,"member","member",false,BOUND),new StartRawProduce("writer",0,"v",100,BOUND),new AwaitRawProduce("writer",ActionRef.legacy(2),7,BOUND));
         var member=new OutstandingRequestReport.Member("member",ActionId.legacy(1),"id",OptionalInt.of(2),25,"",OptionalInt.empty());
         var raw=new OutstandingRequestReport.Raw("writer",ActionId.legacy(2),OptionalInt.of(7),false,0,0,0,100);
         var closed=new OutstandingRequestReport.Raw("writer",ActionId.legacy(2),OptionalInt.empty(),true,0,1,1,100);

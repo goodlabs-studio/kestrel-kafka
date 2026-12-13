@@ -22,7 +22,7 @@ final class ControlReceiptAdmissionCases {
     private static Map<studio.goodlabs.kafka.kestrel.domain.identity.ActionId,Action> actions(Action... a){var all=new java.util.LinkedHashMap<studio.goodlabs.kafka.kestrel.domain.identity.ActionId,Action>();for(int i=0;i<a.length;i++)all.put(studio.goodlabs.kafka.kestrel.domain.identity.ActionId.legacy(i+1),a[i]);return all;}
     private static void control(Map<studio.goodlabs.kafka.kestrel.domain.identity.ActionId,Action> a,ControlLaneReport.Receipt... r){ControlLaneAdmission.validate("topic",Map.of("tx","input"),a,List.of(r));}
     static void controlLane(){
-        var a=actions(new AwaitAssignment(List.of(new Assignment("c",1),new Assignment("d",1)),List.of(0,1),1000),new BindPartition("c","p"),new QueueProduce("w",List.of(new ActorWorkload.Record(new Bound("p"),"v"))),new NoAcks("w",100),new AwaitAcks("w",1000),new AwaitValues("c",List.of("v"),1000,true),new CheckRevocations("c",List.of(List.of(new Bound("p")))),new FinalizedFeature("f",1,1000),new ProcessOne("tx","in","out",1000),new ProduceAttempt("w",new ActorWorkload.Record(new Bound("p"),"x"),AttemptOutcome.SUCCESS,Set.of(),1000,0));
+        var a=actions(new AwaitAssignment(List.of(new Assignment("c",1),new Assignment("d",1)),List.of(0,1),1000),new BindPartition("c","p"),new QueueProduce("w",List.of(new ActorWorkload.Record(new Bound("p"),"v"))),new NoAcks("w",100),new AwaitAcks("w",1000),new AwaitValues("c",List.of("v"),1000,true),new CheckRevocations("c",List.of(List.of(new Bound("p")))),new FinalizedFeature("f",1,1000),new ProcessOne("tx","in","out",1000),new ProduceAttempt("w",new ActorWorkload.Record(new Bound("p"),"x"),1000,0));
         var assignment=new ControlLaneReport.Assignment(ActionId.legacy(1),List.of(new ControlLaneReport.Member("c",List.of(1)),new ControlLaneReport.Member("d",List.of(0))));
         var binding=new ControlLaneReport.PartitionBinding(ActionId.legacy(2),"c","p",List.of(1));
         var quiet=new ControlLaneReport.Quiet(ActionId.legacy(4),"w",100_000_000,0);
@@ -46,7 +46,7 @@ final class ControlReceiptAdmissionCases {
         reject(()->new ControlLaneReport(List.of(ack,ack)));
     }
     static void fetch(){
-        var a=actions(new WireMetadata("r","topic",12,0,List.of(),List.of(),1000),new WirePartitionRead("r",0,PartitionReadOperation.FETCH,13,-1,1000,Optional.of(ActionRef.legacy(1)),0),new WirePartitionRead("r",0,PartitionReadOperation.FETCH,16,-1,1000),new WirePartitionRead("r",0,PartitionReadOperation.FETCH,16,-1,1000));
+        var a=actions(new WireMetadata("r","topic",12,1000),new WirePartitionRead("r",0,PartitionReadOperation.FETCH,13,-1,1000,Optional.of(ActionRef.legacy(1)),0),new WirePartitionRead("r",0,PartitionReadOperation.FETCH,16,-1,1000),new WirePartitionRead("r",0,PartitionReadOperation.FETCH,16,-1,1000));
         String id="1".repeat(32),other="2".repeat(32);
         var meta=new ProtocolExchangeReport.Metadata("r",ActionId.legacy(1),"topic",0,List.of(),List.of(),id,OptionalInt.empty());
         var retired=new TopicIdFetchReport.Receipt("r",ActionId.legacy(2),0,id,100,-1,0,"");

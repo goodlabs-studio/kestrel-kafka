@@ -79,8 +79,8 @@ class RemoteBindingEquivalenceTest {
             new Case("leader-move-retry", new Catalogue.Reference("produce.leader-move-retry", "4"), publisher(true)),
             // The exact Metadata request, handed to a consumer's own client (S13): the answer it reports is judged against what the engine kept; one it
             // does not report is a request KESTREL cannot tell from a skipped one.
-            new Case("metadata-isolation", new Catalogue.Reference(Catalogue.METADATA_ISOLATION, "2"), () -> new MetadataProbeBinding(false)),
-            new Case("metadata-isolation-unreported", new Catalogue.Reference(Catalogue.METADATA_ISOLATION, "2"), () -> new MetadataProbeBinding(true)));
+            new Case("metadata-isolation", new Catalogue.Reference(Catalogue.METADATA_ISOLATION, "3"), () -> new MetadataProbeBinding(false)),
+            new Case("metadata-isolation-unreported", new Catalogue.Reference(Catalogue.METADATA_ISOLATION, "3"), () -> new MetadataProbeBinding(true)));
 
     private static String partitionOffsetValue(int partition, long offset, String value) { return partition + "@" + offset + "=" + value; }
 

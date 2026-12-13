@@ -40,13 +40,13 @@ class ActorReadCatalogueTest {
         assertTrue(Catalogue.contains("produce.acknowledgment-modes", "3"));
         // an entry that also moves a transaction is one revision further on again (see ClientOperationCatalogueTest)
         for (var id : List.of("transaction.invalid-epoch-end", "transaction.classic-coordinator-move")) {
-            for (var retired : List.of("1", "2", "3")) assertFalse(Catalogue.contains(id, retired), id + "@" + retired);
-            assertTrue(Catalogue.contains(id, "4"), id);
+            for (var retired : List.of("1", "2", "3", "4")) assertFalse(Catalogue.contains(id, retired), id + "@" + retired);
+            assertTrue(Catalogue.contains(id, "5"), id);
         }
         // an entry that also declares an exact-wire request is one revision further on (see ActorWireCatalogueTest)
         assertFalse(Catalogue.contains("fetch.fenced-epoch-relay", "3"));
         // an entry with no data read follows its recipe revision by the revision that judges its sends (see ClientOperationCatalogueTest)
-        assertTrue(Catalogue.contains("fetch.compaction-offset-gaps", "2"));
+        assertTrue(Catalogue.contains("fetch.compaction-offset-gaps", "3"));
     }
 
     @Test void aRunCompletedWithoutItsReadsIsNeverAPassOnBackendEvidenceAlone() {

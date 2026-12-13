@@ -24,7 +24,7 @@ import studio.goodlabs.kafka.kestrel.domain.kafka.PartitionOffsetResult;
  * workload reports no receipt for it, or another one, is never a pass.
  */
 class PartitionedOffsetJudgmentTest {
-    private static Catalogue.Entry partial() { return Catalogue.instantiate(Catalogue.PARTIAL_COMMIT, "3", Map.of()); }
+    private static Catalogue.Entry partial() { return Catalogue.instantiate(Catalogue.PARTIAL_COMMIT, "4", Map.of()); }
 
     private static PortableScenario with(Catalogue.Entry entry, java.util.function.UnaryOperator<List<studio.goodlabs.kafka.kestrel.domain.assertion.Assertion>> change) {
         var s = entry.scenario();

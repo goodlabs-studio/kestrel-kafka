@@ -25,7 +25,7 @@ final class PartitionRecoveryCatalogue {
     static final List<String> IDS=List.of(PLAIN_ROLL,IDEMPOTENT_ROLL,REPEATED,UNKNOWN,OVERSIZED,FENCED,FUTURE,GZIP,SNAPPY,LZ4,ZSTD);
     private static final Fragment.Parameter TOPIC=Fragment.Parameter.string("topic","[A-Za-z][A-Za-z0-9_-]{0,63}",Optional.of("orders"));
     private final String topic; private final TopicPartition partition;
-    private final List<Action> actions=new ArrayList<>();    private final WireExpectations wire=new WireExpectations(); private final List<Step> steps=new ArrayList<>(); private final List<Assertion> assertions=new ArrayList<>();
+    private final List<Action> actions=new ArrayList<>();    private final WireExpectations wire=new WireExpectations(); private final List<Step> steps=new ArrayList<>(); private final List<Assertion> assertions=new ArrayList<>(); private final ActionAnswers answers=new ActionAnswers();
     private final List<Actor> actors=new ArrayList<>(); private final List<String> values=new ArrayList<>();
     private PartitionRecoveryCatalogue(String topic) {this.topic=topic;partition=new TopicPartition(topic,0);}
     static Catalogue.Entry instantiate(String id,Map<String,String> args) {return new PartitionRecoveryCatalogue(Fragment.binding(List.of(TOPIC),args).apply("${topic}")).build(id);}
@@ -81,7 +81,7 @@ final class PartitionRecoveryCatalogue {
             // Deterministically generate high-entropy ASCII: compressible patterns would not reach the topic's limit.
             var random=new java.util.Random(0x5eeda11L); var payload=new StringBuilder();
             for(int i=0;i<6000;i++) payload.append((char)(33+random.nextInt(94)));
-            actions.add(new ProduceAttempt("writer",record(payload.toString()),AttemptOutcome.ERROR_CODES,Set.of(10),30000,0));
+            actions.add(new ProduceAttempt("writer",record(payload.toString()),30000,0));answers.outcome(ActionRef.legacy(actions.size()),ActionAnswerOracle.AttemptOutcome.ERROR_CODES,Set.of(10));
             // The bounded read window proves that no extra record becomes visible and keeps the terminal retry observation open.
             actions.add(new ReadValuesWindow(0,READ_UNCOMMITTED,List.of("small"),3000));
             at("rejected",offset("rejected"));
@@ -114,6 +114,7 @@ final class PartitionRecoveryCatalogue {
         steps.add(new Step.Witness("complete-offset",new StateRequest(new StateQuery.PartitionOffsets(Set.of(partition)),ConsistencyGuarantee.AT_LEAST_FRONTIER),Step.WitnessTiming.AFTER_WORKLOAD));
         assertions.add(new StateInvariantOracle("no missing or extra appends",List.of(new StateInvariant.EndOffset("complete-offset",partition,Comparison.EXACTLY,values.size()))));
         wire.oracle().ifPresent(assertions::add);
+        answers.oracle().ifPresent(assertions::add);
         var scenario=new Scenario(id,new ClusterSpecification(2,List.of(spec),KafkaTarget.of(3,7)),Set.of(),steps,assertions,Duration.ofMinutes(6));
         return new Catalogue.Entry(id,"1",description,scenario,List.of(TOPIC),Map.of("topic",topic),topic,"",List.of(description),Optional.of(PlanBuilder.legacy(topic,actors,actions)));
     }

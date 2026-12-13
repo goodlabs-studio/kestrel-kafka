@@ -5,6 +5,7 @@
 package studio.goodlabs.kafka.kestrel.domain.scenario;
 
 import java.time.Duration;
+import studio.goodlabs.kafka.kestrel.domain.identity.ActionRef;
 import java.util.*;
 import studio.goodlabs.kafka.kestrel.domain.assertion.*;
 import studio.goodlabs.kafka.kestrel.domain.cluster.*;
@@ -25,7 +26,7 @@ final class AbortableTransactionCatalogue {
         boolean produce=id.equals(PRODUCE);
         if(!produce && !id.equals(END)) throw new IllegalArgumentException("unknown abortable transaction recipe");
         var p=new TopicPartition(topic,0); var rule=new RuleId("abortable"); var api=KafkaApiKey.of(produce?0:26);
-        var actions=new ArrayList<Action>(); var steps=new ArrayList<Step>(); var assertions=new ArrayList<Assertion>();
+        var actions=new ArrayList<Action>(); var steps=new ArrayList<Step>(); var assertions=new ArrayList<Assertion>(); var answers=new ActionAnswers();
         steps.add(new Step.Mutate(new ClusterMutation.MoveLeader(p,new BrokerId(0))));
         steps.add(new Step.StartWorkload());
         actions.add(new FinalizedFeature("transaction.version",2,20000));
@@ -36,8 +37,8 @@ final class AbortableTransactionCatalogue {
         at(actions,steps,"routing-before",offset("before",p),topology("leader-before",topic),
                 new Step.Inject(new FaultRule(rule,selector,RequestPhase.BEFORE_APPLY,new RuleAction.ReturnError(KafkaErrorCode.of(120)))));
         actions.add(new BeginTransaction("writer"));
-        if(produce) actions.add(new ProduceAttempt("writer",new ActorWorkload.Record(new Fixed(0),"doomed"),AttemptOutcome.ERROR_CODES,Set.of(120),45000,0,topic));
-        else { actions.add(write("doomed")); actions.add(new FailedCommit("writer",60000,OptionalInt.of(120))); }
+        if(produce) { actions.add(new ProduceAttempt("writer",new ActorWorkload.Record(new Fixed(0),"doomed"),45000,0,topic));answers.outcome(ActionRef.legacy(actions.size()),ActionAnswerOracle.AttemptOutcome.ERROR_CODES,Set.of(120)); }
+        else { actions.add(write("doomed")); actions.add(new CommitAttempt("writer",60000));answers.commitRefused(ActionRef.legacy(actions.size()),120); }
         steps.add(new Step.AwaitFaultApplied(rule,Duration.ofSeconds(10)));
         at(actions,steps,"refused",offset("refused",p));
         actions.add(new EndTransaction("writer",false,60000,0));
@@ -58,6 +59,7 @@ final class AbortableTransactionCatalogue {
         assertions.add(new LogValuesOracle("aborted-log",p,List.of("warm"),Set.of()));
         assertions.add(new LogValuesOracle("committed-log",p,List.of("warm","next"),Set.of()));
         String description="KIP-890 "+(produce?"Produce":"EndTxn")+" returns TRANSACTION_ABORTABLE before apply. The same native producer explicitly aborts, commits its next transaction and retains its leader and coordinator routes; independent read_committed logs and optional product counter overlays establish the verdict.";
+        answers.oracle().ifPresent(assertions::add);
         var scenario=new Scenario(id,new ClusterSpecification(2,List.of(new TopicSpec(topic,1)),KafkaTarget.of(4,1)),Set.of(),steps,assertions,Duration.ofMinutes(2));
         return new Catalogue.Entry(id,"1",description,scenario,List.of(TOPIC),Map.of("topic",topic),topic,"",List.of(description),Optional.of(PlanBuilder.legacy(topic,List.of(Actor.transactionalProducer("writer",txn)),actions,List.of("routing-before","routing-after"))));
     }

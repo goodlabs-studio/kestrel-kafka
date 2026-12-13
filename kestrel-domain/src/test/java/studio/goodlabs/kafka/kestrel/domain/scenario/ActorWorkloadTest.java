@@ -41,17 +41,16 @@ class ActorWorkloadTest {
         assertNotEquals(absent,empty);
         assertTrue(PlanBuilder.legacy("t",List.of(WRITER),List.of(new Open("writer"),new Produce("writer",List.of(empty)),new Close("writer"))).requiresKeyedRecords());
         var reader=Actor.directConsumer("reader");
-        var read=new NativeListOffset("reader",0,-1,5,1000);
+        var read=new NativeListOffset("reader",0,-1,1000);
         assertDoesNotThrow(()->PlanBuilder.legacy("t",List.of(reader),List.of(new OpenDirectConsumer("reader",List.of(new DirectPartition(0,0)),ResetPolicy.EARLIEST,0),read,new Close("reader"))));
-        assertThrows(IllegalArgumentException.class,()->PlanBuilder.legacy("t",List.of(WRITER),List.of(new Open("writer"),new NativeListOffset("writer",0,-1,5,1000),new Close("writer"))));
+        assertThrows(IllegalArgumentException.class,()->PlanBuilder.legacy("t",List.of(WRITER),List.of(new Open("writer"),new NativeListOffset("writer",0,-1,1000),new Close("writer"))));
     }
     @Test void nativeProducerProfilesAndCrossTopicActionsAreValidated() {
         var profile=new ProducerProfile(4000,2000,2000,1000);
         var actor=Actor.profiledProducer("writer",profile);
         var rec=new ActorWorkload.Record(new Fixed(0),"v");
         assertThrows(IllegalArgumentException.class,()->new ProducerProfile(4000,0,2000,1000));
-        assertThrows(IllegalArgumentException.class,()->PlanBuilder.legacy("t",List.of(WRITER),List.of(new Open("writer"),new ProduceAttempt("writer",rec,AttemptOutcome.CLIENT_FAILURE,java.util.Set.of(),30000,0),new Close("writer"))));
-        var plan=PlanBuilder.legacy("t",List.of(actor),List.of(new Open("writer"),new ProduceAttempt("writer",rec,AttemptOutcome.SUCCESS,java.util.Set.of(),10000,0,"other"),new Close("writer")));
+        var plan=PlanBuilder.legacy("t",List.of(actor),List.of(new Open("writer"),new ProduceAttempt("writer",rec,10000,0,"other"),new Close("writer")));
         assertTrue(plan.requiresNativeProducer());
         assertThrows(IllegalArgumentException.class,()->plan.validateTopics(List.of(new studio.goodlabs.kafka.kestrel.domain.cluster.TopicSpec("t",1))));
         assertDoesNotThrow(()->plan.validateTopics(List.of(new studio.goodlabs.kafka.kestrel.domain.cluster.TopicSpec("t",1),new studio.goodlabs.kafka.kestrel.domain.cluster.TopicSpec("other",1))));
@@ -74,19 +73,17 @@ class ActorWorkloadTest {
     }
     @Test void commitRefusalCanOnlyBeResolvedByAbortOrAbandonment() {
         var writer=Actor.transactionalProducer("writer","txn");
-        var prefix=List.<Action>of(new Open("writer"),new BeginTransaction("writer"),new FailedCommit("writer",1000,java.util.OptionalInt.of(120)));
+        var prefix=List.<Action>of(new Open("writer"),new BeginTransaction("writer"),new CommitAttempt("writer",1000));
         for(Action forbidden:List.<Action>of(new EndTransaction("writer",true,1000,0),new BeginTransaction("writer"),new Close("writer"),new Produce("writer",List.of(new ActorWorkload.Record(new Fixed(0),"x"))))) {
             var actions=new java.util.ArrayList<>(prefix); actions.add(forbidden); actions.add(new Close("writer"));
             assertThrows(IllegalArgumentException.class,()->PlanBuilder.legacy("t",List.of(writer),actions));
         }
         var actions=new java.util.ArrayList<>(prefix);
-        actions.addAll(List.of(new EndTransaction("writer",false,1000,0),new BeginTransaction("writer"),new ProduceAttempt("writer",new ActorWorkload.Record(new Fixed(0),"x"),AttemptOutcome.SUCCESS,java.util.Set.of(),1000,0,"other"),new EndTransaction("writer",true,1000,0),new Close("writer")));
+        actions.addAll(List.of(new EndTransaction("writer",false,1000,0),new BeginTransaction("writer"),new ProduceAttempt("writer",new ActorWorkload.Record(new Fixed(0),"x"),1000,0,"other"),new EndTransaction("writer",true,1000,0),new Close("writer")));
         var plan=PlanBuilder.legacy("t",List.of(writer),actions);
         assertTrue(plan.requiresTransactionRecovery());
         assertThrows(IllegalArgumentException.class,()->plan.validateTopics(List.of(new studio.goodlabs.kafka.kestrel.domain.cluster.TopicSpec("t",1))));
         assertDoesNotThrow(()->plan.validateTopics(List.of(new studio.goodlabs.kafka.kestrel.domain.cluster.TopicSpec("t",1),new studio.goodlabs.kafka.kestrel.domain.cluster.TopicSpec("other",1))));
-        assertThrows(IllegalArgumentException.class,()->new FailedCommit("writer",1000,java.util.OptionalInt.of(0)));
-        assertThrows(IllegalArgumentException.class,()->new FailedCommit("writer",1000,java.util.OptionalInt.of(32768)));
     }
     @Test void outstandingProducerCannotCloseOrBeForgotten() {
         assertThrows(IllegalArgumentException.class,()->PlanBuilder.legacy("t",List.of(WRITER),List.of(new Open("writer"),QUEUE,new Close("writer"))));

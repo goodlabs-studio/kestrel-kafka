@@ -12,6 +12,7 @@ import java.util.Optional;
 import studio.goodlabs.kafka.kestrel.domain.assertion.ActionReferences;
 import studio.goodlabs.kafka.kestrel.domain.assertion.ActorReadOracle;
 import studio.goodlabs.kafka.kestrel.domain.assertion.ClientOperationOracle;
+import studio.goodlabs.kafka.kestrel.domain.assertion.ActionAnswerOracle;
 import studio.goodlabs.kafka.kestrel.domain.assertion.ActorWireOracle;
 import studio.goodlabs.kafka.kestrel.domain.assertion.Assertion;
 import studio.goodlabs.kafka.kestrel.domain.assertion.DepartedCommitOracle;
@@ -160,7 +161,8 @@ public record PortableScenario(Scenario scenario, WorkloadContract workload, Lis
         actorWorkload.validateTopics(scenario.cluster().topics());
         actorWorkload.validateAgainst(scenario.steps(), actorWorkload.partitionCount(scenario.cluster().topics()));
         ActorWireAdmission.requireJudged(actorWorkload, assertions.stream().filter(ActorWireOracle.class::isInstance).map(ActorWireOracle.class::cast).toList());
-        for(var assertion:assertions) if(assertion instanceof ActorReadOracle r && !ActorReadAdmission.oracle(actorWorkload).equals(java.util.Optional.of(r)))throw new IllegalArgumentException("actor read assertion differs from the reads the plan declares");
+        ActionAnswerAdmission.requireJudged(actorWorkload, assertions.stream().filter(ActionAnswerOracle.class::isInstance).map(ActionAnswerOracle.class::cast).toList());
+        for(var assertion:assertions) if(assertion instanceof ActorReadOracle r &&!ActorReadAdmission.oracle(actorWorkload).equals(java.util.Optional.of(r)))throw new IllegalArgumentException("actor read assertion differs from the reads the plan declares");
         // The correspondence between what the plan declares and what is judged is part of the contract, not of catalogue construction (#455):
         // a declared exact-wire response or data read whose assertion is omitted would let the run pass without the observation.
         if (ActorReadAdmission.oracle(actorWorkload).isPresent() && assertions.stream().noneMatch(ActorReadOracle.class::isInstance))
@@ -199,23 +201,27 @@ public record PortableScenario(Scenario scenario, WorkloadContract workload, Lis
         for (var assertion : assertions) if (assertion instanceof DepartedCommitOracle d) {
             var actions = actorWorkload;
             if (!actorWorkload.topic().equals(d.partition().topic()) || d.partition().partition() != 0
-                    || !offsetAction(actions, d.departed(), d.oldActor(), d.groupA(), ActorWorkload.OffsetMode.DEPART, 0, null)
-                    || !offsetAction(actions, d.fetchA(), d.freshActor(), d.groupA(), ActorWorkload.OffsetMode.FETCH, 0, d.committed())
-                    || !offsetAction(actions, d.fetchB(), d.freshActor(), d.groupB(), ActorWorkload.OffsetMode.FETCH, 0, -1L)
+                    || !offsetAction(actions, d.departed(), d.oldActor(), d.groupA(), ActorWorkload.OffsetMode.DEPART, null)
+                    || !offsetAction(actions, d.fetchA(), d.freshActor(), d.groupA(), ActorWorkload.OffsetMode.FETCH, null)
+                    || !offsetAction(actions, d.fetchB(), d.freshActor(), d.groupB(), ActorWorkload.OffsetMode.FETCH, null)
                     || !(actions.find(d.reject()).orElse(null) instanceof ActorWorkload.OffsetRequest rejected)
                     || !rejected.actor().equals(d.freshActor()) || !rejected.group().equals(d.groupB())
-                    || rejected.mode() != ActorWorkload.OffsetMode.COMMIT || rejected.error() != 22) {
+                    || rejected.mode() != ActorWorkload.OffsetMode.COMMIT
+                    // what the fresh connection must be answered is the definition's statement of the answers, which must agree with the oracle's own
+                    || !new ActionAnswerOracle.OffsetFetch(d.fetchA(), 0, d.committed()).equals(statedAnswer(assertions, d.fetchA()))
+                    || !new ActionAnswerOracle.OffsetFetch(d.fetchB(), 0, -1L).equals(statedAnswer(assertions, d.fetchB()))
+                    || !new ActionAnswerOracle.OffsetCommit(d.reject(), 22).equals(statedAnswer(assertions, d.reject()))) {
                 throw new IllegalArgumentException("departed commit assertion requires matching typed offset actions");
             }
             var departure = (ActorWorkload.OffsetRequest) actions.resolve(d.departed());
-            if (departure.start().isEmpty() || !offsetAction(actions, departure.start().get(), d.oldActor(), d.groupA(), ActorWorkload.OffsetMode.START_COMMIT, 0, d.committed()))
+            if (departure.start().isEmpty() || !offsetAction(actions, departure.start().get(), d.oldActor(), d.groupA(), ActorWorkload.OffsetMode.START_COMMIT, d.committed()))
                 throw new IllegalArgumentException("departed commit assertion requires matching outstanding commit");
         }
         for(var assertion:assertions) if(assertion instanceof KeyedLogOracle k){
             if(!k.topic().equals(actorWorkload.topic()) || k.produces().stream().anyMatch(i->!(actorWorkload.find(i).orElse(null) instanceof ActorWorkload.ProduceKeyed a) || !a.actor().equals(k.actor())))throw new IllegalArgumentException("keyed log assertion requires matching Produce actions");
         }
         for(var assertion:assertions) if(assertion instanceof MetadataTopologyOracle m) {
-            if(!(actorWorkload.find(m.action()).orElse(null) instanceof ActorWorkload.WireMetadata observation) || !observation.actor().equals(m.actor()) || !observation.topic().equals(m.topic()) || observation.version()<10 || observation.expectedTopicError()!=0 || observation.partitions().isEmpty())throw new IllegalArgumentException("Metadata topology assertion has no matching successful identity-bearing action");
+            if(!(actorWorkload.find(m.action()).orElse(null) instanceof ActorWorkload.WireMetadata observation) || !observation.actor().equals(m.actor()) || !observation.topic().equals(m.topic()) || observation.version()<10 || !(statedAnswer(assertions,m.action()) instanceof ActionAnswerOracle.Metadata answered) || answered.topicError()!=0 || answered.partitions().isEmpty())throw new IllegalArgumentException("Metadata topology assertion has no matching successful identity-bearing action");
         }
         for(var assertion:assertions) if(assertion instanceof TopicIdFetchOracle f){
             if(!(actorWorkload.find(f.action()).orElse(null) instanceof ActorWorkload.WirePartitionRead a) || !f.actor().equals(a.actor()) || a.version()!=13 || !f.partition().topic().equals(actorWorkload.topic()) || f.partition().partition()!=a.partition())throw new IllegalArgumentException("topic-ID Fetch assertion requires matching exact action");
@@ -225,11 +231,17 @@ public record PortableScenario(Scenario scenario, WorkloadContract workload, Lis
         }
     }
 
+    /** The answer the definition states for {@code action}, or null when it states none. */
+    private static ActionAnswerOracle.Answer statedAnswer(List<Assertion> assertions, ActionRef action) {
+        return assertions.stream().filter(ActionAnswerOracle.class::isInstance).map(ActionAnswerOracle.class::cast).flatMap(o -> o.answers().stream())
+                .filter(a -> a.action().equals(action)).findFirst().orElse(null);
+    }
+
     private static boolean offsetAction(ActorWorkload plan, ActionRef ref, String actor,
-            String group, ActorWorkload.OffsetMode mode, int error, Long offset) {
+            String group, ActorWorkload.OffsetMode mode, Long offset) {
         return plan.find(ref).orElse(null) instanceof ActorWorkload.OffsetRequest request
                 && request.actor().equals(actor) && request.group().equals(group) && request.mode() == mode
-                && request.error() == error && (offset == null ? request.offset().isEmpty()
+                && (offset == null ? request.offset().isEmpty()
                         : request.offset().isPresent() && request.offset().getAsLong() == offset);
     }
 

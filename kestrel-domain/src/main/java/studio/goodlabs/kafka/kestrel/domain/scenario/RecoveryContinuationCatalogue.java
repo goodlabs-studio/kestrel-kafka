@@ -25,6 +25,7 @@ final class RecoveryContinuationCatalogue {
     private final List<Action> actions=new ArrayList<>();
     private final List<Step> steps=new ArrayList<>();
     private final List<Assertion> assertions=new ArrayList<>();
+    private final ActionAnswers answers=new ActionAnswers();
     private final WireExpectations wire=new WireExpectations();
     private RecoveryContinuationCatalogue(String topic){this.topic=topic;p=new TopicPartition(topic,0);}
     static Catalogue.Entry instantiate(String id,Map<String,String> args){
@@ -49,7 +50,7 @@ final class RecoveryContinuationCatalogue {
             actors.add(Actor.manualGroupConsumer("reader-reset",resetting));actors.add(Actor.manualGroupConsumer("reader-strict",strict));
             actions.add(new OpenGroupConsumer("reader-reset",ResetPolicy.EARLIEST));actions.add(new PollRecords("reader-reset",range(7,10),0,60000));
             actions.add(new OpenGroupConsumer("reader-strict",ResetPolicy.NONE));actions.add(new PollRecords("reader-strict",List.of(),1,60000));
-            actions.add(new NativeListOffset("reader-reset",0,-2,7,20000));actions.add(new NativeListOffset("reader-reset",0,-1,10,20000));
+            actions.add(new NativeListOffset("reader-reset",0,-2,20000));answers.listOffset(ActionRef.legacy(actions.size()),7);actions.add(new NativeListOffset("reader-reset",0,-1,20000));answers.listOffset(ActionRef.legacy(actions.size()),10);
             actions.add(new Close("reader-strict"));actions.add(new Close("reader-reset"));
             at("observed",false,offsets("observed"),committed("reset-terminal",resetting),committed("strict-terminal",strict));
             assertions.add(new PartitionResponseWindowOracle(KafkaApiKey.of(1),p,"retained","observed",OptionalInt.empty(),1,1));
@@ -59,9 +60,9 @@ final class RecoveryContinuationCatalogue {
             actors.add(Actor.subscribedConsumer("reader"));steps.add(new Step.Mutate(new ClusterMutation.MoveLeader(p,new BrokerId(1))));steps.add(new Step.StartWorkload());actions.add(new Open("writer"));actions.add(new Open("reader"));
             write("before");actions.add(new PollRecords("reader",List.of(new OffsetValue(0,0,"before")),0,45000));
             at("handoff",true,connections("old-live"),offsets("handoff"),new Step.Mutate(new ClusterMutation.MoveLeader(p,new BrokerId(0)),Step.MutationTiming.DURING_WORKLOAD),new Step.Mutate(new ClusterMutation.SetBrokerAvailability(new BrokerId(1),BrokerAvailability.UNAVAILABLE),Step.MutationTiming.DURING_WORKLOAD),connections("old-down"));
-            actions.add(new ProduceAttempt("writer",new ActorWorkload.Record(new Fixed(0),"via-new-leader"),AttemptOutcome.SUCCESS,Set.of(),15000,60000));actions.add(new PollNative("reader",PollMode.CONTAINS_VALUE,"via-new-leader",true,60000));
+            actions.add(new ProduceAttempt("writer",new ActorWorkload.Record(new Fixed(0),"via-new-leader"),15000,60000));answers.outcome(ActionRef.legacy(actions.size()),ActionAnswerOracle.AttemptOutcome.SUCCESS,Set.of());actions.add(new PollNative("reader",PollMode.CONTAINS_VALUE,"via-new-leader",true,60000));
             at("return",true,offsets("moved"),new Step.Mutate(new ClusterMutation.SetBrokerAvailability(new BrokerId(1),BrokerAvailability.AVAILABLE),Step.MutationTiming.DURING_WORKLOAD),offsets("restored"));
-            actions.add(new ProduceAttempt("writer",new ActorWorkload.Record(new Fixed(0),"after-old-returned"),AttemptOutcome.SUCCESS,Set.of(),15000,60000));
+            actions.add(new ProduceAttempt("writer",new ActorWorkload.Record(new Fixed(0),"after-old-returned"),15000,60000));answers.outcome(ActionRef.legacy(actions.size()),ActionAnswerOracle.AttemptOutcome.SUCCESS,Set.of());
             actions.add(new Close("reader"));actions.add(new Close("writer"));at("done",false,offsets("done"));
             assertions.add(new StateInvariantOracle("live old leader sockets close on outage",List.of(new StateInvariant.OpenConnections("old-live",1,Comparison.AT_LEAST,1),new StateInvariant.OpenConnections("old-down",1,Comparison.EXACTLY,0))));
             assertions.add(new PartitionResponseWindowOracle(KafkaApiKey.of(0),p,"handoff","moved",OptionalInt.of(0),0,1));
@@ -98,7 +99,7 @@ final class RecoveryContinuationCatalogue {
             steps.add(new Step.AwaitFaultApplied(raw,Duration.ofSeconds(5)));
             actions.add(new WireProduce("raw",0,10,"accepted",15000)); wire.produce(ActionRef.legacy(actions.size()),0);actions.add(new Close("raw"));
             at("native-fault",false,offsets("native-before"),topology("leader-before"),new Step.Inject(new FaultRule(nativeRule,RequestSelector.of(KafkaApiKey.of(0),topic,0,new Occurrence(1,OccurrenceScope.CLUSTER,2)),RequestPhase.BEFORE_APPLY,new RuleAction.ReturnError(KafkaErrorCode.of(19)))));
-            actions.add(new Open("native"));actions.add(new ProduceAttempt("native",new ActorWorkload.Record(new Fixed(0),"client"),AttemptOutcome.SUCCESS,Set.of(),60000,0));
+            actions.add(new Open("native"));actions.add(new ProduceAttempt("native",new ActorWorkload.Record(new Fixed(0),"client"),60000,0));answers.outcome(ActionRef.legacy(actions.size()),ActionAnswerOracle.AttemptOutcome.SUCCESS,Set.of());
             steps.add(new Step.AwaitFaultApplied(nativeRule,Duration.ofSeconds(60)));
             at("native-done",false,offsets("native-after"),topology("leader-after"));actions.add(new Close("native"));
             at("log",false,new Step.Witness("durable",new StateRequest(new StateQuery.LogRead(p,32,ReadIsolation.READ_UNCOMMITTED),ConsistencyGuarantee.UNORDERED),Step.WitnessTiming.WHEN_REACHED));
@@ -114,6 +115,7 @@ final class RecoveryContinuationCatalogue {
         } else throw new IllegalArgumentException("unknown recovery continuation recipe");
         steps.add(new Step.AwaitWorkload());
         wire.oracle().ifPresent(assertions::add);
+        answers.oracle().ifPresent(assertions::add);
         var scenario=new Scenario(id,new ClusterSpecification(2,List.of(new TopicSpec(topic,1)),KafkaTarget.of(3,7)),Set.of(),steps,assertions,Duration.ofMinutes(7));
         return new Catalogue.Entry(id,"1",description,scenario,params,bound,topic,"",List.of(description),Optional.of(PlanBuilder.legacy(topic,actors,actions)));
     }

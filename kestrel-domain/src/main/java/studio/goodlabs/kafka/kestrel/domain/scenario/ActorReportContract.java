@@ -54,9 +54,9 @@ public final class ActorReportContract {
         if (!actor.equals(receipt.actor()) || !valid) throw new IllegalArgumentException("wrong acknowledgment outcome");
     }
     public static void validateBatchProduce(String actor, List<ProduceEntity> entities, BatchProduceReport.Receipt receipt) {
-        if (!actor.equals(receipt.actor()) || receipt.errors().size()!=entities.size() || entities.stream().anyMatch(e ->
-                !receipt.errors().containsKey(e.partition()) || !e.errors().contains(receipt.errors().get(e.partition()))))
-            throw new IllegalArgumentException("batch Produce result differs from declared entity verdicts");
+        // The receipt answers exactly the entities of the request; what each was answered is the definition's statement (ActionAnswerOracle.BatchProduce).
+        if (!actor.equals(receipt.actor()) || receipt.errors().size()!=entities.size() || entities.stream().anyMatch(e -> !receipt.errors().containsKey(e.partition())))
+            throw new IllegalArgumentException("batch Produce result names other entities than the request");
     }
     /** Java admission supports exactly these actions for now. A completed ordinal is never a substitute for a required receipt. */
     private static boolean additional(Action a) {

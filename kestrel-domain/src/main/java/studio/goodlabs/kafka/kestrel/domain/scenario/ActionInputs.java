@@ -48,9 +48,6 @@ public final class ActionInputs {
     public static Action of(Action action) {
         if (!projectable(action)) throw new IllegalArgumentException(action.getClass().getSimpleName() + " has no inputs-only form");
         if (action instanceof ActorWorkload.Readback readback) return new ActorWorkload.Readback(readback.isolation(), List.of());
-        // The exact Metadata request keeps what it asks (topic, version, deadline, auto-creation, retry) and loses what it expects of the answer.
-        if (action instanceof ActorWorkload.WireMetadata m)
-            return new ActorWorkload.WireMetadata(m.actor(), m.topic(), m.version(), 0, List.of(), List.of(), m.timeoutMillis(), m.allowAutoCreation(), m.retryFreshTransport());
         return action;
     }
 }

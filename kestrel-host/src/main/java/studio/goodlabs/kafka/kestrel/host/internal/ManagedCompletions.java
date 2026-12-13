@@ -83,7 +83,7 @@ final class ManagedCompletions {
                 // group-member control-lane snapshots, a refused commit, exact Metadata and native administration
                 || action instanceof ActorWorkload.AwaitAssignment || action instanceof ActorWorkload.AwaitValues
                 || action instanceof ActorWorkload.BindPartition || action instanceof ActorWorkload.CheckRevocations
-                || action instanceof ActorWorkload.FailedCommit || action instanceof ActorWorkload.CommitConsumed
+                || action instanceof ActorWorkload.CommitAttempt || action instanceof ActorWorkload.CommitConsumed
                 || action instanceof ActorWorkload.CheckConsumerErrors
                 || action instanceof ActorWorkload.ProcessOne || action instanceof ActorWorkload.ShareCoordinatorLookup || action instanceof ActorWorkload.ProtocolProbePair
                 || action instanceof ActorWorkload.OpenRawProducer || action instanceof ActorWorkload.StartRawProduce
@@ -108,11 +108,11 @@ final class ManagedCompletions {
                 for (var receipt : control.receipts()) report.addControlReceipts(control(receipt, form));
             } else if (claim instanceof ProducerOutcomeReport outcomes) {
                 for (var receipt : outcomes.receipts()) {
-                    if (receipt instanceof ProducerOutcomeReport.FailedCommit refused) {
-                        var wire = ActorFailedCommitObservation.newBuilder().setAction(ActionRefs.encode(refused.action(), form)).setError(refused.error())
+                    if (receipt instanceof ProducerOutcomeReport.CommitAttempt refused) {
+                        var wire = ActorCommitAttemptObservation.newBuilder().setAction(ActionRefs.encode(refused.action(), form)).setError(refused.error())
                                 .setReturnedBeforeDeadline(refused.returnedBeforeDeadline());
                         refused.kafkaCode().ifPresent(wire::setKafkaErrorCode);
-                        actor(actors, refused.actor()).addFailedCommits(wire);
+                        actor(actors, refused.actor()).addCommitAttempts(wire);
                         continue;
                     }
                     if (receipt instanceof ProducerOutcomeReport.StagedOffset staged) {

@@ -23,7 +23,7 @@ final class OutageCatalogue {
     static final String ACKS="produce.acknowledgment-modes";
     static final List<String> IDS=List.of(CRASH,DOWN,MIXED,THROTTLE,ABANDON,ACKS);
     private static final Fragment.Parameter TOPIC=Fragment.Parameter.string("topic","[A-Za-z][A-Za-z0-9_-]{0,63}",Optional.of("orders"));
-    private final String topic; private final TopicPartition p; private final List<Actor> actors=new ArrayList<>();private final List<Action> actions=new ArrayList<>();private final List<Step> steps=new ArrayList<>();private final List<Assertion> assertions=new ArrayList<>();
+    private final String topic; private final TopicPartition p; private final List<Actor> actors=new ArrayList<>();private final List<Action> actions=new ArrayList<>();private final List<Step> steps=new ArrayList<>();private final List<Assertion> assertions=new ArrayList<>(); private final ActionAnswers answers=new ActionAnswers();
     private OutageCatalogue(String topic){this.topic=topic;p=new TopicPartition(topic,0);}
     static Catalogue.Entry instantiate(String id,String revision,Map<String,String> args){return new OutageCatalogue(Fragment.binding(List.of(TOPIC),args).apply("${topic}")).build(id,revision);}
     private Catalogue.Entry build(String id,String revision){
@@ -52,6 +52,7 @@ final class OutageCatalogue {
         assertions.add(new StateInvariantOracle("applied before crash and no second append",List.of(new StateInvariant.EndOffset("applied",p,Comparison.EXACTLY,2),new StateInvariant.EndOffset("before-election",p,Comparison.EXACTLY,2),new StateInvariant.EndOffset("end",p,Comparison.EXACTLY,2))));
         assertions.add(new LogValuesOracle("log",p,List.of("before","ambiguous"),Set.of()));
         String description="An actual applied idempotent Produce answer is held and lost on leader crash. While the old leader remains unavailable, a new connection is refused and the native operation remains outstanding. Election then allows the same producer to acknowledge and the same consumer to read the record; independent log and topology prove exact once.";
+        answers.oracle().ifPresent(assertions::add);
         var scenario=new Scenario(id,new ClusterSpecification(2,List.of(new TopicSpec(topic,1)),KafkaTarget.of(3,7)),Set.of(),steps,assertions,Duration.ofMinutes(6));return new Catalogue.Entry(id,"1",description,scenario,List.of(TOPIC),Map.of("topic",topic),topic,"",List.of(description),Optional.of(PlanBuilder.legacy(topic,actors,actions)));
     }
     /** Revision 2. Revision 1 waited for each written value with a fixed twenty-second window; it is retired (see the catalogue revision lifecycle in remote-catalogue.md). */
@@ -96,14 +97,15 @@ final class OutageCatalogue {
         steps.add(new Step.Mutate(new ClusterMutation.MoveLeader(p,new BrokerId(1))));steps.add(new Step.StartWorkload());
         actions.add(new Open("writer"));actions.add(new Open("probe"));actions.add(new Produce("writer",List.of(record("before")),45000));
         at("outage",false,stats("before-refusal"),offset("before-outage"),new Step.Mutate(new ClusterMutation.SetBrokerAvailability(new BrokerId(1),BrokerAvailability.UNAVAILABLE)));
-        actions.add(new WireMetadata("probe",topic,9,0,List.of(new MetadataPartition(0,0,OptionalInt.of(1),List.of(),List.of())),List.of(),10000,false,true));actions.add(new Close("probe"));
-        actions.add(new ProduceAttempt("writer",record("during-outage"),AttemptOutcome.FAILURE,Set.of(),8000,0,topic));
+        actions.add(new WireMetadata("probe",topic,9,10000,false,true));answers.metadata(ActionRef.legacy(actions.size()),0,List.of(new ActionAnswerOracle.MetadataPartition(0,0,OptionalInt.of(1),List.of(),List.of())),List.of());actions.add(new Close("probe"));
+        actions.add(new ProduceAttempt("writer",record("during-outage"),8000,0,topic));answers.outcome(ActionRef.legacy(actions.size()),ActionAnswerOracle.AttemptOutcome.FAILURE,Set.of());
         at("restore",false,stats("after-refusal"),offset("after-outage"),new Step.Mutate(new ClusterMutation.SetBrokerAvailability(new BrokerId(1),BrokerAvailability.AVAILABLE)));
-        actions.add(new ProduceAttempt("writer",record("after-recovery"),AttemptOutcome.SUCCESS,Set.of(),20000,60000,topic));
+        actions.add(new ProduceAttempt("writer",record("after-recovery"),20000,60000,topic));answers.outcome(ActionRef.legacy(actions.size()),ActionAnswerOracle.AttemptOutcome.SUCCESS,Set.of());
         actions.add(new Close("writer"));steps.add(new Step.AwaitWorkload());steps.add(new Step.Witness("end",new StateRequest(new StateQuery.PartitionOffsets(Set.of(p)),ConsistencyGuarantee.AT_LEAST_FRONTIER),Step.WitnessTiming.AFTER_WORKLOAD));steps.add(new Step.Witness("log",StateRequest.unordered(new StateQuery.LogRead(p,3,ReadIsolation.READ_UNCOMMITTED)),Step.WitnessTiming.AFTER_WORKLOAD));
         assertions.add(new ConnectionRejectionOracle("before-refusal","after-refusal",1,1));assertions.add(new PartitionRequestWindowOracle(KafkaApiKey.of(0),p,"before-outage","after-outage",0,0));
         assertions.add(new StateInvariantOracle("no append while leader is unavailable",List.of(new StateInvariant.EndOffset("before-outage",p,Comparison.EXACTLY,1),new StateInvariant.EndOffset("after-outage",p,Comparison.EXACTLY,1),new StateInvariant.EndOffset("end",p,Comparison.EXACTLY,2))));assertions.add(new LogValuesOracle("log",p,List.of("before","after-recovery"),Set.of()));
         String description="An unavailable partition leader is not substituted by a reachable bootstrap broker. A fresh exact Metadata v9 read still succeeds within ten seconds; native Produce fails within its eight-second budget; backend connection refusal and absence of any selected Produce prove the outage; the same producer recovers when the leader returns.";
+        answers.oracle().ifPresent(assertions::add);
         var scenario=new Scenario(DOWN,new ClusterSpecification(2,List.of(new TopicSpec(topic,1)),KafkaTarget.of(3,7)),Set.of(),steps,assertions,Duration.ofMinutes(5));return new Catalogue.Entry(DOWN,"1",description,scenario,List.of(TOPIC),Map.of("topic",topic),topic,"",List.of(description),Optional.of(PlanBuilder.legacy(topic,actors,actions)));
     }
     private Catalogue.Entry throttle(){
@@ -116,10 +118,10 @@ final class OutageCatalogue {
             // No other actor is active on this retained route; scope partition requests, named Metadata by topic.
             var selector=new RequestSelector(KafkaApiKey.of(key),Optional.of(topic),key==3?Optional.empty():Optional.of(0),new Occurrence(1,OccurrenceScope.CLUSTER));
             at(before,false,offset(before),new Step.Inject(new FaultRule(rule,selector,RequestPhase.BEFORE_SEND,new RuleAction.PatchResponse(List.of(new ResponsePatch.SetThrottle(millis))))));
-            actions.add(new WireThrottleProbe("probe",api,0,version,api==ThrottleApi.PRODUCE?"t"+millis:"",OptionalInt.of(millis),20000));at(after,false,offset(after));
+            actions.add(new WireThrottleProbe("probe",api,0,version,api==ThrottleApi.PRODUCE?"t"+millis:"",20000));answers.throttle(ActionRef.legacy(actions.size()),millis);at(after,false,offset(after));
             assertions.add(new AppliedResponseOracle(rule,KafkaApiKey.of(key),p,before,after,0,OptionalInt.of(version)));
         }
-        actions.add(new WireThrottleProbe("probe",ThrottleApi.METADATA,0,12,"",OptionalInt.empty(),20000));actions.add(new Close("probe"));
+        actions.add(new WireThrottleProbe("probe",ThrottleApi.METADATA,0,12,"",20000));answers.throttleObserved(ActionRef.legacy(actions.size()));actions.add(new Close("probe"));
         actions.add(new Open("writer"));actions.add(new Produce("writer",List.of(record("warm")),45000));var moderate=new RuleId("native-moderate");
         at("native-before",false,offset("native-before"),new Step.Inject(new FaultRule(moderate,RequestSelector.of(KafkaApiKey.of(0),topic,0,new Occurrence(1,OccurrenceScope.CLUSTER)),RequestPhase.BEFORE_SEND,new RuleAction.PatchResponse(List.of(new ResponsePatch.SetThrottle(1500))))));
         actions.add(new NativeTimedProduce("writer",0,"throttled",0,OptionalInt.empty(),OptionalInt.empty(),20000));
@@ -128,6 +130,7 @@ final class OutageCatalogue {
         actions.add(new Close("writer"));steps.add(new Step.AwaitWorkload());steps.add(new Step.Witness("native-after",new StateRequest(new StateQuery.PartitionOffsets(Set.of(p)),ConsistencyGuarantee.AT_LEAST_FRONTIER),Step.WitnessTiming.AFTER_WORKLOAD));steps.add(new Step.Witness("log",StateRequest.unordered(new StateQuery.LogRead(p,8,ReadIsolation.READ_UNCOMMITTED)),Step.WitnessTiming.AFTER_WORKLOAD));
         assertions.add(new AppliedResponseOracle(moderate,KafkaApiKey.of(0),p,"native-before","native-after",0,OptionalInt.empty()));assertions.add(new StateInvariantOracle("all writes retained",List.of(new StateInvariant.EndOffset("native-after",p,Comparison.EXACTLY,7))));assertions.add(new LogValuesOracle("log",p,List.of("seed","t1234","t2147483647","warm","throttled","after-throttle","after-lift"),Set.of()));
         String description="Exact Produce v7, Fetch v12 and Metadata v12 responses relay the moderate and maximum int32 throttle fields on a retained connection. A native producer observes 1500 ms and honours it on its next acknowledged record, then returns below the original one-second bound.";
+        answers.oracle().ifPresent(assertions::add);
         var scenario=new Scenario(THROTTLE,new ClusterSpecification(2,List.of(new TopicSpec(topic,1)),KafkaTarget.of(3,7)),Set.of(),steps,assertions,Duration.ofMinutes(6));return new Catalogue.Entry(THROTTLE,"1",description,scenario,List.of(TOPIC),Map.of("topic",topic),topic,"",List.of(description),Optional.of(PlanBuilder.legacy(topic,actors,actions)));
     }
     private Catalogue.Entry mixed(){
@@ -135,18 +138,19 @@ final class OutageCatalogue {
         actors.add(Actor.wire("retained"));actors.add(Actor.wire("retry"));
         for(var q:List.of(p,moved,transientP))steps.add(new Step.Mutate(new ClusterMutation.MoveLeader(q,new BrokerId(0))));
         steps.add(new Step.StartWorkload());actions.add(new Open("retained"));actions.add(new WireConnect("retained",0,20000));
-        for(var q:List.of(p,moved,transientP))actions.add(new WireMetadata("retained",q.topic(),9,0,List.of(new MetadataPartition(0,0,OptionalInt.of(0),List.of(),List.of())),List.of(),20000,false));
-        for(var q:List.of(p,moved,transientP))actions.add(new WireBatchProduce("retained",7,-1,List.of(new ProduceEntity(q,"warm",Set.of(0))),20000));
+        for(var q:List.of(p,moved,transientP)){actions.add(new WireMetadata("retained",q.topic(),9,20000,false));answers.metadata(ActionRef.legacy(actions.size()),0,List.of(new ActionAnswerOracle.MetadataPartition(0,0,OptionalInt.of(0),List.of(),List.of())),List.of());}
+        for(var q:List.of(p,moved,transientP)){actions.add(new WireBatchProduce("retained",7,-1,List.of(new ProduceEntity(q,"warm")),20000));answers.batch(ActionRef.legacy(actions.size()),ActionAnswers.entity(q,Set.of(0)));}
         at("arm",false,offsets("before",all),new Step.Mutate(new ClusterMutation.MoveLeader(moved,new BrokerId(1))),new Step.Inject(new FaultRule(rule,RequestSelector.of(KafkaApiKey.of(0),transientP.topic(),0,new Occurrence(1,OccurrenceScope.CLUSTER)),RequestPhase.BEFORE_SEND,new RuleAction.PatchResponse(List.of(new ResponsePatch.SetPartitionError(transientP.topic(),0,KafkaErrorCode.of(19)))))));
-        int ordinal=actions.size()+1;actions.add(new WireBatchProduce("retained",7,-1,List.of(new ProduceEntity(p,"mixed",Set.of(0)),new ProduceEntity(moved,"mixed",Set.of(5,6)),new ProduceEntity(transientP,"mixed",Set.of(19))),30000));
+        int ordinal=actions.size()+1;actions.add(new WireBatchProduce("retained",7,-1,List.of(new ProduceEntity(p,"mixed"),new ProduceEntity(moved,"mixed"),new ProduceEntity(transientP,"mixed")),30000));answers.batch(ActionRef.legacy(actions.size()),ActionAnswers.entity(p,Set.of(0)),ActionAnswers.entity(moved,Set.of(5,6)),ActionAnswers.entity(transientP,Set.of(19)));
         at("mixed",false,offsets("mixed",all));
-        actions.add(new Open("retry"));actions.add(new WireConnect("retry",0,20000,moved.topic()));int retryOrdinal=actions.size()+1;actions.add(new WireBatchProduce("retry",7,-1,List.of(new ProduceEntity(moved,"retried",Set.of(0))),10000));
+        actions.add(new Open("retry"));actions.add(new WireConnect("retry",0,20000,moved.topic()));int retryOrdinal=actions.size()+1;actions.add(new WireBatchProduce("retry",7,-1,List.of(new ProduceEntity(moved,"retried")),10000));answers.batch(ActionRef.legacy(actions.size()),ActionAnswers.entity(moved,Set.of(0)));
         actions.add(new Close("retry"));actions.add(new Close("retained"));steps.add(new Step.AwaitWorkload());steps.add(new Step.Witness("final",new StateRequest(new StateQuery.PartitionOffsets(all),ConsistencyGuarantee.AT_LEAST_FRONTIER),Step.WitnessTiming.AFTER_WORKLOAD));
         assertions.add(new BatchProduceOracle("retained",ActionRef.legacy(ordinal),"before","mixed",0,7,-1,all));assertions.add(new BatchProduceOracle("retry",ActionRef.legacy(retryOrdinal),"mixed","final",1,7,-1,Set.of(moved)));
         assertions.add(new PartitionRequestWindowOracle(KafkaApiKey.of(0),p,"before","final",1,1));assertions.add(new FaultResultOracle(rule,KafkaApiKey.of(0),RequestPhase.BEFORE_SEND,Optional.of(transientP),OptionalInt.of(19)));
         assertions.add(new StateInvariantOracle("per-entity independent extents",List.of(new StateInvariant.EndOffset("before",p,Comparison.EXACTLY,1),new StateInvariant.EndOffset("before",moved,Comparison.EXACTLY,1),new StateInvariant.EndOffset("before",transientP,Comparison.EXACTLY,1),new StateInvariant.EndOffset("mixed",p,Comparison.EXACTLY,2),new StateInvariant.EndOffset("mixed",moved,Comparison.EXACTLY,1),new StateInvariant.EndOffset("final",p,Comparison.EXACTLY,2),new StateInvariant.EndOffset("final",moved,Comparison.EXACTLY,2))));
         for(var q:List.of(p,moved)){String name=q.equals(p)?"healthy-log":"moved-log";steps.add(new Step.Witness(name,StateRequest.unordered(new StateQuery.LogRead(q,3,ReadIsolation.READ_UNCOMMITTED)),Step.WitnessTiming.AFTER_WORKLOAD));assertions.add(new LogValuesOracle(name,q,List.of("warm",q.equals(p)?"mixed":"retried"),Set.of()));}
         String description="One exact Produce carries three topics. Its unsplit backend response reports success, a stale leader error and a patched transient replication error; the actual client response must match every entity. Only the stale entity is retried on its newly advertised leader.";
+        answers.oracle().ifPresent(assertions::add);
         var scenario=new Scenario(MIXED,new ClusterSpecification(2,List.of(new TopicSpec(topic,1),new TopicSpec(moved.topic(),1),new TopicSpec(transientP.topic(),1)),KafkaTarget.of(3,7)),Set.of(),steps,assertions,Duration.ofMinutes(5));return new Catalogue.Entry(MIXED,"1",description,scenario,List.of(TOPIC),Map.of("topic",topic),topic,"",List.of(description),Optional.of(PlanBuilder.legacy(topic,actors,actions)));
     }
     private Step.Witness offsets(String name,Set<TopicPartition> partitions){return new Step.Witness(name,new StateRequest(new StateQuery.PartitionOffsets(partitions),ConsistencyGuarantee.AT_LEAST_FRONTIER),Step.WitnessTiming.WHEN_REACHED);}

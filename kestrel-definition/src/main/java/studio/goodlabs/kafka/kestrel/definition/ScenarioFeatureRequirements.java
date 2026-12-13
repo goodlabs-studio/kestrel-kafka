@@ -60,6 +60,8 @@ public final class ScenarioFeatureRequirements {
     public static final String EXACT_WIRE_VERSIONS = "scenario.exact-wire-versions.v1";
     /** The exact-wire responses a typed plan declares. */
     public static final String ACTOR_WIRE_RESPONSE = "scenario.actor-wire-response.v1";
+    /** What a definition requires of the answer to its client operations that have one (#525, S21): stated once, in an assertion, never in the request. */
+    public static final String ACTION_ANSWERS = "scenario.action-answers.v1";
 
     private record Definition(Scenario scenario, Optional<ActorWorkload> actorWorkload, List<List<Step>> branches, List<Step> steps) {
         Definition(Scenario scenario, Optional<ActorWorkload> actorWorkload) {
@@ -99,6 +101,7 @@ public final class ScenarioFeatureRequirements {
         if (actorWorkload.map(w -> !studio.goodlabs.kafka.kestrel.domain.scenario.ExactWireVersions.of(w).isEmpty()).orElse(false)) features.add(EXACT_WIRE_VERSIONS);
         if (actorWorkload.map(w -> w.operations().stream().anyMatch(x -> studio.goodlabs.kafka.kestrel.domain.scenario.ActorReadAdmission.kind(x) != null)).orElse(false)) features.add(ACTOR_READ);
         if (actorWorkload.map(w -> w.operations().stream().anyMatch(x -> studio.goodlabs.kafka.kestrel.domain.scenario.ActorWireAdmission.kind(x) != null)).orElse(false)) features.add(ACTOR_WIRE_RESPONSE);
+        if (scenario.assertions().stream().anyMatch(studio.goodlabs.kafka.kestrel.domain.assertion.ActionAnswerOracle.class::isInstance)) features.add(ACTION_ANSWERS);
         if (actorWorkload.map(w -> w.operations().stream().anyMatch(x -> x instanceof ActorWorkload.Produce || x instanceof ActorWorkload.SeedRecord)).orElse(false)
                 || scenario.assertions().stream().anyMatch(studio.goodlabs.kafka.kestrel.domain.assertion.ClientOperationOracle.class::isInstance)) features.add(CLIENT_OPERATION_RECEIPTS);
         if (actorWorkload.map(studio.goodlabs.kafka.kestrel.domain.scenario.ClientOperationAdmission::movesTransaction).orElse(false)) features.add(TRANSACTION_RECEIPTS);
@@ -256,7 +259,7 @@ public final class ScenarioFeatureRequirements {
     private static boolean requiresCoordinatorDiscovery(Definition e){return e.scenario().assertions().stream().anyMatch(a->a instanceof CoordinatorLookupOracle || a instanceof CoordinatorInitOracle) || e.actorWorkload().map(w->w.operations().stream().anyMatch(a->a instanceof ActorWorkload.LookupCoordinator || a instanceof ActorWorkload.InitAtCoordinator)).orElse(false);}
     private static boolean requiresTransactionCoordinator(Definition e) {return e.scenario().assertions().stream().anyMatch(a->a instanceof TransactionCoordinatorRecoveryOracle || a instanceof CoordinatorRouteOracle x && x.transactional()) || e.steps().stream().anyMatch(s->s instanceof Step.Witness w && w.request().query() instanceof studio.goodlabs.kafka.kestrel.domain.state.StateQuery.Topology t && !t.transactionalIds().isEmpty());}
     private static boolean requiresMultiTopicReadback(Definition e) {return e.actorWorkload().map(w->w.operations().stream().anyMatch(ActorWorkload.ReadTopics.class::isInstance)).orElse(false);}
-    private static boolean requiresTransactionRecovery(Definition entry) { return entry.actorWorkload().map(ActorWorkload::requiresTransactionRecovery).orElse(false) || entry.scenario().assertions().stream().anyMatch(a->a instanceof TransactionRequestOracle t && t.faultError().isPresent()); }
+    private static boolean requiresTransactionRecovery(Definition entry) { return entry.actorWorkload().map(ActorWorkload::requiresTransactionRecovery).orElse(false) || entry.scenario().assertions().stream().anyMatch(a->a instanceof TransactionRequestOracle t && t.faultError().isPresent() || a instanceof studio.goodlabs.kafka.kestrel.domain.assertion.ActionAnswerOracle o && o.answers().stream().anyMatch(x->x instanceof studio.goodlabs.kafka.kestrel.domain.assertion.ActionAnswerOracle.CommitAttempt c && c.error().isPresent())); }
     private static boolean requiresOutcomes(Definition entry) { return entry.actorWorkload().map(p->p.requiresOutcomes()).orElse(false) || entry.scenario().assertions().stream().anyMatch(a->a instanceof LogValuesOracle || a instanceof TransactionRequestOracle t && !t.afterWitness().isEmpty()); }
     private static boolean requiresGroupWire(Definition entry) {
         return entry.actorWorkload().map(p->p.requiresGroupWire()).orElse(false) || entry.scenario().assertions().stream().anyMatch(a->a instanceof GroupTrafficOracle);

@@ -29,7 +29,7 @@ class TopicLifecycleTest {
         assertThrows(IllegalArgumentException.class,()->new PollRecords("reader",List.of(new OffsetValue(0,0,"a"),new OffsetValue(0,1,"a")),0,1000,false,true));
     }
     @Test void theMissingTopicQuietWindowAllowsClusterDiscoveryAndNothingElse(){
-        var oracles=Catalogue.instantiate(TopicLifecycleCatalogue.MISSING,"1",Map.of()).definition().scenario().assertions().stream().filter(RequestApiAllowlistOracle.class::isInstance).map(RequestApiAllowlistOracle.class::cast).toList();
+        var oracles=Catalogue.instantiate(TopicLifecycleCatalogue.MISSING,"2",Map.of()).definition().scenario().assertions().stream().filter(RequestApiAllowlistOracle.class::isInstance).map(RequestApiAllowlistOracle.class::cast).toList();
         assertEquals(1,oracles.size());
         // Metadata, ApiVersions and DescribeCluster: no data, group or resource-mutating API may appear in the window.
         assertEquals(List.of(3,18,60),oracles.get(0).allowed().stream().map(k->(int)k.value()).toList());

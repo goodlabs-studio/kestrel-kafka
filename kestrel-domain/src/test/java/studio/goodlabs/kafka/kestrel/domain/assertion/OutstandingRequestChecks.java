@@ -80,7 +80,7 @@ public final class OutstandingRequestChecks {
         var writer=Actor.producer("writer",1);var open=new OpenRawProducer("writer");var start=new StartRawProduce("writer",0,"A",2000,5000);var await=new AwaitRawProduce("writer",ActionRef.legacy(2),7,10000);var verify=new CheckRawConnection("writer",ActionRef.legacy(2));var close=new Close("writer");
         check(PlanBuilder.legacy("t",List.of(writer),List.of(open,start,await,verify,close)).operations().size()==5);
         reject(()->PlanBuilder.legacy("t",List.of(writer),List.of(open,start,close)));reject(()->PlanBuilder.legacy("t",List.of(writer),List.of(open,start,await,close)));reject(()->PlanBuilder.legacy("t",List.of(writer),List.of(open,start,new AwaitRawProduce("writer",ActionRef.legacy(1),7,10000),verify,close)));reject(()->PlanBuilder.legacy("t",List.of(writer),List.of(new Open("writer"),start,await,verify,close)));
-        reject(()->new MemberRequest("old",MemberOperation.HEARTBEAT,"old","",0,false,1000));reject(()->new MemberRequest("old",MemberOperation.LEAVE,"old","other",0,false,1000));reject(()->new StartRawProduce("writer",0,"A",5000,5000));
+        reject(()->new MemberRequest("old",MemberOperation.HEARTBEAT,"old","",false,1000));reject(()->new MemberRequest("old",MemberOperation.LEAVE,"old","other",false,1000));reject(()->new StartRawProduce("writer",0,"A",5000,5000));
     }
     private static void acknowledgments(){
         var o=new WireAcksOracle("writer",ActionRef.legacy(1),"before","after",P,0,7,1,false);var w=Map.of("before",extent(0),"after",extent(4));var p=new WireAcksReport(List.of(new WireAcksReport.Receipt("writer",ActionId.legacy(1),true,OptionalInt.of(0),"")));

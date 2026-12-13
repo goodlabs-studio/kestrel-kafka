@@ -4631,7 +4631,7 @@ class HostContractTest {
         for (var retired : List.of(Map.entry("produce.after-apply-response-loss-retry", "1"), Map.entry("produce.after-apply-response-loss-retry", "2"),
                 Map.entry("transaction.commit-abort-record-visibility", "1"), Map.entry("produce.after-apply-response-loss-retry", "7"),
                 Map.entry("produce.after-apply-response-loss-retry", "8"), Map.entry("transaction.commit-abort-record-visibility", "4"),
-                Map.entry("consumer.offset-commit-after-apply-timeout", "2"), Map.entry("consumer.partial-offset-commit", "1"),
+                Map.entry("consumer.offset-commit-after-apply-timeout", "2"), Map.entry("consumer.partial-offset-commit", "2"),
                 Map.entry("produce.after-apply-response-loss-retry", "9"), Map.entry("produce.held-head-pipeline", "2"))) {
             assertThat(list).noneMatch(s -> s.getId().equals(retired.getKey()) && s.getRevision().equals(retired.getValue()));
             assertThat(refusedWith(() -> principal.catalogue.instantiateScenario(RemoteProto.InstantiateScenarioRequest.newBuilder().addRequiredFeatures("scenario.workload-contract.v1")
@@ -4785,12 +4785,12 @@ class HostContractTest {
 
     @Test
     void nativeProducerDefinitionsRequireExplicitFeatureNegotiation() {
-        var request=RemoteProto.InstantiateScenarioRequest.newBuilder().addRequiredFeatures("scenario.workload-contract.v1").setId("produce.delivery-timeout-outage").setRevision("1")
-                .addRequiredFeatures("scenario.actor-workload.v1").addRequiredFeatures("scenario.action-ids.v1").addRequiredFeatures(ACTOR_REPORT_FEATURE).addRequiredFeatures("scenario.producer-outcomes.v1");
+        var request=RemoteProto.InstantiateScenarioRequest.newBuilder().addRequiredFeatures("scenario.workload-contract.v1").setId("produce.delivery-timeout-outage").setRevision("2")
+                .addRequiredFeatures("scenario.actor-workload.v1").addRequiredFeatures("scenario.action-ids.v1").addRequiredFeatures(ACTOR_REPORT_FEATURE).addRequiredFeatures("scenario.producer-outcomes.v1").addRequiredFeatures("scenario.action-answers.v1");
         assertThat(refusedWith(()->principal.catalogue.instantiateScenario(request.build()))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED);
         var entry=principal.catalogue.instantiateScenario(request.addRequiredFeatures("scenario.native-producer.v1").build());
         var validate=RemoteProto.ValidateScenarioRequest.newBuilder().setDefinition(entry.getDefinition()).addRequiredFeatures("scenario.workload-contract.v1")
-                .addRequiredFeatures("scenario.actor-workload.v1").addRequiredFeatures("scenario.action-ids.v1").addRequiredFeatures(ACTOR_REPORT_FEATURE).addRequiredFeatures("scenario.producer-outcomes.v1");
+                .addRequiredFeatures("scenario.actor-workload.v1").addRequiredFeatures("scenario.action-ids.v1").addRequiredFeatures(ACTOR_REPORT_FEATURE).addRequiredFeatures("scenario.producer-outcomes.v1").addRequiredFeatures("scenario.action-answers.v1");
         assertThat(refusedWith(()->principal.scenarios.validateScenario(validate.build()))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED);
         assertThat(principal.scenarios.validateScenario(validate.addRequiredFeatures("scenario.native-producer.v1").build()).getDefinitionDigest()).isEqualTo(entry.getDefinitionDigest());
         assertThat(backend.sessions).isEmpty();
@@ -4982,7 +4982,7 @@ class HostContractTest {
     void aDefinitionThatDeclaresAPartitionedOffsetRequestMustJudgeItAndStateItsAnswers() {
         var features = principal.host.getCapabilities(RemoteProto.GetCapabilitiesRequest.getDefaultInstance()).getSupportedFeaturesList();
         var entry = principal.catalogue.instantiateScenario(RemoteProto.InstantiateScenarioRequest.newBuilder().addRequiredFeatures("scenario.workload-contract.v1")
-                .setId("consumer.partial-offset-commit").setRevision("3").addAllRequiredFeatures(features).build());
+                .setId("consumer.partial-offset-commit").setRevision("4").addAllRequiredFeatures(features).build());
         var definition = entry.getDefinition();
         assertThat(validate(definition, features).getDefinitionDigest()).isEqualTo(entry.getDefinitionDigest());
         assertThat(entry.getRequiredFeatureIdsList()).contains("scenario.partitioned-offsets.v1");
@@ -6766,6 +6766,44 @@ class HostContractTest {
             assertThat(refusedWith(() -> principal.scenarios.validateScenario(validate))).as(why).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
         });
         principal.scenarios.validateScenario(RemoteProto.ValidateScenarioRequest.newBuilder().setDefinition(base.toBuilder().addAssertions(states.apply(3, produce)).build())
+                .addRequiredFeatures("scenario.workload-contract.v1").addAllRequiredFeatures(features).build());
+    }
+
+    /**
+     * #525, S21: the operations that have an answer (native offset lookups, member and offset requests, epoch lookups, exact Metadata, topic administration, throttle
+     * probes, batched Produce, Produce attempts, commit attempts and consumer errors) are requests and nothing else. What each must answer is the definition's
+     * ActionAnswerAssertion, exactly once, in the kind of the operation: a definition that declares one without stating it, states another kind, states one for an action
+     * that has none or states it twice is refused before any run.
+     */
+    @Test
+    void c273_anOperationWithAnAnswerHoldsNoExpectationAndTheDefinitionMustStateItExactlyOnceInItsKind() {
+        var probe = RemoteProto.ActorRef.newBuilder().setActor("probe");
+        var plan = RemoteProto.ActorWorkload.newBuilder().setTopic("t")
+                .addActors(RemoteProto.WorkloadActor.newBuilder().setId("probe").setRole(RemoteProto.WorkloadActorRole.WORKLOAD_ACTOR_ROLE_WIRE))
+                .addActions(RemoteProto.ActorAction.newBuilder().setOpen(probe))
+                .addActions(RemoteProto.ActorAction.newBuilder().setWireMetadata(RemoteProto.ActorWireMetadata.newBuilder().setActor("probe").setTopic("t").setVersion(12).setTimeoutMillis(1000)))
+                .addActions(RemoteProto.ActorAction.newBuilder().setClose(probe)).build();
+        java.util.function.BiFunction<Integer, java.util.function.Consumer<RemoteProto.ActionAnswer.Builder>, RemoteProto.ScenarioAssertion> states = (ordinal, kind) -> {
+            var answer = RemoteProto.ActionAnswer.newBuilder().setAction(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.ActionRef.newBuilder().setOrdinal(ordinal));
+            kind.accept(answer);
+            return RemoteProto.ScenarioAssertion.newBuilder().setActionAnswer(RemoteProto.ActionAnswerAssertion.newBuilder().addAnswers(answer)).build();
+        };
+        java.util.function.Consumer<RemoteProto.ActionAnswer.Builder> metadata = a -> a.setMetadata(RemoteProto.MetadataAnswer.newBuilder().setTopicError(0));
+        java.util.function.Consumer<RemoteProto.ActionAnswer.Builder> listOffset = a -> a.setListOffset(1);
+        var features = java.util.List.of("scenario.actor-workload.v1", "scenario.action-ids.v1", ACTOR_REPORT_FEATURE, "scenario.action-answers.v1", "scenario.wire-metadata.v1",
+                "scenario.protocol-actors.v1", EXACT_WIRE_VERSIONS_FEATURE);
+        var base = definition("c273").addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep())
+                .setWorkload(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.WorkloadContract.newBuilder().setActorPlan(plan)).build();
+        var refused = java.util.Map.of(
+                "no answer", base,
+                "another kind", base.toBuilder().addAssertions(states.apply(2, listOffset)).build(),
+                "an action that has no answer", base.toBuilder().addAssertions(states.apply(2, metadata)).addAssertions(states.apply(1, metadata)).build(),
+                "two statements for one operation", base.toBuilder().addAssertions(states.apply(2, metadata)).addAssertions(states.apply(2, metadata)).build());
+        refused.forEach((why, definition) -> {
+            var validate = RemoteProto.ValidateScenarioRequest.newBuilder().setDefinition(definition).addRequiredFeatures("scenario.workload-contract.v1").addAllRequiredFeatures(features).build();
+            assertThat(refusedWith(() -> principal.scenarios.validateScenario(validate))).as(why).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        });
+        principal.scenarios.validateScenario(RemoteProto.ValidateScenarioRequest.newBuilder().setDefinition(base.toBuilder().addAssertions(states.apply(2, metadata)).build())
                 .addRequiredFeatures("scenario.workload-contract.v1").addAllRequiredFeatures(features).build());
     }
 
@@ -10569,10 +10607,13 @@ class HostContractTest {
         var plan = RemoteProto.ActorWorkload.newBuilder().setTopic("t")
                 .addActors(RemoteProto.WorkloadActor.newBuilder().setId("probe").setRole(RemoteProto.WorkloadActorRole.WORKLOAD_ACTOR_ROLE_WIRE))
                 .addActions(boundAction("open-probe").setOpen(RemoteProto.ActorRef.newBuilder().setActor("probe")))
-                .addActions(boundAction("ask").setWireMetadata(RemoteProto.ActorWireMetadata.newBuilder().setActor("probe").setTopic("t").setVersion(12).setExpectedTopicError(0)
-                        .addPartitions(RemoteProto.MetadataPartitionExpectation.newBuilder().setPartition(0).setErrorCode(0)).setTimeoutMillis(5000)))
+                .addActions(boundAction("ask").setWireMetadata(RemoteProto.ActorWireMetadata.newBuilder().setActor("probe").setTopic("t").setVersion(12).setTimeoutMillis(5000)))
                 .addActions(boundAction("close-probe").setClose(RemoteProto.ActorRef.newBuilder().setActor("probe")));
+        // what the answer must show is the definition's statement of it, never the request's: the topic exists, without error, with its one partition
+        var answer = RemoteProto.ActionAnswer.newBuilder().setAction(idRef("ask")).setMetadata(RemoteProto.MetadataAnswer.newBuilder().setTopicError(0)
+                .addPartitions(RemoteProto.MetadataPartitionExpectation.newBuilder().setPartition(0).setErrorCode(0)));
         return definition(name).addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep())
+                .addAssertions(RemoteProto.ScenarioAssertion.newBuilder().setActionAnswer(RemoteProto.ActionAnswerAssertion.newBuilder().addAnswers(answer)))
                 .setWorkload(RemoteProto.WorkloadContract.newBuilder().setActorPlan(plan)).build();
     }
 
@@ -10583,7 +10624,7 @@ class HostContractTest {
     }
 
     @Test
-    void c254_anExactMetadataRequestIsHandedToABindingAsInputsOnlyAndTheAnswerItReportsIsJudgedAgainstWhatTheEngineKeptAndAnOmittedAnswerIsNeverAPass() {
+    void c254_anExactMetadataRequestIsHandedToABindingAsInputsOnlyAndTheAnswerItReportsIsJudgedAgainstWhatTheDefinitionStatesAndAnOmittedAnswerIsNeverAPass() {
         var declaration = RemoteProto.BindingDeclaration.newBuilder().addOperations("open").addOperations("wire_metadata").addOperations("close")
                 .setImplementationName("metadata-probe").setImplementationVersion("1.0.0");
         java.util.function.Function<java.util.function.Function<RemoteProto.BindingInvoke, RemoteProto.ActorCompletionReport>, RemoteProto.Run> run = observe -> {
@@ -10603,15 +10644,13 @@ class HostContractTest {
         assertThat(handed).hasSize(1);
         assertThat(handed.get(0).getTopic()).isEqualTo("t");
         assertThat(handed.get(0).getVersion()).isEqualTo(12);
-        assertThat(handed.get(0).hasExpectedTopicError()).isFalse();
-        assertThat(handed.get(0).getPartitionsCount()).isZero();
-        assertThat(handed.get(0).getAbsentBrokersCount()).isZero();
         // the answer is required: a request the engine cannot tell from a skipped one is INVALID
         assertThat(run.apply(invoke -> null).getOutcome().getKind()).isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_INVALID);
-        // an answer that differs from what the plan expects (another error for the topic, a partition the plan names that is missing, an extra one) is not admitted
+        // an answer that differs from what the definition states (another error for the topic, a partition the definition names that is missing, an extra one) is an honest
+        // observation that fails the experiment: it is judged by the assertion and is neither admitted as a pass nor refused as an invalid report
         for (var wrong : java.util.List.of(metadataAnswer(3), metadataAnswer(0), metadataAnswer(0, 0, 1))) {
             assertThat(run.apply(invoke -> invoke.getRequest().hasWireMetadata() ? wrong : null).getOutcome().getKind()).as(wrong.toString())
-                    .isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_INVALID);
+                    .isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_FAILED);
         }
     }
     /** A plan whose one interval is {@code millis} of the host's clock: open, a bare wait, close. */

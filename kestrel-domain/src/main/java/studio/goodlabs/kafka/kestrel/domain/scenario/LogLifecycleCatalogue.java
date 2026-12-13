@@ -8,6 +8,7 @@ import studio.goodlabs.kafka.kestrel.domain.identity.WitnessRef;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.*;
+import studio.goodlabs.kafka.kestrel.domain.identity.ActionRef;
 import studio.goodlabs.kafka.kestrel.domain.assertion.*;
 import studio.goodlabs.kafka.kestrel.domain.cluster.*;
 import studio.goodlabs.kafka.kestrel.domain.compatibility.KafkaTarget;
@@ -24,7 +25,7 @@ final class LogLifecycleCatalogue {
         if(!COMPACTION.equals(id)) throw new IllegalArgumentException("unknown log lifecycle recipe");
         String topic=Fragment.binding(List.of(TOPIC),args).apply("${topic}");
         var p=new TopicPartition(topic,0);
-        var actions=new ArrayList<Action>();
+        var answers=new ActionAnswers();var actions=new ArrayList<Action>();
         var steps=new ArrayList<Step>();
         var initial=new ArrayList<StateValue.LogRecord>();
         var keys=List.of("a","b","a","b","a");
@@ -37,7 +38,7 @@ final class LogLifecycleCatalogue {
         actions.add(new Checkpoint("seeded"));
         actions.add(new OpenDirectConsumer("reader",List.of(new DirectPartition(0,0)),ResetPolicy.EARLIEST,0));
         actions.add(new PollRecords("reader",List.of(new OffsetValue(0,2,"2"),new OffsetValue(0,3,"2"),new OffsetValue(0,4,"3")),0,45000));
-        actions.add(new NativeListOffset("reader",0,-1,5,15000));
+        actions.add(new NativeListOffset("reader",0,-1,15000));answers.listOffset(ActionRef.legacy(actions.size()),5);
         actions.add(new Close("reader"));actions.add(new Close("writer"));
         steps.add(new Step.StartWorkload());
         steps.add(new Step.AwaitWorkloadCheckpoint("seeded"));
@@ -51,7 +52,8 @@ final class LogLifecycleCatalogue {
         List<Assertion> assertions=List.of(new ExactLogOracle(WitnessRef.log("pre-compaction-log"),p,0,5,initial),new StateInvariantOracle("compaction preserves the high watermark",List.of(
                 new StateInvariant.EndOffset("pre-compaction-end",p,Comparison.EXACTLY,5),new StateInvariant.EndOffset("compacted-end",p,Comparison.EXACTLY,5),new StateInvariant.EndOffset("final-end",p,Comparison.EXACTLY,5))));
         var spec=new TopicSpec(topic,1,Map.of("cleanup.policy","compact","segment.bytes","100","min.cleanable.dirty.ratio","0.01"));
-        var scenario=new Scenario(id,new ClusterSpecification(2,List.of(spec),KafkaTarget.of(3,7)),Set.of(),steps,assertions,Duration.ofMinutes(3));
+        var judged=new ArrayList<>(assertions);answers.oracle().ifPresent(judged::add);
+        var scenario=new Scenario(id,new ClusterSpecification(2,List.of(spec),KafkaTarget.of(3,7)),Set.of(),steps,judged,Duration.ofMinutes(3));
         String description="Five keyed records are independently witnessed before compaction. The same native reader observes exactly the surviving offsets 2,3,4 and latest offset 5, with no poll error. Independent high watermarks are unchanged.";
         return new Catalogue.Entry(id,"1",description,scenario,List.of(TOPIC),Map.of("topic",topic),topic,"",List.of(description),Optional.of(PlanBuilder.legacy(topic,List.of(Actor.producer("writer",1),Actor.directConsumer("reader")),actions)));
     }

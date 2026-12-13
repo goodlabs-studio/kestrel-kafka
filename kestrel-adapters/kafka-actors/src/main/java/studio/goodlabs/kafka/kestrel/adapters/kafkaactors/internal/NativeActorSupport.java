@@ -13,6 +13,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import studio.goodlabs.kafka.kestrel.api.ExecutionTarget;
+import studio.goodlabs.kafka.kestrel.domain.assertion.ActionAnswerOracle;
 import studio.goodlabs.kafka.kestrel.domain.fault.RuleAction;
 import studio.goodlabs.kafka.kestrel.domain.kafka.KnownKafkaIds;
 import studio.goodlabs.kafka.kestrel.domain.scenario.PortableScenario;
@@ -128,6 +129,7 @@ public final class NativeActorSupport {
         metadataReadiness(plan.operations(), roles, reasons);
         if (kfake) topicIdFetchFaults(definition, reasons);
         undeliverableDuringOutage(definition, plan.operations(), reasons);
+        clientFailureAttempts(definition, reasons);
         nativeCreateOnKfake(plan.operations(), target, reasons);
         groupExpiryBeforeDefaultSession(definition, plan.actors(), reasons);
         if (kfake) heartbeatRefusalWindow(definition, plan.actors(), reasons);
@@ -237,11 +239,23 @@ public final class NativeActorSupport {
      * states no client settings, so reaching that failure would mean choosing configuration the plan does not state. That
      * is a limit of the client's defaults, not of Kafka, and is refused rather than approximated.
      */
+    /** The answers of the definition of the given kind: what the experiment requires of the operations, which a request no longer states. */
+    private static <T extends ActionAnswerOracle.Answer> java.util.stream.Stream<T> judged(PortableScenario definition, Class<T> kind) {
+        return definition.scenario().assertions().stream().filter(ActionAnswerOracle.class::isInstance).map(ActionAnswerOracle.class::cast)
+                .flatMap(o -> o.answers().stream()).filter(kind::isInstance).map(kind::cast);
+    }
+
+    /** A native Produce required to fail in the client's own callback before its observation deadline is not executed by this adapter. */
+    private static void clientFailureAttempts(PortableScenario definition, Set<String> reasons) {
+        if (judged(definition, ActionAnswerOracle.ProduceAttempt.class).anyMatch(p -> p.outcome() == ActionAnswerOracle.AttemptOutcome.CLIENT_FAILURE))
+            reasons.add("[not implemented] unsupported native outcome: a Produce attempt required to fail in the client's own callback (CLIENT_FAILURE) is not executed (#363)");
+    }
+
     private static void undeliverableDuringOutage(PortableScenario definition, List<Action> actions, Set<String> reasons) {
         boolean outage = definition.scenario().steps().stream().anyMatch(step -> step instanceof Step.Mutate m
                 && m.mutation() instanceof studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation.SetBrokerAvailability b
                 && b.availability() == studio.goodlabs.kafka.kestrel.domain.cluster.BrokerAvailability.UNAVAILABLE);
-        if (outage && actions.stream().anyMatch(a -> a instanceof ProduceAttempt p && p.outcome() == AttemptOutcome.FAILURE))
+        if (outage && judged(definition, ActionAnswerOracle.ProduceAttempt.class).anyMatch(p -> p.outcome() == ActionAnswerOracle.AttemptOutcome.FAILURE))
             reasons.add("[client limit] a Java producer fails an undeliverable record only when its delivery.timeout.ms (120 s by default) expires; the plan requires a native Produce to fail within seconds and states no client settings, so the failure cannot be reached without choosing configuration the plan does not state (#534)");
     }
 
@@ -308,7 +322,7 @@ public final class NativeActorSupport {
         if (a instanceof ProduceAttempt p) return p.actor();
         if (a instanceof BeginTransaction p) return p.actor();
         if (a instanceof EndTransaction p) return p.actor();
-        if (a instanceof FailedCommit p) return p.actor();
+        if (a instanceof CommitAttempt p) return p.actor();
         if (a instanceof AbandonTransaction p) return p.actor();
         if (a instanceof AwaitAcks p) return p.actor();
         if (a instanceof NoAcks p) return p.actor();
@@ -318,9 +332,8 @@ public final class NativeActorSupport {
     private static boolean supports(Action a) {
         if (a instanceof Produce p) return p.records().stream().allMatch(NativeActorSupport::fixed);
         if (a instanceof QueueProduce p) return p.records().stream().allMatch(NativeActorSupport::fixed);
-        // A retry window is meaningful only when the attempt must end in success; the plan declares no other form.
-        if (a instanceof ProduceAttempt p) return fixed(p.record()) && (p.retryMillis() == 0 || p.outcome() == AttemptOutcome.SUCCESS)
-                && p.outcome() != AttemptOutcome.CLIENT_FAILURE;
+        // A retry window is meaningful only when the attempt must end in success: the definition is refused otherwise (ActionAnswerAdmission).
+        if (a instanceof ProduceAttempt p) return fixed(p.record());
         // Exact wire: only the stated, unretried FindCoordinator v4 batch is executed over a plain socket.
         // A Java producer cannot suppress auto-creation, retry unknown topics a declared number of times or take a discovery
         // delivery/refresh profile, so only discovery at the client's own defaults with auto-creation permitted is executed.
@@ -361,7 +374,7 @@ public final class NativeActorSupport {
                 || a instanceof NativeListOffset || a instanceof SetFetchPaused || a instanceof WaitInterval
                 // Native transactions and the producer readiness exchange (rules checked per plan above).
                 || a instanceof Metadata || a instanceof BeginTransaction || a instanceof EndTransaction
-                || a instanceof FailedCommit || a instanceof AbandonTransaction;
+                || a instanceof CommitAttempt || a instanceof AbandonTransaction;
     }
 
     private static boolean fixed(studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload.Record r) {

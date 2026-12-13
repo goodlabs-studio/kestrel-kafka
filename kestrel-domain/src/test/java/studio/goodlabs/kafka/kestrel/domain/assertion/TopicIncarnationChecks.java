@@ -52,7 +52,7 @@ public final class TopicIncarnationChecks {
         else {var reused=new HashMap<>(state);reused.put("current",layout(OLD,0));fails(oracle,evidence(trace,reused,good));}
     }
     private static void lifecycle(){
-        var wire=Actor.wire("wire");var metadata=new WireMetadata("wire","t",12,0,List.of(new MetadataPartition(0,0,OptionalInt.empty(),List.of(),List.of())),List.of(),10000);
+        var wire=Actor.wire("wire");var metadata=new WireMetadata("wire","t",12,10000);
         var fetch=new WirePartitionRead("wire",0,PartitionReadOperation.FETCH,13,-1,1000,Optional.of(ActionRef.legacy(2)),0);
         check(PlanBuilder.legacy("t",List.of(wire),List.of(new Open("wire"),metadata,new WireConnect("wire",0,1000),fetch,new Close("wire"))).requiresTopicIncarnation());
         reject(()->PlanBuilder.legacy("t",List.of(wire),List.of(new Open("wire"),new WireConnect("wire",0,1000),fetch,new Close("wire"))));

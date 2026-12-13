@@ -109,7 +109,7 @@ class AuthoredPlanWorkflowTest {
         plan.add("open-probe", new ActorWorkload.Open("probe"));
         plan.add("connect", new ActorWorkload.WireConnect("probe", 0, 20_000));
         var notACapture = ActionRef.of("write-a");
-        plan.add("ask", new ActorWorkload.EpochEndOffset("probe", 0, notACapture, notACapture, 1, 20_000));
+        plan.add("ask", new ActorWorkload.EpochEndOffset("probe",0,notACapture,notACapture,20_000));
         plan.add("close-probe", new ActorWorkload.Close("probe"));
         plan.add("close-writer", new ActorWorkload.Close("writer"));
         assertThatThrownBy(() -> plan.build("orders", List.of(ActorWorkload.Actor.producer("writer", 1), ActorWorkload.Actor.wire("probe"))))

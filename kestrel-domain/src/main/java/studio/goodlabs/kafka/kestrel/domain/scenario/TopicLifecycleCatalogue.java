@@ -27,6 +27,7 @@ final class TopicLifecycleCatalogue {
     private final List<Action> actions=new ArrayList<>();
     private final List<Step> steps=new ArrayList<>();
     private final List<Assertion> assertions=new ArrayList<>();
+    private final ActionAnswers answers=new ActionAnswers();
     private final List<StateInvariant> states=new ArrayList<>();
     private TopicLifecycleCatalogue(String topic){this.topic=topic;p=new TopicPartition(topic,0);}
     static Catalogue.Entry instantiate(String id,Map<String,String> args){return new TopicLifecycleCatalogue(Fragment.binding(List.of(TOPIC),args).apply("${topic}")).build(id);}
@@ -60,11 +61,11 @@ final class TopicLifecycleCatalogue {
             description="A producer and subscribed consumer each read Metadata while the primary topic is independently absent, the first consumer poll is empty and Produce has no callback. Explicit creation occurs with the producer outstanding; the same clients recover and independently witnessed storage contains one record.";
         }else if(id.equals(MISSING)){
             mark("resource-baseline",false,offsets("raw-start",new TopicPartition(anchor,0)));
-            actors.add(Actor.wire("wire"));actions.add(new Open("wire"));actions.add(new WireMetadata("wire",topic,12,3,List.of(),List.of(),10000));
+            actors.add(Actor.wire("wire"));actions.add(new Open("wire"));actions.add(new WireMetadata("wire",topic,12,10000));answers.metadata(ActionRef.legacy(actions.size()),3,List.of(),List.of());
             mark("raw-refusal",false,layout("after-raw",topic),offsets("native-start",new TopicPartition(anchor,0)));states.add(absent("after-raw",topic));
             assertions.add(new CountOracle(KafkaApiKey.of(3),CountOracle.Target.REQUESTS,Comparison.EXACTLY,1,"raw-start","native-start",topic));
             actors.add(Actor.producer("writer",1));actions.add(new OpenDiscovery("writer",false,OptionalInt.of(3),40000,200,0));
-            actions.add(new ProduceAttempt("writer",record("x"),AttemptOutcome.ERROR_CODES,Set.of(3),45000,0,topic));
+            actions.add(new ProduceAttempt("writer",record("x"),45000,0,topic));answers.outcome(ActionRef.legacy(actions.size()),ActionAnswerOracle.AttemptOutcome.ERROR_CODES,Set.of(3));
             mark("native-refusal",false,offsets("native-end",new TopicPartition(anchor,0)));states.add(absent("quiet-absent",topic));
             for(var bound:List.of(Comparison.AT_LEAST,Comparison.AT_MOST))assertions.add(new CountOracle(KafkaApiKey.of(3),CountOracle.Target.REQUESTS,bound,bound==Comparison.AT_LEAST?2:12,"native-start","native-end",topic));
             actions.add(new Close("writer"));actions.add(new Close("wire"));
@@ -79,10 +80,10 @@ final class TopicLifecycleCatalogue {
         }else if(id.equals(TRANSIENT)){
             actors.add(Actor.wire("wire"));actions.add(new Open("wire"));
             mark("raw-armed",false,offsets("raw-start",new TopicPartition(anchor,0)),patch(raw,"raw-first",1,5),patch(raw,"raw-second",2,3));
-            actions.add(metadata(raw,5));actions.add(metadata(raw,3));actions.add(metadata(raw,0));int first=actions.size();
+            metadata(raw,5);metadata(raw,3);metadata(raw,0);int first=actions.size();
             steps.add(new Step.AwaitFaultApplied(new RuleId("raw-first"),Duration.ofSeconds(10)));steps.add(new Step.AwaitFaultApplied(new RuleId("raw-second"),Duration.ofSeconds(10)));
             mark("raw-created",false,layout("raw-created",raw));assertions.add(new MetadataTopologyOracle("wire",ActionRef.legacy(first),raw,"raw-created"));
-            actions.add(metadata(raw,0));int again=actions.size();actions.add(new Close("wire"));
+            metadata(raw,0);int again=actions.size();actions.add(new Close("wire"));
             mark("raw-again",false,layout("raw-again",raw),offsets("raw-end",new TopicPartition(anchor,0)));
             states.add(new StateInvariant.TopicLayout("raw-created",raw,OptionalInt.of(1)));states.add(new StateInvariant.TopicIdentityUnchanged("raw-created","raw-again",raw));assertions.add(new MetadataTopologyOracle("wire",ActionRef.legacy(again),raw,"raw-again"));
             assertions.add(new CountOracle(KafkaApiKey.of(3),CountOracle.Target.REQUESTS,Comparison.EXACTLY,4,"raw-start","raw-end",raw));
@@ -97,11 +98,12 @@ final class TopicLifecycleCatalogue {
             description="Named exact Metadata v12 with auto-creation relays LEADER_NOT_AVAILABLE then UNKNOWN_TOPIC_OR_PARTITION, then the actual stable topic ID. Four raw requests are not replayed; a separate native producer rides through both actual patches within a bounded Metadata budget and stores one record.";
         }else throw new IllegalArgumentException("unknown lifecycle scenario");
         steps.add(new Step.AwaitWorkload());assertions.add(new StateInvariantOracle("independent topic lifecycle",states));
+        answers.oracle().ifPresent(assertions::add);
         var scenario=new Scenario(id,cluster,Set.of(),steps,assertions,Duration.ofMinutes(5));
         return new Catalogue.Entry(id,"1",description,scenario,List.of(TOPIC),Map.of("topic",topic),topic,"",List.of(description),Optional.of(PlanBuilder.legacy(topic,actors,actions,id.equals(MISSING)?List.of("resource-baseline","resource-released"):List.of(),1)));
     }
     private ActorWorkload.Record record(String value){return new ActorWorkload.Record(new Fixed(0),value);}
-    private WireMetadata metadata(String name,int error){return new WireMetadata("wire",name,12,error,error==0?List.of(new MetadataPartition(0,0,OptionalInt.empty(),List.of(),List.of())):List.of(),List.of(),10000,true);}
+    private void metadata(String name,int error){actions.add(new WireMetadata("wire",name,12,10000,true));answers.metadata(ActionRef.legacy(actions.size()),error,error==0?List.of(new ActionAnswerOracle.MetadataPartition(0,0,OptionalInt.empty(),List.of(),List.of())):List.of(),List.of());}
     private Step.Inject patch(String topic,String rule,int occurrence,int code){return new Step.Inject(new FaultRule(new RuleId(rule),new RequestSelector(KafkaApiKey.of(3),Optional.of(topic),Optional.empty(),new Occurrence(occurrence,OccurrenceScope.CLUSTER)),RequestPhase.BEFORE_SEND,new RuleAction.PatchResponse(List.of(new ResponsePatch.SetTopicError(topic,KafkaErrorCode.of(code))))));}
     private static StateInvariant absent(String witness,String topic){return new StateInvariant.TopicLayout(witness,topic,OptionalInt.empty());}
     private static Step.Witness layout(String name,String... topics){return new Step.Witness(name,new StateRequest(StateQuery.Topology.ofTopics(topics),ConsistencyGuarantee.AT_LEAST_FRONTIER),Step.WitnessTiming.WHEN_REACHED);}

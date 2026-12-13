@@ -193,7 +193,7 @@ class ActorWorkloadCodecTest {
     }
 
     @Test void transactionCoordinatorAndMultiTopicReadbackRoundTripAndAreDigestBound() {
-        var entry=Catalogue.instantiate("transaction.classic-coordinator-move","4",Map.of());
+        var entry=Catalogue.instantiate("transaction.classic-coordinator-move","5",Map.of());
         var definition=DefinitionEncoder.definition(entry);
         assertEquals(entry.actorWorkload().orElseThrow(),ActorWorkloadCodec.decode(definition.getWorkload().getActorPlan()));
         assertDoesNotThrow(()->RemoteScenarios.toPlan(definition,true));
@@ -218,17 +218,20 @@ class ActorWorkloadCodecTest {
     }
 
     @Test void abortableCommitErrorAndCorrelatedResponseErrorAreDigestBound() {
-        var d=DefinitionEncoder.definition(Catalogue.instantiate("transaction.abortable-end-recovery","4",Map.of()));
+        var d=DefinitionEncoder.definition(Catalogue.instantiate("transaction.abortable-end-recovery","5",Map.of()));
         assertDoesNotThrow(()->RemoteScenarios.toPlan(d,true));
-        var w=d.getWorkload().getActorPlan().toBuilder();
-        boolean found=false;
-        for(int i=0;i<w.getActionsCount();i++) if(w.getActions(i).hasFailedCommit()) {
-            found=true; assertEquals(120,w.getActions(i).getFailedCommit().getExpectedError());
-            w.getActionsBuilder(i).getFailedCommitBuilder().setExpectedError(90);
+        // the commit error the experiment requires is the definition's statement of the answer, bound into the digest beside the request
+        var changedAnswer=d.toBuilder(); boolean answered=false;
+        for(int i=0;i<changedAnswer.getAssertionsCount();i++) if(changedAnswer.getAssertions(i).hasActionAnswer()) {
+            var answers=changedAnswer.getAssertionsBuilder(i).getActionAnswerBuilder();
+            for(int k=0;k<answers.getAnswersCount();k++) if(answers.getAnswers(k).hasCommitAttempt()) {
+                answered=true; assertEquals(120,answers.getAnswers(k).getCommitAttempt().getError());
+                answers.getAnswersBuilder(k).getCommitAttemptBuilder().setError(90);
+            }
         }
-        assertTrue(found);
-        assertNotEquals(Fingerprint.ofDefinition(d),Fingerprint.ofDefinition(d.toBuilder().setWorkload(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.WorkloadContract.newBuilder().setActorPlan(w)).build()));
-        var b=d.toBuilder(); found=false;
+        assertTrue(answered);
+        assertNotEquals(Fingerprint.ofDefinition(d),Fingerprint.ofDefinition(changedAnswer.build()));
+        var b=d.toBuilder(); boolean found=false;
         for(int i=0;i<b.getAssertionsCount();i++) if(b.getAssertions(i).hasTransactionRequest() && b.getAssertions(i).getTransactionRequest().hasFaultError()) {
             found=true; assertEquals(120,b.getAssertions(i).getTransactionRequest().getFaultError());
             b.getAssertionsBuilder(i).getTransactionRequestBuilder().setFaultError(90);
@@ -254,7 +257,7 @@ class ActorWorkloadCodecTest {
         fail("missing explicit transaction timeout");
     }
     @Test void transactionExpiryProfileAndWaitAreDigestBound() {
-        var d=DefinitionEncoder.definition(Catalogue.instantiate("transaction.broker-timeout-recovery","4",Map.of()));
+        var d=DefinitionEncoder.definition(Catalogue.instantiate("transaction.broker-timeout-recovery","5",Map.of()));
         assertDoesNotThrow(()->RemoteScenarios.toPlan(d,true));
         var w=d.getWorkload().getActorPlan().toBuilder();
         assertEquals(2000,w.getActors(0).getTransactionTimeoutMillis());
@@ -293,7 +296,7 @@ class ActorWorkloadCodecTest {
         assertTrue(scoped.hasBrokerId());assertEquals(0,scoped.getBrokerId());assertFalse(scoped.getIncludePending());
     }
     @Test void keyedInputsPreservePresenceAndFingerprint() {
-        var d=DefinitionEncoder.definition(Catalogue.instantiate("fetch.compaction-offset-gaps","2",Map.of()));
+        var d=DefinitionEncoder.definition(Catalogue.instantiate("fetch.compaction-offset-gaps","3",Map.of()));
         var w=d.getWorkload().getActorPlan().toBuilder();
         for(int i=0;i<w.getActionsCount();i++) if(w.getActions(i).hasProduce()) {
             var r=w.getActionsBuilder(i).getProduceBuilder().getRecordsBuilder(0);
@@ -330,15 +333,20 @@ class ActorWorkloadCodecTest {
         assertDoesNotThrow(()->RemoteScenarios.toPlan(d,true));
     }
     @Test void metadataExpectationAndWithdrawalAreDigestBound() {
-        var d=DefinitionEncoder.definition(Catalogue.instantiate("metadata.election-window","2",Map.of()));
-        var w=d.getWorkload().getActorPlan().toBuilder();
-        for(int i=0;i<w.getActionsCount();i++) if(w.getActions(i).hasWireMetadata()) {
-            w.getActionsBuilder(i).getWireMetadataBuilder().getPartitionsBuilder(0).setLeader(7);
-            assertNotEquals(Fingerprint.ofDefinition(d),Fingerprint.ofDefinition(d.toBuilder().setWorkload(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.WorkloadContract.newBuilder().setActorPlan(w)).build()));
-            w.getActionsBuilder(i).getWireMetadataBuilder().clearExpectedTopicError();
-            assertThrows(IllegalArgumentException.class,()->ActorWorkloadCodec.decode(w.build()));
-            break;
+        var d=DefinitionEncoder.definition(Catalogue.instantiate("metadata.election-window","3",Map.of()));
+        // what an exact Metadata answer must show is the definition's statement of it, bound into the digest; a statement that names no error is refused
+        var changedAnswer=d.toBuilder(); boolean answered=false;
+        for(int i=0;i<changedAnswer.getAssertionsCount() && !answered;i++) if(changedAnswer.getAssertions(i).hasActionAnswer()) {
+            var answers=changedAnswer.getAssertionsBuilder(i).getActionAnswerBuilder();
+            for(int k=0;k<answers.getAnswersCount() && !answered;k++) if(answers.getAnswers(k).hasMetadata() && answers.getAnswers(k).getMetadata().getPartitionsCount()>0) {
+                answered=true;
+                answers.getAnswersBuilder(k).getMetadataBuilder().getPartitionsBuilder(0).setLeader(7);
+                assertNotEquals(Fingerprint.ofDefinition(d),Fingerprint.ofDefinition(changedAnswer.build()));
+                answers.getAnswersBuilder(k).getMetadataBuilder().getPartitionsBuilder(0).clearErrorCode();
+                assertThrows(IllegalArgumentException.class,()->studio.goodlabs.kafka.kestrel.definition.internal.AssertionWireCodec.actionAnswerOracle(changedAnswer.getAssertions(0).getActionAnswer()));
+            }
         }
+        assertTrue(answered);
         var changed=d.toBuilder();
         for(int i=0;i<changed.getStepsCount();i++) if(changed.getSteps(i).hasDisarmFault()) {
             changed.getStepsBuilder(i).getDisarmFaultBuilder().setRuleId("another-rule");
@@ -348,17 +356,17 @@ class ActorWorkloadCodecTest {
         fail("missing disarm step");
     }
     @Test void nativeProducerSettingsTargetsAndClosedWindowAreDigestBound() {
-        var d=DefinitionEncoder.definition(Catalogue.instantiate("produce.delivery-timeout-outage","1",Map.of()));
+        var d=DefinitionEncoder.definition(Catalogue.instantiate("produce.delivery-timeout-outage","2",Map.of()));
         var actor=d.getWorkload().getActorPlan().toBuilder();
         actor.getActorsBuilder(0).getProducerProfileBuilder().setDeliveryMillis(5000);
         assertNotEquals(Fingerprint.ofDefinition(d),Fingerprint.ofDefinition(d.toBuilder().setWorkload(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.WorkloadContract.newBuilder().setActorPlan(actor)).build()));
-        var multi=DefinitionEncoder.definition(Catalogue.instantiate("produce.two-topic-leader-move","1",Map.of()));
+        var multi=DefinitionEncoder.definition(Catalogue.instantiate("produce.two-topic-leader-move","2",Map.of()));
         var plan=multi.getWorkload().getActorPlan().toBuilder();
         for(int i=0;i<plan.getActionsCount();i++) if(plan.getActions(i).hasProduceAttempt()) {
             plan.getActionsBuilder(i).getProduceAttemptBuilder().setTopic("another-topic"); break;
         }
         assertNotEquals(Fingerprint.ofDefinition(multi),Fingerprint.ofDefinition(multi.toBuilder().setWorkload(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.WorkloadContract.newBuilder().setActorPlan(plan)).build()));
-        var unknown=DefinitionEncoder.definition(Catalogue.instantiate("produce.spurious-unknown-topic","1",Map.of()));
+        var unknown=DefinitionEncoder.definition(Catalogue.instantiate("produce.spurious-unknown-topic","2",Map.of()));
         var changed=unknown.toBuilder();
         for(int i=0;i<changed.getAssertionsCount();i++) if(changed.getAssertions(i).hasCount()) {
             changed.getAssertionsBuilder(i).getCountBuilder().clearThroughWitness(); break;
@@ -454,7 +462,7 @@ class ActorWorkloadCodecTest {
         var c=DefinitionEncoder.definition(Catalogue.instantiate("produce.compressed-leader-roll-gzip","3",Map.of()));
         var ca=c.getWorkload().getActorPlan().toBuilder();ca.getActorsBuilder(0).setCompression(2);
         assertNotEquals(Fingerprint.ofDefinition(c),Fingerprint.ofDefinition(c.toBuilder().setWorkload(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.WorkloadContract.newBuilder().setActorPlan(ca)).build()));
-        var oversized=DefinitionEncoder.definition(Catalogue.instantiate("produce.oversized-terminal","3",Map.of()));
+        var oversized=DefinitionEncoder.definition(Catalogue.instantiate("produce.oversized-terminal","4",Map.of()));
         assertEquals("2000",oversized.getCluster().getTopics(0).getConfigsMap().get("max.message.bytes"));
     }
     @Test void externalSlotsAndStaticProfileAreFingerprintBound() {
