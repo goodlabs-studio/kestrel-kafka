@@ -52,6 +52,33 @@ var equivalents = []equivalent{
 	{"leader-move-retry", leaderMoveRetry, true, false, "", false},
 	{"metadata-isolation", metadataIsolation, true, false, "", false},
 	{"metadata-isolation-unreported", metadataIsolation, true, true, "", false},
+	// The remaining successors of the legacy phase recipes, performed by the order publisher (consumer-bound qualification, S7c): the honest publisher passes and the
+	// defective one, which does not retry, is judged on the same evidence.
+	{"acknowledged-durability", durability, true, false, "", false},
+	{"metadata-produce-fetch-roundtrip", roundTrip, true, false, "", false},
+	{"request-triggered-leader-move", triggeredLeader, true, false, "", false},
+	{"after-apply-timeout-retry", appliedTimeout, true, false, "", false},
+	{"after-apply-timeout-retry-defective", appliedTimeout, false, false, "", false},
+}
+
+// unreportedEquivalents are recipes performed by a publisher that performs every operation and reports none: the negative control every successor shares.
+var unreportedEquivalents = []groupEquivalent{
+	{"acknowledged-durability-unreported", durability, rb.GroupHonest},
+	{"metadata-produce-fetch-roundtrip-unreported", roundTrip, rb.GroupHonest},
+	{"request-triggered-leader-move-unreported", triggeredLeader, rb.GroupHonest},
+	{"leader-move-retry-unreported", leaderMoveRetry, rb.GroupHonest},
+}
+
+// ledgerEquivalent is the transaction recipe performed by the team's ledger: the honest one and the one that begins inside its first write and says nothing of it.
+type ledgerEquivalent struct {
+	file  string
+	ref   reference
+	lazy  bool
+}
+
+var ledgerEquivalents = []ledgerEquivalent{
+	{"transaction-commit-abort", transactionRecipe, false},
+	{"transaction-commit-abort-begins-lazily", transactionRecipe, true},
 }
 
 func refText(ref *remotev1.ActionRef) string {
@@ -145,6 +172,7 @@ func shapeOf(experiment reference, run *remotev1.Run, events []*remotev1.RunEven
 		for _, r := range read.GetRecords() {
 			records = append(records, fmt.Sprintf("%d@%d=%s", r.GetPartition(), r.GetOffset(), r.GetValue()))
 		}
+		sort.Strings(records) // a read across partitions promises no order between them
 		fmt.Fprintf(&out, "read %s %s %s [%s]\n", refText(read.GetAction()), strings.TrimPrefix(read.GetKind().String(), "ACTOR_READ_KIND_"),
 			strings.TrimPrefix(read.GetIsolation().String(), "READ_ISOLATION_"), strings.Join(records, " "))
 	}
@@ -157,6 +185,12 @@ func shapeOf(experiment reference, run *remotev1.Run, events []*remotev1.RunEven
 			}
 		} else if seeded := receipt.GetSeed(); seeded != nil {
 			sent = append(sent, sentText(seeded.GetRecord()))
+		} else if begun := receipt.GetBegin(); begun != nil {
+			fmt.Fprintf(&out, "began %s completed=%t\n", refText(receipt.GetAction()), begun.GetError() == "")
+			continue
+		} else if ended := receipt.GetEnd(); ended != nil {
+			fmt.Fprintf(&out, "ended %s commit=%t completed=%t\n", refText(receipt.GetAction()), ended.GetCommit(), ended.GetError() == "")
+			continue
 		}
 		fmt.Fprintf(&out, "sent %s [%s]\n", refText(receipt.GetAction()), strings.Join(sent, " "))
 	}
@@ -195,12 +229,17 @@ var groupEquivalents = []groupEquivalent{
 	{"offset-commit-retry", offsetCommitRetry, rb.GroupHonest},
 	{"offset-commit-retry-coordinator-move", offsetCommitMove, rb.GroupHonest},
 	{"offset-commit-retry-accepts-every-commit", offsetCommitRetry, rb.ReportsEveryCommitAsAccepted},
+	{"offset-commit-retry-coordinator-move-another-offset", offsetCommitMove, rb.CommitsAnotherOffset},
 	{"coordinator-discovery", coordinatorDiscovery, rb.GroupHonest},
 	{"coordinator-discovery-wrong-coordinator", coordinatorDiscovery, rb.NamesTheWrongCoordinator},
 	{"coordinator-discovery-unreported", coordinatorDiscovery, rb.ForgetsToReport},
 	{"partial-offset-commit", partialOffsetCommit, rb.GroupHonest},
 	{"partial-offset-commit-another-offset", partialOffsetCommit, rb.CommitsAnotherOffset},
 }
+
+// laneStoryNotCompared are the runs of a consumer that reports nothing of what it did (the lane story before the same INVALID verdict differs by a checkpoint).
+var laneStoryNotCompared = map[string]bool{"coordinator-discovery-unreported": true, "acknowledged-durability-unreported": true, "metadata-produce-fetch-roundtrip-unreported": true,
+	"request-triggered-leader-move-unreported": true, "leader-move-retry-unreported": true}
 
 func TestEquivalence_TheGoRemoteBindingIsJudgedLikeTheJavaLocalBinding(t *testing.T) {
 	s := connect(t)
@@ -223,6 +262,16 @@ func TestEquivalence_TheGoRemoteBindingIsJudgedLikeTheJavaLocalBinding(t *testin
 		}
 		cases = append(cases, bound{experiment.file, experiment.ref, publisher.Binding(), "order-publisher", experiment.expectedToFail})
 	}
+	for _, experiment := range ledgerEquivalents {
+		ledger := rb.NewLedgerWriter()
+		if experiment.lazy {
+			ledger.BeginsLazily()
+		}
+		cases = append(cases, bound{experiment.file, experiment.ref, ledger.Binding(), "ledger-writer", ""})
+	}
+	for _, experiment := range unreportedEquivalents {
+		cases = append(cases, bound{experiment.file, experiment.ref, rb.Unreported(rb.NewOrderPublisher(true).Binding()), "order-publisher", ""})
+	}
 	for _, experiment := range groupEquivalents {
 		cases = append(cases, bound{experiment.file, experiment.ref, rb.NewGroupClient(experiment.defect).Binding(), "group-client", ""})
 	}
@@ -240,7 +289,7 @@ func TestEquivalence_TheGoRemoteBindingIsJudgedLikeTheJavaLocalBinding(t *testin
 		}
 		// A receipt the tool never reported ends the remote run at the invocation that lacks it (the host admits each receipt as it arrives), while the local run is
 		// ended by the engine at the next checkpoint it reaches: the verdict and the receipts are compared, the lane story before the same INVALID verdict is not.
-		got := shapeOf(experiment.ref, result, events, experiment.file != "coordinator-discovery-unreported")
+		got := shapeOf(experiment.ref, result, events, !laneStoryNotCompared[experiment.file])
 		path := filepath.Join("..", "contracts", "equivalence", experiment.file+".shape")
 		if update {
 			if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {

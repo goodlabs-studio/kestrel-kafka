@@ -35,6 +35,18 @@ const (
 	NamesTheWrongCoordinator
 )
 
+// Unreported is the negative control of a consumer that performs every operation it is handed and reports none of them: whatever the cluster then shows, KESTREL
+// cannot tell the run from one whose operations were skipped, so the verdict is INVALID and never a pass.
+func Unreported(binding *Binding) *Binding {
+	for name, operation := range binding.Operations {
+		binding.Operations[name] = func(ctx context.Context, call *Call) (*remotev1.ActorCompletionReport, error) {
+			_, err := operation(ctx, call)
+			return nil, err
+		}
+	}
+	return binding
+}
+
 // GroupClient is a team's group tooling: the order publisher (a publisher on franz-go) with an offset tool that talks to the group coordinator itself. It
 // discovers the coordinator of the group the plan declares for its actor, commits and fetches offsets without joining the group, and looks coordinators up,
 // over plain Kafka protocol frames encoded with the client library's message types. It is told what to do and which group an actor commits for (the

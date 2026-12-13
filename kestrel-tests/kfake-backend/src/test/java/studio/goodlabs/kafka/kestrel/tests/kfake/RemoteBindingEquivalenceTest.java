@@ -81,6 +81,21 @@ class RemoteBindingEquivalenceTest {
             // does not report is a request KESTREL cannot tell from a skipped one.
             new Case("metadata-isolation", new Catalogue.Reference(Catalogue.METADATA_ISOLATION, "3"), () -> new MetadataProbeBinding(false)),
             new Case("metadata-isolation-unreported", new Catalogue.Reference(Catalogue.METADATA_ISOLATION, "3"), () -> new MetadataProbeBinding(true)),
+            // The remaining successors of the legacy phase recipes (consumer-bound qualification, S7c): the order publisher performs them, honest and, where the recipe
+            // judges the retry, defective; and the team's ledger performs the transaction recipe, honest and beginning inside its first write without saying so.
+            new Case("acknowledged-durability", new Catalogue.Reference(Catalogue.DURABILITY, "3"), publisher(true)),
+            new Case("metadata-produce-fetch-roundtrip", new Catalogue.Reference(Catalogue.ROUNDTRIP, "5"), publisher(true)),
+            new Case("request-triggered-leader-move", new Catalogue.Reference(Catalogue.TRIGGERED_LEADER, "3"), publisher(true)),
+            new Case("after-apply-timeout-retry", new Catalogue.Reference(Catalogue.APPLIED_TIMEOUT, "5"), publisher(true)),
+            new Case("after-apply-timeout-retry-defective", new Catalogue.Reference(Catalogue.APPLIED_TIMEOUT, "5"), publisher(false)),
+            // The negative control every successor shares: the publisher performs every operation and reports none of them.
+            new Case("acknowledged-durability-unreported", new Catalogue.Reference(Catalogue.DURABILITY, "3"), () -> new UnreportingBinding(new OrderPublisherBinding(true))),
+            new Case("metadata-produce-fetch-roundtrip-unreported", new Catalogue.Reference(Catalogue.ROUNDTRIP, "5"), () -> new UnreportingBinding(new OrderPublisherBinding(true))),
+            new Case("request-triggered-leader-move-unreported", new Catalogue.Reference(Catalogue.TRIGGERED_LEADER, "3"), () -> new UnreportingBinding(new OrderPublisherBinding(true))),
+            new Case("leader-move-retry-unreported", new Catalogue.Reference(Catalogue.LEADER, "5"), () -> new UnreportingBinding(new OrderPublisherBinding(true))),
+            new Case("offset-commit-retry-coordinator-move-another-offset", new Catalogue.Reference(Catalogue.OFFSET, "10"), group(GroupClientBinding.Defect.COMMITS_ANOTHER_OFFSET)),
+            new Case("transaction-commit-abort",new Catalogue.Reference(Catalogue.TRANSACTION, "8"), () -> new LedgerWriterBinding(LedgerWriterBinding.Defect.NONE)),
+            new Case("transaction-commit-abort-begins-lazily", new Catalogue.Reference(Catalogue.TRANSACTION, "8"), () -> new LedgerWriterBinding(LedgerWriterBinding.Defect.BEGINS_LAZILY)),
             // The group recipes, performed by a team's group tooling that speaks to the coordinator itself (consumer-bound qualification, S7c successors): the same tool
             // on the Go reference binding is held to the same fixtures, honest and defective.
             new Case("offset-commit-retry", new Catalogue.Reference(Catalogue.OFFSET, "9"), group(GroupClientBinding.Defect.NONE)),
@@ -99,7 +114,8 @@ class RemoteBindingEquivalenceTest {
      * ended by the engine at the next checkpoint it reaches, so the lane story before the same INVALID verdict differs by one checkpoint. The verdict and the
      * receipts are compared; the story is not, and the difference is recorded in the design notes rather than hidden.
      */
-    private static final java.util.Set<String> LANE_STORY_NOT_COMPARED = java.util.Set.of("coordinator-discovery-unreported");
+    private static final java.util.Set<String> LANE_STORY_NOT_COMPARED = java.util.Set.of("coordinator-discovery-unreported", "acknowledged-durability-unreported",
+            "metadata-produce-fetch-roundtrip-unreported", "request-triggered-leader-move-unreported", "leader-move-retry-unreported");
 
     private static String partitionOffsetValue(int partition, long offset, String value) { return partition + "@" + offset + "=" + value; }
 
@@ -152,7 +168,8 @@ class RemoteBindingEquivalenceTest {
         for (var report : reports) {
             if (report instanceof ActorReadReport reads) {
                 for (var read : reads.reads()) {
-                    var records = read.records().stream().map(r -> partitionOffsetValue(r.partition(), r.offset(), r.value())).toList();
+                    // a read across partitions promises no order between them
+                    var records = read.records().stream().map(r -> partitionOffsetValue(r.partition(), r.offset(), r.value())).sorted().toList();
                     out.append("read ").append(read.action().value()).append(' ').append(read.kind().name()).append(' ').append(read.isolation().name())
                             .append(" [").append(String.join(" ", records)).append("]\n");
                 }
@@ -161,6 +178,11 @@ class RemoteBindingEquivalenceTest {
         for (var report : reports) {
             if (report instanceof ClientOperationReport operations) {
                 for (var receipt : operations.receipts()) {
+                    if (receipt instanceof ClientOperationReport.Began began) { out.append("began ").append(began.action().value()).append(" completed=").append(began.completed()).append('\n'); continue; }
+                    if (receipt instanceof ClientOperationReport.Ended ended) {
+                        out.append("ended ").append(ended.action().value()).append(" commit=").append(ended.commit()).append(" completed=").append(ended.completed()).append('\n');
+                        continue;
+                    }
                     var acks = receipt instanceof ClientOperationReport.Produced produced ? produced.acks() : List.of(((ClientOperationReport.Seeded) receipt).ack());
                     out.append("sent ").append(receipt.action().value()).append(" [")
                             .append(String.join(" ", acks.stream().map(a -> a.acknowledged() ? partitionOffsetValue(a.partition(), a.offset(), a.value()) : a.partition() + "@failed=" + a.value()).toList()))

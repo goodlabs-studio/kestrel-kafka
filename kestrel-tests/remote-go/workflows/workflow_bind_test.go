@@ -34,6 +34,10 @@ var (
 	lostAcknowledgement = reference{"produce.after-apply-response-loss-retry", "11"}
 	leaderMoveRetry     = reference{"produce.leader-move-retry", "5"}
 	metadataIsolation   = reference{"metadata.late-topic-isolation", "3"}
+	durability           = reference{"produce.acknowledged-durability", "3"}
+	roundTrip            = reference{"metadata.produce-fetch-roundtrip", "5"}
+	triggeredLeader      = reference{"produce.request-triggered-leader-move", "3"}
+	appliedTimeout       = reference{"produce.after-apply-timeout-retry", "5"}
 	offsetCommitRetry    = reference{"consumer.offset-commit-after-apply-timeout", "9"}
 	offsetCommitMove     = reference{"consumer.offset-commit-after-apply-timeout", "10"}
 	coordinatorDiscovery = reference{"consumer.find-group-coordinator", "3"}

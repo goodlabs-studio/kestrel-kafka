@@ -1,0 +1,15 @@
+experiment produce.request-triggered-leader-move 3
+digest sha-256:513cbcf7ee45614c3f0e0aa1a53d8ea7b25a2ca65ebc2683a40f12bd3f4942d0
+outcome PASSED
+assertion fault-applied:leader-retry=1 true
+assertion required client operation outcomes true
+assertion route changed and recovered for t-0 true
+lane arrived:ready
+lane resumed:ready
+lane arrived:baseline
+lane resumed:baseline
+lane arrived:triggered
+lane resumed:triggered
+sent produce-1 [0@0=before]
+sent produce-2 [0@1=triggering]
+sent produce-3 [0@2=after-move]

@@ -60,9 +60,11 @@ class LegacyPhaseRetirementTest {
     }
 
     /**
-     * Every successor of a retired legacy phase recipe is performable by a consumer's own binding, Java or remote: no action of the vocabulary embeds an
-     * expectation any more (#525, S21), so a consumer is handed each action as the request it is, and the receipt of each is admitted as it is reported.
-     * The consumer-bound qualification runs of the successors (rather than this admission boundary) are the work that remains.
+     * The ADMISSIBLE level of every successor of a retired legacy phase recipe: a consumer's own binding, Java or remote, can be handed each action as the request it
+     * is (no action of the vocabulary embeds an expectation any more, #525, S21) and the receipt of each is admitted as it is reported. This is a boundary and not a
+     * qualification: that a plan can be projected says nothing about whether a real consumer performs it and the engine judges it. Qualification is decided by recorded
+     * runs of real consumers, positive and negative, on both surfaces: {@code SuccessorQualificationTest} (kestrel-tests/kfake-backend) over the equivalence fixtures
+     * that the Java local binding and the Go remote binding each have to produce.
      */
     @Test void everySuccessorIsMadeOfOperationsAConsumerBindingCanBeHandedAndWhoseReceiptsAreAdmittedOneAtATime() {
         var notAdmitted = new java.util.TreeSet<String>();

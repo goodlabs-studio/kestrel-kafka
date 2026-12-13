@@ -1,0 +1,11 @@
+experiment metadata.produce-fetch-roundtrip 5
+digest sha-256:5ef6c3415d9e4fa1e26c003082ed8743863b715453c499e93bb8234e01045013
+outcome PASSED
+assertion exact-log:records true
+assertion request-observed:api-0>=1 true
+assertion required actor reads true
+assertion required client operation outcomes true
+lane arrived:ready
+lane resumed:ready
+read readback-1 READBACK READ_UNCOMMITTED [0@0=v-t]
+sent produce-1 [0@0=v-t]
