@@ -227,6 +227,9 @@ public final class ManagedActorExecution {
                         } else {
                             long begin = time.nanoTime();
                             session.execute(planned.id(), action);
+                            // The receipt of the invocation is admitted as the invocation returns, as the host admits a remote binding's receipt as it arrives: a claim that is
+                            // malformed, misattributed or missing for an action that must report one ends the run here and not at the end of the plan.
+                            if (hosting.consumerOwned()) admittedInvocation(plan, planned.id(), session.reports());
                             // An observation interval is performed by the binding and measured by the engine around the call: a binding that
                             // returns early cannot make the time pass by reporting that it did.
                             var requested = ElapsedIntervals.requestedMillis(action);
@@ -279,6 +282,15 @@ public final class ManagedActorExecution {
             throw new WorkloadDriver.Rejected("action '" + action + "' declares an interval of " + requestedMillis + " ms and the engine measured " + elapsedMillis
                     + " ms between invoking it and its completion: an elapsed-time obligation is measured by the engine and cannot be met by reporting it");
         return new IntervalReport.Interval(action, requestedMillis, elapsedMillis);
+    }
+
+    /** Admits the claims the binding holds so far against the prefix of the plan up to the invocation that just returned: the admission the host makes of a remote binding's receipt. */
+    private static void admittedInvocation(ActorWorkload plan, ActionId invoked, List<WorkloadObservations> reports) {
+        try {
+            ActorReportContract.admit(plan, invoked, Objects.requireNonNull(reports, "the binding returned no report list"));
+        } catch (IllegalArgumentException | NullPointerException inadmissible) {
+            throw new WorkloadDriver.Rejected(inadmissible.getMessage(), inadmissible);
+        }
     }
 
     /**

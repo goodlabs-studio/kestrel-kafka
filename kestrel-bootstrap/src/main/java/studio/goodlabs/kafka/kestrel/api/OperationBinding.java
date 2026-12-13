@@ -129,7 +129,12 @@ public interface OperationBinding {
             throw new UnsupportedOperationException("this binding declares no interventions");
         }
 
-        /** Immutable actual typed client claims. Called only after all actions complete. */
+        /**
+         * An immutable snapshot of every typed client claim made so far. The engine reads it as each invocation returns, and admits the claims against the prefix of the plan
+         * up to that invocation exactly as the host admits the receipt of a remote binding as it arrives, so an operation that must report a receipt and has not, or a receipt that
+         * is malformed or answers another action, ends the run at that invocation and not at the end of the plan; and it reads it once more when the plan completes. A claim
+         * is made when its operation completes, never withdrawn, and an operation that has no typed observation (it is performed and needs nothing more) adds none.
+         */
         List<WorkloadObservations> reports();
 
         /** Bounded cleanup, including on interruption. Must not synthesize successful receipts. */

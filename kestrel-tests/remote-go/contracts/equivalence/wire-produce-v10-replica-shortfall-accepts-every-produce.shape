@@ -1,13 +1,13 @@
-experiment produce.after-append-replica-shortfall 6
+experiment produce.after-append-replica-shortfall 7
 derived every exact Produce at v10
-digest sha-256:3bf82874b75d9cd00290ef82273b641063dde6877ddb56bbcc069122f2152476
+digest sha-256:4730079eed609fafca829adca6e3aacac5b650c0552e565680333cbb37a3fee0
 outcome FAILED
-assertion API 0 on orders-0 count in [1,1] true
 assertion exact-log:records true
 assertion fault-applied:raw-fault=1 true
 assertion idempotent retry identity for retry-fault true
 assertion one append per acknowledged operation true
 assertion raw error accompanies a durable append true
+assertion request count of API 0 on orders-0 is exactly 1 after before-raw through after-raw true
 assertion required actor reads true
 assertion required client operation outcomes true
 assertion required wire responses false

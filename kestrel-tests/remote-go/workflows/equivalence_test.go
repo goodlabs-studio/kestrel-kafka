@@ -405,8 +405,8 @@ var observedOnlyEquivalents = []struct {
 	ref        reference
 	unreported bool
 }{
-	{"wire-produce-shortfall-observed-only", replicaShortfall, false},
-	{"wire-produce-shortfall-observed-only-unreported", replicaShortfall, true},
+	{"group-member-lifecycle-observed-only", groupMemberLifecycle, false},
+	{"group-member-lifecycle-observed-only-unreported", groupMemberLifecycle, true},
 	{"direct-consumer-retention-observed-only", directRetention, false},
 	{"direct-consumer-retention-observed-only-unreported", directRetention, true},
 }
@@ -428,16 +428,6 @@ func observedOnly(t *testing.T, d *remotev1.ScenarioDefinition) {
 		t.Fatalf("the definition states no answer")
 	}
 }
-
-// laneStoryNotCompared are the runs of a consumer that reports nothing of what it did (the lane story before the same INVALID verdict differs by a checkpoint).
-var laneStoryNotCompared = map[string]bool{"coordinator-discovery-unreported": true, "acknowledged-durability-unreported": true, "metadata-produce-fetch-roundtrip-unreported": true,
-	"request-triggered-leader-move-unreported": true, "leader-move-retry-unreported": true, "direct-consumer-retention-unreported": true, "group-member-lifecycle-unreported": true,
-	"wire-produce-replica-shortfall-unreported": true, "wire-produce-duplicate-sequence-unreported": true,
-	"partition-read-fenced-epoch-unreported": true, "partition-read-future-epoch-unreported": true, "topic-admin-delete-unreported": true, "topic-admin-expand-unreported": true, "group-members-cooperative-churn-unreported": true, "group-members-explicit-leave-unreported": true,
-	// an observation that is not evidence at all (the members' claims overlap) ends the remote run at the invocation that reported it, the local one at the next checkpoint
-	"group-members-cooperative-churn-claims-every-partition": true, "group-members-explicit-leave-claims-every-partition": true,
-	"transaction-wire-continuity-unreported": true, "transaction-wire-repeated-abort-unreported": true, "transaction-wire-competing-sockets-unreported": true, "transaction-wire-unknown-producer-reinit-unreported": true, "transaction-wire-wrong-epoch-recovery-unreported": true, "transaction-wire-fenced-end-relay-unreported": true, "wire-produce-v10-replica-shortfall-unreported": true,
-	"wire-produce-shortfall-observed-only-unreported": true, "direct-consumer-retention-observed-only-unreported": true}
 
 func TestEquivalence_TheGoRemoteBindingIsJudgedLikeTheJavaLocalBinding(t *testing.T) {
 	s := connect(t)
@@ -514,8 +504,8 @@ func TestEquivalence_TheGoRemoteBindingIsJudgedLikeTheJavaLocalBinding(t *testin
 		if err := <-ended; err != nil {
 			t.Fatalf("%s: %v", experiment.file, err)
 		}
-		// A receipt the tool never reported ends the remote run at the invocation that lacks it (the host admits each receipt as it arrives), while the local run is
-		// ended by the engine at the next checkpoint it reaches: the verdict and the receipts are compared, the lane story before the same INVALID verdict is not.
+		// A receipt the tool never reported ends the run at the invocation that lacks it on both surfaces (the host admits each remote receipt as it arrives and the engine
+		// admits each local binding's claims as its invocation returns), so the lane story before the same INVALID verdict is compared as well.
 		derivation := ""
 		if experiment.produceVersion != 0 {
 			derivation = fmt.Sprintf("every exact Produce at v%d", experiment.produceVersion)
@@ -523,7 +513,7 @@ func TestEquivalence_TheGoRemoteBindingIsJudgedLikeTheJavaLocalBinding(t *testin
 		if experiment.observedOnly {
 			derivation = "every answer observed only"
 		}
-		got := shapeOf(experiment.ref, result, events, !laneStoryNotCompared[experiment.file], derivation)
+		got := shapeOf(experiment.ref, result, events, true, derivation)
 		path := filepath.Join("..", "contracts", "equivalence", experiment.file+".shape")
 		if update {
 			if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {

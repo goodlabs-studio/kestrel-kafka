@@ -97,12 +97,12 @@ class SuccessorQualificationTest {
      */
     private static final Map<Recorded, String> DERIVED = Map.of(
             new Recorded(ConsumerBindingWorkflowTest.SHORTFALL, "every exact Produce at v10"), "the exact Produce at version 10",
-            new Recorded(ConsumerBindingWorkflowTest.SHORTFALL, "every answer observed only"), "an observed-only statement, which still requires every receipt (exact Produce)",
+            new Recorded(ConsumerBindingWorkflowTest.LIFECYCLE, "every answer observed only"), "an observed-only statement, which still requires every receipt (group member)",
             new Recorded(ConsumerBindingWorkflowTest.RETENTION, "every answer observed only"), "an observed-only statement, which still requires every receipt (poll and offsets)");
 
     /** The experiments the team's order publisher performs beside the successors of the retired phase recipes (the first catalogue the equivalence fixtures were recorded for). */
     private static final List<Catalogue.Reference> PUBLISHER_BOUND = List.of(new Catalogue.Reference("produce.before-apply-disconnect-idempotent", "4"),
-            new Catalogue.Reference("produce.held-head-pipeline", "5"), new Catalogue.Reference("produce.unknown-producer-recovery", "2"),
+            new Catalogue.Reference("produce.held-head-pipeline", "6"), new Catalogue.Reference("produce.unknown-producer-recovery", "2"),
             new Catalogue.Reference("produce.existing-client-leader-move", "4"));
 
     /**

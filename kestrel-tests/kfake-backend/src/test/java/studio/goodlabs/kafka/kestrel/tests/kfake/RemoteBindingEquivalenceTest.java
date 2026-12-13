@@ -174,25 +174,14 @@ class RemoteBindingEquivalenceTest {
             new Case("wire-produce-v10-replica-shortfall-unreported", ConsumerBindingWorkflowTest.SHORTFALL, () -> new UnreportingBinding(new ConsumerClientBinding(ConsumerClientBinding.Defect.NONE)), "", 10),
             new Case("wire-produce-v10-replica-shortfall-accepts-every-produce", ConsumerBindingWorkflowTest.SHORTFALL, consumer(ConsumerClientBinding.Defect.ACCEPTS_EVERY_PRODUCE), "", 10),
             // An observed-only statement still requires every receipt (owner review): the honest application passes, the one that removed its receipts is INVALID, on both surfaces.
-            Case.observedOnly("wire-produce-shortfall-observed-only", ConsumerBindingWorkflowTest.SHORTFALL, consumer(ConsumerClientBinding.Defect.NONE)),
-            Case.observedOnly("wire-produce-shortfall-observed-only-unreported", ConsumerBindingWorkflowTest.SHORTFALL, () -> new UnreportingBinding(new ConsumerClientBinding(ConsumerClientBinding.Defect.NONE))),
+            Case.observedOnly("group-member-lifecycle-observed-only", ConsumerBindingWorkflowTest.LIFECYCLE, consumer(ConsumerClientBinding.Defect.NONE)),
+            Case.observedOnly("group-member-lifecycle-observed-only-unreported", ConsumerBindingWorkflowTest.LIFECYCLE, () -> new UnreportingBinding(new ConsumerClientBinding(ConsumerClientBinding.Defect.NONE))),
             Case.observedOnly("direct-consumer-retention-observed-only", ConsumerBindingWorkflowTest.RETENTION, consumer(ConsumerClientBinding.Defect.NONE)),
             Case.observedOnly("direct-consumer-retention-observed-only-unreported", ConsumerBindingWorkflowTest.RETENTION, () -> new UnreportingBinding(new ConsumerClientBinding(ConsumerClientBinding.Defect.NONE))));
 
     private static java.util.function.Supplier<studio.goodlabs.kafka.kestrel.api.OperationBinding> consumer(ConsumerClientBinding.Defect defect) { return () -> new ConsumerClientBinding(defect); }
 
     private static java.util.function.Supplier<studio.goodlabs.kafka.kestrel.api.OperationBinding> group(GroupClientBinding.Defect defect) { return () -> new GroupClientBinding(defect); }
-
-    /**
-     * A receipt the tool never reported ends the remote run at the invocation that lacks it (the host admits each receipt as it arrives), while the local run is
-     * ended by the engine at the next checkpoint it reaches, so the lane story before the same INVALID verdict differs by one checkpoint. The verdict and the
-     * receipts are compared; the story is not, and the difference is recorded in the design notes rather than hidden.
-     */
-    private static final java.util.Set<String> LANE_STORY_NOT_COMPARED = java.util.Set.of("coordinator-discovery-unreported", "acknowledged-durability-unreported",
-            "metadata-produce-fetch-roundtrip-unreported", "request-triggered-leader-move-unreported", "leader-move-retry-unreported",
-            "direct-consumer-retention-unreported", "group-member-lifecycle-unreported", "wire-produce-replica-shortfall-unreported", "wire-produce-duplicate-sequence-unreported",
-            "partition-read-fenced-epoch-unreported", "partition-read-future-epoch-unreported", "topic-admin-delete-unreported", "topic-admin-expand-unreported", "group-members-cooperative-churn-unreported", "group-members-explicit-leave-unreported", "group-members-cooperative-churn-claims-every-partition", "group-members-explicit-leave-claims-every-partition",
-            "transaction-wire-continuity-unreported", "transaction-wire-repeated-abort-unreported", "transaction-wire-competing-sockets-unreported", "transaction-wire-unknown-producer-reinit-unreported", "transaction-wire-wrong-epoch-recovery-unreported", "transaction-wire-fenced-end-relay-unreported", "wire-produce-v10-replica-shortfall-unreported", "wire-produce-shortfall-observed-only-unreported", "direct-consumer-retention-observed-only-unreported");
 
     private static String partitionOffsetValue(int partition, long offset, String value) { return partition + "@" + offset + "=" + value; }
 
@@ -211,7 +200,6 @@ class RemoteBindingEquivalenceTest {
         out.append("outcome ").append(outcome instanceof ScenarioOutcome.Passed ? "PASSED" : outcome instanceof ScenarioOutcome.Failed ? "FAILED" : outcome.getClass().getSimpleName().toUpperCase()).append('\n');
         assertions.stream().sorted(Comparator.comparing(AssertionResult::assertion)).forEach(a -> out.append("assertion ").append(a.assertion()).append(' ').append(a.passed()).append('\n'));
         for (var event : run.events().after(0)) {
-            if (LANE_STORY_NOT_COMPARED.contains(c.file())) break;
             if (event instanceof RunEvent.CheckpointArrived arrived) out.append("lane arrived:").append(arrived.checkpoint()).append('\n');
             else if (event instanceof RunEvent.CheckpointResumed resumed) out.append("lane resumed:").append(resumed.checkpoint()).append('\n');
             else if (event instanceof RunEvent.InterventionRecorded recorded) out.append("lane intervention:").append(recorded.checkpoint()).append('\n');

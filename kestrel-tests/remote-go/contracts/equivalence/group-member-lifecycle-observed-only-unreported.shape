@@ -1,0 +1,4 @@
+experiment consumer.native-classic-lifecycle 3
+derived every answer observed only
+digest sha-256:593c4150877a0ab3d2bb624e9669e2b31d2e2c4610b852239a3676313c4cdd43
+outcome INVALID
