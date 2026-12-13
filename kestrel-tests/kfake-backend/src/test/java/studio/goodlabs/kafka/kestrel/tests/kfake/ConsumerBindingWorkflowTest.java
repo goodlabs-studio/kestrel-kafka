@@ -118,6 +118,27 @@ class ConsumerBindingWorkflowTest {
         }
     }
 
+    /**
+     * The recipes the Java consumer cannot perform faithfully (the Java client has no ungrouped topic subscription and no setting for a minimum interval between metadata
+     * refreshes) are refused at preflight, naming the blocker, and never run: a deliberate and tested property of the binding, not a gap in the admission of receipts.
+     */
+    @Test void aRecipeThatTheJavaClientCannotPerformFaithfullyIsRefusedAtPreflightWithTheBlockerNamed() throws Exception {
+        try (var sidecar = new SidecarProcess(0);
+                var registry = BackendRegistry.of(List.of(new KfakeBackendProvider()));
+                var kestrel = Kestrel.builder().sharedRegistry(registry).build()) {
+            for (var id : List.of("consumer.subscription-all-partitions", "produce.replica-shortfall-before-apply")) {
+                var listed = Catalogue.list().stream().filter(e -> e.id().equals(id)).reduce((first, second) -> second).orElseThrow();
+                var entry = kestrel.catalogue().instantiate(new Catalogue.Reference(listed.id(), listed.revision()), Arguments.of());
+                var refusal = kestrel.scenarios().preflight(ExecutionRequest.of(entry).on(target(sidecar)).policy(JUDGED).operations(new ConsumerClientBinding(ConsumerClientBinding.Defect.NONE))).refusal();
+                assertThat(refusal).as("%s is refused before anything is provisioned", id).isPresent();
+                assertThat(refusal.get()).isInstanceOf(ScenarioOutcome.Unsupported.class);
+                var unsupported = (ScenarioOutcome.Unsupported) refusal.get();
+                assertThat(unsupported.stage()).isEqualTo(studio.goodlabs.kafka.kestrel.domain.outcome.UnsupportedStage.PREFLIGHT);
+                assertThat(unsupported.detail()).as("the blocker is named").isNotBlank();
+            }
+        }
+    }
+
     /** The same experiment with every answer the definition states turned into the explicit statement that the answer is observed only (the receipt is still required). */
     private static PortableScenario observedOnly(PortableScenario definition) {
         var scenario = definition.scenario();

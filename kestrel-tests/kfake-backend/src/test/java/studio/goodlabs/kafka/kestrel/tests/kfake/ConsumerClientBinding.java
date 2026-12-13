@@ -84,6 +84,8 @@ final class ConsumerClientBinding implements OperationBinding {
     /** The Java client has no setting for a minimum interval between metadata refreshes: a plan that declares one is not performed faithfully, so it is refused and never run. */
     @Override public java.util.Optional<String> unsupported(studio.goodlabs.kafka.kestrel.domain.scenario.OperationRequest request, studio.goodlabs.kafka.kestrel.api.ExecutionTarget target) {
         for (var actor : request.plan().actors())
+            if (actor.role() == ActorWorkload.Role.SUBSCRIBED_CONSUMER) return java.util.Optional.of("the consumer client cannot subscribe to a topic without a group (actor " + actor.id() + "): the Java client has no ungrouped subscription");
+        for (var actor : request.plan().actors())
             if (actor.metadataMinAgeMillis() != 0) return java.util.Optional.of("the consumer client cannot state a minimum metadata refresh age (actor " + actor.id() + "): the Java client has no such setting");
         return OperationBinding.super.unsupported(request, target);
     }
