@@ -70,6 +70,12 @@ public interface WorkloadDriver {
          * clock the test controls, so an interval passes by advancing it and not by waiting.
          */
         default RunTime time() { return RunTime.SYSTEM; }
+
+        /**
+         * The controller endpoint the run's cluster presents, for a workload whose plan has an exchange that addresses the controller directly ({@code ClusterSession#controllerEndpoints()});
+         * empty when the session presents none. Part of the run's context beside its time, handed over only by the run that owns the session.
+         */
+        default java.util.Optional<BootstrapEndpoints> controllerEndpoints() { return java.util.Optional.empty(); }
     }
 
     /** The monotonic time of one run and the one wait an engine performs on it. */

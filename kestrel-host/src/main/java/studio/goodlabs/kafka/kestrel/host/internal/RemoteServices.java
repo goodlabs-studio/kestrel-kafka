@@ -357,7 +357,7 @@ public final class RemoteServices {
             unary(out, () -> {
                 // The managed lane is its own feature, added for the caller; the preflight itself must be asked for by name.
                 var features = request.hasManagedExecutor() ? withFeature(request.getRequiredFeaturesList(), HostCore.FEATURE_MANAGED)
-                        : request.hasRemoteBinding() ? withFeature(request.getRequiredFeaturesList(), HostCore.FEATURE_BINDING_SESSION)
+                        : request.hasRemoteBinding() ? BindingDeclarations.featuresOf(request.getRequiredFeaturesList(), request.getRemoteBinding())
                         : request.getRequiredFeaturesList();
                 admit(request.getHostInstanceId(), features);
                 return core.preflightRun(request);
@@ -375,7 +375,7 @@ public final class RemoteServices {
         @Override
         public void createBoundRun(RemoteProto.CreateBoundRunRequest request, StreamObserver<RemoteProto.Operation> out) {
             unary(out, () -> {
-                admit(request.getHostInstanceId(), withFeature(request.getRequiredFeaturesList(), HostCore.FEATURE_BINDING_SESSION));
+                admit(request.getHostInstanceId(), BindingDeclarations.featuresOf(request.getRequiredFeaturesList(), request.getBinding()));
                 return core.createBoundRun(request);
             });
         }

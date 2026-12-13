@@ -99,8 +99,10 @@ final class ConsumerClientBinding implements OperationBinding {
         for (var actor : request.plan().actors())
             if (actor.metadataMinAgeMillis() != 0) return java.util.Optional.of("the consumer client cannot state a minimum metadata refresh age (actor " + actor.id() + "): the Java client has no such setting");
         for (var operation : request.plan().operations())
-            if (operation instanceof ActorWorkload.TopicAdmin admin && admin.route() != ActorWorkload.AdminRoute.NATIVE)
-                return java.util.Optional.of("the consumer client administers topics through the Kafka Admin client only: the exact " + admin.route() + " route needs a socket to the controller that a binding is not given (it receives bootstrap addresses only)");
+            // the exact route over the controller the Metadata advertises is not an operation of this application (it administers topics through the Kafka Admin client only); the exact route
+            // that addresses the controller directly is the engine's own negotiation (a plan that needs it needs a performer that declares the controller endpoint, which this one does not)
+            if (operation instanceof ActorWorkload.TopicAdmin admin && admin.route() == ActorWorkload.AdminRoute.CONTROLLER)
+                return java.util.Optional.of("the consumer client administers topics through the Kafka Admin client only: the exact " + admin.route() + " route, a retained exact-wire exchange with the controller, is not performed by this application");
         // The Java Admin client decodes the answer to a creation itself: against kfake, which answers a topic created without configuration with a null configuration list (a change
         // to kfake needs its own ADR-0018 authorisation, #379), it fails with a NullPointerException, so a creation through it is refused for that target and never run.
         if ("kfake".equals(target.backend()))

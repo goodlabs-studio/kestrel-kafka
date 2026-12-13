@@ -51,18 +51,21 @@ final class ExternalRunCases {
         final AtomicInteger created=new AtomicInteger(),started=new AtomicInteger(),closed=new AtomicInteger();
         /** The implementation version the backends of this provider report: unknown unless a test states one. */
         volatile Optional<String> version=Optional.empty();
+        /** The controller endpoint the sessions of this provider present: none unless a test states one (the backend then advertises the capability too). */
+        volatile Optional<BootstrapEndpoints> controller=Optional.empty();
         @Override public String name(){return "external-control-double";}
         @Override public ClusterBackend create(Map<String,String> options){
             created.incrementAndGet(); return new ClusterBackend(){
         @Override public java.util.Optional<String> implementationVersion() { return version; }
 
-                final BackendCapabilities caps=BackendCapabilities.of(CoreCapabilities.OBSERVATION);
+                final BackendCapabilities caps=controller.isPresent()?BackendCapabilities.of(CoreCapabilities.OBSERVATION,CoreCapabilities.CONTROLLER_ENDPOINT):BackendCapabilities.of(CoreCapabilities.OBSERVATION);
                 public BackendCapabilities capabilities(){return caps;}
                 public PreflightResult preflight(ClusterSpecification spec,Set<CapabilityRequirement> required){var missing=caps.missing(required);return missing.isEmpty()?new PreflightResult.Supported():new PreflightResult.Unsupported(missing,"test double lacks capability");}
                 public ClusterSession start(ClusterSpecification spec){started.incrementAndGet();return new ClusterSession(){
                     private final AtomicBoolean done=new AtomicBoolean(); private Flow.Subscriber<? super ScenarioEvent> subscriber;
                     public ClusterSessionId id(){return new ClusterSessionId("external-control-double");}
                     public BootstrapEndpoints bootstrapEndpoints(){return new BootstrapEndpoints(List.of("test-double:9092"));}
+                    @Override public Optional<BootstrapEndpoints> controllerEndpoints(){return controller;}
                     public BackendCapabilities runtimeCapabilities(){return caps;}
                     public FaultInjectionPort faults(){throw new AssertionError("unexpected fault");}
                     public ClusterMutationPort mutations(){throw new AssertionError("unexpected mutation");}

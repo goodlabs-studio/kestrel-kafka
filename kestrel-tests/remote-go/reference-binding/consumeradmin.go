@@ -95,7 +95,7 @@ func (c *ConsumerClient) createTopics(ctx context.Context, call *Call) (*remotev
 func (c *ConsumerClient) topicAdmin(ctx context.Context, call *Call) (*remotev1.ActorCompletionReport, error) {
 	action := call.Action.GetTopicAdmin()
 	if action.GetRoute() != remotev1.AdminRoute_ADMIN_ROUTE_UNSPECIFIED {
-		return nil, fmt.Errorf("the consumer application administers topics through its native client only: the exact %s route needs a socket to the controller that a binding is not given", action.GetRoute())
+		return nil, fmt.Errorf("the consumer application administers topics through its native client only: the exact %s route is a retained exact-wire exchange with the controller, which this application does not perform (and it does not declare the controller endpoint a target may present)", action.GetRoute())
 	}
 	var verdicts []*remotev1.ActorTopicVerdict
 	if c.defect == SkipsTheAdminRequest {

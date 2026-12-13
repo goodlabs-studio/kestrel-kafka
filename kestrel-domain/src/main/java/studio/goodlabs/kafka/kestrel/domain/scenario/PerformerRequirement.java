@@ -70,6 +70,25 @@ public sealed interface PerformerRequirement {
     }
 
     /**
+     * The experiment needs an exchange that addresses the cluster's controller directly, bypassing the target the performer's own clients use (an administration exchange routed
+     * {@code DIRECT_CONTROLLER}). The performer needs a socket to the controller, which is not one of the bootstrap addresses: the engine hands it the controller endpoint the
+     * target presents ({@code BindingContext.controllerEndpoints()}, {@code BindingOpen.controller_bootstrap_servers}), and a target that presents none, or a performer that does not
+     * declare the route, cannot perform the plan: it is refused at preflight, never run.
+     */
+    record ControllerEndpoint(ActionId action) implements PerformerRequirement {
+        public ControllerEndpoint { Objects.requireNonNull(action); }
+        @Override public String describe() { return "the experiment needs a direct socket to the controller for action " + action; }
+    }
+
+    /** The actions of a plan that address the controller directly, one requirement each, in the plan's order. */
+    static List<ControllerEndpoint> controllerEndpoints(ActorWorkload plan) {
+        var needs = new ArrayList<ControllerEndpoint>();
+        for (var planned : plan.actions())
+            if (planned.action() instanceof ActorWorkload.TopicAdmin admin && admin.route() == ActorWorkload.AdminRoute.DIRECT_CONTROLLER) needs.add(new ControllerEndpoint(planned.id()));
+        return List.copyOf(needs);
+    }
+
+    /**
      * The requirements of a definition, in a stable order. Pure: reads only what the experiment asks of its performer (the faults and mutations it injects, the
      * bounds it waits within and the kinds of outcome it provokes), and states them as capabilities.
      */
@@ -95,6 +114,7 @@ public sealed interface PerformerRequirement {
                     && definition.actorPlan().flatMap(plan -> plan.find(f.action())).orElse(null) instanceof ActorWorkload.FinalizedFeature feature && feature.feature().equals("transaction.version"))
                 found.add(new ImplicitTransactionEnrolment(f.action().id()));
         }
+        definition.actorPlan().ifPresent(plan -> found.addAll(controllerEndpoints(plan)));
         for (var assertion : definition.scenario().assertions())
             if (assertion instanceof GroupResponseOracle g && g.apis().contains(12) && g.error() > 0 && !found.contains(new RefusedHeartbeatWindow())) found.add(new RefusedHeartbeatWindow());
         return List.copyOf(found);

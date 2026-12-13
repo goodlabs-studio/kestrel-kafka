@@ -261,7 +261,8 @@ final class RemoteScenarios {
         try {
             var cluster = plan.scenario().cluster().withEndpoints(target.endpoints());
             if (target.security().isPresent()) cluster = cluster.withSecurity(target.security().get());
-            effective = plan.definition().bindTarget(cluster);
+            // a run whose operations a managed executor or a consumer's binding performs also states the capabilities its plan needs of the target (the one function of the Java facade)
+            effective = studio.goodlabs.kafka.kestrel.api.ManagedActorExecution.bindTarget(plan.definition(), cluster);
         } catch (IllegalArgumentException | NullPointerException bad) {
             throw invalid("the execution target is not valid with the definition's cluster: " + bad.getMessage());
         }

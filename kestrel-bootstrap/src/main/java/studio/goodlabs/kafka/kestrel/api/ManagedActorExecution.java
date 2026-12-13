@@ -22,6 +22,9 @@ import studio.goodlabs.kafka.kestrel.application.service.ExternalWorkloadControl
 import studio.goodlabs.kafka.kestrel.application.service.ScenarioValidation;
 import studio.goodlabs.kafka.kestrel.application.service.StepScenarioRunner;
 import studio.goodlabs.kafka.kestrel.domain.assertion.IntervalReport;
+import studio.goodlabs.kafka.kestrel.domain.capability.CapabilityRequirement;
+import studio.goodlabs.kafka.kestrel.domain.capability.CoreCapabilities;
+import studio.goodlabs.kafka.kestrel.domain.scenario.PerformerRequirement;
 import studio.goodlabs.kafka.kestrel.domain.assertion.WorkloadObservations;
 import studio.goodlabs.kafka.kestrel.domain.compatibility.ClientProfile;
 import studio.goodlabs.kafka.kestrel.domain.identity.ActionId;
@@ -116,6 +119,24 @@ public final class ManagedActorExecution {
         return found(Preflight.Part.EXECUTOR, code, new ScenarioOutcome.Unsupported(Set.of(), UnsupportedStage.PREFLIGHT, detail), passed);
     }
 
+    /**
+     * The scenario a hosted run executes on {@code target}: the definition bound to the target's cluster settings, and, when the plan has an exchange that addresses the controller
+     * directly, the capability the backend must present for it ({@link CoreCapabilities#CONTROLLER_ENDPOINT}). The requirement is stated on the scenario the backend is asked about
+     * and never on the definition, which keeps its digest; every hosted path (the Java facade, a remote bound run, a managed run) negotiates it through this one function.
+     */
+    public static Scenario bindTarget(PortableScenario definition, ExecutionTarget target) {
+        return bindTarget(definition, target.bind(definition.scenario().cluster()));
+    }
+
+    /** The same, for a cluster whose settings the target has already been bound to (a remote host binds the target's endpoints and security itself). */
+    public static Scenario bindTarget(PortableScenario definition, studio.goodlabs.kafka.kestrel.domain.cluster.ClusterSpecification cluster) {
+        var bound = definition.bindTarget(cluster);
+        if (definition.actorPlan().isEmpty() || PerformerRequirement.controllerEndpoints(definition.actorPlan().orElseThrow()).isEmpty()) return bound;
+        var required = new java.util.LinkedHashSet<>(bound.requirements());
+        required.add(new CapabilityRequirement(CoreCapabilities.CONTROLLER_ENDPOINT));
+        return bound.withRequirements(required);
+    }
+
     /** The one admission of a hosted run, in the order every caller sees: definition, typed plan, binding, target. */
     static Optional<Finding> refusal(PortableScenario definition, ExecutionTarget target, OperationBinding binding, Hosting hosting) {
         Objects.requireNonNull(definition);
@@ -159,11 +180,18 @@ public final class ManagedActorExecution {
         }
         if (!ActorReportContract.supportsJava(plan))
             return unsupported("executor.receipt-vocabulary", "Java typed receipt vocabulary does not cover this actor plan", before);
-        var refusal = binding.unsupported(OperationRequest.of(definition, target.security().orElse(definition.scenario().cluster().security())), target);
+        var request = OperationRequest.of(definition, target.security().orElse(definition.scenario().cluster().security()));
+        var refusal = binding.unsupported(request, target);
         if (refusal.isPresent()) return unsupported("executor.unsupported", refusal.orElseThrow(), before);
+        // The capability negotiation of the controller route: the binding's own reasons come first (it knows why it cannot perform an exchange), then the engine's, which is the same
+        // for every binding: a plan that addresses the controller directly needs a performer that uses the endpoint the target presents.
+        var needsController = request.requirements(PerformerRequirement.ControllerEndpoint.class);
+        if (!needsController.isEmpty() && !capabilities.controllerEndpoint())
+            return unsupported("executor.controller-endpoint-unsupported", "the plan addresses the controller directly (actions " + needsController.stream().map(r -> r.action().value()).toList()
+                    + ") and the binding does not declare that it uses the controller endpoint the target presents: declare it with Capabilities.withControllerEndpoint()", before);
         var executed = new Preflight.Part[] {Preflight.Part.DEFINITION, Preflight.Part.BINDING, Preflight.Part.EXECUTOR};
         final Scenario bound;
-        try { bound = definition.bindTarget(target.bind(definition.scenario().cluster())); }
+        try { bound = bindTarget(definition, target); }
         catch (IllegalArgumentException malformed) {
             return found(Preflight.Part.TARGET, "target.invalid", new ScenarioOutcome.Invalid(malformed.getMessage()), executed);
         }
@@ -199,9 +227,12 @@ public final class ManagedActorExecution {
             @Override public WorkloadObservations run(studio.goodlabs.kafka.kestrel.domain.cluster.BootstrapEndpoints endpoints,
                     Checkpoints checkpoints) throws Exception {
                 if (!plan.checkpoints().equals(checkpoints.names())) throw new IllegalStateException("selected checkpoints differ from actor plan");
+                // The controller endpoint is handed only to a plan that needs it: a binding that was not asked for a direct exchange is never given a socket to the controller.
+                var controller = PerformerRequirement.controllerEndpoints(plan).isEmpty() ? Optional.<studio.goodlabs.kafka.kestrel.domain.cluster.BootstrapEndpoints>empty() : checkpoints.controllerEndpoints();
                 var context = new OperationBinding.BindingContext() {
                     @Override public String runId() { return run.runId(); }
                     @Override public Clock clock() { return Clock.systemUTC(); }
+                    @Override public Optional<studio.goodlabs.kafka.kestrel.domain.cluster.BootstrapEndpoints> controllerEndpoints() { return controller; }
                 };
                 long started = System.nanoTime();
                 final ActorReportContract.Completion completion;

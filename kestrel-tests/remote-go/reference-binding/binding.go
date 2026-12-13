@@ -61,6 +61,9 @@ type Opened struct {
 	// Actors is the configuration of the actors the plan declares (the group an actor commits for, its transactional identity, the topic it reads): the
 	// same inputs an in-process binding is handed, never an expectation.
 	Actors []*remotev1.BindingActor
+	// ControllerServers is where an exchange that addresses the cluster's controller directly connects (BindingOpen.controller_bootstrap_servers): handed only to a binding that
+	// declared it uses the endpoint, for a plan that needs it and a target that presents one; empty otherwise. Never one of BootstrapServers unless nothing sits between the two.
+	ControllerServers []string
 }
 
 // Group is the consumer group the plan declares for the actor, empty when it declares none or the host sent no configuration.
@@ -126,6 +129,9 @@ type Binding struct {
 	Product       Product
 	Operations    map[string]Operation
 	Interventions map[string]Intervention
+	// ControllerEndpoint is whether the consumer uses the controller endpoint the host hands it for an exchange that addresses the controller directly
+	// (BindingDeclaration.controller_endpoint; the run must list the feature binding.controller-endpoint.v1).
+	ControllerEndpoint bool
 	// after is a seam of the tests: the bound of a wait, as a channel that fires when it has run out. Unset, it is the clock.
 	after func(time.Duration) <-chan time.Time
 }
@@ -133,7 +139,7 @@ type Binding struct {
 // Declaration is what the consumer registers with the host: exactly the operations it can perform, and its own choice for every intervention
 // checkpoint the experiment declares. The name and version are its own words.
 func (b *Binding) Declaration(name, version string, choices ...*remotev1.InterventionBinding) *remotev1.BindingDeclaration {
-	declaration := &remotev1.BindingDeclaration{Interventions: choices, ImplementationName: name, ImplementationVersion: version}
+	declaration := &remotev1.BindingDeclaration{Interventions: choices, ImplementationName: name, ImplementationVersion: version, ControllerEndpoint: b.ControllerEndpoint}
 	for kind := range b.Operations {
 		declaration.Operations = append(declaration.Operations, kind)
 	}
@@ -457,7 +463,7 @@ func (s *session) closed(stream remotev1.Scenarios_OpenBindingSessionClient, sto
 
 // open opens the clients against the cluster the host provisioned. It is idempotent: a repeated Open opens them again.
 func (s *session) open(o *remotev1.BindingOpen) {
-	s.opened = Opened{BootstrapServers: o.GetBootstrapServers(), ClientIDPrefix: o.GetClientIdPrefix(), Topic: o.GetTopic(), Actors: o.GetActors()}
+	s.opened = Opened{BootstrapServers: o.GetBootstrapServers(), ClientIDPrefix: o.GetClientIdPrefix(), Topic: o.GetTopic(), Actors: o.GetActors(), ControllerServers: o.GetControllerBootstrapServers()}
 	s.journal.receive(o.GetOpenId(), o.GetDelivery())
 	_ = s.say(&remotev1.BindingClientMessage_DeliveryAck{DeliveryAck: &remotev1.BindingDeliveryAck{SubjectId: o.GetOpenId(), Delivery: o.GetDelivery()}})
 	if err := s.binding.Product.Open(s.operations, s.opened); err != nil {

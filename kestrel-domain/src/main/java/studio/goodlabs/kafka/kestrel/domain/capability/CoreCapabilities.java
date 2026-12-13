@@ -59,5 +59,12 @@ public final class CoreCapabilities {
      */
     public static final CapabilityId CLUSTER_AUTHORISATION = new CapabilityId("cluster.security.authorisation");
 
+    /**
+     * The session presents the address of its controller, reachable without passing through the target the system under test uses, for an exchange that addresses the controller
+     * directly (#525, S21). Derived from a typed plan that needs it ({@code PerformerRequirement.ControllerEndpoint}) and stated by the run of a consumer's binding, so a backend
+     * that presents none is refused at preflight; never a guess and never one of the bootstrap addresses unless the cluster has nothing between the two.
+     */
+    public static final CapabilityId CONTROLLER_ENDPOINT = new CapabilityId("session.controller-endpoint");
+
     private CoreCapabilities() {}
 }

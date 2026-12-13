@@ -11460,6 +11460,69 @@ class HostContractTest {
         assertThat(run.apply(invoke -> null).getOutcome().getKind()).isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_INVALID);
     }
 
+    /** A plan whose one administration exchange addresses the controller directly (validate-only CreateTopics v7), the answer it must have stated. */
+    private static RemoteProto.ScenarioDefinition directControllerDefinition(String name) {
+        var admin = RemoteProto.ActorTopicAdmin.newBuilder().setActor("admin").setOperation(RemoteProto.TopicAdminKind.TOPIC_ADMIN_KIND_CREATE).setValidateOnly(true)
+                .setRoute(RemoteProto.AdminRoute.ADMIN_ROUTE_DIRECT_CONTROLLER).setVersion(7).setTimeoutMillis(20000)
+                .addResources(RemoteProto.ActorTopicAdminResource.newBuilder().setTopic("fresh").setPartitions(1));
+        var plan = RemoteProto.ActorWorkload.newBuilder().setTopic("t")
+                .addActors(RemoteProto.WorkloadActor.newBuilder().setId("admin").setRole(RemoteProto.WorkloadActorRole.WORKLOAD_ACTOR_ROLE_WIRE))
+                .addActions(boundAction("open-admin").setOpen(RemoteProto.ActorRef.newBuilder().setActor("admin")))
+                .addActions(boundAction("create").setTopicAdmin(admin))
+                .addActions(boundAction("close-admin").setClose(RemoteProto.ActorRef.newBuilder().setActor("admin")));
+        var verdict = RemoteProto.ScenarioAssertion.newBuilder().setActionAnswer(RemoteProto.ActionAnswerAssertion.newBuilder().addAnswers(RemoteProto.ActionAnswer.newBuilder().setAction(idRef("create"))
+                .setTopicVerdicts(RemoteProto.TopicVerdictsAnswer.newBuilder().addVerdicts(RemoteProto.TopicVerdictAnswer.newBuilder().setTopic("fresh").setError(0))))).build();
+        return definition(name).clearAssertions().addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep())
+                .setWorkload(RemoteProto.WorkloadContract.newBuilder().setActorPlan(plan)).addAssertions(verdict).build();
+    }
+
+    /**
+     * #525, S21, the controller endpoint (feature binding.controller-endpoint.v1): a plan whose exchange addresses the controller directly needs a consumer that declares it uses the
+     * endpoint the target presents and a target that presents one. Either missing is Unsupported at PREFLIGHT with its own code and nothing is provisioned; both present, the endpoint
+     * is handed to the consumer in the open request and only then. A consumer that declares the route must list the feature, or is refused naming it.
+     */
+    @Test
+    void c286_aPlanThatAddressesTheControllerDirectlyNeedsAConsumerThatDeclaresTheEndpointAndATargetThatPresentsOneAndIsHandedItOnlyThen() {
+        var definition = directControllerDefinition("c286");
+        var declares = RemoteProto.BindingDeclaration.newBuilder().addOperations("open").addOperations("topic_admin").addOperations("close").setControllerEndpoint(true)
+                .setImplementationName("controller-client").setImplementationVersion("1.0.0");
+        var silent = declares.clone().setControllerEndpoint(false);
+        // the consumer does not declare the route: refused before anything is provisioned, whatever the target presents
+        backend.controllerAddresses = List.of("controller:9093");
+        var undeclared = principal.scenarios.preflightRun(preflightOf(definition).setRemoteBinding(silent).build());
+        assertThat(undeclared.getRefusalKind()).isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_UNSUPPORTED);
+        assertThat(undeclared.getRefusal().getStage()).isEqualTo(RemoteProto.UnsupportedStage.UNSUPPORTED_STAGE_PREFLIGHT);
+        assertThat(check(undeclared, RemoteProto.PreflightPart.PREFLIGHT_PART_EXECUTOR).getDiagnosticsList()).extracting(RemoteProto.PreflightDiagnostic::getCode).containsExactly("executor.controller-endpoint-unsupported");
+        var refused = awaitTerminal(createBound("c286-undeclared", definition, silent));
+        assertThat(refused.getOutcome().getKind()).isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_UNSUPPORTED);
+        assertThat(backend.sessions).isEmpty();
+        // the target presents none: refused with the capability the backend lacks named
+        backend.controllerAddresses = List.of();
+        var absent = principal.scenarios.preflightRun(preflightOf(definition).setTarget(target("scripted")).setRemoteBinding(declares).build());
+        assertThat(absent.getRefusalKind()).isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_UNSUPPORTED);
+        assertThat(check(absent, RemoteProto.PreflightPart.PREFLIGHT_PART_TARGET).getDiagnosticsList()).extracting(RemoteProto.PreflightDiagnostic::getCode).containsExactly("target.controller-endpoint-unavailable");
+        // the target is asked when the run starts, which is when its consumer has attached: the run ends Unsupported before any session is started
+        String absentRun = createBound("c286-absent", definition, declares);
+        attach(absentRun, 1, "process-1").next(RemoteProto.BindingHostMessage.BodyCase.ATTACHED);
+        var unserved = awaitTerminal(absentRun);
+        assertThat(unserved.getOutcome().getKind()).as(unserved.getOutcome().getDetail()).isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_UNSUPPORTED);
+        assertThat(unserved.getOutcome().getMissingCapabilityIdsList()).containsExactly("session.controller-endpoint");
+        assertThat(backend.sessions).as("no session was started for a plan the target cannot serve").isEmpty();
+        // a consumer that declares the route must list the feature
+        assertThat(refusedWith(() -> principal.scenarios.createBoundRun(RemoteProto.CreateBoundRunRequest.newBuilder().setIdempotencyKey("c286-unlisted").setDefinition(definition)
+                .setTarget(target("scripted")).setBinding(declares).addRequiredFeatures(BINDING_FEATURE).build()))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED);
+        // the target presents one and the consumer declares the route: the open request carries it
+        backend.controllerAddresses = List.of("controller:9093");
+        assertThat(principal.scenarios.preflightRun(preflightOf(definition).setTarget(target("scripted")).setRemoteBinding(declares).build()).getStatus()).isEqualTo(RemoteProto.PreflightStatus.PREFLIGHT_STATUS_ESTABLISHED);
+        String id = createBound("c286-served-" + java.util.UUID.randomUUID(), definition, declares);
+        var consumer = attach(id, 1, "process-1");
+        consumer.next(RemoteProto.BindingHostMessage.BodyCase.ATTACHED);
+        var open = consumer.next(RemoteProto.BindingHostMessage.BodyCase.OPEN).getOpen();
+        assertThat(open.getControllerBootstrapServersList()).containsExactly("controller:9093");
+        assertThat(open.getBootstrapServersList()).as("the controller endpoint is not one of the bootstrap addresses the consumer's own clients use").doesNotContain("controller:9093");
+        cancel(id);
+    }
+
     /**
      * #525, S21, owner review of the ninth tranche: the record a recovery that reprocesses the input consumed is the definition's judgment (processed_input) and no longer an
      * admission rule. The definition must state it; a receipt that honestly reports another record is Failed, none where one is due is Invalid, the required record passes.

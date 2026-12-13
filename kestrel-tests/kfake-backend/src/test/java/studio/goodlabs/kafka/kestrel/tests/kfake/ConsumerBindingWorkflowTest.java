@@ -195,14 +195,14 @@ class ConsumerBindingWorkflowTest {
     /**
      * The recipes the Java consumer cannot perform faithfully, and the blocker each is refused with at preflight (never run): a deliberate and tested property of the binding, not
      * a gap in the admission of receipts. The Java client has no ungrouped topic subscription and no setting for a minimum interval between metadata refreshes; its Admin client cannot decode
-     * what kfake answers a creation with; the exact controller routes of the administration exchange need a socket to the controller that a binding is not given.
+     * what kfake answers a creation with; the application performs no exact administration exchange with the controller (a plan that addresses the controller directly is refused by the engine's negotiation of the controller endpoint, which this application does not declare).
      */
     private static final Map<String, String> REFUSED = Map.ofEntries(
             Map.entry("consumer.subscription-all-partitions", "ungrouped subscription"),
             Map.entry("produce.replica-shortfall-before-apply", "minimum metadata refresh age"),
             Map.entry("admin.multi-resource-create-topics", "NullPointerException decoding it"),
             Map.entry("admin.not-controller-recovery", "NullPointerException decoding it"),
-            Map.entry("admin.validate-only", "needs a socket to the controller"),
+            Map.entry("admin.validate-only", "the exact CONTROLLER route"),
             Map.entry("metadata.controller-advertisement-follow", "NullPointerException decoding it"),
             Map.entry("client.throttle-response-and-recovery", "per-request throttle observation"),
             Map.entry("client.java4-broker-roll", "apache-kafka-java:4.1.2"),

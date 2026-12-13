@@ -230,6 +230,8 @@ final class ScriptedBackend implements ClusterBackend, BackendProvider {
     volatile boolean statesAdvertised;
     /** The address of a listener no fault can reach, when the backend has one: empty is a backend with a single, interposed listener. */
     volatile java.util.List<String> witnessAddresses = java.util.List.of();
+    /** The address of the controller, reachable without passing through the target's listener, when the backend presents one (the backend then advertises the capability); empty presents none. */
+    volatile java.util.List<String> controllerAddresses = java.util.List.of();
     /** Capability ids to leave out of what the backend advertises, to show a backend that lacks them. */
     volatile Set<String> notAdvertised = Set.of();
     /** How a session answers a state read; null leaves state inspection unadvertised (the port refuses, never answers). */
@@ -287,11 +289,12 @@ final class ScriptedBackend implements ClusterBackend, BackendProvider {
     @Override
     public BackendCapabilities capabilities() {
         if (!faultsAdvertised && !holdsAdvertised && !statesAdvertised && !mutationsAdvertised && !connectionFaultsAdvertised
-                && !securityAdvertised && !responsesAdvertised) {
+                && !securityAdvertised && !responsesAdvertised && controllerAddresses.isEmpty()) {
             return new BackendCapabilities(ADVERTISED);
         }
         Set<CapabilityId> all = new java.util.TreeSet<>(java.util.Comparator.comparing(CapabilityId::value));
         all.addAll(ADVERTISED);
+        if (!controllerAddresses.isEmpty()) all.add(CoreCapabilities.CONTROLLER_ENDPOINT);
         if (mutationsAdvertised) {
             all.add(CoreCapabilities.CLUSTER_MUTATION);
             all.add(new CapabilityId("cluster.mutation.create-topic"));
@@ -777,6 +780,12 @@ final class ScriptedBackend implements ClusterBackend, BackendProvider {
         public java.util.Optional<BootstrapEndpoints> witnessEndpoints() {
             java.util.List<String> witness = ScriptedBackend.this.witnessAddresses;
             return witness.isEmpty() ? java.util.Optional.empty() : java.util.Optional.of(new BootstrapEndpoints(witness));
+        }
+
+        @Override
+        public java.util.Optional<BootstrapEndpoints> controllerEndpoints() {
+            java.util.List<String> controller = ScriptedBackend.this.controllerAddresses;
+            return controller.isEmpty() ? java.util.Optional.empty() : java.util.Optional.of(new BootstrapEndpoints(controller));
         }
 
         @Override

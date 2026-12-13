@@ -110,7 +110,7 @@ public final class NativeActorSupport {
             else if (a instanceof PollNative n && n.tolerateErrors() && kfake)
                 reasons.add("[kfake qualification] tolerated consumer errors in a native poll are not admitted on kfake: the declaring plan did not pass there in an observed run (no incremental Fetch was observed; cause not established), a temporary conservative admission blocker and not an established limit of kfake or of the client (#532)");
             else if (a instanceof TopicAdmin t && t.route() == AdminRoute.DIRECT_CONTROLLER)
-                reasons.add("[not implemented] exact controller administration route (DIRECT_CONTROLLER) needs a control endpoint, separate from the consumer target, that the executor is not given (it receives bootstrap addresses only); whether the framework or the consumer should supply it is not established (#363)");
+                reasons.add("[not implemented] exact controller administration route (DIRECT_CONTROLLER) needs a socket to the controller, separate from the consumer target: the executor is handed the controller endpoint a target presents (BindingContext.controllerEndpoints()) and a target that presents none is refused at preflight, but the executor has no exact administration client over it (#363)");
             else if (a instanceof TopicAdmin t && t.route() != AdminRoute.NATIVE)
                 reasons.add("[not implemented] exact controller administration route (" + t.route() + ") is not executed (#363)");
             else if (a instanceof FinalizedFeature
