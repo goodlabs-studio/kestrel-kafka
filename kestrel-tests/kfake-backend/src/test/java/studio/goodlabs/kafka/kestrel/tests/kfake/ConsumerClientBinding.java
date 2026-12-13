@@ -17,6 +17,14 @@ import java.util.Properties;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import org.apache.kafka.clients.CommonClientConfigs;
+import org.apache.kafka.clients.admin.Admin;
+import org.apache.kafka.clients.admin.AlterConfigOp;
+import org.apache.kafka.clients.admin.ConfigEntry;
+import org.apache.kafka.clients.admin.CreateTopicsOptions;
+import org.apache.kafka.clients.admin.NewPartitions;
+import org.apache.kafka.clients.admin.NewTopic;
+import org.apache.kafka.common.KafkaFuture;
+import org.apache.kafka.common.config.ConfigResource;
 import org.apache.kafka.clients.consumer.ConsumerConfig;
 import org.apache.kafka.clients.consumer.KafkaConsumer;
 import org.apache.kafka.clients.consumer.OffsetOutOfRangeException;
@@ -49,6 +57,7 @@ import studio.goodlabs.kafka.kestrel.domain.assertion.ControlLaneReport;
 import studio.goodlabs.kafka.kestrel.domain.assertion.NamedLogReadReport;
 import studio.goodlabs.kafka.kestrel.domain.assertion.NativeConsumerReport;
 import studio.goodlabs.kafka.kestrel.domain.assertion.ProducerOutcomeReport;
+import studio.goodlabs.kafka.kestrel.domain.assertion.ProtocolExchangeReport;
 import studio.goodlabs.kafka.kestrel.domain.assertion.WorkloadObservations;
 import studio.goodlabs.kafka.kestrel.domain.cluster.BootstrapEndpoints;
 import studio.goodlabs.kafka.kestrel.domain.compatibility.ClientProfile;
@@ -66,7 +75,7 @@ import studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload;
  * by one, and one that says every exact Produce was accepted although the broker answered another code, never pass. A consumer that reports nothing is the {@link UnreportingBinding} around it.
  */
 final class ConsumerClientBinding implements OperationBinding {
-    enum Defect { NONE, SKIPS_THE_POLL, REPORTS_SHIFTED_OFFSETS, ACCEPTS_EVERY_PRODUCE, ACCEPTS_EVERY_READ }
+    enum Defect { NONE, SKIPS_THE_POLL, REPORTS_SHIFTED_OFFSETS, ACCEPTS_EVERY_PRODUCE, ACCEPTS_EVERY_READ, ACCEPTS_EVERY_ADMIN_REQUEST, SKIPS_THE_ADMIN_REQUEST }
 
     private final Defect defect;
 
@@ -78,7 +87,8 @@ final class ConsumerClientBinding implements OperationBinding {
         return Capabilities.performing(ActorWorkload.Open.class, ActorWorkload.Close.class, ActorWorkload.Metadata.class, ActorWorkload.Produce.class,
                 ActorWorkload.OpenDirectConsumer.class, ActorWorkload.PollRecords.class, ActorWorkload.AwaitValues.class, ActorWorkload.CommitConsumed.class,
                 ActorWorkload.WireConnect.class, ActorWorkload.WireListOffset.class, ActorWorkload.WireProduce.class, ActorWorkload.ProduceAttempt.class,
-                ActorWorkload.ReadValuesWindow.class, ActorWorkload.Readback.class, ActorWorkload.WirePartitionRead.class);
+                ActorWorkload.ReadValuesWindow.class, ActorWorkload.Readback.class, ActorWorkload.WirePartitionRead.class,
+                ActorWorkload.CreateTopics.class, ActorWorkload.TopicAdmin.class);
     }
 
     /** The Java client has no setting for a minimum interval between metadata refreshes: a plan that declares one is not performed faithfully, so it is refused and never run. */
@@ -87,6 +97,15 @@ final class ConsumerClientBinding implements OperationBinding {
             if (actor.role() == ActorWorkload.Role.SUBSCRIBED_CONSUMER) return java.util.Optional.of("the consumer client cannot subscribe to a topic without a group (actor " + actor.id() + "): the Java client has no ungrouped subscription");
         for (var actor : request.plan().actors())
             if (actor.metadataMinAgeMillis() != 0) return java.util.Optional.of("the consumer client cannot state a minimum metadata refresh age (actor " + actor.id() + "): the Java client has no such setting");
+        for (var operation : request.plan().operations())
+            if (operation instanceof ActorWorkload.TopicAdmin admin && admin.route() != ActorWorkload.AdminRoute.NATIVE)
+                return java.util.Optional.of("the consumer client administers topics through the Kafka Admin client only: the exact " + admin.route() + " route needs a socket to the controller that a binding is not given (it receives bootstrap addresses only)");
+        // The Java Admin client decodes the answer to a creation itself: against kfake, which answers a topic created without configuration with a null configuration list (a change
+        // to kfake needs its own ADR-0018 authorisation, #379), it fails with a NullPointerException, so a creation through it is refused for that target and never run.
+        if ("kfake".equals(target.backend()))
+            for (var operation : request.plan().operations())
+                if (operation instanceof ActorWorkload.CreateTopics || operation instanceof ActorWorkload.TopicAdmin t && t.kind() == ActorWorkload.TopicAdminKind.CREATE && t.route() == ActorWorkload.AdminRoute.NATIVE)
+                    return java.util.Optional.of("the Java Admin client cannot create a topic against kfake: kfake answers a topic created without configuration with a null configuration list and the client fails with a NullPointerException decoding it (#379)");
         for (var operation : request.plan().operations())
             if (operation instanceof ActorWorkload.WirePartitionRead read && (read.version() == 13 || read.version() == 16))
                 return java.util.Optional.of("the consumer client sends name-addressed partition reads only: a Fetch addressed by topic id (v" + read.version() + ") is not performed by this application");
@@ -109,6 +128,8 @@ final class ConsumerClientBinding implements OperationBinding {
         private final List<ProducerOutcomeReport.Receipt> outcomes = new ArrayList<>();
         private final List<NamedLogReadReport.Read> windows = new ArrayList<>();
         private final List<ActorReadReport.Read> reads = new ArrayList<>();
+        private final Map<String, Admin> admins = new HashMap<>();
+        private final List<ProtocolExchangeReport.Receipt> exchanges = new ArrayList<>();
 
         Run(ActorWorkload plan, String bootstrap) { this.plan = plan; this.bootstrap = bootstrap; }
 
@@ -125,6 +146,8 @@ final class ConsumerClientBinding implements OperationBinding {
             else if (inputs instanceof ActorWorkload.WireListOffset ask) listOffset(id, ask);
             else if (inputs instanceof ActorWorkload.WireProduce produce) wireProduce(id, produce);
             else if (inputs instanceof ActorWorkload.WirePartitionRead read) partitionRead(id, read);
+            else if (inputs instanceof ActorWorkload.CreateTopics create) createTopics(id, create);
+            else if (inputs instanceof ActorWorkload.TopicAdmin admin) topicAdmin(id, admin);
             else if (inputs instanceof ActorWorkload.ProduceAttempt attempt) attempt(id, attempt);
             else if (inputs instanceof ActorWorkload.ReadValuesWindow window) window(window);
             else if (inputs instanceof ActorWorkload.Readback readback) reads.add(new ActorReadReport.Read(id, ActorReadReport.Kind.READBACK, readback.isolation(), 0, readTopic(readback.isolation())));
@@ -278,6 +301,91 @@ final class ConsumerClientBinding implements OperationBinding {
                     offset >= 0 ? OptionalLong.of(offset) : OptionalLong.empty()));
         }
 
+        private Admin admin(String actor, int timeoutMillis) {
+            return admins.computeIfAbsent(actor, id -> {
+                var config = common(id);
+                config.put("default.api.timeout.ms", timeoutMillis);
+                config.put("request.timeout.ms", Math.min(timeoutMillis, 30_000));
+                return Admin.create(config);
+            });
+        }
+
+        /** The Kafka error a per-resource future completed with: zero on success, the client's mapping otherwise; a failure that is not a Kafka answer ends the operation. */
+        private int outcome(KafkaFuture<?> future, long deadlineNanos) throws Exception {
+            try {
+                future.get(Math.max(1, deadlineNanos - System.nanoTime()), TimeUnit.NANOSECONDS);
+                return 0;
+            } catch (java.util.concurrent.ExecutionException failure) {
+                var cause = failure.getCause();
+                if (cause instanceof org.apache.kafka.common.errors.TimeoutException || !(cause instanceof org.apache.kafka.common.errors.ApiException)) throw failure;
+                var error = Errors.forException(cause);
+                if (error == Errors.UNKNOWN_SERVER_ERROR) throw failure;
+                return defect == Defect.ACCEPTS_EVERY_ADMIN_REQUEST ? 0 : error.code();
+            }
+        }
+
+        /** One native multi-resource CreateTopics request, never split per topic: each resource's own verdict, as the client received it. */
+        private void createTopics(ActionId id, ActorWorkload.CreateTopics request) throws Exception {
+            if (defect == Defect.SKIPS_THE_ADMIN_REQUEST) {
+                exchanges.add(new ProtocolExchangeReport.Admin(request.actor(), id, request.topics().stream().map(t -> new ProtocolExchangeReport.Verdict(t.topic(), 0, java.util.Optional.empty())).toList(),
+                        ProtocolExchangeReport.Route.NATIVE, java.util.OptionalInt.empty()));
+                return;
+            }
+            long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(request.timeoutMillis());
+            var result = admin(request.actor(), request.timeoutMillis()).createTopics(
+                    request.topics().stream().map(t -> new NewTopic(t.topic(), java.util.Optional.of(t.partitions()), java.util.Optional.<Short>empty())).toList(),
+                    new CreateTopicsOptions().validateOnly(request.validateOnly()).timeoutMs(request.timeoutMillis()));
+            var verdicts = new ArrayList<ProtocolExchangeReport.Verdict>();
+            for (var t : request.topics()) verdicts.add(new ProtocolExchangeReport.Verdict(t.topic(), outcome(result.values().get(t.topic()), deadline), java.util.Optional.empty()));
+            exchanges.add(new ProtocolExchangeReport.Admin(request.actor(), id, verdicts, ProtocolExchangeReport.Route.NATIVE, java.util.OptionalInt.empty()));
+        }
+
+        /** One native administration request over every resource it names, with each resource's own verdict (and, for a description, the value it reported). */
+        private void topicAdmin(ActionId id, ActorWorkload.TopicAdmin request) throws Exception {
+            if (defect == Defect.SKIPS_THE_ADMIN_REQUEST) {
+                exchanges.add(new ProtocolExchangeReport.Admin(request.actor(), id, request.resources().stream().map(r -> new ProtocolExchangeReport.Verdict(r.topic(), 0,
+                        request.kind() == ActorWorkload.TopicAdminKind.DESCRIBE_CONFIG ? java.util.Optional.of("") : java.util.Optional.<String>empty())).toList(), ProtocolExchangeReport.Route.NATIVE, java.util.OptionalInt.empty()));
+                return;
+            }
+            long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(request.timeoutMillis());
+            var admin = admin(request.actor(), request.timeoutMillis());
+            var verdicts = new ArrayList<ProtocolExchangeReport.Verdict>();
+            switch (request.kind()) {
+                case CREATE -> {
+                    var result = admin.createTopics(request.resources().stream().map(r -> new NewTopic(r.topic(), java.util.Optional.of(r.partitions()), java.util.Optional.<Short>empty())).toList(),
+                            new CreateTopicsOptions().validateOnly(request.validateOnly()).timeoutMs(request.timeoutMillis()));
+                    for (var r : request.resources()) verdicts.add(new ProtocolExchangeReport.Verdict(r.topic(), outcome(result.values().get(r.topic()), deadline), java.util.Optional.empty()));
+                }
+                case DELETE -> {
+                    var result = admin.deleteTopics(request.resources().stream().map(ActorWorkload.TopicAdminResource::topic).toList(), new org.apache.kafka.clients.admin.DeleteTopicsOptions().timeoutMs(request.timeoutMillis()));
+                    for (var r : request.resources()) verdicts.add(new ProtocolExchangeReport.Verdict(r.topic(), outcome(result.topicNameValues().get(r.topic()), deadline), java.util.Optional.empty()));
+                }
+                case EXPAND -> {
+                    var counts = new java.util.LinkedHashMap<String, NewPartitions>();
+                    for (var r : request.resources()) counts.put(r.topic(), NewPartitions.increaseTo(r.partitions()));
+                    var result = admin.createPartitions(counts, new org.apache.kafka.clients.admin.CreatePartitionsOptions().validateOnly(request.validateOnly()).timeoutMs(request.timeoutMillis()));
+                    for (var r : request.resources()) verdicts.add(new ProtocolExchangeReport.Verdict(r.topic(), outcome(result.values().get(r.topic()), deadline), java.util.Optional.empty()));
+                }
+                case SET_CONFIG -> {
+                    var changes = new java.util.LinkedHashMap<ConfigResource, java.util.Collection<AlterConfigOp>>();
+                    for (var r : request.resources()) changes.put(new ConfigResource(ConfigResource.Type.TOPIC, r.topic()), List.of(new AlterConfigOp(new ConfigEntry(r.configKey(), r.configValue()), AlterConfigOp.OpType.SET)));
+                    var result = admin.incrementalAlterConfigs(changes, new org.apache.kafka.clients.admin.AlterConfigsOptions().validateOnly(request.validateOnly()).timeoutMs(request.timeoutMillis()));
+                    for (var r : request.resources()) verdicts.add(new ProtocolExchangeReport.Verdict(r.topic(), outcome(result.values().get(new ConfigResource(ConfigResource.Type.TOPIC, r.topic())), deadline), java.util.Optional.empty()));
+                }
+                case DESCRIBE_CONFIG -> {
+                    var result = admin.describeConfigs(request.resources().stream().map(r -> new ConfigResource(ConfigResource.Type.TOPIC, r.topic())).toList(),
+                            new org.apache.kafka.clients.admin.DescribeConfigsOptions().timeoutMs(request.timeoutMillis()));
+                    for (var r : request.resources()) {
+                        var key = new ConfigResource(ConfigResource.Type.TOPIC, r.topic());
+                        int error = outcome(result.values().get(key), deadline);
+                        var entry = error != 0 ? null : result.values().get(key).get().get(r.configKey());
+                        verdicts.add(new ProtocolExchangeReport.Verdict(r.topic(), error, error != 0 ? java.util.Optional.empty() : java.util.Optional.of(entry == null || entry.value() == null ? "" : entry.value())));
+                    }
+                }
+            }
+            exchanges.add(new ProtocolExchangeReport.Admin(request.actor(), id, verdicts, ProtocolExchangeReport.Route.NATIVE, java.util.OptionalInt.empty()));
+        }
+
         /**
          * One name-addressed partition read at the version and leader epoch it was handed: a Fetch from offset zero, or a ListOffsets for the latest offset. The error the broker
          * answered for the partition is the whole observation. An epoch the request's version has no field for is never silently dropped.
@@ -383,6 +491,7 @@ final class ConsumerClientBinding implements OperationBinding {
             if (!outcomes.isEmpty()) reports.add(new ProducerOutcomeReport(outcomes));
             if (!windows.isEmpty()) reports.add(new NamedLogReadReport(windows));
             if (!reads.isEmpty()) reports.add(new ActorReadReport(reads));
+            if (!exchanges.isEmpty()) reports.add(new ProtocolExchangeReport(exchanges));
             return reports;
         }
 
@@ -393,6 +502,8 @@ final class ConsumerClientBinding implements OperationBinding {
             consumers.clear();
             wires.values().forEach(ProtocolWire::close);
             wires.clear();
+            admins.values().forEach(a -> a.close(Duration.ofSeconds(5)));
+            admins.clear();
         }
     }
 }

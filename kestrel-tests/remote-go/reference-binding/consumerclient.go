@@ -35,6 +35,10 @@ const (
 	AcceptsEveryProduce
 	// AcceptsEveryRead reports that every exact partition read (Fetch, ListOffsets) succeeded, whatever code the broker answered.
 	AcceptsEveryRead
+	// AcceptsEveryAdminRequest reports that every administration request succeeded for every resource, whatever the broker answered for each.
+	AcceptsEveryAdminRequest
+	// SkipsTheAdminRequest sends no administration request and reports success for every resource it was asked about.
+	SkipsTheAdminRequest
 )
 
 // ConsumerClient is a team's consumer application: the order publisher (a publisher on franz-go), a directly assigned consumer that resets by a policy, a
@@ -49,11 +53,12 @@ type ConsumerClient struct {
 	consumers map[string]*kgo.Client
 	received  map[string][]string
 	wires     map[string]*groupWire
+	admins    map[string]*kgo.Client
 }
 
 // NewConsumerClient is the application; the defect is its negative control.
 func NewConsumerClient(defect ConsumerDefect) *ConsumerClient {
-	return &ConsumerClient{publisher: NewOrderPublisher(true), defect: defect, consumers: map[string]*kgo.Client{}, received: map[string][]string{}, wires: map[string]*groupWire{}}
+	return &ConsumerClient{publisher: NewOrderPublisher(true), defect: defect, consumers: map[string]*kgo.Client{}, received: map[string][]string{}, wires: map[string]*groupWire{}, admins: map[string]*kgo.Client{}}
 }
 
 // Binding registers the publisher's operations and the consumer's.
@@ -70,6 +75,8 @@ func (c *ConsumerClient) Binding() *Binding {
 	binding.Operations["wire_list_offset"] = c.wireListOffset
 	binding.Operations["wire_produce"] = c.wireProduce
 	binding.Operations["wire_partition_read"] = c.wirePartitionRead
+	binding.Operations["create_topics"] = c.createTopics
+	binding.Operations["topic_admin"] = c.topicAdmin
 	return binding
 }
 
@@ -95,6 +102,10 @@ func (c *ConsumerClient) releaseClients() {
 	for actor, w := range c.wires {
 		w.close()
 		delete(c.wires, actor)
+	}
+	for actor, client := range c.admins {
+		client.Close()
+		delete(c.admins, actor)
 	}
 }
 

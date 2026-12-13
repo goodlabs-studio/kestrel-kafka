@@ -154,6 +154,21 @@ func shapeOf(experiment reference, run *remotev1.Run, events []*remotev1.RunEven
 			answers = append(answers, fmt.Sprintf("lookup %s %s v%d attempts=%d preceding=[%s] keys=[%s]", refText(lookup.GetAction()),
 				strings.TrimPrefix(lookup.GetKind().String(), "COORDINATOR_KIND_"), lookup.GetVersion(), lookup.GetAttempts(), strings.Join(preceding, ", "), strings.Join(keys, ", ")))
 		}
+		for _, receipt := range actor.GetTopicAdminObservations() {
+			var verdicts []string
+			for _, v := range receipt.GetVerdicts() {
+				text := fmt.Sprintf("%s:%d", v.GetTopic(), v.GetErrorCode())
+				if v.ConfigValue != nil {
+					text += "=" + v.GetConfigValue()
+				}
+				verdicts = append(verdicts, text)
+			}
+			route := strings.TrimPrefix(receipt.GetRoute().String(), "ADMIN_ROUTE_")
+			if receipt.GetRoute() == remotev1.AdminRoute_ADMIN_ROUTE_UNSPECIFIED {
+				route = "NATIVE" // the unspecified route is the native client's
+			}
+			answers = append(answers, fmt.Sprintf("admin %s route=%s version=%d [%s]", refText(receipt.GetAction()), route, receipt.GetWireVersion(), strings.Join(verdicts, ", ")))
+		}
 		for _, receipt := range actor.GetPartitionedOffsets() {
 			var results []string
 			for _, r := range receipt.GetResults() {
@@ -295,6 +310,14 @@ var consumerEquivalents = []consumerEquivalent{
 	{"partition-read-future-epoch", futureEpoch, rb.ConsumerHonest, false},
 	{"partition-read-future-epoch-unreported", futureEpoch, rb.ConsumerHonest, true},
 	{"partition-read-future-epoch-accepts-every-read", futureEpoch, rb.AcceptsEveryRead, false},
+	// the native administration client: a multi-resource DeleteTopics, a CreatePartitions with an IncrementalAlterConfigs
+	{"topic-admin-delete", deleteTopics, rb.ConsumerHonest, false},
+	{"topic-admin-delete-unreported", deleteTopics, rb.ConsumerHonest, true},
+	{"topic-admin-delete-accepts-every-request", deleteTopics, rb.AcceptsEveryAdminRequest, false},
+	{"topic-admin-delete-sends-nothing", deleteTopics, rb.SkipsTheAdminRequest, false},
+	{"topic-admin-expand", expandTopic, rb.ConsumerHonest, false},
+	{"topic-admin-expand-unreported", expandTopic, rb.ConsumerHonest, true},
+	{"topic-admin-expand-sends-nothing", expandTopic, rb.SkipsTheAdminRequest, false},
 }
 
 // producedAt is a recipe of the consumer application derived by its own test with every exact Produce sent at one version (the derived definition has no revision and
@@ -333,7 +356,7 @@ func exactProduceAt(t *testing.T, d *remotev1.ScenarioDefinition, version uint32
 var laneStoryNotCompared = map[string]bool{"coordinator-discovery-unreported": true, "acknowledged-durability-unreported": true, "metadata-produce-fetch-roundtrip-unreported": true,
 	"request-triggered-leader-move-unreported": true, "leader-move-retry-unreported": true, "direct-consumer-retention-unreported": true, "group-member-lifecycle-unreported": true,
 	"wire-produce-replica-shortfall-unreported": true, "wire-produce-duplicate-sequence-unreported": true,
-	"partition-read-fenced-epoch-unreported": true, "partition-read-future-epoch-unreported": true, "wire-produce-v10-replica-shortfall-unreported": true}
+	"partition-read-fenced-epoch-unreported": true, "partition-read-future-epoch-unreported": true, "topic-admin-delete-unreported": true, "topic-admin-expand-unreported": true, "wire-produce-v10-replica-shortfall-unreported": true}
 
 func TestEquivalence_TheGoRemoteBindingIsJudgedLikeTheJavaLocalBinding(t *testing.T) {
 	s := connect(t)

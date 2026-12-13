@@ -53,7 +53,12 @@ class ConsumerBindingWorkflowTest {
     /** A stale and a future leader epoch on an exact name-addressed Fetch (and ListOffsets), relayed from the actual leader, and a normal consumer's read of the record afterwards. */
     static final Catalogue.Reference FENCED_EPOCH = new Catalogue.Reference("fetch.fenced-epoch-relay", "6");
     static final Catalogue.Reference FUTURE_EPOCH = new Catalogue.Reference("fetch.future-epoch-relay", "6");
-    private static final List<Catalogue.Reference> RECIPES = List.of(RETENTION, LIFECYCLE, SHORTFALL, DUPLICATE, FENCED_EPOCH, FUTURE_EPOCH);
+    /** The native administration client: one multi-resource CreateTopics, DeleteTopics, a CreatePartitions and an IncrementalAlterConfigs, and the recovery from NOT_CONTROLLER. */
+    static final Catalogue.Reference CREATE_TOPICS = new Catalogue.Reference("admin.multi-resource-create-topics", "2");
+    static final Catalogue.Reference DELETE_TOPICS = new Catalogue.Reference("admin.multi-resource-delete-topics", "2");
+    static final Catalogue.Reference EXPAND_TOPIC = new Catalogue.Reference("admin.expand-alter-topic", "2");
+    static final Catalogue.Reference NOT_CONTROLLER = new Catalogue.Reference("admin.not-controller-recovery", "3");
+    private static final List<Catalogue.Reference> RECIPES = List.of(RETENTION, LIFECYCLE, SHORTFALL, DUPLICATE, FENCED_EPOCH, FUTURE_EPOCH, DELETE_TOPICS, EXPAND_TOPIC);
 
     private static ExecutionTarget target(SidecarProcess sidecar) { return new ExecutionTarget("kfake", Map.of("address", sidecar.address())); }
 
@@ -132,15 +137,38 @@ class ConsumerBindingWorkflowTest {
         }
     }
 
+    @Test void anAdministrationClientThatSaysEveryRequestSucceededOrThatSendsNothingIsFailedOnTheBrokersOwnEvidenceNeverAPass() throws Exception {
+        try (var sidecar = new SidecarProcess(0);
+                var registry = BackendRegistry.of(List.of(new KfakeBackendProvider()));
+                var kestrel = Kestrel.builder().sharedRegistry(registry).build()) {
+            // a wrong answer: the topic that is missing is reported deleted
+            var wrong = bound(kestrel, sidecar, DELETE_TOPICS, new ConsumerClientBinding(ConsumerClientBinding.Defect.ACCEPTS_EVERY_ADMIN_REQUEST));
+            assertThat(wrong).as("a verdict that is not the one the broker gave: %s", wrong).isInstanceOf(ScenarioOutcome.Failed.class);
+            // nothing sent: the verdicts it reports are the right ones for a request that never reached the broker, and the broker's own request count and topic layout say so
+            for (var recipe : List.of(DELETE_TOPICS, EXPAND_TOPIC)) {
+                var outcome = bound(kestrel, sidecar, recipe, new ConsumerClientBinding(ConsumerClientBinding.Defect.SKIPS_THE_ADMIN_REQUEST));
+                assertThat(outcome).as("a request that was never sent, %s: %s", recipe, outcome).isInstanceOf(ScenarioOutcome.Failed.class);
+            }
+        }
+    }
+
     /**
-     * The recipes the Java consumer cannot perform faithfully (the Java client has no ungrouped topic subscription and no setting for a minimum interval between metadata
-     * refreshes) are refused at preflight, naming the blocker, and never run: a deliberate and tested property of the binding, not a gap in the admission of receipts.
+     * The recipes the Java consumer cannot perform faithfully, and the blocker each is refused with at preflight (never run): a deliberate and tested property of the binding, not
+     * a gap in the admission of receipts. The Java client has no ungrouped topic subscription and no setting for a minimum interval between metadata refreshes; its Admin client cannot decode
+     * what kfake answers a creation with; the exact controller routes of the administration exchange need a socket to the controller that a binding is not given.
      */
+    private static final Map<String, String> REFUSED = Map.of(
+            "consumer.subscription-all-partitions", "ungrouped subscription",
+            "produce.replica-shortfall-before-apply", "minimum metadata refresh age",
+            "admin.multi-resource-create-topics", "NullPointerException decoding it",
+            "admin.not-controller-recovery", "NullPointerException decoding it",
+            "admin.validate-only", "needs a socket to the controller");
+
     @Test void aRecipeThatTheJavaClientCannotPerformFaithfullyIsRefusedAtPreflightWithTheBlockerNamed() throws Exception {
         try (var sidecar = new SidecarProcess(0);
                 var registry = BackendRegistry.of(List.of(new KfakeBackendProvider()));
                 var kestrel = Kestrel.builder().sharedRegistry(registry).build()) {
-            for (var id : List.of("consumer.subscription-all-partitions", "produce.replica-shortfall-before-apply")) {
+            for (var id : REFUSED.keySet()) {
                 var listed = Catalogue.list().stream().filter(e -> e.id().equals(id)).reduce((first, second) -> second).orElseThrow();
                 var entry = kestrel.catalogue().instantiate(new Catalogue.Reference(listed.id(), listed.revision()), Arguments.of());
                 var refusal = kestrel.scenarios().preflight(ExecutionRequest.of(entry).on(target(sidecar)).policy(JUDGED).operations(new ConsumerClientBinding(ConsumerClientBinding.Defect.NONE))).refusal();
@@ -148,7 +176,7 @@ class ConsumerBindingWorkflowTest {
                 assertThat(refusal.get()).isInstanceOf(ScenarioOutcome.Unsupported.class);
                 var unsupported = (ScenarioOutcome.Unsupported) refusal.get();
                 assertThat(unsupported.stage()).isEqualTo(studio.goodlabs.kafka.kestrel.domain.outcome.UnsupportedStage.PREFLIGHT);
-                assertThat(unsupported.detail()).as("the blocker is named").isNotBlank();
+                assertThat(unsupported.detail()).as("the blocker is named: %s", id).contains(REFUSED.get(id));
             }
         }
     }

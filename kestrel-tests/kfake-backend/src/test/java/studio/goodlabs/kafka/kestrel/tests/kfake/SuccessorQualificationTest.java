@@ -90,7 +90,8 @@ class SuccessorQualificationTest {
      * held to the same standard as a successor: a recorded run that passed and a recorded run that did not, each produced by the Java binding and the Go binding.
      */
     private static final List<Catalogue.Reference> CONSUMER_BOUND = List.of(ConsumerBindingWorkflowTest.RETENTION, ConsumerBindingWorkflowTest.LIFECYCLE,
-            ConsumerBindingWorkflowTest.SHORTFALL, ConsumerBindingWorkflowTest.DUPLICATE, ConsumerBindingWorkflowTest.FENCED_EPOCH, ConsumerBindingWorkflowTest.FUTURE_EPOCH);
+            ConsumerBindingWorkflowTest.SHORTFALL, ConsumerBindingWorkflowTest.DUPLICATE, ConsumerBindingWorkflowTest.FENCED_EPOCH, ConsumerBindingWorkflowTest.FUTURE_EPOCH,
+            ConsumerBindingWorkflowTest.DELETE_TOPICS, ConsumerBindingWorkflowTest.EXPAND_TOPIC);
 
     /**
      * The experiments a consumer derived from a catalogue revision by changing one stated input, and the derivation each is qualified for. They are not catalogue revisions and
@@ -130,7 +131,7 @@ class SuccessorQualificationTest {
                 var name = fixture.getFileName().toString();
                 var outcome = Files.readAllLines(fixture).stream().filter(l -> l.startsWith("outcome ")).findFirst().orElseThrow();
                 if (name.contains("defective") || name.contains("unreported") || name.contains("another-offset") || name.contains("wrong-coordinator") || name.contains("accepts-every")
-                        || name.contains("begins-lazily") || name.contains("impatient") || name.contains("skips-the-poll") || name.contains("shifted-offsets"))
+                        || name.contains("begins-lazily") || name.contains("impatient") || name.contains("skips-the-poll") || name.contains("shifted-offsets") || name.contains("sends-nothing"))
                     assertThat(outcome).as("the run of a defective consumer, %s, is never a pass", name).isNotEqualTo("outcome PASSED");
             }
         }

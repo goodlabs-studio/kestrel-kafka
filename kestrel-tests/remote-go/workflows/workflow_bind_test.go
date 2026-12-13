@@ -50,6 +50,9 @@ var (
 	// a stale and a future leader epoch on an exact name-addressed Fetch and ListOffsets
 	fencedEpoch = reference{"fetch.fenced-epoch-relay", "6"}
 	futureEpoch = reference{"fetch.future-epoch-relay", "6"}
+	// the native administration client
+	deleteTopics = reference{"admin.multi-resource-delete-topics", "2"}
+	expandTopic  = reference{"admin.expand-alter-topic", "2"}
 	unknownProducer     = reference{"produce.unknown-producer-recovery", "2"}
 	leaderMove          = reference{"produce.existing-client-leader-move", "4"}
 	// An experiment that demands what the product does not do: it is idempotent, and this one asks for a producer that is not.

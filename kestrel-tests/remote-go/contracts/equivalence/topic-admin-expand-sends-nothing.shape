@@ -1,0 +1,11 @@
+experiment admin.expand-alter-topic 2
+digest sha-256:74249aca9080b5b809ddbc908153ec4aa73df4d06c0055a0cb4edbb088d8fad5
+outcome FAILED
+assertion expanded before alter false
+assertion request-observed:api-37>=1 false
+assertion request-observed:api-44>=1 false
+assertion required action answers true
+lane arrived:expanded
+lane resumed:expanded
+admin #2 route=NATIVE version=0 [orders:0]
+admin #4 route=NATIVE version=0 [orders:0]

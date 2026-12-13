@@ -130,6 +130,14 @@ class RemoteBindingEquivalenceTest {
             new Case("partition-read-future-epoch", ConsumerBindingWorkflowTest.FUTURE_EPOCH, consumer(ConsumerClientBinding.Defect.NONE)),
             new Case("partition-read-future-epoch-unreported", ConsumerBindingWorkflowTest.FUTURE_EPOCH, () -> new UnreportingBinding(new ConsumerClientBinding(ConsumerClientBinding.Defect.NONE))),
             new Case("partition-read-future-epoch-accepts-every-read", ConsumerBindingWorkflowTest.FUTURE_EPOCH, consumer(ConsumerClientBinding.Defect.ACCEPTS_EVERY_READ)),
+            // The native administration client: a multi-resource DeleteTopics, a CreatePartitions with an IncrementalAlterConfigs.
+            new Case("topic-admin-delete", ConsumerBindingWorkflowTest.DELETE_TOPICS, consumer(ConsumerClientBinding.Defect.NONE)),
+            new Case("topic-admin-delete-unreported", ConsumerBindingWorkflowTest.DELETE_TOPICS, () -> new UnreportingBinding(new ConsumerClientBinding(ConsumerClientBinding.Defect.NONE))),
+            new Case("topic-admin-delete-accepts-every-request", ConsumerBindingWorkflowTest.DELETE_TOPICS, consumer(ConsumerClientBinding.Defect.ACCEPTS_EVERY_ADMIN_REQUEST)),
+            new Case("topic-admin-delete-sends-nothing", ConsumerBindingWorkflowTest.DELETE_TOPICS, consumer(ConsumerClientBinding.Defect.SKIPS_THE_ADMIN_REQUEST)),
+            new Case("topic-admin-expand", ConsumerBindingWorkflowTest.EXPAND_TOPIC, consumer(ConsumerClientBinding.Defect.NONE)),
+            new Case("topic-admin-expand-unreported", ConsumerBindingWorkflowTest.EXPAND_TOPIC, () -> new UnreportingBinding(new ConsumerClientBinding(ConsumerClientBinding.Defect.NONE))),
+            new Case("topic-admin-expand-sends-nothing", ConsumerBindingWorkflowTest.EXPAND_TOPIC, consumer(ConsumerClientBinding.Defect.SKIPS_THE_ADMIN_REQUEST)),
             // The exact Produce at version 10 (the one version the catalogue's own recipe for it states, which a Java client cannot perform faithfully for another reason): the
             // same experiment as the shortfall above with the version the only difference, derived by the consumer's own test, never a catalogue revision.
             new Case("wire-produce-v10-replica-shortfall", ConsumerBindingWorkflowTest.SHORTFALL, consumer(ConsumerClientBinding.Defect.NONE), "", 10),
@@ -148,7 +156,7 @@ class RemoteBindingEquivalenceTest {
     private static final java.util.Set<String> LANE_STORY_NOT_COMPARED = java.util.Set.of("coordinator-discovery-unreported", "acknowledged-durability-unreported",
             "metadata-produce-fetch-roundtrip-unreported", "request-triggered-leader-move-unreported", "leader-move-retry-unreported",
             "direct-consumer-retention-unreported", "group-member-lifecycle-unreported", "wire-produce-replica-shortfall-unreported", "wire-produce-duplicate-sequence-unreported",
-            "partition-read-fenced-epoch-unreported", "partition-read-future-epoch-unreported", "wire-produce-v10-replica-shortfall-unreported");
+            "partition-read-fenced-epoch-unreported", "partition-read-future-epoch-unreported", "topic-admin-delete-unreported", "topic-admin-expand-unreported", "wire-produce-v10-replica-shortfall-unreported");
 
     private static String partitionOffsetValue(int partition, long offset, String value) { return partition + "@" + offset + "=" + value; }
 
@@ -169,6 +177,7 @@ class RemoteBindingEquivalenceTest {
             else if (event instanceof RunEvent.InterventionRecorded recorded) out.append("lane intervention:").append(recorded.checkpoint()).append('\n');
         }
         var reports = new ArrayList<WorkloadObservations>();
+        var answers = new ArrayList<String>();
         result.report().ifPresent(claimed -> {
             var report = (WorkloadObservations) claimed;
             if (report instanceof WorkloadObservationBundle bundle) reports.addAll(bundle.reports()); else reports.add(report);
@@ -176,6 +185,10 @@ class RemoteBindingEquivalenceTest {
         for (var report : reports) {
             if (report instanceof studio.goodlabs.kafka.kestrel.domain.assertion.ProtocolExchangeReport exchanges) {
                 for (var receipt : exchanges.receipts()) {
+                    if (receipt instanceof studio.goodlabs.kafka.kestrel.domain.assertion.ProtocolExchangeReport.Admin admin) {
+                        answers.add("admin " + admin.action().value() + " route=" + admin.route().name() + " version=" + (admin.version().isPresent() ? admin.version().getAsInt() : 0) + " ["
+                                + String.join(", ", admin.verdicts().stream().map(v -> v.topic() + ":" + v.error() + (v.configValue().isPresent() ? "=" + v.configValue().get() : "")).toList()) + "]");
+                    }
                     if (receipt instanceof studio.goodlabs.kafka.kestrel.domain.assertion.ProtocolExchangeReport.Metadata m) {
                         out.append("metadata ").append(m.action().value()).append(' ').append(m.topic()).append(" error=").append(m.error()).append(" partitions=")
                                 .append("[" + String.join(" ", m.partitions().stream().map(p -> p.partition() + ":" + p.error()).sorted().toList()) + "]").append(" brokers=").append(m.brokers().size()).append('\n');
@@ -184,7 +197,6 @@ class RemoteBindingEquivalenceTest {
             }
         }
         // The exact-wire group answers, the coordinator lookups and the multi-partition offset answers the client reports (sorted: the order of the families is not part of the shape).
-        var answers = new ArrayList<String>();
         for (var report : reports) {
             if (report instanceof studio.goodlabs.kafka.kestrel.domain.assertion.ActorWireReport wires) {
                 for (var response : wires.responses())
