@@ -8,7 +8,6 @@ package studio.goodlabs.kafka.kestrel.tests.kfake;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import java.time.Duration;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
@@ -20,14 +19,10 @@ import studio.goodlabs.kafka.kestrel.api.Kestrel;
 import studio.goodlabs.kafka.kestrel.api.OperationBinding;
 import studio.goodlabs.kafka.kestrel.api.RunPolicy;
 import studio.goodlabs.kafka.kestrel.bootstrap.BackendRegistry;
-import studio.goodlabs.kafka.kestrel.domain.assertion.ActionAnswerOracle;
-import studio.goodlabs.kafka.kestrel.domain.assertion.Assertion;
 import studio.goodlabs.kafka.kestrel.domain.assertion.AssertionResult;
 import studio.goodlabs.kafka.kestrel.domain.outcome.ScenarioOutcome;
 import studio.goodlabs.kafka.kestrel.domain.scenario.Arguments;
 import studio.goodlabs.kafka.kestrel.domain.scenario.Catalogue;
-import studio.goodlabs.kafka.kestrel.domain.scenario.PortableScenario;
-import studio.goodlabs.kafka.kestrel.domain.scenario.Scenario;
 
 /**
  * The consumer-bound qualification of the read, poll and commit families on the Java surface (#525, S21): a team's consumer application
@@ -50,7 +45,28 @@ class ConsumerBindingWorkflowTest {
     /** An exact Produce request refused by the broker after it was applied, on the connection to the leader, beside the application's own publisher and a read of the log. */
     static final Catalogue.Reference SHORTFALL = new Catalogue.Reference("produce.after-append-replica-shortfall", "7");
     static final Catalogue.Reference DUPLICATE = new Catalogue.Reference("produce.duplicate-sequence-relay", "5");
-    private static final List<Catalogue.Reference> RECIPES = List.of(RETENTION, LIFECYCLE, SHORTFALL, DUPLICATE);
+    /** A stale and a future leader epoch on an exact name-addressed Fetch (and ListOffsets), relayed from the actual leader, and a normal consumer's read of the record afterwards. */
+    static final Catalogue.Reference FENCED_EPOCH = new Catalogue.Reference("fetch.fenced-epoch-relay", "6");
+    static final Catalogue.Reference FUTURE_EPOCH = new Catalogue.Reference("fetch.future-epoch-relay", "6");
+    /** The native administration client: one multi-resource CreateTopics, DeleteTopics, a CreatePartitions and an IncrementalAlterConfigs, and the recovery from NOT_CONTROLLER. */
+    static final Catalogue.Reference CREATE_TOPICS = new Catalogue.Reference("admin.multi-resource-create-topics", "2");
+    static final Catalogue.Reference DELETE_TOPICS = new Catalogue.Reference("admin.multi-resource-delete-topics", "2");
+    static final Catalogue.Reference EXPAND_TOPIC = new Catalogue.Reference("admin.expand-alter-topic", "2");
+    static final Catalogue.Reference NOT_CONTROLLER = new Catalogue.Reference("admin.not-controller-recovery", "3");
+    /** Two members of one consumer group: the cooperative rebalance that revokes one partition of one member, and the explicit leave that hands every partition to the one that stays. */
+    static final Catalogue.Reference COOPERATIVE_CHURN = new Catalogue.Reference("consumer.cooperative-member-churn", "3");
+    static final Catalogue.Reference MEMBER_LEAVE = new Catalogue.Reference("consumer.explicit-member-leave", "3");
+    /** A classic transactional writer that speaks the transaction protocol itself: the commit and the abort on one identity, the refusals the broker gives a stale or a competing writer, and the recovery. */
+    static final Catalogue.Reference TXN_CONTINUITY = new Catalogue.Reference("transaction.wire-commit-abort-continuity", "5");
+    static final Catalogue.Reference TXN_REPEATED_ABORT = new Catalogue.Reference("transaction.wire-repeated-abort", "5");
+    static final Catalogue.Reference TXN_COMPETING = new Catalogue.Reference("transaction.wire-competing-sockets", "5");
+    static final Catalogue.Reference TXN_REINIT = new Catalogue.Reference("transaction.wire-unknown-producer-reinit", "5");
+    static final Catalogue.Reference TXN_WRONG_EPOCH = new Catalogue.Reference("transaction.wire-wrong-epoch-recovery", "5");
+    static final Catalogue.Reference TXN_FENCED_END = new Catalogue.Reference("transaction.wire-fenced-end-relay", "5");
+    static final List<Catalogue.Reference> TRANSACTION_RECIPES = List.of(TXN_CONTINUITY, TXN_REPEATED_ABORT, TXN_COMPETING, TXN_REINIT, TXN_WRONG_EPOCH, TXN_FENCED_END);
+    /** Exactly the recipes the Java consumer application performs in this suite, and so the ones whose qualification {@link SuccessorQualificationTest} holds to recorded runs. */
+    static final List<Catalogue.Reference> RECIPES = java.util.stream.Stream.concat(
+            List.of(RETENTION, LIFECYCLE, SHORTFALL, DUPLICATE, FENCED_EPOCH, FUTURE_EPOCH, DELETE_TOPICS, EXPAND_TOPIC, COOPERATIVE_CHURN, MEMBER_LEAVE).stream(), TRANSACTION_RECIPES.stream()).toList();
 
     private static ExecutionTarget target(SidecarProcess sidecar) { return new ExecutionTarget("kfake", Map.of("address", sidecar.address())); }
 
@@ -118,15 +134,92 @@ class ConsumerBindingWorkflowTest {
         }
     }
 
+    @Test void aConsumerThatSaysEveryExactPartitionReadSucceededIsFailedOnTheCodeTheBrokerAnsweredNeverAPass() throws Exception {
+        try (var sidecar = new SidecarProcess(0);
+                var registry = BackendRegistry.of(List.of(new KfakeBackendProvider()));
+                var kestrel = Kestrel.builder().sharedRegistry(registry).build()) {
+            for (var recipe : List.of(FENCED_EPOCH, FUTURE_EPOCH)) {
+                var outcome = bound(kestrel, sidecar, recipe, new ConsumerClientBinding(ConsumerClientBinding.Defect.ACCEPTS_EVERY_READ));
+                assertThat(outcome).as("a Fetch or ListOffsets answer that is not the one the broker gave, %s: %s", recipe, outcome).isInstanceOf(ScenarioOutcome.Failed.class);
+            }
+        }
+    }
+
+    @Test void anAdministrationClientThatSaysEveryRequestSucceededOrThatSendsNothingIsFailedOnTheBrokersOwnEvidenceNeverAPass() throws Exception {
+        try (var sidecar = new SidecarProcess(0);
+                var registry = BackendRegistry.of(List.of(new KfakeBackendProvider()));
+                var kestrel = Kestrel.builder().sharedRegistry(registry).build()) {
+            // a wrong answer: the topic that is missing is reported deleted
+            var wrong = bound(kestrel, sidecar, DELETE_TOPICS, new ConsumerClientBinding(ConsumerClientBinding.Defect.ACCEPTS_EVERY_ADMIN_REQUEST));
+            assertThat(wrong).as("a verdict that is not the one the broker gave: %s", wrong).isInstanceOf(ScenarioOutcome.Failed.class);
+            // nothing sent: the verdicts it reports are the right ones for a request that never reached the broker, and the broker's own request count and topic layout say so
+            for (var recipe : List.of(DELETE_TOPICS, EXPAND_TOPIC)) {
+                var outcome = bound(kestrel, sidecar, recipe, new ConsumerClientBinding(ConsumerClientBinding.Defect.SKIPS_THE_ADMIN_REQUEST));
+                assertThat(outcome).as("a request that was never sent, %s: %s", recipe, outcome).isInstanceOf(ScenarioOutcome.Failed.class);
+            }
+        }
+    }
+
+    @Test void aGroupMemberThatClaimsPartitionsItDoesNotHoldOrHidesTheRevocationsItWasGivenIsFailedNeverAPass() throws Exception {
+        try (var sidecar = new SidecarProcess(0);
+                var registry = BackendRegistry.of(List.of(new KfakeBackendProvider()));
+                var kestrel = Kestrel.builder().sharedRegistry(registry).build()) {
+            for (var recipe : List.of(COOPERATIVE_CHURN, MEMBER_LEAVE)) {
+                var outcome = bound(kestrel, sidecar, recipe, new ConsumerClientBinding(ConsumerClientBinding.Defect.CLAIMS_EVERY_PARTITION));
+                // every member claiming every partition is not an assignment at all (the claims overlap): the run is Invalid, never a pass
+                assertThat(outcome).as("an assignment that is not the one the member held, %s: %s", recipe, outcome).isInstanceOfAny(ScenarioOutcome.Failed.class, ScenarioOutcome.Invalid.class);
+            }
+            var hidden = bound(kestrel, sidecar, COOPERATIVE_CHURN, new ConsumerClientBinding(ConsumerClientBinding.Defect.HIDES_THE_REVOCATIONS));
+            assertThat(hidden).as("a revocation the member was given and did not report: %s", hidden).isInstanceOf(ScenarioOutcome.Failed.class);
+        }
+    }
+
+    @Test void aTransactionalWriterThatSaysEveryExchangeSucceededOrThatSendsNothingIsFailedOnTheBrokersOwnEvidenceNeverAPass() throws Exception {
+        try (var sidecar = new SidecarProcess(0);
+                var registry = BackendRegistry.of(List.of(new KfakeBackendProvider()));
+                var kestrel = Kestrel.builder().sharedRegistry(registry).build()) {
+            // a wrong answer: the refusals the broker gave (a fenced EndTxn, an unknown producer, a wrong epoch) are reported as acceptances
+            for (var recipe : List.of(TXN_FENCED_END, TXN_REINIT, TXN_WRONG_EPOCH, TXN_COMPETING)) {
+                var outcome = bound(kestrel, sidecar, recipe, new ConsumerClientBinding(ConsumerClientBinding.Defect.ACCEPTS_EVERY_TRANSACTION_REQUEST));
+                assertThat(outcome).as("an exchange answered otherwise than the broker answered it, %s: %s", recipe, outcome).isInstanceOf(ScenarioOutcome.Failed.class);
+            }
+            // nothing sent: the broker saw no transaction at all, and what a read committed consumer receives is nothing
+            for (var recipe : TRANSACTION_RECIPES) {
+                var outcome = bound(kestrel, sidecar, recipe, new ConsumerClientBinding(ConsumerClientBinding.Defect.SKIPS_THE_TRANSACTION_REQUEST));
+                // Failed on the evidence that shows the exchanges did not happen, or Invalid where the experiment's fault was never exercised because nothing was sent: never a pass
+                assertThat(outcome).as("exchanges that were never sent, %s: %s", recipe, outcome).isInstanceOfAny(ScenarioOutcome.Failed.class, ScenarioOutcome.Invalid.class);
+            }
+        }
+    }
+
     /**
-     * The recipes the Java consumer cannot perform faithfully (the Java client has no ungrouped topic subscription and no setting for a minimum interval between metadata
-     * refreshes) are refused at preflight, naming the blocker, and never run: a deliberate and tested property of the binding, not a gap in the admission of receipts.
+     * The recipes the Java consumer cannot perform faithfully, and the blocker each is refused with at preflight (never run): a deliberate and tested property of the binding, not
+     * a gap in the admission of receipts. The Java client has no ungrouped topic subscription and no setting for a minimum interval between metadata refreshes; its Admin client cannot decode
+     * what kfake answers a creation with; the exact controller routes of the administration exchange need a socket to the controller that a binding is not given.
      */
+    private static final Map<String, String> REFUSED = Map.ofEntries(
+            Map.entry("consumer.subscription-all-partitions", "ungrouped subscription"),
+            Map.entry("produce.replica-shortfall-before-apply", "minimum metadata refresh age"),
+            Map.entry("admin.multi-resource-create-topics", "NullPointerException decoding it"),
+            Map.entry("admin.not-controller-recovery", "NullPointerException decoding it"),
+            Map.entry("admin.validate-only", "needs a socket to the controller"),
+            Map.entry("metadata.controller-advertisement-follow", "NullPointerException decoding it"),
+            Map.entry("client.throttle-response-and-recovery", "per-request throttle observation"),
+            Map.entry("client.java4-broker-roll", "apache-kafka-java:4.1.2"),
+            Map.entry("client.java37-broker-roll", "apache-kafka-java:3.7.0"),
+            Map.entry("client.librdkafka-broker-roll", "librdkafka-kcat:1.7.1"),
+            Map.entry("client.sarama-broker-roll", "sarama:3.6-profile"),
+            // the recipes this application does not perform, refused with the operation it lacks (the exact reason is the operation's: nothing here is worked around)
+            Map.entry("metadata.topic-incarnation", "intervention checkpoints"),
+            Map.entry("fetch.triggered-leader-move", "ungrouped subscription"),
+            Map.entry("transaction.overlapping-init-fencing", "StartTransactionInit"),
+            Map.entry("consumer.transactional-offset-stability", "StageTransactionalOffset"));
+
     @Test void aRecipeThatTheJavaClientCannotPerformFaithfullyIsRefusedAtPreflightWithTheBlockerNamed() throws Exception {
         try (var sidecar = new SidecarProcess(0);
                 var registry = BackendRegistry.of(List.of(new KfakeBackendProvider()));
                 var kestrel = Kestrel.builder().sharedRegistry(registry).build()) {
-            for (var id : List.of("consumer.subscription-all-partitions", "produce.replica-shortfall-before-apply")) {
+            for (var id : REFUSED.keySet()) {
                 var listed = Catalogue.list().stream().filter(e -> e.id().equals(id)).reduce((first, second) -> second).orElseThrow();
                 var entry = kestrel.catalogue().instantiate(new Catalogue.Reference(listed.id(), listed.revision()), Arguments.of());
                 var refusal = kestrel.scenarios().preflight(ExecutionRequest.of(entry).on(target(sidecar)).policy(JUDGED).operations(new ConsumerClientBinding(ConsumerClientBinding.Defect.NONE))).refusal();
@@ -134,20 +227,9 @@ class ConsumerBindingWorkflowTest {
                 assertThat(refusal.get()).isInstanceOf(ScenarioOutcome.Unsupported.class);
                 var unsupported = (ScenarioOutcome.Unsupported) refusal.get();
                 assertThat(unsupported.stage()).isEqualTo(studio.goodlabs.kafka.kestrel.domain.outcome.UnsupportedStage.PREFLIGHT);
-                assertThat(unsupported.detail()).as("the blocker is named").isNotBlank();
+                assertThat(unsupported.detail()).as("the blocker is named: %s", id).contains(REFUSED.get(id));
             }
         }
-    }
-
-    /** The same experiment with every answer the definition states turned into the explicit statement that the answer is observed only (the receipt is still required). */
-    private static PortableScenario observedOnly(PortableScenario definition) {
-        var scenario = definition.scenario();
-        var assertions = new ArrayList<Assertion>();
-        for (var assertion : scenario.assertions())
-            assertions.add(assertion instanceof ActionAnswerOracle answers
-                    ? new ActionAnswerOracle(answers.answers().stream().<ActionAnswerOracle.Answer>map(a -> new ActionAnswerOracle.Observed(a.action())).toList()) : assertion);
-        return new PortableScenario(new Scenario(scenario.name(), scenario.cluster(), scenario.requirements(), scenario.steps(), assertions, scenario.deadline(), scenario.compatibility(),
-                scenario.variants(), scenario.premises(), scenario.resolvedFrom()), definition.workload());
     }
 
     @Test void anObservedOnlyDeclarationStillRequiresTheReceiptsOfThePollsAndRefusesARunThatRemovedThem() throws Exception {
@@ -155,7 +237,7 @@ class ConsumerBindingWorkflowTest {
                 var registry = BackendRegistry.of(List.of(new KfakeBackendProvider()));
                 var kestrel = Kestrel.builder().sharedRegistry(registry).build()) {
             for (var recipe : RECIPES) {
-                var derived = observedOnly(kestrel.catalogue().instantiate(recipe, Arguments.of()).definition());
+                var derived = DerivedDefinitions.observedOnly(kestrel.catalogue().instantiate(recipe, Arguments.of()).definition());
                 var honest = kestrel.scenarios().run(ExecutionRequest.of(derived).on(target(sidecar)).policy(JUDGED).operations(new ConsumerClientBinding(ConsumerClientBinding.Defect.NONE)), BOUND).scenario().outcome();
                 assertThat(honest).as("observed only, every receipt reported, %s: %s", recipe, honest).isInstanceOf(ScenarioOutcome.Passed.class);
                 var removed = kestrel.scenarios().run(ExecutionRequest.of(derived).on(target(sidecar)).policy(JUDGED).operations(new UnreportingBinding(new ConsumerClientBinding(ConsumerClientBinding.Defect.NONE))), BOUND).scenario().outcome();

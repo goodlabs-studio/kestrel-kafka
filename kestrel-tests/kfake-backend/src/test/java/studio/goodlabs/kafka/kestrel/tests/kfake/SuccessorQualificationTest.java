@@ -46,15 +46,25 @@ class SuccessorQualificationTest {
             new Catalogue.Reference(Catalogue.METADATA_ISOLATION, "3"), new Catalogue.Reference(Catalogue.TRIGGERED_LEADER, "3"),
             new Catalogue.Reference(Catalogue.PARTIAL_COMMIT, "4"), new Catalogue.Reference(Catalogue.APPLIED_TIMEOUT, "5"));
 
-    /** The outcome of every recorded run of an experiment, by the experiment the fixture names. */
-    private static Map<Catalogue.Reference, List<String>> recordedRuns() throws IOException {
-        var runs = new HashMap<Catalogue.Reference, List<String>>();
+    /**
+     * The outcome of every recorded run of a catalogue experiment as the catalogue states it, by the experiment the fixture names. A run of an experiment a consumer derived
+     * from a revision by changing one input (the fixture says {@code derived ...} on its second line) is another definition and is never counted for the revision.
+     */
+    private static Map<Catalogue.Reference, List<String>> recordedRuns() throws IOException { return recordedRuns(false).entrySet().stream().collect(java.util.stream.Collectors.toMap(e -> e.getKey().reference(), Map.Entry::getValue, (a, b) -> a)); }
+
+    /** The experiment a fixture records and how it was derived ({@code ""}: not derived). */
+    private record Recorded(Catalogue.Reference reference, String derivation) {}
+
+    private static Map<Recorded, List<String>> recordedRuns(boolean derived) throws IOException {
+        var runs = new HashMap<Recorded, List<String>>();
         try (var fixtures = Files.list(FIXTURES)) {
             for (var fixture : fixtures.filter(f -> f.getFileName().toString().endsWith(".shape")).toList()) {
                 var lines = Files.readAllLines(fixture);
                 var experiment = lines.get(0).split(" ");
+                var derivation = lines.get(1).startsWith("derived ") ? lines.get(1).substring("derived ".length()) : "";
+                if (derived == derivation.isEmpty()) continue;
                 var outcome = lines.stream().filter(l -> l.startsWith("outcome ")).findFirst().orElseThrow().substring("outcome ".length());
-                runs.computeIfAbsent(new Catalogue.Reference(experiment[1], experiment[2]), k -> new ArrayList<>()).add(outcome);
+                runs.computeIfAbsent(new Recorded(new Catalogue.Reference(experiment[1], experiment[2]), derivation), k -> new ArrayList<>()).add(outcome);
             }
         }
         return runs;
@@ -79,8 +89,43 @@ class SuccessorQualificationTest {
      * The catalogue recipes whose read, poll, commit or exact-wire operations a real consumer application has performed (#525, S21). Listing one here is a claim that is
      * held to the same standard as a successor: a recorded run that passed and a recorded run that did not, each produced by the Java binding and the Go binding.
      */
-    private static final List<Catalogue.Reference> CONSUMER_BOUND = List.of(ConsumerBindingWorkflowTest.RETENTION, ConsumerBindingWorkflowTest.LIFECYCLE,
-            ConsumerBindingWorkflowTest.SHORTFALL, ConsumerBindingWorkflowTest.DUPLICATE);
+    private static final List<Catalogue.Reference> CONSUMER_BOUND = ConsumerBindingWorkflowTest.RECIPES;
+
+    /**
+     * The experiments a consumer derived from a catalogue revision by changing one stated input, and the derivation each is qualified for. They are not catalogue revisions and
+     * claim nothing for the revision they were derived from: they are held to the same standard (a recorded pass and a recorded non-pass on both surfaces) under their own name.
+     */
+    private static final Map<Recorded, String> DERIVED = Map.of(
+            new Recorded(ConsumerBindingWorkflowTest.SHORTFALL, "every exact Produce at v10"), "the exact Produce at version 10",
+            new Recorded(ConsumerBindingWorkflowTest.LIFECYCLE, "every answer observed only"), "an observed-only statement, which still requires every receipt (group member)",
+            new Recorded(ConsumerBindingWorkflowTest.RETENTION, "every answer observed only"), "an observed-only statement, which still requires every receipt (poll and offsets)");
+
+    /** The experiments the team's order publisher performs beside the successors of the retired phase recipes (the first catalogue the equivalence fixtures were recorded for). */
+    private static final List<Catalogue.Reference> PUBLISHER_BOUND = List.of(new Catalogue.Reference("produce.before-apply-disconnect-idempotent", "4"),
+            new Catalogue.Reference("produce.held-head-pipeline", "6"), new Catalogue.Reference("produce.unknown-producer-recovery", "2"),
+            new Catalogue.Reference("produce.existing-client-leader-move", "4"));
+
+    /**
+     * The ledger is exact: the experiments the fixtures record are the successors, the recipes the consumer application performs and the ones the order publisher performs, and
+     * no other. A fixture for an experiment that no list claims, or a claim that no fixture backs, is a ledger that says more or less than what ran.
+     */
+    @Test void theExperimentsTheFixturesRecordAreExactlyTheOnesClaimedQualifiedAndNoOther() throws IOException {
+        var claimed = new java.util.TreeSet<String>();
+        for (var list : List.of(SUCCESSORS, CONSUMER_BOUND, PUBLISHER_BOUND)) list.forEach(r -> claimed.add(r.id() + " " + r.revision()));
+        var recorded = new java.util.TreeSet<String>();
+        recordedRuns().keySet().forEach(r -> recorded.add(r.id() + " " + r.revision()));
+        assertThat(recorded).as("the experiments with a recorded run").isEqualTo(claimed);
+    }
+
+    @Test void everyDerivedExperimentIsQualifiedByARecordedPositiveAndNegativeRunOnBothSurfaces() throws IOException {
+        var runs = recordedRuns(true);
+        assertThat(runs.keySet()).as("a derived fixture is qualified here or it claims nothing: the derived experiments the fixtures record are exactly those listed").isEqualTo(DERIVED.keySet());
+        for (var derived : DERIVED.entrySet()) {
+            var outcomes = runs.get(derived.getKey());
+            assertThat(outcomes).as("%s: a recorded run that passed", derived.getValue()).contains("PASSED");
+            assertThat(outcomes.stream().filter(o -> o.equals("FAILED") || o.equals("INVALID")).toList()).as("%s: recorded runs that did not pass", derived.getValue()).isNotEmpty();
+        }
+    }
 
     @Test void everyRecipeAConsumerApplicationPerformsForItsPollsReadsCommitsAndWireRequestsIsQualifiedByARecordedPositiveAndNegativeRunOnBothSurfaces() throws IOException {
         var runs = recordedRuns();
@@ -104,7 +149,7 @@ class SuccessorQualificationTest {
                 var name = fixture.getFileName().toString();
                 var outcome = Files.readAllLines(fixture).stream().filter(l -> l.startsWith("outcome ")).findFirst().orElseThrow();
                 if (name.contains("defective") || name.contains("unreported") || name.contains("another-offset") || name.contains("wrong-coordinator") || name.contains("accepts-every")
-                        || name.contains("begins-lazily") || name.contains("impatient") || name.contains("skips-the-poll") || name.contains("shifted-offsets"))
+                        || name.contains("begins-lazily") || name.contains("impatient") || name.contains("skips-the-poll") || name.contains("shifted-offsets") || name.contains("sends-nothing"))
                     assertThat(outcome).as("the run of a defective consumer, %s, is never a pass", name).isNotEqualTo("outcome PASSED");
             }
         }

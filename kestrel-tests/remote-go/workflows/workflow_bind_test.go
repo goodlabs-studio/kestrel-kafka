@@ -47,6 +47,22 @@ var (
 	groupMemberLifecycle = reference{"consumer.native-classic-lifecycle", "3"}
 	replicaShortfall     = reference{"produce.after-append-replica-shortfall", "7"}
 	duplicateSequence    = reference{"produce.duplicate-sequence-relay", "5"}
+	// a stale and a future leader epoch on an exact name-addressed Fetch and ListOffsets
+	fencedEpoch = reference{"fetch.fenced-epoch-relay", "6"}
+	futureEpoch = reference{"fetch.future-epoch-relay", "6"}
+	// the native administration client
+	deleteTopics = reference{"admin.multi-resource-delete-topics", "2"}
+	expandTopic  = reference{"admin.expand-alter-topic", "2"}
+	// two members of one consumer group
+	cooperativeChurn = reference{"consumer.cooperative-member-churn", "3"}
+	memberLeave      = reference{"consumer.explicit-member-leave", "3"}
+	// a classic transactional writer that speaks the transaction protocol itself
+	txnContinuity = reference{"transaction.wire-commit-abort-continuity", "5"}
+	txnRepeatedAbort = reference{"transaction.wire-repeated-abort", "5"}
+	txnCompeting = reference{"transaction.wire-competing-sockets", "5"}
+	txnReinit = reference{"transaction.wire-unknown-producer-reinit", "5"}
+	txnWrongEpoch = reference{"transaction.wire-wrong-epoch-recovery", "5"}
+	txnFencedEnd = reference{"transaction.wire-fenced-end-relay", "5"}
 	unknownProducer     = reference{"produce.unknown-producer-recovery", "2"}
 	leaderMove          = reference{"produce.existing-client-leader-move", "4"}
 	// An experiment that demands what the product does not do: it is idempotent, and this one asks for a producer that is not.

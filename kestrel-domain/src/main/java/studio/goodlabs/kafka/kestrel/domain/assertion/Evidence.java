@@ -35,9 +35,14 @@ public record Evidence(List<ScenarioEvent> trace, Map<String, StateSnapshot> wit
         return snapshot;
     }
 
+    /** What the workload reported, as {@code type}, if it reported that kind of observation at all. */
+    public <T extends WorkloadObservations> Optional<T> reported(Class<T> type) {
+        return workload.flatMap(w->type.isInstance(w)?Optional.of(type.cast(w)):w instanceof WorkloadObservationBundle b?b.find(type):Optional.empty());
+    }
+
     /** What the workload reported, as {@code type}; it is evidence the assertion needs, so its absence is not a pass. */
     public <T extends WorkloadObservations> T workload(Class<T> type) {
-        return workload.flatMap(w->type.isInstance(w)?Optional.of(type.cast(w)):w instanceof WorkloadObservationBundle b?b.find(type):Optional.empty())
+        return reported(type)
                 .orElseThrow(() -> new AssertionEvidenceException(
                         "the workload did not report " + type.getSimpleName() + ", which the assertion reads"));
     }

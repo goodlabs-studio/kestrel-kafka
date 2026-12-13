@@ -53,8 +53,13 @@ class RemoteBindingEquivalenceTest {
      * {@code expectedToFail} names a send the definition states is expected to fail (empty: every send must be acknowledged, as the catalogue states it). The
      * Go side applies the same change to the instantiated definition, so the digest, the verdict and the receipts are the same file.
      */
-    private record Case(String file, Catalogue.Reference reference, java.util.function.Supplier<studio.goodlabs.kafka.kestrel.api.OperationBinding> binding, String expectedToFail) {
-        Case(String file, Catalogue.Reference reference, java.util.function.Supplier<studio.goodlabs.kafka.kestrel.api.OperationBinding> binding) { this(file, reference, binding, ""); }
+    private record Case(String file, Catalogue.Reference reference, java.util.function.Supplier<studio.goodlabs.kafka.kestrel.api.OperationBinding> binding, String expectedToFail,
+            int produceVersion, boolean observedOnly) {
+        Case(String file, Catalogue.Reference reference, java.util.function.Supplier<studio.goodlabs.kafka.kestrel.api.OperationBinding> binding, String expectedToFail) { this(file, reference, binding, expectedToFail, 0, false); }
+        Case(String file, Catalogue.Reference reference, java.util.function.Supplier<studio.goodlabs.kafka.kestrel.api.OperationBinding> binding) { this(file, reference, binding, "", 0, false); }
+        Case(String file, Catalogue.Reference reference, java.util.function.Supplier<studio.goodlabs.kafka.kestrel.api.OperationBinding> binding, String expectedToFail, int produceVersion) { this(file, reference, binding, expectedToFail, produceVersion, false); }
+        /** The same experiment with every answer it states turned into the statement that the answer is observed only (the receipts are still required). */
+        static Case observedOnly(String file, Catalogue.Reference reference, java.util.function.Supplier<studio.goodlabs.kafka.kestrel.api.OperationBinding> binding) { return new Case(file, reference, binding, "", 0, true); }
     }
 
     private static java.util.function.Supplier<studio.goodlabs.kafka.kestrel.api.OperationBinding> publisher(boolean resilient) { return () -> new OrderPublisherBinding(resilient); }
@@ -120,26 +125,74 @@ class RemoteBindingEquivalenceTest {
             new Case("wire-produce-duplicate-sequence", ConsumerBindingWorkflowTest.DUPLICATE, consumer(ConsumerClientBinding.Defect.NONE)),
             new Case("wire-produce-replica-shortfall-accepts-every-produce", ConsumerBindingWorkflowTest.SHORTFALL, consumer(ConsumerClientBinding.Defect.ACCEPTS_EVERY_PRODUCE)),
             new Case("wire-produce-duplicate-sequence-accepts-every-produce", ConsumerBindingWorkflowTest.DUPLICATE, consumer(ConsumerClientBinding.Defect.ACCEPTS_EVERY_PRODUCE)),
-            new Case("wire-produce-duplicate-sequence-unreported", ConsumerBindingWorkflowTest.DUPLICATE, () -> new UnreportingBinding(new ConsumerClientBinding(ConsumerClientBinding.Defect.NONE))));
+            new Case("wire-produce-duplicate-sequence-unreported", ConsumerBindingWorkflowTest.DUPLICATE, () -> new UnreportingBinding(new ConsumerClientBinding(ConsumerClientBinding.Defect.NONE))),
+            // The exact name-addressed Fetch and ListOffsets with a stale and a future leader epoch (consumer-bound qualification, S21).
+            new Case("partition-read-fenced-epoch", ConsumerBindingWorkflowTest.FENCED_EPOCH, consumer(ConsumerClientBinding.Defect.NONE)),
+            new Case("partition-read-fenced-epoch-unreported", ConsumerBindingWorkflowTest.FENCED_EPOCH, () -> new UnreportingBinding(new ConsumerClientBinding(ConsumerClientBinding.Defect.NONE))),
+            new Case("partition-read-fenced-epoch-accepts-every-read", ConsumerBindingWorkflowTest.FENCED_EPOCH, consumer(ConsumerClientBinding.Defect.ACCEPTS_EVERY_READ)),
+            new Case("partition-read-future-epoch", ConsumerBindingWorkflowTest.FUTURE_EPOCH, consumer(ConsumerClientBinding.Defect.NONE)),
+            new Case("partition-read-future-epoch-unreported", ConsumerBindingWorkflowTest.FUTURE_EPOCH, () -> new UnreportingBinding(new ConsumerClientBinding(ConsumerClientBinding.Defect.NONE))),
+            new Case("partition-read-future-epoch-accepts-every-read", ConsumerBindingWorkflowTest.FUTURE_EPOCH, consumer(ConsumerClientBinding.Defect.ACCEPTS_EVERY_READ)),
+            // The native administration client: a multi-resource DeleteTopics, a CreatePartitions with an IncrementalAlterConfigs.
+            new Case("topic-admin-delete", ConsumerBindingWorkflowTest.DELETE_TOPICS, consumer(ConsumerClientBinding.Defect.NONE)),
+            new Case("topic-admin-delete-unreported", ConsumerBindingWorkflowTest.DELETE_TOPICS, () -> new UnreportingBinding(new ConsumerClientBinding(ConsumerClientBinding.Defect.NONE))),
+            new Case("topic-admin-delete-accepts-every-request", ConsumerBindingWorkflowTest.DELETE_TOPICS, consumer(ConsumerClientBinding.Defect.ACCEPTS_EVERY_ADMIN_REQUEST)),
+            new Case("topic-admin-delete-sends-nothing", ConsumerBindingWorkflowTest.DELETE_TOPICS, consumer(ConsumerClientBinding.Defect.SKIPS_THE_ADMIN_REQUEST)),
+            new Case("topic-admin-expand", ConsumerBindingWorkflowTest.EXPAND_TOPIC, consumer(ConsumerClientBinding.Defect.NONE)),
+            new Case("topic-admin-expand-unreported", ConsumerBindingWorkflowTest.EXPAND_TOPIC, () -> new UnreportingBinding(new ConsumerClientBinding(ConsumerClientBinding.Defect.NONE))),
+            new Case("topic-admin-expand-sends-nothing", ConsumerBindingWorkflowTest.EXPAND_TOPIC, consumer(ConsumerClientBinding.Defect.SKIPS_THE_ADMIN_REQUEST)),
+            // Two members of one consumer group: the cooperative rebalance that revokes one partition of one member, and the explicit leave.
+            new Case("group-members-cooperative-churn", ConsumerBindingWorkflowTest.COOPERATIVE_CHURN, consumer(ConsumerClientBinding.Defect.NONE)),
+            new Case("group-members-cooperative-churn-unreported", ConsumerBindingWorkflowTest.COOPERATIVE_CHURN, () -> new UnreportingBinding(new ConsumerClientBinding(ConsumerClientBinding.Defect.NONE))),
+            new Case("group-members-cooperative-churn-claims-every-partition", ConsumerBindingWorkflowTest.COOPERATIVE_CHURN, consumer(ConsumerClientBinding.Defect.CLAIMS_EVERY_PARTITION)),
+            new Case("group-members-cooperative-churn-hides-the-revocations", ConsumerBindingWorkflowTest.COOPERATIVE_CHURN, consumer(ConsumerClientBinding.Defect.HIDES_THE_REVOCATIONS)),
+            new Case("group-members-explicit-leave", ConsumerBindingWorkflowTest.MEMBER_LEAVE, consumer(ConsumerClientBinding.Defect.NONE)),
+            new Case("group-members-explicit-leave-unreported", ConsumerBindingWorkflowTest.MEMBER_LEAVE, () -> new UnreportingBinding(new ConsumerClientBinding(ConsumerClientBinding.Defect.NONE))),
+            new Case("group-members-explicit-leave-claims-every-partition", ConsumerBindingWorkflowTest.MEMBER_LEAVE, consumer(ConsumerClientBinding.Defect.CLAIMS_EVERY_PARTITION)),
+            // A classic transactional writer that speaks the transaction protocol itself (consumer-bound qualification, S21).
+            new Case("transaction-wire-continuity", ConsumerBindingWorkflowTest.TXN_CONTINUITY, consumer(ConsumerClientBinding.Defect.NONE)),
+            new Case("transaction-wire-continuity-unreported", ConsumerBindingWorkflowTest.TXN_CONTINUITY, () -> new UnreportingBinding(new ConsumerClientBinding(ConsumerClientBinding.Defect.NONE))),
+            new Case("transaction-wire-repeated-abort", ConsumerBindingWorkflowTest.TXN_REPEATED_ABORT, consumer(ConsumerClientBinding.Defect.NONE)),
+            new Case("transaction-wire-repeated-abort-unreported", ConsumerBindingWorkflowTest.TXN_REPEATED_ABORT, () -> new UnreportingBinding(new ConsumerClientBinding(ConsumerClientBinding.Defect.NONE))),
+            new Case("transaction-wire-competing-sockets", ConsumerBindingWorkflowTest.TXN_COMPETING, consumer(ConsumerClientBinding.Defect.NONE)),
+            new Case("transaction-wire-competing-sockets-unreported", ConsumerBindingWorkflowTest.TXN_COMPETING, () -> new UnreportingBinding(new ConsumerClientBinding(ConsumerClientBinding.Defect.NONE))),
+            new Case("transaction-wire-unknown-producer-reinit", ConsumerBindingWorkflowTest.TXN_REINIT, consumer(ConsumerClientBinding.Defect.NONE)),
+            new Case("transaction-wire-unknown-producer-reinit-unreported", ConsumerBindingWorkflowTest.TXN_REINIT, () -> new UnreportingBinding(new ConsumerClientBinding(ConsumerClientBinding.Defect.NONE))),
+            new Case("transaction-wire-wrong-epoch-recovery", ConsumerBindingWorkflowTest.TXN_WRONG_EPOCH, consumer(ConsumerClientBinding.Defect.NONE)),
+            new Case("transaction-wire-wrong-epoch-recovery-unreported", ConsumerBindingWorkflowTest.TXN_WRONG_EPOCH, () -> new UnreportingBinding(new ConsumerClientBinding(ConsumerClientBinding.Defect.NONE))),
+            new Case("transaction-wire-fenced-end-relay", ConsumerBindingWorkflowTest.TXN_FENCED_END, consumer(ConsumerClientBinding.Defect.NONE)),
+            new Case("transaction-wire-fenced-end-relay-unreported", ConsumerBindingWorkflowTest.TXN_FENCED_END, () -> new UnreportingBinding(new ConsumerClientBinding(ConsumerClientBinding.Defect.NONE))),
+            new Case("transaction-wire-competing-sockets-accepts-every-request", ConsumerBindingWorkflowTest.TXN_COMPETING, consumer(ConsumerClientBinding.Defect.ACCEPTS_EVERY_TRANSACTION_REQUEST)),
+            new Case("transaction-wire-unknown-producer-reinit-accepts-every-request", ConsumerBindingWorkflowTest.TXN_REINIT, consumer(ConsumerClientBinding.Defect.ACCEPTS_EVERY_TRANSACTION_REQUEST)),
+            new Case("transaction-wire-wrong-epoch-recovery-accepts-every-request", ConsumerBindingWorkflowTest.TXN_WRONG_EPOCH, consumer(ConsumerClientBinding.Defect.ACCEPTS_EVERY_TRANSACTION_REQUEST)),
+            new Case("transaction-wire-fenced-end-relay-accepts-every-request", ConsumerBindingWorkflowTest.TXN_FENCED_END, consumer(ConsumerClientBinding.Defect.ACCEPTS_EVERY_TRANSACTION_REQUEST)),
+            new Case("transaction-wire-continuity-sends-nothing", ConsumerBindingWorkflowTest.TXN_CONTINUITY, consumer(ConsumerClientBinding.Defect.SKIPS_THE_TRANSACTION_REQUEST)),
+            new Case("transaction-wire-unknown-producer-reinit-sends-nothing", ConsumerBindingWorkflowTest.TXN_REINIT, consumer(ConsumerClientBinding.Defect.SKIPS_THE_TRANSACTION_REQUEST)),
+            // The exact Produce at version 10 (the one version the catalogue's own recipe for it states, which a Java client cannot perform faithfully for another reason): the
+            // same experiment as the shortfall above with the version the only difference, derived by the consumer's own test, never a catalogue revision.
+            new Case("wire-produce-v10-replica-shortfall", ConsumerBindingWorkflowTest.SHORTFALL, consumer(ConsumerClientBinding.Defect.NONE), "", 10),
+            new Case("wire-produce-v10-replica-shortfall-unreported", ConsumerBindingWorkflowTest.SHORTFALL, () -> new UnreportingBinding(new ConsumerClientBinding(ConsumerClientBinding.Defect.NONE)), "", 10),
+            new Case("wire-produce-v10-replica-shortfall-accepts-every-produce", ConsumerBindingWorkflowTest.SHORTFALL, consumer(ConsumerClientBinding.Defect.ACCEPTS_EVERY_PRODUCE), "", 10),
+            // An observed-only statement still requires every receipt (owner review): the honest application passes, the one that removed its receipts is INVALID, on both surfaces.
+            Case.observedOnly("group-member-lifecycle-observed-only", ConsumerBindingWorkflowTest.LIFECYCLE, consumer(ConsumerClientBinding.Defect.NONE)),
+            Case.observedOnly("group-member-lifecycle-observed-only-unreported", ConsumerBindingWorkflowTest.LIFECYCLE, () -> new UnreportingBinding(new ConsumerClientBinding(ConsumerClientBinding.Defect.NONE))),
+            Case.observedOnly("direct-consumer-retention-observed-only", ConsumerBindingWorkflowTest.RETENTION, consumer(ConsumerClientBinding.Defect.NONE)),
+            Case.observedOnly("direct-consumer-retention-observed-only-unreported", ConsumerBindingWorkflowTest.RETENTION, () -> new UnreportingBinding(new ConsumerClientBinding(ConsumerClientBinding.Defect.NONE))));
 
     private static java.util.function.Supplier<studio.goodlabs.kafka.kestrel.api.OperationBinding> consumer(ConsumerClientBinding.Defect defect) { return () -> new ConsumerClientBinding(defect); }
 
     private static java.util.function.Supplier<studio.goodlabs.kafka.kestrel.api.OperationBinding> group(GroupClientBinding.Defect defect) { return () -> new GroupClientBinding(defect); }
 
-    /**
-     * A receipt the tool never reported ends the remote run at the invocation that lacks it (the host admits each receipt as it arrives), while the local run is
-     * ended by the engine at the next checkpoint it reaches, so the lane story before the same INVALID verdict differs by one checkpoint. The verdict and the
-     * receipts are compared; the story is not, and the difference is recorded in the design notes rather than hidden.
-     */
-    private static final java.util.Set<String> LANE_STORY_NOT_COMPARED = java.util.Set.of("coordinator-discovery-unreported", "acknowledged-durability-unreported",
-            "metadata-produce-fetch-roundtrip-unreported", "request-triggered-leader-move-unreported", "leader-move-retry-unreported",
-            "direct-consumer-retention-unreported", "group-member-lifecycle-unreported", "wire-produce-replica-shortfall-unreported", "wire-produce-duplicate-sequence-unreported");
-
     private static String partitionOffsetValue(int partition, long offset, String value) { return partition + "@" + offset + "=" + value; }
+
+    /** Partitions as the Go side prints them: space separated in brackets. */
+    private static String partitionsText(List<Integer> partitions) { return "[" + String.join(" ", partitions.stream().map(String::valueOf).toList()) + "]"; }
 
     private static String shapeOf(Case c, RunHandle<?> run, RunHandle.Result<?> result) {
         var out = new StringBuilder();
         out.append("experiment ").append(c.reference().id()).append(' ').append(c.reference().revision()).append('\n');
+        if (c.produceVersion() != 0) out.append("derived every exact Produce at v").append(c.produceVersion()).append('\n');
+        if (c.observedOnly()) out.append("derived every answer observed only\n");
         out.append("digest ").append(run.provenance().definitionDigest().orElseThrow()).append('\n');
         var outcome = result.scenario().outcome();
         List<AssertionResult> assertions = outcome instanceof ScenarioOutcome.Passed p ? p.assertions()
@@ -147,12 +200,12 @@ class RemoteBindingEquivalenceTest {
         out.append("outcome ").append(outcome instanceof ScenarioOutcome.Passed ? "PASSED" : outcome instanceof ScenarioOutcome.Failed ? "FAILED" : outcome.getClass().getSimpleName().toUpperCase()).append('\n');
         assertions.stream().sorted(Comparator.comparing(AssertionResult::assertion)).forEach(a -> out.append("assertion ").append(a.assertion()).append(' ').append(a.passed()).append('\n'));
         for (var event : run.events().after(0)) {
-            if (LANE_STORY_NOT_COMPARED.contains(c.file())) break;
             if (event instanceof RunEvent.CheckpointArrived arrived) out.append("lane arrived:").append(arrived.checkpoint()).append('\n');
             else if (event instanceof RunEvent.CheckpointResumed resumed) out.append("lane resumed:").append(resumed.checkpoint()).append('\n');
             else if (event instanceof RunEvent.InterventionRecorded recorded) out.append("lane intervention:").append(recorded.checkpoint()).append('\n');
         }
         var reports = new ArrayList<WorkloadObservations>();
+        var answers = new ArrayList<String>();
         result.report().ifPresent(claimed -> {
             var report = (WorkloadObservations) claimed;
             if (report instanceof WorkloadObservationBundle bundle) reports.addAll(bundle.reports()); else reports.add(report);
@@ -160,6 +213,10 @@ class RemoteBindingEquivalenceTest {
         for (var report : reports) {
             if (report instanceof studio.goodlabs.kafka.kestrel.domain.assertion.ProtocolExchangeReport exchanges) {
                 for (var receipt : exchanges.receipts()) {
+                    if (receipt instanceof studio.goodlabs.kafka.kestrel.domain.assertion.ProtocolExchangeReport.Admin admin) {
+                        answers.add("admin " + admin.action().value() + " route=" + admin.route().name() + " version=" + (admin.version().isPresent() ? admin.version().getAsInt() : 0) + " ["
+                                + String.join(", ", admin.verdicts().stream().map(v -> v.topic() + ":" + v.error() + (v.configValue().isPresent() ? "=" + v.configValue().get() : "")).toList()) + "]");
+                    }
                     if (receipt instanceof studio.goodlabs.kafka.kestrel.domain.assertion.ProtocolExchangeReport.Metadata m) {
                         out.append("metadata ").append(m.action().value()).append(' ').append(m.topic()).append(" error=").append(m.error()).append(" partitions=")
                                 .append("[" + String.join(" ", m.partitions().stream().map(p -> p.partition() + ":" + p.error()).sorted().toList()) + "]").append(" brokers=").append(m.brokers().size()).append('\n');
@@ -168,7 +225,6 @@ class RemoteBindingEquivalenceTest {
             }
         }
         // The exact-wire group answers, the coordinator lookups and the multi-partition offset answers the client reports (sorted: the order of the families is not part of the shape).
-        var answers = new ArrayList<String>();
         for (var report : reports) {
             if (report instanceof studio.goodlabs.kafka.kestrel.domain.assertion.ActorWireReport wires) {
                 for (var response : wires.responses())
@@ -217,7 +273,14 @@ class RemoteBindingEquivalenceTest {
                     } else if (receipt instanceof ControlLaneReport.Quiet quiet) {
                         out.append("quiet ").append(quiet.action().value()).append(" completions=").append(quiet.completions()).append('\n');
                     } else if (receipt instanceof ControlLaneReport.Values values) {
-                        out.append("values ").append(values.action().value()).append(" [").append(String.join(" ", values.values())).append("] errors=").append(values.errors().size()).append('\n');
+                        // a member of a group that consumes two partitions is promised no order between them
+                        out.append("values ").append(values.action().value()).append(" [").append(String.join(" ", values.values().stream().sorted().toList())).append("] errors=").append(values.errors().size()).append('\n');
+                    } else if (receipt instanceof ControlLaneReport.Assignment assignment) {
+                        out.append("assignment ").append(assignment.action().value()).append(" [").append(String.join(" ", assignment.members().stream().map(m -> m.actor() + "=" + partitionsText(m.partitions())).toList())).append("]\n");
+                    } else if (receipt instanceof ControlLaneReport.PartitionBinding binding) {
+                        out.append("bound ").append(binding.action().value()).append(' ').append(binding.actor()).append(" as ").append(binding.name()).append(" owning ").append(partitionsText(binding.owned())).append('\n');
+                    } else if (receipt instanceof ControlLaneReport.Revocations revocations) {
+                        out.append("revocations ").append(revocations.action().value()).append(' ').append(revocations.actor()).append(" [").append(String.join(" ", revocations.events().stream().map(RemoteBindingEquivalenceTest::partitionsText).toList())).append("]\n");
                     }
                 }
             }
@@ -262,7 +325,9 @@ class RemoteBindingEquivalenceTest {
             var target = new ExecutionTarget("kfake", Map.of("address", sidecar.address()));
             for (var c : CASES) {
                 var entry = kestrel.catalogue().instantiate(c.reference(), Arguments.of());
-                var request = (c.expectedToFail().isEmpty() ? ExecutionRequest.of(entry) : ExecutionRequest.of(expecting(entry.definition(), c.expectedToFail()))).on(target).policy(JUDGED).operations(c.binding().get());
+                var definition = c.observedOnly() ? DerivedDefinitions.observedOnly(entry.definition()) : c.produceVersion() == 0 ? entry.definition() : DerivedDefinitions.exactProduceAt(entry.definition(), c.produceVersion());
+                var request = (c.expectedToFail().isEmpty() && c.produceVersion() == 0 && !c.observedOnly() ? ExecutionRequest.of(entry)
+                        : ExecutionRequest.of(c.expectedToFail().isEmpty() ? definition : expecting(definition, c.expectedToFail()))).on(target).policy(JUDGED).operations(c.binding().get());
                 try (var run = kestrel.scenarios().start(request)) {
                     var result = run.await(BOUND);
                     var shape = shapeOf(c, run, result);

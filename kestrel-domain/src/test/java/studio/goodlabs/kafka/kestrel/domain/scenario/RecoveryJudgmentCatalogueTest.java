@@ -1,0 +1,48 @@
+// -- LICENSE HEADER ------------------------------------------
+// SPDX-FileCopyrightText: 2026 GoodLabs Studio
+// SPDX-License-Identifier: Apache-2.0
+// -- END LICENSE HEADER --------------------------------------
+
+package studio.goodlabs.kafka.kestrel.domain.scenario;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.util.Set;
+import java.util.TreeSet;
+import org.junit.jupiter.api.Test;
+import studio.goodlabs.kafka.kestrel.domain.assertion.ActionAnswerOracle;
+
+/**
+ * A recovery of a transaction that reprocesses the input is judged by the definition (#525, S21, owner review of the ninth tranche): the record it must
+ * have consumed is stated in an action answer assertion, so the wrong record is a failed claim and no longer an admission rule that ended the run INVALID.
+ */
+class RecoveryJudgmentCatalogueTest {
+
+    private static boolean reprocessesTheInput(Catalogue.Entry entry) {
+        return entry.actorWorkload().map(w -> w.operations().stream().anyMatch(a -> a instanceof ActorWorkload.RecoverTransaction r && r.record().isEmpty())).orElse(false);
+    }
+
+    @Test
+    void everyRegisteredDefinitionThatReprocessesTheInputStatesTheRecordItMustHaveConsumed() {
+        Set<String> reprocessing = new TreeSet<>();
+        for (var entry : Catalogue.list()) {
+            if (!reprocessesTheInput(entry)) continue;
+            reprocessing.add(entry.id());
+            var plan = entry.actorWorkload().orElseThrow();
+            var recover = plan.operations().stream().filter(a -> a instanceof ActorWorkload.RecoverTransaction r && r.record().isEmpty()).map(ActorWorkload.RecoverTransaction.class::cast).findFirst().orElseThrow();
+            var stated = entry.scenario().assertions().stream().filter(ActionAnswerOracle.class::isInstance).map(ActionAnswerOracle.class::cast)
+                    .flatMap(o -> o.answers().stream()).filter(a -> a instanceof ActionAnswerOracle.ProcessedInput p && p.input().equals(recover.input())).count();
+            assertEquals(2, stated, entry.id() + " states the input its member consumed and the input its recovery must consume");
+        }
+        assertEquals(Set.of("transaction.group-coordinator-move-atomicity"), reprocessing);
+    }
+
+    @Test
+    void theRevisionThatLeftTheComparisonToAdmissionIsRetired() {
+        var id = "transaction.group-coordinator-move-atomicity";
+        assertFalse(Catalogue.contains(id, "6"), "revision 6 compared the consumed record in admission");
+        assertTrue(Catalogue.contains(id, "7"));
+    }
+}

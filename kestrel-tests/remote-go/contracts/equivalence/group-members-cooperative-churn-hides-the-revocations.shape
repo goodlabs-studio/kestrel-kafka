@@ -1,0 +1,27 @@
+experiment consumer.cooperative-member-churn 3
+digest sha-256:e1bdd663bbc158756e65aa01114b73af8d33ed50e5bd6015df50cab956e03df1
+outcome FAILED
+assertion group orders-group retains coordinator and surviving member true
+assertion required action answers false
+assertion required client operation outcomes true
+lane arrived:before-join
+lane resumed:before-join
+lane arrived:split
+lane resumed:split
+lane arrived:recovered
+lane resumed:recovered
+sent #5 [0@0=pre-0 1@0=pre-1]
+sent #15 [1@1=post-moved 0@1=post-kept]
+sent #21 [1@2=post-leave-moved 0@2=post-leave-kept]
+assignment #4 [first=[0 1]]
+values #6 [pre-0 pre-1] errors=0
+revocations #7 first []
+assignment #10 [first=[0] second=[1]]
+bound #12 second as moved owning [1]
+bound #13 first as kept owning [0]
+revocations #14 first []
+values #16 [post-moved pre-1] errors=0
+values #17 [post-kept pre-0 pre-1] errors=0
+assignment #19 [first=[0 1]]
+revocations #20 first []
+values #22 [post-kept post-leave-kept post-leave-moved post-moved pre-0 pre-1 pre-1] errors=0

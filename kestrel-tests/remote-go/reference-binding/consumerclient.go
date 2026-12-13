@@ -33,6 +33,20 @@ const (
 	ReportsShiftedOffsets
 	// AcceptsEveryProduce reports that every exact Produce was accepted, whatever code the broker answered.
 	AcceptsEveryProduce
+	// AcceptsEveryRead reports that every exact partition read (Fetch, ListOffsets) succeeded, whatever code the broker answered.
+	AcceptsEveryRead
+	// AcceptsEveryAdminRequest reports that every administration request succeeded for every resource, whatever the broker answered for each.
+	AcceptsEveryAdminRequest
+	// SkipsTheAdminRequest sends no administration request and reports success for every resource it was asked about.
+	SkipsTheAdminRequest
+	// AcceptsEveryTransactionRequest reports that every exchange of the transaction protocol was accepted, whatever the broker answered.
+	AcceptsEveryTransactionRequest
+	// SkipsTheTransactionRequest sends no transaction request and reports every one accepted, with an identity of its own making.
+	SkipsTheTransactionRequest
+	// ClaimsEveryPartition reports that every member of the group holds every partition, whatever it was assigned.
+	ClaimsEveryPartition
+	// HidesTheRevocations reports that no partition was ever revoked from a member.
+	HidesTheRevocations
 )
 
 // ConsumerClient is a team's consumer application: the order publisher (a publisher on franz-go), a directly assigned consumer that resets by a policy, a
@@ -47,11 +61,14 @@ type ConsumerClient struct {
 	consumers map[string]*kgo.Client
 	received  map[string][]string
 	wires     map[string]*groupWire
+	admins    map[string]*kgo.Client
+	txns      map[string]*txnWriter
+	members   map[string]*groupMember
 }
 
 // NewConsumerClient is the application; the defect is its negative control.
 func NewConsumerClient(defect ConsumerDefect) *ConsumerClient {
-	return &ConsumerClient{publisher: NewOrderPublisher(true), defect: defect, consumers: map[string]*kgo.Client{}, received: map[string][]string{}, wires: map[string]*groupWire{}}
+	return &ConsumerClient{publisher: NewOrderPublisher(true), defect: defect, consumers: map[string]*kgo.Client{}, received: map[string][]string{}, wires: map[string]*groupWire{}, admins: map[string]*kgo.Client{}, txns: map[string]*txnWriter{}, members: map[string]*groupMember{}}
 }
 
 // Binding registers the publisher's operations and the consumer's.
@@ -67,6 +84,14 @@ func (c *ConsumerClient) Binding() *Binding {
 	binding.Operations["wire_connect"] = c.wireConnect
 	binding.Operations["wire_list_offset"] = c.wireListOffset
 	binding.Operations["wire_produce"] = c.wireProduce
+	binding.Operations["wire_partition_read"] = c.wirePartitionRead
+	binding.Operations["create_topics"] = c.createTopics
+	binding.Operations["topic_admin"] = c.topicAdmin
+	binding.Operations["transaction_exchange"] = c.transactionExchange
+	binding.Operations["read_values_window"] = c.readValuesWindow
+	binding.Operations["await_assignment"] = c.awaitAssignment
+	binding.Operations["bind_partition"] = c.bindPartition
+	binding.Operations["check_revocations"] = c.checkRevocations
 	return binding
 }
 
@@ -93,6 +118,18 @@ func (c *ConsumerClient) releaseClients() {
 		w.close()
 		delete(c.wires, actor)
 	}
+	for actor, client := range c.admins {
+		client.Close()
+		delete(c.admins, actor)
+	}
+	for actor, t := range c.txns {
+		t.close()
+		delete(c.txns, actor)
+	}
+	for actor, m := range c.members {
+		m.close()
+		delete(c.members, actor)
+	}
 }
 
 func (c *ConsumerClient) open(ctx context.Context, call *Call) (*remotev1.ActorCompletionReport, error) {
@@ -100,14 +137,17 @@ func (c *ConsumerClient) open(ctx context.Context, call *Call) (*remotev1.ActorC
 	switch call.Opened.Role(actor) {
 	case remotev1.WorkloadActorRole_WORKLOAD_ACTOR_ROLE_CONSUMER:
 		// a member of the group the plan declares for it: it joins as it polls and keeps its membership by the client's own heartbeat
-		client, err := kgo.NewClient(kgo.SeedBrokers(call.Opened.BootstrapServers...), kgo.ClientID(call.Opened.ClientIDPrefix+"."+actor), kgo.ConsumerGroup(call.Opened.Group(actor)),
-			kgo.ConsumeTopics(call.Opened.Topic), kgo.ConsumeResetOffset(kgo.NewOffset().AtStart()), kgo.DisableAutoCommit())
+		opts := []kgo.Opt{kgo.SeedBrokers(call.Opened.BootstrapServers...), kgo.ClientID(call.Opened.ClientIDPrefix + "." + actor), kgo.ConsumerGroup(call.Opened.Group(actor)),
+			kgo.ConsumeTopics(call.Opened.Topic), kgo.ConsumeResetOffset(kgo.NewOffset().AtStart()), kgo.DisableAutoCommit(), kgo.FetchMaxWait(500 * time.Millisecond)}
+		if call.Opened.Cooperative(actor) {
+			opts = append(opts, kgo.Balancers(kgo.CooperativeStickyBalancer()))
+		}
+		member, err := newGroupMember(opts)
 		if err != nil {
 			return nil, err
 		}
 		c.mu.Lock()
-		c.consumers[actor] = client
-		c.received[actor] = nil
+		c.members[actor] = member
 		c.mu.Unlock()
 		return nil, nil
 	case remotev1.WorkloadActorRole_WORKLOAD_ACTOR_ROLE_WIRE:
@@ -117,6 +157,15 @@ func (c *ConsumerClient) open(ctx context.Context, call *Call) (*remotev1.ActorC
 		}
 		c.mu.Lock()
 		c.wires[actor] = w
+		c.mu.Unlock()
+		return nil, nil
+	case remotev1.WorkloadActorRole_WORKLOAD_ACTOR_ROLE_CLASSIC_TRANSACTION_WIRE:
+		w, err := dialWire(call.Opened.BootstrapServers[0], 20*time.Second)
+		if err != nil {
+			return nil, err
+		}
+		c.mu.Lock()
+		c.txns[actor] = &txnWriter{transactionalID: call.Opened.TransactionalID(actor), topic: call.Opened.Topic, coordinator: w, producerID: -1, epoch: -1}
 		c.mu.Unlock()
 		return nil, nil
 	default:
@@ -135,7 +184,16 @@ func (c *ConsumerClient) close(ctx context.Context, call *Call) (*remotev1.Actor
 		w.close()
 		delete(c.wires, actor)
 	}
+	if t, ok := c.txns[actor]; ok {
+		t.close()
+		delete(c.txns, actor)
+	}
+	member, hasMember := c.members[actor]
+	delete(c.members, actor)
 	c.mu.Unlock()
+	if hasMember {
+		member.close() // leaves the group
+	}
 	return c.publisher.closePublisher(ctx, call)
 }
 
@@ -243,34 +301,29 @@ func (c *ConsumerClient) pollRecords(ctx context.Context, call *Call) (*remotev1
 // awaitValues polls until every value has been received or the deadline passes, and reports every value the member has received so far and the errors it saw.
 func (c *ConsumerClient) awaitValues(ctx context.Context, call *Call) (*remotev1.ActorCompletionReport, error) {
 	action := call.Action.GetAwaitValues()
-	client, err := c.consumerOf(action.GetActor())
+	member, err := c.memberOf(action.GetActor())
 	if err != nil {
 		return nil, err
 	}
-	var failures []string
-	deadline := time.Now().Add(millis(action.GetTimeoutMillis()))
-	for time.Now().Before(deadline) && !c.hasAll(action.GetActor(), action.GetValues()) {
-		slice, cancel := context.WithTimeout(ctx, 200*time.Millisecond)
-		fetches := client.PollFetches(slice)
-		cancel()
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
+	wanted := action.GetValues()
+	if _, err := member.await(ctx, func() bool {
+		have := map[string]bool{}
+		for _, v := range member.values {
+			have[v] = true
 		}
-		for _, failure := range fetches.Errors() {
-			if errors.Is(failure.Err, context.DeadlineExceeded) || errors.Is(failure.Err, context.Canceled) {
-				continue
+		for _, v := range wanted {
+			if !have[v] {
+				return false
 			}
-			failures = append(failures, failure.Err.Error())
 		}
-		fetches.EachRecord(func(r *kgo.Record) {
-			c.mu.Lock()
-			c.received[action.GetActor()] = append(c.received[action.GetActor()], string(r.Value))
-			c.mu.Unlock()
-		})
+		return true
+	}, millis(action.GetTimeoutMillis())); err != nil {
+		return nil, err
 	}
-	c.mu.Lock()
-	values := append([]string(nil), c.received[action.GetActor()]...)
-	c.mu.Unlock()
+	member.mu.Lock()
+	values := append([]string(nil), member.values...)
+	failures := append([]string(nil), member.errors...)
+	member.mu.Unlock()
 	return &remotev1.ActorCompletionReport{ControlReceipts: []*remotev1.ActorControlReceipt{{Action: call.Ref,
 		Observation: &remotev1.ActorControlReceipt_Values{Values: &remotev1.ActorValuesSnapshot{Actor: action.GetActor(), Values: values, Errors: failures}}}}}, nil
 }
@@ -293,10 +346,11 @@ func (c *ConsumerClient) hasAll(actor string, values []string) bool {
 // commitConsumed commits the position of everything the member has consumed, and reports that it did.
 func (c *ConsumerClient) commitConsumed(ctx context.Context, call *Call) (*remotev1.ActorCompletionReport, error) {
 	action := call.Action.GetCommitConsumed()
-	client, err := c.consumerOf(action.GetActor())
+	member, err := c.memberOf(action.GetActor())
 	if err != nil {
 		return nil, err
 	}
+	client := member.client
 	bound, cancel := context.WithTimeout(ctx, millis(action.GetTimeoutMillis()))
 	defer cancel()
 	if err := client.CommitUncommittedOffsets(bound); err != nil {
@@ -441,6 +495,93 @@ func (c *ConsumerClient) wireProduce(_ context.Context, call *Call) (*remotev1.A
 	return nil, fmt.Errorf("the Produce response does not name partition %d", action.GetPartition())
 }
 
+// wirePartitionRead sends one name-addressed partition read at the version and leader epoch it was handed: a Fetch from offset zero, or a ListOffsets for the latest
+// offset. The error the broker answered for the partition is the whole observation; an epoch the version has no field for is refused, never sent without it.
+func (c *ConsumerClient) wirePartitionRead(_ context.Context, call *Call) (*remotev1.ActorCompletionReport, error) {
+	action := call.Action.GetWirePartitionRead()
+	w, err := c.wireOfActor(action.GetActor())
+	if err != nil {
+		return nil, err
+	}
+	topic := call.Opened.Topic
+	if action.GetTopic() != "" {
+		topic = action.GetTopic()
+	}
+	if action.GetVersion() >= 13 {
+		return nil, fmt.Errorf("the consumer application sends name-addressed partition reads only: a Fetch addressed by topic id (v%d) is not performed", action.GetVersion())
+	}
+	epoch := int32(-1)
+	if action.CurrentEpoch != nil {
+		epoch = action.GetCurrentEpoch()
+	}
+	var code int16
+	switch action.GetOperation() {
+	case remotev1.PartitionReadOperation_PARTITION_READ_OPERATION_FETCH:
+		if epoch >= 0 && action.GetVersion() < 9 {
+			return nil, fmt.Errorf("Fetch version %d has no leader epoch: the exchange is refused instead of sent without it", action.GetVersion())
+		}
+		request := kmsg.NewPtrFetchRequest()
+		request.SetVersion(int16(action.GetVersion()))
+		request.ReplicaID = -1
+		request.MaxWaitMillis, request.MinBytes, request.MaxBytes = 500, 1, 52428800
+		request.SessionID, request.SessionEpoch = 0, -1
+		t := kmsg.NewFetchRequestTopic()
+		t.Topic = topic
+		p := kmsg.NewFetchRequestTopicPartition()
+		p.Partition, p.CurrentLeaderEpoch, p.FetchOffset, p.LastFetchedEpoch, p.LogStartOffset, p.PartitionMaxBytes = int32(action.GetPartition()), epoch, 0, -1, -1, 1024*1024
+		t.Partitions = []kmsg.FetchRequestTopicPartition{p}
+		request.Topics = []kmsg.FetchRequestTopic{t}
+		response, err := w.call(request, millis(action.GetTimeoutMillis()))
+		if err != nil {
+			return nil, err
+		}
+		found := 0
+		for _, rt := range response.(*kmsg.FetchResponse).Topics {
+			for _, rp := range rt.Partitions {
+				if rt.Topic == topic && rp.Partition == int32(action.GetPartition()) {
+					code = rp.ErrorCode
+					found++
+				}
+			}
+		}
+		if found != 1 {
+			return nil, fmt.Errorf("the Fetch response does not name partition %d exactly once", action.GetPartition())
+		}
+	default:
+		if epoch >= 0 && action.GetVersion() < 4 {
+			return nil, fmt.Errorf("ListOffsets version %d has no leader epoch: the exchange is refused instead of sent without it", action.GetVersion())
+		}
+		request := kmsg.NewPtrListOffsetsRequest()
+		request.SetVersion(int16(action.GetVersion()))
+		request.ReplicaID = -1
+		t := kmsg.NewListOffsetsRequestTopic()
+		t.Topic = topic
+		p := kmsg.NewListOffsetsRequestTopicPartition()
+		p.Partition, p.Timestamp, p.CurrentLeaderEpoch = int32(action.GetPartition()), -1, epoch
+		t.Partitions = []kmsg.ListOffsetsRequestTopicPartition{p}
+		request.Topics = []kmsg.ListOffsetsRequestTopic{t}
+		response, err := w.call(request, millis(action.GetTimeoutMillis()))
+		if err != nil {
+			return nil, err
+		}
+		found := false
+		for _, rt := range response.(*kmsg.ListOffsetsResponse).Topics {
+			for _, rp := range rt.Partitions {
+				if rt.Topic == topic && rp.Partition == int32(action.GetPartition()) {
+					code, found = rp.ErrorCode, true
+				}
+			}
+		}
+		if !found {
+			return nil, fmt.Errorf("the ListOffsets response does not name partition %d", action.GetPartition())
+		}
+	}
+	if c.defect == AcceptsEveryRead {
+		code = 0
+	}
+	return &remotev1.ActorCompletionReport{WireResponses: []*remotev1.ActorWireObservation{{Action: call.Ref, Kind: remotev1.ActorWireKind_ACTOR_WIRE_KIND_PARTITION_READ, ErrorCodes: []int32{int32(code)}}}}, nil
+}
+
 // reportedProduceCode is the code the application reports for a Produce the broker answered with this one.
 func (c *ConsumerClient) reportedProduceCode(answered int16) int32 {
 	if c.defect == AcceptsEveryProduce {
@@ -449,8 +590,11 @@ func (c *ConsumerClient) reportedProduceCode(answered int16) int32 {
 	return int32(answered)
 }
 
-// recordBatchOf is a version 2 record batch of one record with no key: the frame a Produce request carries, written as the protocol states it.
-func recordBatchOf(value string) []byte {
+// recordBatchOf is a version 2 record batch of one record with no key and no producer identity: the frame a Produce request carries, written as the protocol states it.
+func recordBatchOf(value string) []byte { return recordBatchWith(value, -1, -1, -1, false) }
+
+// recordBatchWith is the same batch for a producer with an identity: its id, epoch and the sequence of the record, in a transaction when transactional.
+func recordBatchWith(value string, producerID int64, epoch int16, sequence int32, transactional bool) []byte {
 	body := []byte{0}                  // record attributes
 	body = kbin.AppendVarlong(body, 0) // timestamp delta
 	body = kbin.AppendVarint(body, 0)  // offset delta
@@ -461,13 +605,17 @@ func recordBatchOf(value string) []byte {
 	record := kbin.AppendVarint(nil, int32(len(body)))
 	record = append(record, body...)
 	now := uint64(time.Now().UnixMilli())
-	tail := binary.BigEndian.AppendUint16(nil, 0)          // attributes
+	attributes := uint16(0)
+	if transactional {
+		attributes = 0x10 // the batch is part of a transaction
+	}
+	tail := binary.BigEndian.AppendUint16(nil, attributes) // attributes
 	tail = binary.BigEndian.AppendUint32(tail, 0)          // last offset delta
 	tail = binary.BigEndian.AppendUint64(tail, now)        // first timestamp
 	tail = binary.BigEndian.AppendUint64(tail, now)        // max timestamp
-	tail = binary.BigEndian.AppendUint64(tail, ^uint64(0)) // producer id -1
-	tail = binary.BigEndian.AppendUint16(tail, 0xffff)     // producer epoch -1
-	tail = binary.BigEndian.AppendUint32(tail, ^uint32(0)) // base sequence -1
+	tail = binary.BigEndian.AppendUint64(tail, uint64(producerID)) // producer id (-1: none)
+	tail = binary.BigEndian.AppendUint16(tail, uint16(epoch))      // producer epoch (-1: none)
+	tail = binary.BigEndian.AppendUint32(tail, uint32(sequence))   // base sequence (-1: none)
 	tail = binary.BigEndian.AppendUint32(tail, 1)          // one record
 	tail = append(tail, record...)
 	batch := binary.BigEndian.AppendUint64(nil, 0)                        // base offset

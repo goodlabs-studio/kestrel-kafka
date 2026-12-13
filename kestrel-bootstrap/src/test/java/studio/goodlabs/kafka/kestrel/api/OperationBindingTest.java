@@ -143,7 +143,8 @@ class OperationBindingTest {
                 @Override public List<WorkloadObservations> reports() {
                     var reports = new java.util.ArrayList<WorkloadObservations>();
                     if (!sent.isEmpty()) reports.add(new studio.goodlabs.kafka.kestrel.domain.assertion.ClientOperationReport(sent));
-                    if (read != null) reports.add(new ActorReadReport(List.of(new ActorReadReport.Read(readAs != null ? readAs : readId, ActorReadReport.Kind.READBACK,
+                    // a claim is made when its operation completes: before the readback ran there is none (the engine reads the snapshot as each invocation returns)
+                    if (read != null && (readId != null || readAs != null)) reports.add(new ActorReadReport(List.of(new ActorReadReport.Read(readAs != null ? readAs : readId, ActorReadReport.Kind.READBACK,
                             ReadIsolation.READ_UNCOMMITTED, 0, read))));
                     return reports;
                 }
@@ -230,6 +231,8 @@ class OperationBindingTest {
             binding.skipSends = true;
             var invalid = assertInstanceOf(ScenarioOutcome.Invalid.class, run(kestrel, target, definition(), binding));
             assertTrue(invalid.toString().contains("Produce"), "the refusal names the operation that was skipped: " + invalid);
+            // the receipt of an invocation is admitted as the invocation returns, as the host admits a remote binding's: the run ended at the send and never performed the readback after it
+            assertTrue(binding.calls.stream().noneMatch(call -> call.endsWith(":Readback")), "the run ended at the invocation that lacks its receipt: " + binding.calls);
             assertEquals(1, binding.closed.get());
         });
     }

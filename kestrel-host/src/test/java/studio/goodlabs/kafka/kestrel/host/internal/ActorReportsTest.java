@@ -24,8 +24,10 @@ class ActorReportsTest {
         assertThrows(RuntimeException.class,()->TransactionResolutionReports.validate(w,report.toBuilder().setActors(0,a.toBuilder().setTransactionResolutions(0,resolved.toBuilder().clearCommitted())).build()));
         assertThrows(RuntimeException.class,()->TransactionResolutionReports.validate(w,report.toBuilder().setActors(1,b.toBuilder().setTransactionRecoveries(0,recovered.toBuilder().setSkipped(false).setCommitted(true))).build()));
         var failed=resolved.toBuilder().setCommitted(false).setCommitError("refused").setAbortAttempted(true).build();var retry=recovered.toBuilder().setSkipped(false).setCommitted(true).setConsumed("input").build();var failure=report.toBuilder().setActors(0,a.toBuilder().setTransactionResolutions(0,failed)).setActors(1,b.toBuilder().setTransactionRecoveries(0,retry)).build();assertDoesNotThrow(()->TransactionResolutionReports.validate(w,failure));
-        // a recovery reports the record it consumed: the request names the input, and another value is an invalid report, never the performer failing
-        assertThrows(RuntimeException.class,()->TransactionResolutionReports.validate(w,failure.toBuilder().setActors(1,b.toBuilder().setTransactionRecoveries(0,retry.toBuilder().setConsumed("other"))).build()));
+        // a recovery reports the record it consumed: whether it is the input the request names is the definition's judgment (processed_input), so another record is an honest observation, admitted
+        // (and then FAILED); a reprocessing recovery that reports no record is an omitted observation
+        assertDoesNotThrow(()->TransactionResolutionReports.validate(w,failure.toBuilder().setActors(1,b.toBuilder().setTransactionRecoveries(0,retry.toBuilder().setConsumed("other"))).build()));
+        assertThrows(RuntimeException.class,()->TransactionResolutionReports.validate(w,failure.toBuilder().setActors(1,b.toBuilder().setTransactionRecoveries(0,retry.toBuilder().clearConsumed())).build()));
         // what the observation must show is the definition's statement (S21), so an honest observation of another outcome is admitted
         assertDoesNotThrow(()->TransactionResolutionReports.validate(w,failure.toBuilder().setActors(0,a.toBuilder().setTransactionResolutions(0,failed.toBuilder().setAbortError("failed"))).build()));
     }

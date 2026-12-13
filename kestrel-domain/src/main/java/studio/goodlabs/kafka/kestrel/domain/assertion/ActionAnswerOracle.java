@@ -391,7 +391,10 @@ public record ActionAnswerOracle(List<Answer> answers) implements EvidenceAssert
         }
     }
 
-    /** The value of the record a group member must have consumed inside its transaction. */
+    /**
+     * The value of the record a group member must have consumed inside its transaction, or that a recovery which reprocesses the input (a recovery that
+     * names no record of its own) must have consumed when it did reprocess it: a validly attributed receipt for another record is a failed claim.
+     */
     public record ProcessedInput(ActionRef action, String input) implements Answer {
         public ProcessedInput { Objects.requireNonNull(action, "action"); Objects.requireNonNull(input, "input"); }
     }
@@ -659,6 +662,12 @@ public record ActionAnswerOracle(List<Answer> answers) implements EvidenceAssert
         if (answer instanceof ExternalValues a) {
             var seen = evidence.workload(ExternalNativeReport.class).receipts().stream().filter(r -> r.action().equals(id)).findFirst().orElseThrow(() -> missing(answer, "external readback"));
             return seen.values().equals(a.values()) ? null : "the external client read " + seen.values() + ", not exactly the required " + a.values();
+        }
+        var recoveries = evidence.reported(TransactionResolutionReport.class).map(TransactionResolutionReport::recoveries).orElse(List.of());
+        if (answer instanceof ProcessedInput a && recoveries.stream().anyMatch(r -> r.action().equals(id))) {
+            // a recovery that reprocessed the input: the record it consumed is the claim, a recovery that was skipped (the prior transaction committed) consumed none
+            var recovered = recoveries.stream().filter(r -> r.action().equals(id)).findFirst().orElseThrow();
+            return recovered.skipped() || recovered.consumed().equals(a.input()) ? null : "the recovery consumed " + recovered.consumed() + ", not the required " + a.input();
         }
         if (answer instanceof ProcessedInput a) {
             var seen = evidence.workload(ControlLaneReport.class).receipts().stream().filter(r -> r.action().equals(id) && r instanceof ControlLaneReport.Processed)

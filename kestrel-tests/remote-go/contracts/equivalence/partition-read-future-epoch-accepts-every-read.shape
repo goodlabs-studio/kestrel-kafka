@@ -1,0 +1,17 @@
+experiment fetch.future-epoch-relay 6
+digest sha-256:59a308dad110ab70fabfb09bdf09304d742cccad12834c474a74480b5f465db7
+outcome FAILED
+assertion complete log values at complete-log true
+assertion no missing or extra appends true
+assertion partition traffic 1 orders-0 before..future true
+assertion required actor reads true
+assertion required client operation outcomes true
+assertion required wire responses false
+lane arrived:before
+lane resumed:before
+lane arrived:future
+lane resumed:future
+wire #7 PARTITION_READ errors=[0] offset=none
+wire #8 PARTITION_READ errors=[0] offset=none
+read #11 READBACK READ_UNCOMMITTED [0@0=seed]
+sent #3 [0@0=seed]

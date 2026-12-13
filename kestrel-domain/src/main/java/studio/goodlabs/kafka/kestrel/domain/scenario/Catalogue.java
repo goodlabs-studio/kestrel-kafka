@@ -444,9 +444,17 @@ public final class Catalogue {
             "produce.leader-outage-bootstrap-up",
             "produce.mixed-topic-outcomes",
             "transaction.competing-producer-fencing");
+    /**
+     * The entries whose recovery of a transaction reprocesses the input (a recovery that names no record of its own) and so state, in an action answer
+     * assertion, the record it must have consumed (#525, S21, owner review of the ninth tranche): comparing it with the request's input is the definition's
+     * judgment (a validly attributed receipt for another record is Failed), no longer an admission rule that ended the run INVALID. They are registered only as
+     * the revision that states it, one revision after the one that left the comparison to admission; the earlier revision is retired. A test holds this set equal
+     * to the entries that plan such a recovery.
+     */
+    private static final Set<String> RECOVERY_JUDGMENT_IDS = Set.of("transaction.group-coordinator-move-atomicity");
     private static int enforcements(String id) {
         return (ACTOR_READ_IDS.contains(id) ? 1 : 0) + (ACTOR_WIRE_IDS.contains(id) ? 1 : 0) + (ACTOR_SEND_IDS.contains(id) ? 1 : 0) + (ACTOR_TRANSACTION_IDS.contains(id) ? 1 : 0)
-                + (STATE_FACT_IDS.contains(id) ? 1 : 0) + (EXPECTATION_IDS.contains(id) ? 1 : 0) + (ACTION_ANSWER_IDS.contains(id) ? 1 : 0) + (MANDATORY_JUDGMENT_IDS.contains(id) ? 1 : 0) + (READ_INPUT_IDS.contains(id) ? 1 : 0) + (OUTCOME_ANSWER_IDS.contains(id) ? 1 : 0) + (SEPARATED_OUTCOME_IDS.contains(id) ? 1 : 0) + (OBSERVATION_IDS.contains(id) ? 1 : 0) + (PARTITION_COUNT_IDS.contains(id) ? 1 : 0);
+                + (STATE_FACT_IDS.contains(id) ? 1 : 0) + (EXPECTATION_IDS.contains(id) ? 1 : 0) + (ACTION_ANSWER_IDS.contains(id) ? 1 : 0) + (MANDATORY_JUDGMENT_IDS.contains(id) ? 1 : 0) + (READ_INPUT_IDS.contains(id) ? 1 : 0) + (OUTCOME_ANSWER_IDS.contains(id) ? 1 : 0) + (SEPARATED_OUTCOME_IDS.contains(id) ? 1 : 0) + (OBSERVATION_IDS.contains(id) ? 1 : 0) + (PARTITION_COUNT_IDS.contains(id) ? 1 : 0) + (RECOVERY_JUDGMENT_IDS.contains(id) ? 1 : 0);
     }
     private static String enforcedRevision(String id, String recipeRevision) {
         return Integer.toString(Integer.parseInt(recipeRevision) + enforcements(id));

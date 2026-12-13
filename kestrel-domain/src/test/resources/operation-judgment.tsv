@@ -67,7 +67,7 @@ QueueProduce	NOT_VERDICT_BEARING	a request whose reported result no verdict read
 ReadTopics	VERDICT_BEARING	a data read: its records are stated by an ActorReadOracle (a read has no observed-only form)
 ReadValuesWindow	VERDICT_BEARING	a data read: its records are stated by an ActorReadOracle (a read has no observed-only form)
 Readback	VERDICT_BEARING	a data read: its records are stated by an ActorReadOracle (a read has no observed-only form)
-RecoverTransaction	NOT_VERDICT_BEARING	a request whose reported result no verdict reads (setup or a claim that independent evidence judges)
+RecoverTransaction	VERDICT_BEARING	what its observation must show is stated by the definition (an ActionAnswerOracle answer, or Observed) when it reprocesses the input; a recovery that names a record of its own consumes none
 ResetAbandonablePoll	NOT_VERDICT_BEARING	lifecycle or configuration of a client: it has no result to judge
 ResolveTransaction	VERDICT_BEARING	what its observation must show is stated by the definition (an ActionAnswerOracle answer, or Observed)
 ScopedTopicExchange	VERDICT_BEARING	stated by its own oracle over the client report and the backend evidence

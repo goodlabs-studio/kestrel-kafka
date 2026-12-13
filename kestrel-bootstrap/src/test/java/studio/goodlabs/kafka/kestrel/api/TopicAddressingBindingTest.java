@@ -90,8 +90,9 @@ class TopicAddressingBindingTest {
                 }
                 @Override public List<WorkloadObservations> reports() {
                     var reports = new ArrayList<WorkloadObservations>();
-                    reports.add(new ClientOperationReport(sent));
-                    reports.add(new ActorReadReport(List.of(new ActorReadReport.Read(readId, ActorReadReport.Kind.READBACK, ReadIsolation.READ_UNCOMMITTED, 0,
+                    // a claim is made when its operation completes: the engine reads the snapshot as each invocation returns
+                    if (!sent.isEmpty()) reports.add(new ClientOperationReport(sent));
+                    if (readId != null) reports.add(new ActorReadReport(List.of(new ActorReadReport.Read(readId, ActorReadReport.Kind.READBACK, ReadIsolation.READ_UNCOMMITTED, 0,
                             List.of(new ActorReadReport.ObservedRecord("plain", 0, 0, null, "v"))))));
                     return reports;
                 }

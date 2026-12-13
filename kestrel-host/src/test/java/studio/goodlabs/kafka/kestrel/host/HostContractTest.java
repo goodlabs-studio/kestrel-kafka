@@ -11349,7 +11349,7 @@ class HostContractTest {
         consumer.opened(open.getOpenId());
         // the message carries configuration only: no field of it states an answer, a record or an offset the experiment expects
         assertThat(RemoteProto.BindingActor.getDescriptor().getFields()).extracting(com.google.protobuf.Descriptors.FieldDescriptor::getName)
-                .containsExactlyInAnyOrder("id", "group", "transactional_id", "input_topic", "instance_id", "role");
+                .containsExactlyInAnyOrder("id", "group", "transactional_id", "input_topic", "instance_id", "role", "cooperative");
         // the run is performed to its end by a consumer that acknowledges what it was handed, so the open is not left dangling
         serve(consumer, new java.util.HashMap<>(), invoke -> {
             if (!invoke.getRequest().hasProduce()) return null;
@@ -11392,6 +11392,131 @@ class HostContractTest {
             return RemoteProto.ActorCompletionReport.newBuilder().addOperationReceipts(producedReceipt(0, "writer", record).setAction(invoke.getAction())).build();
         });
         assertThat(RUNS.isRunPass(awaitTerminal(id))).isTrue();
+    }
+
+    @Test
+    void c283_aRemoteBindingIsToldWhetherEachMemberRebalancesCooperativelySoThatItCreatesTheMemberThePlanDeclares() {
+        var declaration = RemoteProto.BindingDeclaration.newBuilder().addOperations("open").addOperations("produce").addOperations("close")
+                .setImplementationName("consumer-client").setImplementationVersion("1.0.0");
+        var definition = multiTopicDefinition("c283", "audit");
+        var plan = definition.getWorkloadBuilder().getActorPlanBuilder();
+        plan.addActors(RemoteProto.WorkloadActor.newBuilder().setId("eager").setRole(RemoteProto.WorkloadActorRole.WORKLOAD_ACTOR_ROLE_CONSUMER).setGroup("billing"));
+        plan.addActors(RemoteProto.WorkloadActor.newBuilder().setId("cooperative").setRole(RemoteProto.WorkloadActorRole.WORKLOAD_ACTOR_ROLE_CONSUMER).setGroup("billing").setCooperative(true));
+        for (var other : List.of("eager", "cooperative")) {
+            plan.addActions(RemoteProto.ActorAction.newBuilder().setOpen(RemoteProto.ActorRef.newBuilder().setActor(other)));
+            plan.addActions(RemoteProto.ActorAction.newBuilder().setClose(RemoteProto.ActorRef.newBuilder().setActor(other)));
+        }
+        String id = createBound("cooperative-" + java.util.UUID.randomUUID(), definition.build(), declaration);
+        var consumer = attach(id, 1, "process-1");
+        consumer.next(RemoteProto.BindingHostMessage.BodyCase.ATTACHED);
+        var open = consumer.next(RemoteProto.BindingHostMessage.BodyCase.OPEN).getOpen();
+        assertThat(open.getActorsList()).extracting(RemoteProto.BindingActor::getCooperative).containsExactly(false, false, true);
+        consumer.ack(open.getOpenId(), 1);
+        backend.last().request();
+        consumer.opened(open.getOpenId());
+        serve(consumer, new java.util.HashMap<>(), invoke -> {
+            if (!invoke.getRequest().hasProduce()) return null;
+            var produce = invoke.getRequest().getProduce();
+            boolean second = produce.getRecords(0).getValue().equals("b");
+            var record = second ? sent("audit", 1, 0, null, "b") : sent("t", 0, 0, null, "a");
+            return RemoteProto.ActorCompletionReport.newBuilder().addOperationReceipts(producedReceipt(0, "writer", record).setAction(invoke.getAction())).build();
+        });
+        assertThat(RUNS.isRunPass(awaitTerminal(id))).isTrue();
+    }
+
+    /**
+     * #525, S21, owner review of the ninth tranche: an observed-only statement does not make the receipt of its operation optional. The remote counterpart of the Java
+     * negative control: the receipt removed is a skipped operation and the run is Invalid, never a pass.
+     */
+    @Test
+    void c284_anObservedOnlyStatementStillRequiresTheReceiptOfTheOperationAndARunThatRemovedItIsInvalidNeverAPass() {
+        var declaration = RemoteProto.BindingDeclaration.newBuilder().addOperations("open").addOperations("produce_attempt").addOperations("close")
+                .setImplementationName("attempter").setImplementationVersion("1.0.0");
+        var partitionZero = RemoteProto.WorkloadPartition.newBuilder().setFixed(0);
+        var plan = RemoteProto.ActorWorkload.newBuilder().setTopic("t")
+                .addActors(RemoteProto.WorkloadActor.newBuilder().setId("writer").setRole(RemoteProto.WorkloadActorRole.WORKLOAD_ACTOR_ROLE_PRODUCER).setMaxInflight(1))
+                .addActions(RemoteProto.ActorAction.newBuilder().setOpen(RemoteProto.ActorRef.newBuilder().setActor("writer")))
+                .addActions(RemoteProto.ActorAction.newBuilder().setProduceAttempt(RemoteProto.ActorProduceAttempt.newBuilder().setActor("writer")
+                        .setRecord(RemoteProto.ActorRecordInput.newBuilder().setValue("a").setPartition(partitionZero)).setTimeoutMillis(30000)))
+                .addActions(RemoteProto.ActorAction.newBuilder().setClose(RemoteProto.ActorRef.newBuilder().setActor("writer")));
+        var observedOnly = RemoteProto.ScenarioAssertion.newBuilder().setActionAnswer(RemoteProto.ActionAnswerAssertion.newBuilder().addAnswers(RemoteProto.ActionAnswer.newBuilder()
+                .setAction(ordinalRef(2)).setObservedOnly(RemoteProto.ObservedOnlyAnswer.getDefaultInstance()))).build();
+        var definition = definition("c284").addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep())
+                .setWorkload(RemoteProto.WorkloadContract.newBuilder().setActorPlan(plan)).addAssertions(observedOnly).build();
+        java.util.function.Function<java.util.function.Function<RemoteProto.BindingInvoke, RemoteProto.ActorCompletionReport>, RemoteProto.Run> run = observe -> {
+            String id = createBound("observed-only-" + java.util.UUID.randomUUID(), definition, declaration);
+            serve(attach(id, 1, "process-1"), new java.util.HashMap<>(), observe);
+            return awaitTerminal(id);
+        };
+        java.util.function.BiFunction<RemoteProto.BindingInvoke, Boolean, RemoteProto.ActorCompletionReport> observed = (invoke, unused) -> {
+            if (!invoke.getRequest().hasProduceAttempt()) return null;
+            var attempt = RemoteProto.ActorProduceAttemptObservation.newBuilder().setAction(invoke.getAction()).setTopic("t").setPartition(0).setSucceeded(true);
+            return RemoteProto.ActorCompletionReport.newBuilder().addActors(RemoteProto.ActorObservation.newBuilder().setActor("writer").addProduceAttempts(attempt)).build();
+        };
+        // the attempt is performed and its receipt reported: the statement requires nothing of what it answered
+        var succeeded = run.apply(invoke -> observed.apply(invoke, false));
+        assertThat(RUNS.isRunPass(succeeded)).as(succeeded.toString()).isTrue();
+        // the receipt removed is an operation that was skipped, whatever the statement says
+        assertThat(run.apply(invoke -> null).getOutcome().getKind()).isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_INVALID);
+    }
+
+    /**
+     * #525, S21, owner review of the ninth tranche: the record a recovery that reprocesses the input consumed is the definition's judgment (processed_input) and no longer an
+     * admission rule. The definition must state it; a receipt that honestly reports another record is Failed, none where one is due is Invalid, the required record passes.
+     */
+    @Test
+    void c285_aRecoveryThatReprocessesTheInputIsJudgedByTheRecordItConsumedAndAnotherRecordIsFailedNeverInvalid() {
+        var declaration = RemoteProto.BindingDeclaration.newBuilder().addOperations("open").addOperations("begin_transaction").addOperations("resolve_transaction").addOperations("recover_transaction").addOperations("close")
+                .setImplementationName("recoverer").setImplementationVersion("1.0.0");
+        var plan = RemoteProto.ActorWorkload.newBuilder().setTopic("t")
+                .addActors(RemoteProto.WorkloadActor.newBuilder().setId("writer").setRole(RemoteProto.WorkloadActorRole.WORKLOAD_ACTOR_ROLE_GROUP_TRANSACTION).setGroup("g").setTransactionalId("txn").setInputTopic("in"))
+                .addActors(RemoteProto.WorkloadActor.newBuilder().setId("next").setRole(RemoteProto.WorkloadActorRole.WORKLOAD_ACTOR_ROLE_GROUP_TRANSACTION).setGroup("g").setTransactionalId("txn").setInputTopic("in"))
+                .addActions(RemoteProto.ActorAction.newBuilder().setOpen(RemoteProto.ActorRef.newBuilder().setActor("writer")))
+                .addActions(RemoteProto.ActorAction.newBuilder().setBeginTransaction(RemoteProto.ActorRef.newBuilder().setActor("writer")))
+                .addActions(RemoteProto.ActorAction.newBuilder().setResolveTransaction(RemoteProto.ActorResolveTransaction.newBuilder().setActor("writer").setCommitMillis(30000).setRetryCommit(false)))
+                .addActions(RemoteProto.ActorAction.newBuilder().setClose(RemoteProto.ActorRef.newBuilder().setActor("writer")))
+                .addActions(RemoteProto.ActorAction.newBuilder().setRecoverTransaction(RemoteProto.ActorRecoverTransaction.newBuilder().setActor("next").setPriorActor("writer").setPrior(ordinalRef(3))
+                        .setInput("to-process").setOutput("processed").setTimeoutMillis(30000)));
+        var begin = RemoteProto.ActionAnswer.newBuilder().setAction(ordinalRef(2)).setObservedOnly(RemoteProto.ObservedOnlyAnswer.getDefaultInstance());
+        var resolution = RemoteProto.ActionAnswer.newBuilder().setAction(ordinalRef(3)).setResolutionAbort(RemoteProto.ResolutionAbortAnswer.getDefaultInstance());
+        var recovery = RemoteProto.ActionAnswer.newBuilder().setAction(ordinalRef(5)).setProcessedInput(RemoteProto.ProcessedInputAnswer.newBuilder().setInput("to-process"));
+        java.util.function.Function<java.util.List<RemoteProto.ActionAnswer.Builder>, RemoteProto.ScenarioDefinition> definitionStating = answers -> {
+            var statement = RemoteProto.ActionAnswerAssertion.newBuilder();
+            answers.forEach(statement::addAnswers);
+            var built = definition("c285");
+            built.getClusterBuilder().addTopics(RemoteProto.TopicSpec.newBuilder().setName("in").setPartitions(1));
+            return built.addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep()).setWorkload(RemoteProto.WorkloadContract.newBuilder().setActorPlan(plan))
+                    .addAssertions(RemoteProto.ScenarioAssertion.newBuilder().setActionAnswer(statement)).build();
+        };
+        // a recovery that reprocesses the input and states nothing about it is refused: omission never means unrestricted
+        var features = principal.host.getCapabilities(RemoteProto.GetCapabilitiesRequest.getDefaultInstance()).getSupportedFeaturesList();
+        var unstated = RemoteProto.ValidateScenarioRequest.newBuilder().setDefinition(definitionStating.apply(java.util.List.of(begin, resolution))).addRequiredFeatures("scenario.workload-contract.v1")
+                .addAllRequiredFeatures(features).addRequiredFeatures("scenario.action-answers.v1").build();
+        assertThat(refusedWith(() -> principal.scenarios.validateScenario(unstated))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        var definition = definitionStating.apply(java.util.List.of(begin, resolution, recovery));
+        java.util.function.Function<java.util.function.Function<RemoteProto.BindingInvoke, RemoteProto.ActorCompletionReport>, RemoteProto.Run> run = observe -> {
+            String id = createBound("recovery-" + java.util.UUID.randomUUID(), definition, declaration);
+            serve(attach(id, 1, "process-1"), new java.util.HashMap<>(), observe);
+            return awaitTerminal(id);
+        };
+        java.util.function.Function<String, java.util.function.Function<RemoteProto.BindingInvoke, RemoteProto.ActorCompletionReport>> consuming = consumed -> invoke -> {
+            if (invoke.getRequest().hasBeginTransaction())
+                return RemoteProto.ActorCompletionReport.newBuilder().addOperationReceipts(RemoteProto.ActorClientOperationReceipt.newBuilder().setAction(invoke.getAction())
+                        .setBegin(RemoteProto.ActorBeginReceipt.newBuilder().setActor("writer").setIdentity(RemoteProto.ActorHeldIdentity.newBuilder().setProducerId(7).setEpoch(0)))).build();
+            if (invoke.getRequest().hasResolveTransaction())
+                return RemoteProto.ActorCompletionReport.newBuilder().addActors(RemoteProto.ActorObservation.newBuilder().setActor("writer").addTransactionResolutions(
+                        RemoteProto.ActorTransactionResolutionObservation.newBuilder().setAction(invoke.getAction()).setProduced(false).setCommitAttempted(true).setCommitted(false)
+                                .setCommitError("refused").setAbortAttempted(false))).build();
+            if (invoke.getRequest().hasRecoverTransaction() && consumed != null)
+                return RemoteProto.ActorCompletionReport.newBuilder().addActors(RemoteProto.ActorObservation.newBuilder().setActor("next").addTransactionRecoveries(
+                        RemoteProto.ActorTransactionRecoveryObservation.newBuilder().setAction(invoke.getAction()).setPrior(ordinalRef(3)).setSkipped(false).setCommitted(true).setConsumed(consumed))).build();
+            return null;
+        };
+        var passed = run.apply(consuming.apply("to-process"));
+        assertThat(RUNS.isRunPass(passed)).as(passed.toString()).isTrue();
+        assertThat(run.apply(consuming.apply("another-record")).getOutcome().getKind()).isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_FAILED);
+        assertThat(run.apply(consuming.apply("")).getOutcome().getKind()).isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_INVALID);
+        assertThat(run.apply(consuming.apply(null)).getOutcome().getKind()).isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_INVALID);
     }
 
     @Test

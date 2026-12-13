@@ -1,0 +1,26 @@
+experiment transaction.wire-repeated-abort 5
+digest sha-256:5ea0105872e19b114ae8977fc4dd77da5ee0c21db08b5fbd4b9121b77cb705f7
+outcome PASSED
+assertion complete log values at visible-log true
+assertion required actor reads true
+assertion required wire responses true
+assertion transaction txn-orders API 26 commit=Optional[false] count [1,1] true
+lane arrived:first-abort
+lane resumed:first-abort
+lane arrived:repeat-abort
+lane resumed:repeat-abort
+lane arrived:visible
+lane resumed:visible
+wire #11 TRANSACTION errors=[0] offset=none
+wire #13 TRANSACTION errors=[0] offset=none
+wire #14 TRANSACTION errors=[0] offset=none
+wire #15 TRANSACTION errors=[0] offset=none
+wire #2 TRANSACTION errors=[0] offset=none
+wire #3 TRANSACTION errors=[0] offset=none
+wire #4 TRANSACTION errors=[0] offset=none
+wire #5 TRANSACTION errors=[0] offset=none
+wire #6 TRANSACTION errors=[0] offset=none
+wire #7 TRANSACTION errors=[0] offset=none
+wire #8 TRANSACTION errors=[0] offset=none
+wire #9 TRANSACTION errors=[0] offset=none
+read #16 READ_WINDOW READ_COMMITTED [0@0=healthy 0@4=again]

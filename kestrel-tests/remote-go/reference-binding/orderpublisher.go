@@ -45,6 +45,7 @@ type OrderPublisher struct {
 	flushed    map[string]bool
 	cache      []string
 	opened     Opened
+	bindings   map[string]int32
 }
 
 type publisher struct {
@@ -225,6 +226,32 @@ func (p *OrderPublisher) recordOf(call *Call, topic string, input *remotev1.Acto
 	return record
 }
 
+// bindPartition remembers the partition a name stands for: the application gave it the name when it was told which partition it owns, and a later send that names it
+// is sent there.
+func (p *OrderPublisher) bindPartition(name string, partition int32) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.bindings == nil {
+		p.bindings = map[string]int32{}
+	}
+	p.bindings[name] = partition
+}
+
+// resolved is the record input with the partition a name stands for in place of the name.
+func (p *OrderPublisher) resolved(input *remotev1.ActorRecordInput) (*remotev1.ActorRecordInput, error) {
+	name := input.GetPartition().GetBinding()
+	if name == "" {
+		return input, nil
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	partition, ok := p.bindings[name]
+	if !ok {
+		return nil, fmt.Errorf("no partition is bound to %q", name)
+	}
+	return &remotev1.ActorRecordInput{Partition: &remotev1.WorkloadPartition{Selector: &remotev1.WorkloadPartition_Fixed{Fixed: uint32(partition)}}, Value: input.GetValue(), Key: input.Key}, nil
+}
+
 // topicOf is the topic a send addresses: the one the action names, or the plan's primary topic when it names none (feature scenario.topic-addressing.v1).
 func topicOf(call *Call, named string) string {
 	if named != "" {
@@ -257,6 +284,10 @@ func (p *OrderPublisher) produce(ctx context.Context, call *Call) (*remotev1.Act
 	receipt := &remotev1.ActorProduceReceipt{Actor: action.GetActor()}
 	topic := topicOf(call, action.GetTopic())
 	for _, input := range action.GetRecords() {
+		input, err = p.resolved(input)
+		if err != nil {
+			return nil, err
+		}
 		wait, cancel := context.WithTimeout(ctx, 60*time.Second)
 		results := pub.client.ProduceSync(wait, p.recordOf(call, topic, input))
 		cancel()

@@ -89,9 +89,12 @@ func refText(ref *remotev1.ActionRef) string {
 }
 
 // shapeOf is what an outcome is, left of its transport: nothing in it is a timing, an address, a run id or a host's word for a session.
-func shapeOf(experiment reference, run *remotev1.Run, events []*remotev1.RunEvent, lanes bool) string {
+func shapeOf(experiment reference, run *remotev1.Run, events []*remotev1.RunEvent, lanes bool, derivation string) string {
 	var out strings.Builder
 	fmt.Fprintf(&out, "experiment %s %s\n", experiment.id, experiment.revision)
+	if derivation != "" {
+		fmt.Fprintf(&out, "derived %s\n", derivation)
+	}
 	fmt.Fprintf(&out, "digest %s\n", run.GetProvenance().GetDigest())
 	fmt.Fprintf(&out, "outcome %s\n", strings.TrimPrefix(run.GetOutcome().GetKind().String(), "RUN_OUTCOME_KIND_"))
 	assertions := run.GetOutcome().GetAssertions()
@@ -151,6 +154,21 @@ func shapeOf(experiment reference, run *remotev1.Run, events []*remotev1.RunEven
 			answers = append(answers, fmt.Sprintf("lookup %s %s v%d attempts=%d preceding=[%s] keys=[%s]", refText(lookup.GetAction()),
 				strings.TrimPrefix(lookup.GetKind().String(), "COORDINATOR_KIND_"), lookup.GetVersion(), lookup.GetAttempts(), strings.Join(preceding, ", "), strings.Join(keys, ", ")))
 		}
+		for _, receipt := range actor.GetTopicAdminObservations() {
+			var verdicts []string
+			for _, v := range receipt.GetVerdicts() {
+				text := fmt.Sprintf("%s:%d", v.GetTopic(), v.GetErrorCode())
+				if v.ConfigValue != nil {
+					text += "=" + v.GetConfigValue()
+				}
+				verdicts = append(verdicts, text)
+			}
+			route := strings.TrimPrefix(receipt.GetRoute().String(), "ADMIN_ROUTE_")
+			if receipt.GetRoute() == remotev1.AdminRoute_ADMIN_ROUTE_UNSPECIFIED {
+				route = "NATIVE" // the unspecified route is the native client's
+			}
+			answers = append(answers, fmt.Sprintf("admin %s route=%s version=%d [%s]", refText(receipt.GetAction()), route, receipt.GetWireVersion(), strings.Join(verdicts, ", ")))
+		}
 		for _, receipt := range actor.GetPartitionedOffsets() {
 			var results []string
 			for _, r := range receipt.GetResults() {
@@ -205,7 +223,24 @@ func shapeOf(experiment reference, run *remotev1.Run, events []*remotev1.RunEven
 		case *remotev1.ActorControlReceipt_Quiet:
 			fmt.Fprintf(&out, "quiet %s completions=%d\n", refText(receipt.GetAction()), o.Quiet.GetCompletions())
 		case *remotev1.ActorControlReceipt_Values:
-			fmt.Fprintf(&out, "values %s [%s] errors=%d\n", refText(receipt.GetAction()), strings.Join(o.Values.GetValues(), " "), len(o.Values.GetErrors()))
+			// a member of a group that consumes two partitions is promised no order between them
+			values := append([]string(nil), o.Values.GetValues()...)
+			sort.Strings(values)
+			fmt.Fprintf(&out, "values %s [%s] errors=%d\n", refText(receipt.GetAction()), strings.Join(values, " "), len(o.Values.GetErrors()))
+		case *remotev1.ActorControlReceipt_Assignment:
+			var members []string
+			for _, m := range o.Assignment.GetMembers() {
+				members = append(members, fmt.Sprintf("%s=%v", m.GetActor(), m.GetPartitions()))
+			}
+			fmt.Fprintf(&out, "assignment %s [%s]\n", refText(receipt.GetAction()), strings.Join(members, " "))
+		case *remotev1.ActorControlReceipt_PartitionBinding:
+			fmt.Fprintf(&out, "bound %s %s as %s owning %v\n", refText(receipt.GetAction()), o.PartitionBinding.GetActor(), o.PartitionBinding.GetName(), o.PartitionBinding.GetOwned())
+		case *remotev1.ActorControlReceipt_Revocations:
+			var events []string
+			for _, e := range o.Revocations.GetEvents() {
+				events = append(events, fmt.Sprintf("%v", e.GetPartitions()))
+			}
+			fmt.Fprintf(&out, "revocations %s %s [%s]\n", refText(receipt.GetAction()), o.Revocations.GetActor(), strings.Join(events, " "))
 		}
 	}
 	// What the consumer reports it polled and committed, record by record (a read across partitions promises no order between them).
@@ -285,12 +320,114 @@ var consumerEquivalents = []consumerEquivalent{
 	{"wire-produce-duplicate-sequence-unreported", duplicateSequence, rb.ConsumerHonest, true},
 	{"wire-produce-replica-shortfall-accepts-every-produce", replicaShortfall, rb.AcceptsEveryProduce, false},
 	{"wire-produce-duplicate-sequence-accepts-every-produce", duplicateSequence, rb.AcceptsEveryProduce, false},
+	// the exact name-addressed Fetch and ListOffsets with a stale and a future leader epoch
+	{"partition-read-fenced-epoch", fencedEpoch, rb.ConsumerHonest, false},
+	{"partition-read-fenced-epoch-unreported", fencedEpoch, rb.ConsumerHonest, true},
+	{"partition-read-fenced-epoch-accepts-every-read", fencedEpoch, rb.AcceptsEveryRead, false},
+	{"partition-read-future-epoch", futureEpoch, rb.ConsumerHonest, false},
+	{"partition-read-future-epoch-unreported", futureEpoch, rb.ConsumerHonest, true},
+	{"partition-read-future-epoch-accepts-every-read", futureEpoch, rb.AcceptsEveryRead, false},
+	// the native administration client: a multi-resource DeleteTopics, a CreatePartitions with an IncrementalAlterConfigs
+	{"topic-admin-delete", deleteTopics, rb.ConsumerHonest, false},
+	{"topic-admin-delete-unreported", deleteTopics, rb.ConsumerHonest, true},
+	{"topic-admin-delete-accepts-every-request", deleteTopics, rb.AcceptsEveryAdminRequest, false},
+	{"topic-admin-delete-sends-nothing", deleteTopics, rb.SkipsTheAdminRequest, false},
+	{"topic-admin-expand", expandTopic, rb.ConsumerHonest, false},
+	{"topic-admin-expand-unreported", expandTopic, rb.ConsumerHonest, true},
+	{"topic-admin-expand-sends-nothing", expandTopic, rb.SkipsTheAdminRequest, false},
+	// two members of one consumer group: the cooperative rebalance that revokes one partition of one member, and the explicit leave
+	{"group-members-cooperative-churn", cooperativeChurn, rb.ConsumerHonest, false},
+	{"group-members-cooperative-churn-unreported", cooperativeChurn, rb.ConsumerHonest, true},
+	{"group-members-cooperative-churn-claims-every-partition", cooperativeChurn, rb.ClaimsEveryPartition, false},
+	{"group-members-cooperative-churn-hides-the-revocations", cooperativeChurn, rb.HidesTheRevocations, false},
+	{"group-members-explicit-leave", memberLeave, rb.ConsumerHonest, false},
+	{"group-members-explicit-leave-unreported", memberLeave, rb.ConsumerHonest, true},
+	{"group-members-explicit-leave-claims-every-partition", memberLeave, rb.ClaimsEveryPartition, false},
+
+	// a classic transactional writer that speaks the transaction protocol itself: the honest writer, the writer that reports nothing, the one that says every exchange was
+	// accepted and the one that sends nothing
+	{"transaction-wire-continuity", txnContinuity, rb.ConsumerHonest, false},
+	{"transaction-wire-continuity-unreported", txnContinuity, rb.ConsumerHonest, true},
+	{"transaction-wire-repeated-abort", txnRepeatedAbort, rb.ConsumerHonest, false},
+	{"transaction-wire-repeated-abort-unreported", txnRepeatedAbort, rb.ConsumerHonest, true},
+	{"transaction-wire-competing-sockets", txnCompeting, rb.ConsumerHonest, false},
+	{"transaction-wire-competing-sockets-unreported", txnCompeting, rb.ConsumerHonest, true},
+	{"transaction-wire-unknown-producer-reinit", txnReinit, rb.ConsumerHonest, false},
+	{"transaction-wire-unknown-producer-reinit-unreported", txnReinit, rb.ConsumerHonest, true},
+	{"transaction-wire-wrong-epoch-recovery", txnWrongEpoch, rb.ConsumerHonest, false},
+	{"transaction-wire-wrong-epoch-recovery-unreported", txnWrongEpoch, rb.ConsumerHonest, true},
+	{"transaction-wire-fenced-end-relay", txnFencedEnd, rb.ConsumerHonest, false},
+	{"transaction-wire-fenced-end-relay-unreported", txnFencedEnd, rb.ConsumerHonest, true},
+	{"transaction-wire-competing-sockets-accepts-every-request", txnCompeting, rb.AcceptsEveryTransactionRequest, false},
+	{"transaction-wire-unknown-producer-reinit-accepts-every-request", txnReinit, rb.AcceptsEveryTransactionRequest, false},
+	{"transaction-wire-wrong-epoch-recovery-accepts-every-request", txnWrongEpoch, rb.AcceptsEveryTransactionRequest, false},
+	{"transaction-wire-fenced-end-relay-accepts-every-request", txnFencedEnd, rb.AcceptsEveryTransactionRequest, false},
+	{"transaction-wire-continuity-sends-nothing", txnContinuity, rb.SkipsTheTransactionRequest, false},
+	{"transaction-wire-unknown-producer-reinit-sends-nothing", txnReinit, rb.SkipsTheTransactionRequest, false},
 }
 
-// laneStoryNotCompared are the runs of a consumer that reports nothing of what it did (the lane story before the same INVALID verdict differs by a checkpoint).
-var laneStoryNotCompared = map[string]bool{"coordinator-discovery-unreported": true, "acknowledged-durability-unreported": true, "metadata-produce-fetch-roundtrip-unreported": true,
-	"request-triggered-leader-move-unreported": true, "leader-move-retry-unreported": true, "direct-consumer-retention-unreported": true, "group-member-lifecycle-unreported": true,
-	"wire-produce-replica-shortfall-unreported": true, "wire-produce-duplicate-sequence-unreported": true}
+// producedAt is a recipe of the consumer application derived by its own test with every exact Produce sent at one version (the derived definition has no revision and
+// its own digest; the Java side derives the same experiment).
+type producedAt struct {
+	file       string
+	ref        reference
+	defect     rb.ConsumerDefect
+	unreported bool
+	version    uint32
+}
+
+var producedAtEquivalents = []producedAt{
+	{"wire-produce-v10-replica-shortfall", replicaShortfall, rb.ConsumerHonest, false, 10},
+	{"wire-produce-v10-replica-shortfall-unreported", replicaShortfall, rb.ConsumerHonest, true, 10},
+	{"wire-produce-v10-replica-shortfall-accepts-every-produce", replicaShortfall, rb.AcceptsEveryProduce, false, 10},
+}
+
+// exactProduceAt changes the version of every exact Produce of the plan and nothing else; the result is a derived definition, as the Java side authors it.
+func exactProduceAt(t *testing.T, d *remotev1.ScenarioDefinition, version uint32) {
+	t.Helper()
+	d.Revision, d.Parameters, d.Arguments = "", nil, nil
+	changed := 0
+	for _, action := range d.GetWorkload().GetActorPlan().GetActions() {
+		if produce := action.GetWireProduce(); produce != nil {
+			produce.Version = version
+			changed++
+		}
+	}
+	if changed == 0 {
+		t.Fatalf("the definition has no exact Produce")
+	}
+}
+
+// observedOnlyEquivalents are the experiments an observed-only statement derives from a revision: every answer the definition states becomes the explicit statement
+// that the answer is observed only, and every receipt is still required (owner review of S21).
+var observedOnlyEquivalents = []struct {
+	file       string
+	ref        reference
+	unreported bool
+}{
+	{"group-member-lifecycle-observed-only", groupMemberLifecycle, false},
+	{"group-member-lifecycle-observed-only-unreported", groupMemberLifecycle, true},
+	{"direct-consumer-retention-observed-only", directRetention, false},
+	{"direct-consumer-retention-observed-only-unreported", directRetention, true},
+}
+
+// observedOnly turns every answer the definition states into the statement that the answer is observed only; the result is a derived definition, as the Java side authors it.
+func observedOnly(t *testing.T, d *remotev1.ScenarioDefinition) {
+	t.Helper()
+	d.Revision, d.Parameters, d.Arguments = "", nil, nil
+	changed := 0
+	for _, assertion := range d.GetAssertions() {
+		if statement := assertion.GetActionAnswer(); statement != nil {
+			for _, answer := range statement.GetAnswers() {
+				answer.Answer = &remotev1.ActionAnswer_ObservedOnly{ObservedOnly: &remotev1.ObservedOnlyAnswer{}}
+				changed++
+			}
+		}
+	}
+	if changed == 0 {
+		t.Fatalf("the definition states no answer")
+	}
+}
 
 func TestEquivalence_TheGoRemoteBindingIsJudgedLikeTheJavaLocalBinding(t *testing.T) {
 	s := connect(t)
@@ -301,6 +438,8 @@ func TestEquivalence_TheGoRemoteBindingIsJudgedLikeTheJavaLocalBinding(t *testin
 		binding        *rb.Binding
 		declaration    string
 		expectedToFail string
+		produceVersion uint32
+		observedOnly   bool
 	}
 	var cases []bound
 	for _, experiment := range equivalents {
@@ -311,27 +450,41 @@ func TestEquivalence_TheGoRemoteBindingIsJudgedLikeTheJavaLocalBinding(t *testin
 		if experiment.impatient {
 			publisher.Impatient()
 		}
-		cases = append(cases, bound{experiment.file, experiment.ref, publisher.Binding(), "order-publisher", experiment.expectedToFail})
+		cases = append(cases, bound{experiment.file, experiment.ref, publisher.Binding(), "order-publisher", experiment.expectedToFail, 0, false})
 	}
 	for _, experiment := range ledgerEquivalents {
 		ledger := rb.NewLedgerWriter()
 		if experiment.lazy {
 			ledger.BeginsLazily()
 		}
-		cases = append(cases, bound{experiment.file, experiment.ref, ledger.Binding(), "ledger-writer", ""})
+		cases = append(cases, bound{experiment.file, experiment.ref, ledger.Binding(), "ledger-writer", "", 0, false})
 	}
 	for _, experiment := range unreportedEquivalents {
-		cases = append(cases, bound{experiment.file, experiment.ref, rb.Unreported(rb.NewOrderPublisher(true).Binding()), "order-publisher", ""})
+		cases = append(cases, bound{experiment.file, experiment.ref, rb.Unreported(rb.NewOrderPublisher(true).Binding()), "order-publisher", "", 0, false})
 	}
 	for _, experiment := range groupEquivalents {
-		cases = append(cases, bound{experiment.file, experiment.ref, rb.NewGroupClient(experiment.defect).Binding(), "group-client", ""})
+		cases = append(cases, bound{experiment.file, experiment.ref, rb.NewGroupClient(experiment.defect).Binding(), "group-client", "", 0, false})
 	}
 	for _, experiment := range consumerEquivalents {
 		binding := rb.NewConsumerClient(experiment.defect).Binding()
 		if experiment.unreported {
 			binding = rb.Unreported(binding)
 		}
-		cases = append(cases, bound{experiment.file, experiment.ref, binding, "consumer-client", ""})
+		cases = append(cases, bound{experiment.file, experiment.ref, binding, "consumer-client", "", 0, false})
+	}
+	for _, experiment := range producedAtEquivalents {
+		binding := rb.NewConsumerClient(experiment.defect).Binding()
+		if experiment.unreported {
+			binding = rb.Unreported(binding)
+		}
+		cases = append(cases, bound{experiment.file, experiment.ref, binding, "consumer-client", "", experiment.version, false})
+	}
+	for _, experiment := range observedOnlyEquivalents {
+		binding := rb.NewConsumerClient(rb.ConsumerHonest).Binding()
+		if experiment.unreported {
+			binding = rb.Unreported(binding)
+		}
+		cases = append(cases, bound{experiment.file, experiment.ref, binding, "consumer-client", "", 0, true})
 	}
 	for i, experiment := range cases {
 		binding := experiment.binding
@@ -339,15 +492,28 @@ func TestEquivalence_TheGoRemoteBindingIsJudgedLikeTheJavaLocalBinding(t *testin
 		if experiment.expectedToFail != "" {
 			expectFailure(t, d, experiment.expectedToFail)
 		}
+		if experiment.produceVersion != 0 {
+			exactProduceAt(t, d, experiment.produceVersion)
+		}
+		if experiment.observedOnly {
+			observedOnly(t, d)
+		}
 		run := s.createBound(t, fmt.Sprintf("equivalence-%d", i), d, binding.Declaration(experiment.declaration, "1.0.0"))
 		ended := s.serve(s.scenarios, run, binding, rb.NewJournal())
 		result, events := s.finish(t, run.ID)
 		if err := <-ended; err != nil {
 			t.Fatalf("%s: %v", experiment.file, err)
 		}
-		// A receipt the tool never reported ends the remote run at the invocation that lacks it (the host admits each receipt as it arrives), while the local run is
-		// ended by the engine at the next checkpoint it reaches: the verdict and the receipts are compared, the lane story before the same INVALID verdict is not.
-		got := shapeOf(experiment.ref, result, events, !laneStoryNotCompared[experiment.file])
+		// A receipt the tool never reported ends the run at the invocation that lacks it on both surfaces (the host admits each remote receipt as it arrives and the engine
+		// admits each local binding's claims as its invocation returns), so the lane story before the same INVALID verdict is compared as well.
+		derivation := ""
+		if experiment.produceVersion != 0 {
+			derivation = fmt.Sprintf("every exact Produce at v%d", experiment.produceVersion)
+		}
+		if experiment.observedOnly {
+			derivation = "every answer observed only"
+		}
+		got := shapeOf(experiment.ref, result, events, true, derivation)
 		path := filepath.Join("..", "contracts", "equivalence", experiment.file+".shape")
 		if update {
 			if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {

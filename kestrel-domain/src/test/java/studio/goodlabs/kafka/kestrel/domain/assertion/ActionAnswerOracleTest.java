@@ -324,4 +324,13 @@ class ActionAnswerOracleTest {
         assertTrue(passes(new ActionAnswerOracle.ProcessedInput(A, "to-process"), processed));
         assertFalse(passes(new ActionAnswerOracle.ProcessedInput(A, "another"), processed));
     }
+
+    /** A recovery that reprocesses the input is judged by the same statement: the wrong record is a failed claim, a recovery that was skipped consumed nothing and holds. */
+    @Test void aRecoveryThatReprocessesMustHaveConsumedTheStatedInput() {
+        var prior = ActionId.legacy(2);
+        var required = new ActionAnswerOracle.ProcessedInput(A, "to-process");
+        assertTrue(passes(required, new TransactionResolutionReport(List.of(), List.of(new TransactionResolutionReport.Recovery("next", ID, prior, false, true, "to-process")))));
+        assertFalse(passes(required, new TransactionResolutionReport(List.of(), List.of(new TransactionResolutionReport.Recovery("next", ID, prior, false, true, "another")))));
+        assertTrue(passes(required, new TransactionResolutionReport(List.of(), List.of(new TransactionResolutionReport.Recovery("next", ID, prior, true, false, "")))));
+    }
 }
