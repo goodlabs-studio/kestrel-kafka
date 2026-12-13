@@ -130,6 +130,12 @@ public record Scenario(
                 compatibility, variants, premises, resolvedFrom);
     }
 
+    /** The same scenario with {@code versions} as the protocol versions its typed plan exchanges (see {@link ExactWireVersions}). */
+    public Scenario withExactWire(List<studio.goodlabs.kafka.kestrel.domain.compatibility.CompatibilityRequirement.ApiVersions> versions) {
+        return new Scenario(name, cluster, requirements, steps, assertions, deadline,
+                compatibility.withExactWire(versions), variants, premises, resolvedFrom);
+    }
+
     /**
      * Whether this is the product of {@link #resolve}: the plan of one selected variant, which no
      * longer carries the other variants. It can be run only as part of the scenario it came from,
@@ -166,7 +172,7 @@ public record Scenario(
                 variant.steps(),
                 assertions,
                 deadline,
-                new ScenarioCompatibility(requirementsOf(variant), compatibility.client()),
+                compatibility.withRequirements(requirementsOf(variant)),
                 List.of(),
                 variant.premises(),
                 Optional.of(variant.name()));
