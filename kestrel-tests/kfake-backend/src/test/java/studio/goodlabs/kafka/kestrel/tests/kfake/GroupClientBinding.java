@@ -106,7 +106,7 @@ final class GroupClientBinding implements OperationBinding {
         private final ActorWorkload plan;
         private final String bootstrap;
         private final Map<String, KafkaProducer<byte[], byte[]>> producers = new HashMap<>();
-        private final Map<String, Wire> wires = new HashMap<>();
+        private final Map<String, ProtocolWire> wires = new HashMap<>();
         private final List<ClientOperationReport.Receipt> sends = new ArrayList<>();
         private final List<ActorReadReport.Read> reads = new ArrayList<>();
         private final List<ProtocolExchangeReport.Receipt> exchanges = new ArrayList<>();
@@ -120,7 +120,7 @@ final class GroupClientBinding implements OperationBinding {
             return plan.actors().stream().filter(a -> a.id().equals(actor)).map(ActorWorkload.Actor::group).findFirst().orElse("");
         }
 
-        private Wire wire(String actor) {
+        private ProtocolWire wire(String actor) {
             var wire = wires.get(actor);
             if (wire == null) throw new IllegalStateException("actor " + actor + " has no open connection");
             return wire;
@@ -152,7 +152,7 @@ final class GroupClientBinding implements OperationBinding {
                     config.put(ProducerConfig.ACKS_CONFIG, "all");
                     producers.put(actor, new KafkaProducer<>(config, new ByteArraySerializer(), new ByteArraySerializer()));
                 }
-                case WIRE, CLASSIC_GROUP_WIRE -> wires.put(actor, Wire.open(bootstrap, 20_000));
+                case WIRE, CLASSIC_GROUP_WIRE -> wires.put(actor, ProtocolWire.open(bootstrap, 20_000));
                 default -> throw new UnsupportedOperationException("the group client has no actor of role " + declared.role());
             }
         }
@@ -194,7 +194,7 @@ final class GroupClientBinding implements OperationBinding {
             return new ProtocolExchangeReport.Metadata(ask.actor(), id, ask.topic(), topic.errorCode(), partitions, brokers, hex, OptionalInt.empty());
         }
 
-        private FindCoordinatorResponse findCoordinator(Wire wire, FindCoordinatorRequest.CoordinatorType type, String key, int timeoutMillis) throws IOException {
+        private FindCoordinatorResponse findCoordinator(ProtocolWire wire, FindCoordinatorRequest.CoordinatorType type, String key, int timeoutMillis) throws IOException {
             var data = new FindCoordinatorRequestData().setKeyType(type.id()).setKey(key);
             return wire.call(FindCoordinatorResponse.class, ApiKeys.FIND_COORDINATOR, (short) 3, new FindCoordinatorRequest.Builder(data), timeoutMillis);
         }
@@ -262,7 +262,7 @@ final class GroupClientBinding implements OperationBinding {
         }
 
         /** One memberless OffsetCommit: each partition's own answer, in the order asked. */
-        private List<PartitionOffsetResult> commit(Wire wire, String group, List<ActorWorkload.CommitOffset> offsets, int timeoutMillis) throws IOException {
+        private List<PartitionOffsetResult> commit(ProtocolWire wire, String group, List<ActorWorkload.CommitOffset> offsets, int timeoutMillis) throws IOException {
             var partitions = new ArrayList<OffsetCommitRequestData.OffsetCommitRequestPartition>();
             for (var o : offsets) partitions.add(new OffsetCommitRequestData.OffsetCommitRequestPartition().setPartitionIndex(o.partition()).setCommittedOffset(o.offset())
                     .setCommittedLeaderEpoch(-1).setCommittedMetadata(""));
@@ -281,7 +281,7 @@ final class GroupClientBinding implements OperationBinding {
         }
 
         /** One OffsetFetch: each partition's error and committed offset (none when it has no commit), in the order asked. */
-        private List<PartitionOffsetResult> fetch(Wire wire, String group, List<Integer> partitions, int timeoutMillis) throws IOException {
+        private List<PartitionOffsetResult> fetch(ProtocolWire wire, String group, List<Integer> partitions, int timeoutMillis) throws IOException {
             var asked = partitions.stream().map(p -> new TopicPartition(plan.topic(), p)).toList();
             var response = wire.call(OffsetFetchResponse.class, ApiKeys.OFFSET_FETCH, (short) 7, new OffsetFetchRequest.Builder(group, false, asked, false), timeoutMillis);
             var results = new ArrayList<PartitionOffsetResult>();
@@ -311,7 +311,7 @@ final class GroupClientBinding implements OperationBinding {
         @Override public void close() {
             producers.values().forEach(p -> p.close(Duration.ofSeconds(5)));
             producers.clear();
-            wires.values().forEach(Wire::close);
+            wires.values().forEach(ProtocolWire::close);
             wires.clear();
         }
 
@@ -336,58 +336,5 @@ final class GroupClientBinding implements OperationBinding {
             }
             return seen;
         }
-    }
-
-    /** One plaintext connection with one request in flight: the frames are the Kafka protocol's, the answer is read as it came, nothing is retried or reinterpreted. */
-    private static final class Wire implements AutoCloseable {
-        private final Socket socket;
-        private final DataInputStream in;
-        private final OutputStream out;
-        private int correlation;
-
-        private Wire(Socket socket) throws IOException { this.socket = socket; this.in = new DataInputStream(socket.getInputStream()); this.out = socket.getOutputStream(); }
-
-        static Wire open(String bootstrapServers, int timeoutMillis) throws IOException {
-            var first = bootstrapServers.split(",")[0].trim();
-            int colon = first.lastIndexOf(':');
-            var socket = new Socket();
-            try {
-                socket.connect(new InetSocketAddress(first.substring(0, colon), Integer.parseInt(first.substring(colon + 1))), timeoutMillis);
-                socket.setTcpNoDelay(true);
-                return new Wire(socket);
-            } catch (IOException | RuntimeException failed) {
-                socket.close();
-                throw failed;
-            }
-        }
-
-        /** A connection to {@code endpoint} that replaces this one. */
-        Wire moveTo(String endpoint, int timeoutMillis) throws IOException {
-            var next = open(endpoint, timeoutMillis);
-            close();
-            return next;
-        }
-
-        synchronized <R extends AbstractResponse> R call(Class<R> type, ApiKeys api, short version, AbstractRequest.Builder<?> builder, int timeoutMillis) throws IOException {
-            var header = new RequestHeader(api, version, "group-client", ++correlation);
-            ByteBuffer payload = builder.build(version).serializeWithHeader(header);
-            socket.setSoTimeout(timeoutMillis);
-            var frame = new byte[payload.remaining()];
-            payload.get(frame);
-            out.write(new byte[] {(byte) (frame.length >>> 24), (byte) (frame.length >>> 16), (byte) (frame.length >>> 8), (byte) frame.length});
-            out.write(frame);
-            out.flush();
-            int length = in.readInt();
-            var body = new byte[length];
-            in.readFully(body);
-            var buffer = ByteBuffer.wrap(body);
-            var responseHeader = ResponseHeader.parse(buffer, api.responseHeaderVersion(version));
-            if (responseHeader.correlationId() != header.correlationId()) throw new IOException("the response is not the answer to the request");
-            var response = AbstractResponse.parseResponse(api, buffer, version);
-            if (!type.isInstance(response)) throw new IOException("unexpected response type " + response.getClass().getSimpleName());
-            return type.cast(response);
-        }
-
-        @Override public void close() { try { socket.close(); } catch (IOException ignored) { /* released */ } }
     }
 }

@@ -52,7 +52,8 @@ final class RemoteOperationBinding implements OperationBinding {
         var open = RemoteProto.BindingOpen.newBuilder().addAllBootstrapServers(List.of(endpoints.asBootstrapServers().split(",")))
                 .setClientIdPrefix("kestrel-" + context.runId()).setTopic(actors.topic())
                 .addAllActors(actors.actors().stream().map(a -> RemoteProto.BindingActor.newBuilder().setId(a.id()).setGroup(a.group()).setTransactionalId(a.transactionalId())
-                        .setInputTopic(a.inputTopic()).setInstanceId(a.instanceId()).build()).toList()).build();
+                        .setInputTopic(a.inputTopic()).setInstanceId(a.instanceId())
+                        .setRole(RemoteProto.WorkloadActorRole.valueOf("WORKLOAD_ACTOR_ROLE_" + a.role().name())).build()).toList()).build();
         try {
             var resolved = call(new BindingMachine.In.OpenCommand(context.runId() + "/open", open, session.limits().openMillis()));
             if (!(resolved instanceof BindingMachine.Resolved.Opened)) throw unexpected(resolved);

@@ -75,6 +75,26 @@ class SuccessorQualificationTest {
         assertThat(unqualified).as("a successor is qualified only by a recorded run that passed and a recorded run that did not, each produced by both surfaces").isEmpty();
     }
 
+    /**
+     * The catalogue recipes whose read, poll, commit or exact-wire operations a real consumer application has performed (#525, S21). Listing one here is a claim that is
+     * held to the same standard as a successor: a recorded run that passed and a recorded run that did not, each produced by the Java binding and the Go binding.
+     */
+    private static final List<Catalogue.Reference> CONSUMER_BOUND = List.of(ConsumerBindingWorkflowTest.RETENTION, ConsumerBindingWorkflowTest.LIFECYCLE);
+
+    @Test void everyRecipeAConsumerApplicationPerformsForItsPollsReadsCommitsAndWireRequestsIsQualifiedByARecordedPositiveAndNegativeRunOnBothSurfaces() throws IOException {
+        var runs = recordedRuns();
+        var unqualified = new ArrayList<String>();
+        for (var recipe : CONSUMER_BOUND) {
+            var plan = Catalogue.instantiate(recipe.id(), recipe.revision(), Map.of()).actorWorkload().orElseThrow();
+            for (var operation : plan.operations())
+                if (!(operation instanceof ActorWorkload.Checkpoint) && !ElapsedIntervals.enginePerformed(operation))
+                    assertThat(ActorReportContract.admitsIncrementally(operation)).as("admissible: %s of %s", operation.getClass().getSimpleName(), recipe).isTrue();
+            var outcomes = runs.getOrDefault(recipe, List.of());
+            if (!outcomes.contains("PASSED") || outcomes.stream().noneMatch(o -> o.equals("FAILED") || o.equals("INVALID"))) unqualified.add(recipe + " " + outcomes);
+        }
+        assertThat(unqualified).as("a recipe is qualified only by a recorded run that passed and a recorded run that did not, each produced by both surfaces").isEmpty();
+    }
+
     @Test void aRecordedRunThatPassedNamesNoDefectAndOneThatFailedWasJudgedOnEvidenceNotOnAnOmission() throws IOException {
         // the fixtures are the record of the runs: a negative run is either FAILED (a wrong answer or an effect the broker does not show) or INVALID (an unreported
         // operation); never a PASSED run of a defective consumer
@@ -83,7 +103,7 @@ class SuccessorQualificationTest {
                 var name = fixture.getFileName().toString();
                 var outcome = Files.readAllLines(fixture).stream().filter(l -> l.startsWith("outcome ")).findFirst().orElseThrow();
                 if (name.contains("defective") || name.contains("unreported") || name.contains("another-offset") || name.contains("wrong-coordinator") || name.contains("accepts-every")
-                        || name.contains("begins-lazily") || name.contains("impatient"))
+                        || name.contains("begins-lazily") || name.contains("impatient") || name.contains("skips-the-poll") || name.contains("shifted-offsets"))
                     assertThat(outcome).as("the run of a defective consumer, %s, is never a pass", name).isNotEqualTo("outcome PASSED");
             }
         }

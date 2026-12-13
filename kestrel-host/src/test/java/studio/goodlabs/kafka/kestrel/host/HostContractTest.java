@@ -11115,8 +11115,41 @@ class HostContractTest {
         consumer.opened(open.getOpenId());
         // the message carries configuration only: no field of it states an answer, a record or an offset the experiment expects
         assertThat(RemoteProto.BindingActor.getDescriptor().getFields()).extracting(com.google.protobuf.Descriptors.FieldDescriptor::getName)
-                .containsExactlyInAnyOrder("id", "group", "transactional_id", "input_topic", "instance_id");
+                .containsExactlyInAnyOrder("id", "group", "transactional_id", "input_topic", "instance_id", "role");
         // the run is performed to its end by a consumer that acknowledges what it was handed, so the open is not left dangling
+        serve(consumer, new java.util.HashMap<>(), invoke -> {
+            if (!invoke.getRequest().hasProduce()) return null;
+            var produce = invoke.getRequest().getProduce();
+            boolean second = produce.getRecords(0).getValue().equals("b");
+            var record = second ? sent("audit", 1, 0, null, "b") : sent("t", 0, 0, null, "a");
+            return RemoteProto.ActorCompletionReport.newBuilder().addOperationReceipts(producedReceipt(0, "writer", record).setAction(invoke.getAction())).build();
+        });
+        assertThat(RUNS.isRunPass(awaitTerminal(id))).isTrue();
+    }
+
+    @Test
+    void c280_aRemoteBindingIsToldWhichKindOfClientEachActorIsSoThatOpenAndCloseNameNothingItMustGuess() {
+        var declaration = RemoteProto.BindingDeclaration.newBuilder().addOperations("open").addOperations("produce").addOperations("close")
+                .setImplementationName("consumer-client").setImplementationVersion("1.0.0");
+        var definition = multiTopicDefinition("c280", "audit");
+        var plan = definition.getWorkloadBuilder().getActorPlanBuilder();
+        plan.addActors(RemoteProto.WorkloadActor.newBuilder().setId("member").setRole(RemoteProto.WorkloadActorRole.WORKLOAD_ACTOR_ROLE_CONSUMER).setGroup("billing"));
+        plan.addActors(RemoteProto.WorkloadActor.newBuilder().setId("lookup").setRole(RemoteProto.WorkloadActorRole.WORKLOAD_ACTOR_ROLE_WIRE));
+        for (var other : List.of("member", "lookup")) {
+            plan.addActions(RemoteProto.ActorAction.newBuilder().setOpen(RemoteProto.ActorRef.newBuilder().setActor(other)));
+            plan.addActions(RemoteProto.ActorAction.newBuilder().setClose(RemoteProto.ActorRef.newBuilder().setActor(other)));
+        }
+        String id = createBound("roles-" + java.util.UUID.randomUUID(), definition.build(), declaration);
+        var consumer = attach(id, 1, "process-1");
+        consumer.next(RemoteProto.BindingHostMessage.BodyCase.ATTACHED);
+        var open = consumer.next(RemoteProto.BindingHostMessage.BodyCase.OPEN).getOpen();
+        // the kind of client the definition declares for each actor, in the plan's order: the writer the fixture declares, then the two added here
+        assertThat(open.getActorsList()).extracting(RemoteProto.BindingActor::getId).containsExactly("writer", "member", "lookup");
+        assertThat(open.getActorsList()).extracting(RemoteProto.BindingActor::getRole).containsExactly(RemoteProto.WorkloadActorRole.WORKLOAD_ACTOR_ROLE_PRODUCER,
+                RemoteProto.WorkloadActorRole.WORKLOAD_ACTOR_ROLE_CONSUMER, RemoteProto.WorkloadActorRole.WORKLOAD_ACTOR_ROLE_WIRE);
+        consumer.ack(open.getOpenId(), 1);
+        backend.last().request();
+        consumer.opened(open.getOpenId());
         serve(consumer, new java.util.HashMap<>(), invoke -> {
             if (!invoke.getRequest().hasProduce()) return null;
             var produce = invoke.getRequest().getProduce();

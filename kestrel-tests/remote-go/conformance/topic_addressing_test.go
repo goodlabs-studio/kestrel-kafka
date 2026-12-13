@@ -202,8 +202,49 @@ func TestC276_aRemoteBindingIsToldTheConfigurationOfTheActorsItPerformsForAsInpu
 	for i := 0; i < actors[1].ProtoReflect().Descriptor().Fields().Len(); i++ {
 		fields = append(fields, string(actors[1].ProtoReflect().Descriptor().Fields().Get(i).Name()))
 	}
-	if strings.Join(fields, ",") != "id,group,transactional_id,input_topic,instance_id" {
+	if strings.Join(fields, ",") != "id,group,transactional_id,input_topic,instance_id,role" {
 		t.Fatalf("a configuration message holds no expectation: %v", fields)
+	}
+	consumer.serve(t, map[string]int{}, func(i *remotev1.BindingInvoke) *remotev1.ActorCompletionReport {
+		if i.GetRequest().GetProduce() == nil {
+			return nil
+		}
+		record := sentOn("t", 0, 0, "a")
+		if i.GetRequest().GetProduce().GetRecords()[0].GetValue() == "b" {
+			record = sentOn("audit", 1, 0, "b")
+		}
+		return &remotev1.ActorCompletionReport{OperationReceipts: []*remotev1.ActorClientOperationReceipt{producedReceipt(i.GetAction(), "writer", record)}}
+	})
+	if run := f.awaitTerminal(t, id); !isRunPass(run) {
+		t.Fatalf("a run whose actors are configured passes: %v", run.GetOutcome())
+	}
+}
+
+// S21 consumer qualification: Open and Close address an actor by id only, so a consumer is told which kind of client the plan declares each actor to be (a
+// producer, a member of a consumer group, an exact-wire connection, a directly assigned consumer) and never has to guess it from the operations it will be handed.
+func TestC280_aRemoteBindingIsToldWhichKindOfClientEachActorIsSoThatOpenAndCloseNameNothingItMustGuess(t *testing.T) {
+	f := newFixture(t)
+	d := multiTopicDefinition("c280", "audit")
+	plan := d.GetWorkload().GetActorPlan()
+	plan.Actors = append(plan.Actors,
+		&remotev1.WorkloadActor{Id: "member", Role: remotev1.WorkloadActorRole_WORKLOAD_ACTOR_ROLE_CONSUMER, Group: "billing"},
+		&remotev1.WorkloadActor{Id: "lookup", Role: remotev1.WorkloadActorRole_WORKLOAD_ACTOR_ROLE_WIRE})
+	for _, other := range []string{"member", "lookup"} {
+		plan.Actions = append(plan.Actions, &remotev1.ActorAction{Kind: &remotev1.ActorAction_Open{Open: &remotev1.ActorRef{Actor: other}}},
+			&remotev1.ActorAction{Kind: &remotev1.ActorAction_Close{Close: &remotev1.ActorRef{Actor: other}}})
+	}
+	declaration := &remotev1.BindingDeclaration{Operations: []string{"open", "produce", "close"}, ImplementationName: "consumer-client", ImplementationVersion: "1.0.0"}
+	id := f.createBound(t, "c280-roles", d, declaration)
+	consumer := f.attachBound(t, id, 1, "process-1")
+	open := consumer.openAndServe(t, true)
+	var roles []remotev1.WorkloadActorRole
+	for _, a := range open.GetActors() {
+		roles = append(roles, a.GetRole())
+	}
+	want := []remotev1.WorkloadActorRole{remotev1.WorkloadActorRole_WORKLOAD_ACTOR_ROLE_PRODUCER, remotev1.WorkloadActorRole_WORKLOAD_ACTOR_ROLE_CONSUMER,
+		remotev1.WorkloadActorRole_WORKLOAD_ACTOR_ROLE_WIRE}
+	if len(roles) != len(want) || roles[0] != want[0] || roles[1] != want[1] || roles[2] != want[2] {
+		t.Fatalf("each actor is handed the kind of client the definition declares, in the plan's order: %v", roles)
 	}
 	consumer.serve(t, map[string]int{}, func(i *remotev1.BindingInvoke) *remotev1.ActorCompletionReport {
 		if i.GetRequest().GetProduce() == nil {
