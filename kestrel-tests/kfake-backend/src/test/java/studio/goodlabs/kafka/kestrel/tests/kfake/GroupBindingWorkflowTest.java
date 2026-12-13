@@ -152,26 +152,25 @@ class GroupBindingWorkflowTest {
         @Override public Session open(ActorWorkload plan, BootstrapEndpoints endpoints, BindingContext context) { throw new AssertionError("a refused plan is never opened"); }
     }
 
-    @Test void aPlanWhoseReceiptsAreNotAdmittedOneActionAtATimeIsRefusedForABindingWithTheCodeThatNamesThem() throws Exception {
+    @Test void noRegisteredPlanIsRefusedForABindingBecauseOfTheWayItsReceiptsAreReported() throws Exception {
         try (var sidecar = new SidecarProcess(0);
                 var registry = BackendRegistry.of(List.of(new KfakeBackendProvider()));
                 var kestrel = Kestrel.builder().sharedRegistry(registry).build()) {
-            int refused = 0;
+            int inspected = 0;
             for (var listed : Catalogue.list()) {
                 var entry = kestrel.catalogue().instantiate(new Catalogue.Reference(listed.id(), listed.revision()), Arguments.of());
                 var plan = entry.actorWorkload().orElse(null);
                 if (plan == null) continue;
-                var notAdmitted = plan.operations().stream().filter(a -> !(a instanceof ActorWorkload.Checkpoint) && !ElapsedIntervals.enginePerformed(a)
-                        && !ActorReportContract.admitsIncrementally(a)).toList();
-                if (notAdmitted.isEmpty()) continue;
                 var kinds = new java.util.HashSet<Class<? extends ActorWorkload.Action>>();
                 plan.operations().forEach(a -> kinds.add(a.getClass()));
                 var preflight = kestrel.scenarios().preflight(ExecutionRequest.of(entry).on(target(sidecar)).policy(JUDGED).operations(new DeclaresEverything(kinds)));
                 var codes = preflight.executor().diagnostics().stream().map(d -> d.code()).toList();
-                // a plan may be refused earlier for another reason (an external barrier, a receipt vocabulary); the one that names the receipts is the claim of this test
-                if (codes.contains("executor.receipt-not-incremental")) refused++;
+                // every kind of action but the checkpoint and the bare wait has its receipt admitted the moment it is reported, so no code names a receipt that must wait for the end
+                assertThat(codes).as("%s@%s", listed.id(), listed.revision()).noneMatch(code -> code.startsWith("executor.receipt"));
+                assertThat(plan.operations().stream().filter(a -> !(a instanceof ActorWorkload.Checkpoint) && !ElapsedIntervals.enginePerformed(a)).allMatch(ActorReportContract::admitsIncrementally)).isTrue();
+                inspected++;
             }
-            assertThat(refused).as("at least one registered plan holds a receipt that is admitted only with the whole completion, and is refused for a binding by that code").isPositive();
+            assertThat(inspected).as("the whole catalogue of typed plans was inspected").isPositive();
         }
     }
 }

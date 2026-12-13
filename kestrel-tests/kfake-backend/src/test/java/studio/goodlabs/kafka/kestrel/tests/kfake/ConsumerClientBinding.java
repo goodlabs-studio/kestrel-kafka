@@ -63,10 +63,10 @@ import studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload;
  * to the same judgments by the equivalence fixtures.
  *
  * <p>The defects are its negative controls: a consumer that does not poll yet reports a poll (an empty one), and one that reports every offset it saw shifted
- * by one, never pass. A consumer that reports nothing is the {@link UnreportingBinding} around it.
+ * by one, and one that says every exact Produce was accepted although the broker answered another code, never pass. A consumer that reports nothing is the {@link UnreportingBinding} around it.
  */
 final class ConsumerClientBinding implements OperationBinding {
-    enum Defect { NONE, SKIPS_THE_POLL, REPORTS_SHIFTED_OFFSETS }
+    enum Defect { NONE, SKIPS_THE_POLL, REPORTS_SHIFTED_OFFSETS, ACCEPTS_EVERY_PRODUCE }
 
     private final Defect defect;
 
@@ -282,7 +282,7 @@ final class ConsumerClientBinding implements OperationBinding {
                     new ProduceRequest.Builder((short) request.version(), (short) request.version(), data), request.timeoutMillis());
             var answered = response.data().responses().stream().flatMap(t -> t.partitionResponses().stream()).filter(p -> p.index() == request.partition()).findFirst()
                     .orElseThrow(() -> new IOException("the Produce response does not name partition " + request.partition()));
-            responses.add(new ActorWireReport.Response(id, ActorWireReport.Kind.PRODUCE, List.of((int) answered.errorCode()), OptionalLong.empty()));
+            responses.add(new ActorWireReport.Response(id, ActorWireReport.Kind.PRODUCE, List.of(defect == Defect.ACCEPTS_EVERY_PRODUCE ? 0 : (int) answered.errorCode()), OptionalLong.empty()));
         }
 
         /** One native Produce, awaited for as long as the request allows (the client retries what it can, as it does): what the client reported, and nothing the experiment expects. */

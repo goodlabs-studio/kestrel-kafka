@@ -118,6 +118,8 @@ class RemoteBindingEquivalenceTest {
             new Case("wire-produce-replica-shortfall", ConsumerBindingWorkflowTest.SHORTFALL, consumer(ConsumerClientBinding.Defect.NONE)),
             new Case("wire-produce-replica-shortfall-unreported", ConsumerBindingWorkflowTest.SHORTFALL, () -> new UnreportingBinding(new ConsumerClientBinding(ConsumerClientBinding.Defect.NONE))),
             new Case("wire-produce-duplicate-sequence", ConsumerBindingWorkflowTest.DUPLICATE, consumer(ConsumerClientBinding.Defect.NONE)),
+            new Case("wire-produce-replica-shortfall-accepts-every-produce", ConsumerBindingWorkflowTest.SHORTFALL, consumer(ConsumerClientBinding.Defect.ACCEPTS_EVERY_PRODUCE)),
+            new Case("wire-produce-duplicate-sequence-accepts-every-produce", ConsumerBindingWorkflowTest.DUPLICATE, consumer(ConsumerClientBinding.Defect.ACCEPTS_EVERY_PRODUCE)),
             new Case("wire-produce-duplicate-sequence-unreported", ConsumerBindingWorkflowTest.DUPLICATE, () -> new UnreportingBinding(new ConsumerClientBinding(ConsumerClientBinding.Defect.NONE))));
 
     private static java.util.function.Supplier<studio.goodlabs.kafka.kestrel.api.OperationBinding> consumer(ConsumerClientBinding.Defect defect) { return () -> new ConsumerClientBinding(defect); }

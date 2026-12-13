@@ -283,6 +283,8 @@ var consumerEquivalents = []consumerEquivalent{
 	{"wire-produce-replica-shortfall-unreported", replicaShortfall, rb.ConsumerHonest, true},
 	{"wire-produce-duplicate-sequence", duplicateSequence, rb.ConsumerHonest, false},
 	{"wire-produce-duplicate-sequence-unreported", duplicateSequence, rb.ConsumerHonest, true},
+	{"wire-produce-replica-shortfall-accepts-every-produce", replicaShortfall, rb.AcceptsEveryProduce, false},
+	{"wire-produce-duplicate-sequence-accepts-every-produce", duplicateSequence, rb.AcceptsEveryProduce, false},
 }
 
 // laneStoryNotCompared are the runs of a consumer that reports nothing of what it did (the lane story before the same INVALID verdict differs by a checkpoint).

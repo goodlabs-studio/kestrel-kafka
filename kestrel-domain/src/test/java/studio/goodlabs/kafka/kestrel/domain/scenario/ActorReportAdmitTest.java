@@ -189,4 +189,42 @@ class ActorReportAdmitTest {
         assertThrows(IllegalArgumentException.class, () -> ActorReportContract.admit(plan, read, List.of(report.apply("durable", 3999L))), "a window read for less than its interval");
         assertThrows(IllegalArgumentException.class, () -> ActorReportContract.admit(plan, read, List.of(report.apply("another", 4000L))), "a read for a witness the plan does not name");
     }
+
+    /**
+     * The receipt of a native resolution is known only when its settlement may have aborted (#525, S21): the settlement reports it, the resolution reports nothing where it
+     * stands, and the receipt names no settling action because that is a fact of the plan and no observation.
+     */
+    @Test void theReceiptOfANativeResolutionIsReportedByItsSettlementAndNeverWhereTheResolutionStands() {
+        var plan = PlanBuilder.legacy("t", List.of(ActorWorkload.Actor.transactionalProducer("w", "tx")), List.of(new ActorWorkload.Open("w"), new ActorWorkload.BeginTransaction("w"),
+                new ActorWorkload.ResolveTransaction("w", java.util.Optional.empty(), 0, 0, 5000, false, 5000), new ActorWorkload.SettleTransaction("w", studio.goodlabs.kafka.kestrel.domain.identity.ActionRef.legacy(3)),
+                new ActorWorkload.Close("w")));
+        var begin = ActionId.legacy(2); var resolve = ActionId.legacy(3); var settle = ActionId.legacy(4);
+        var began = new studio.goodlabs.kafka.kestrel.domain.assertion.ClientOperationReport(List.of(new studio.goodlabs.kafka.kestrel.domain.assertion.ClientOperationReport.Began(begin, "w", java.util.Optional.empty(), "")));
+        var resolution = new studio.goodlabs.kafka.kestrel.domain.assertion.TransactionResolutionReport(List.of(new studio.goodlabs.kafka.kestrel.domain.assertion.TransactionResolutionReport.Resolution(
+                "w", resolve, false, "", true, true, "", false, "")), List.of());
+        assertDoesNotThrow(() -> ActorReportContract.admit(plan, resolve, List.<WorkloadObservations>of(began)), "the resolution reports nothing where it stands");
+        assertThrows(IllegalArgumentException.class, () -> ActorReportContract.admit(plan, resolve, List.of(began, resolution)), "its receipt is the settlement's to report");
+        assertDoesNotThrow(() -> ActorReportContract.admit(plan, settle, List.of(began, resolution)));
+        assertThrows(IllegalArgumentException.class, () -> ActorReportContract.admit(plan, settle, List.<WorkloadObservations>of(began)), "the settlement completes the resolution: without its receipt the run is invalid");
+        assertTrue(ActorReportContract.receiptSubject(settle, plan.actions().get(3).action()).equals(java.util.Optional.of(resolve)));
+        assertTrue(ActorReportContract.receiptSubject(resolve, plan.actions().get(2).action()).isEmpty());
+    }
+
+    /** The receipt of an outstanding request is known only when its await joins it, so the await reports it and the start reports nothing. */
+    @Test void theReceiptOfAnOutstandingRequestIsReportedByItsAwaitAndNeverByItsStart() {
+        var startAction = new ActorWorkload.MemberRequest("c", ActorWorkload.MemberOperation.JOIN, "m", "", true, 5000);
+        var awaitAction = new ActorWorkload.AwaitMemberRequest("c", studio.goodlabs.kafka.kestrel.domain.identity.ActionRef.legacy(1));
+        var start = ActionId.legacy(1); var await = ActionId.legacy(2);
+        var started = new java.util.LinkedHashMap<ActionId, ActorWorkload.Action>(); started.put(start, startAction);
+        var awaited = new java.util.LinkedHashMap<>(started); awaited.put(await, awaitAction);
+        var member = new studio.goodlabs.kafka.kestrel.domain.assertion.OutstandingRequestReport.Member("c", start, "m", java.util.OptionalInt.empty(), 0, "m", java.util.OptionalInt.of(1));
+        assertDoesNotThrow(() -> ActorReceiptFamilies.outstanding(started, List.of(), List.of(), false), "the start reports nothing where it stands");
+        assertThrows(IllegalArgumentException.class, () -> ActorReceiptFamilies.outstanding(started, List.of(member), List.of(), false), "a receipt reported before the await joins the request");
+        assertDoesNotThrow(() -> ActorReceiptFamilies.outstanding(awaited, List.of(member), List.of(), false));
+        assertThrows(IllegalArgumentException.class, () -> ActorReceiptFamilies.outstanding(awaited, List.of(), List.of(), false), "an await with no receipt of its start is a request that was skipped");
+        assertThrows(IllegalArgumentException.class, () -> ActorReceiptFamilies.outstanding(awaited, List.of(new studio.goodlabs.kafka.kestrel.domain.assertion.OutstandingRequestReport.Member(
+                "c", await, "m", java.util.OptionalInt.empty(), 0, "", java.util.OptionalInt.empty())), List.of(), false), "the receipt names the start and no other action");
+        assertTrue(ActorReportContract.receiptSubject(await, awaitAction).equals(java.util.Optional.of(start)));
+        assertTrue(ActorReportContract.receiptSubject(start, startAction).isEmpty());
+    }
 }

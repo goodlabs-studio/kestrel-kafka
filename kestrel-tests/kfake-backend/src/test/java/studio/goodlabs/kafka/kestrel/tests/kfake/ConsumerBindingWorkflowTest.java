@@ -107,6 +107,17 @@ class ConsumerBindingWorkflowTest {
         }
     }
 
+    @Test void aConsumerThatSaysEveryExactProduceWasAcceptedIsFailedOnTheCodeTheBrokerAnsweredNeverAPass() throws Exception {
+        try (var sidecar = new SidecarProcess(0);
+                var registry = BackendRegistry.of(List.of(new KfakeBackendProvider()));
+                var kestrel = Kestrel.builder().sharedRegistry(registry).build()) {
+            for (var recipe : List.of(SHORTFALL, DUPLICATE)) {
+                var outcome = bound(kestrel, sidecar, recipe, new ConsumerClientBinding(ConsumerClientBinding.Defect.ACCEPTS_EVERY_PRODUCE));
+                assertThat(outcome).as("a response that is not the one the broker gave, %s: %s", recipe, outcome).isInstanceOf(ScenarioOutcome.Failed.class);
+            }
+        }
+    }
+
     /** The same experiment with every answer the definition states turned into the explicit statement that the answer is observed only (the receipt is still required). */
     private static PortableScenario observedOnly(PortableScenario definition) {
         var scenario = definition.scenario();

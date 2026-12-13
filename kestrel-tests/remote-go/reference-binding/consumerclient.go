@@ -31,6 +31,8 @@ const (
 	SkipsThePoll
 	// ReportsShiftedOffsets reports every offset it received, and every offset a broker gave it, one past what it was.
 	ReportsShiftedOffsets
+	// AcceptsEveryProduce reports that every exact Produce was accepted, whatever code the broker answered.
+	AcceptsEveryProduce
 )
 
 // ConsumerClient is a team's consumer application: the order publisher (a publisher on franz-go), a directly assigned consumer that resets by a policy, a
@@ -432,11 +434,19 @@ func (c *ConsumerClient) wireProduce(_ context.Context, call *Call) (*remotev1.A
 		for _, rp := range rt.Partitions {
 			if rp.Partition == int32(action.GetPartition()) {
 				return &remotev1.ActorCompletionReport{WireResponses: []*remotev1.ActorWireObservation{{Action: call.Ref, Kind: remotev1.ActorWireKind_ACTOR_WIRE_KIND_PRODUCE,
-					ErrorCodes: []int32{int32(rp.ErrorCode)}}}}, nil
+					ErrorCodes: []int32{c.reportedProduceCode(rp.ErrorCode)}}}}, nil
 			}
 		}
 	}
 	return nil, fmt.Errorf("the Produce response does not name partition %d", action.GetPartition())
+}
+
+// reportedProduceCode is the code the application reports for a Produce the broker answered with this one.
+func (c *ConsumerClient) reportedProduceCode(answered int16) int32 {
+	if c.defect == AcceptsEveryProduce {
+		return 0
+	}
+	return int32(answered)
 }
 
 // recordBatchOf is a version 2 record batch of one record with no key: the frame a Produce request carries, written as the protocol states it.
