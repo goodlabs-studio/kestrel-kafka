@@ -505,9 +505,12 @@ public record ActorWorkload(String topic, List<Actor> actors, List<PlannedAction
     public record WireThrottleProbe(String actor,ThrottleApi api,int partition,int version,String value,int timeoutMillis) implements Action {
         public WireThrottleProbe{name(actor);Objects.requireNonNull(api);Objects.requireNonNull(value);timeout(timeoutMillis);if(partition<0 || (api==ThrottleApi.PRODUCE?version!=7:version!=12) || api!=ThrottleApi.PRODUCE && !value.isEmpty())throw new IllegalArgumentException("invalid exact throttle probe");}
     }
-    /** Native producer acknowledgement plus measured elapsed duration and observed client throttle hook. */
-    public record NativeTimedProduce(String actor,int partition,String value,int minimumMillis,OptionalInt maximumExclusiveMillis,OptionalInt observedThrottleMillis,int timeoutMillis) implements Action {
-        public NativeTimedProduce{name(actor);Objects.requireNonNull(value);Objects.requireNonNull(maximumExclusiveMillis);Objects.requireNonNull(observedThrottleMillis);timeout(timeoutMillis);if(partition<0 || minimumMillis<0 || minimumMillis>=timeoutMillis || maximumExclusiveMillis.isPresent() && (maximumExclusiveMillis.getAsInt()<=minimumMillis || maximumExclusiveMillis.getAsInt()>timeoutMillis) || observedThrottleMillis.orElse(1)<=0)throw new IllegalArgumentException("invalid native timing expectation");}
+    /**
+     * Native producer acknowledgement with its measured elapsed duration and the client throttles it observed. {@code timeoutMillis} is the request's bound; how long
+     * the acknowledgment had to take and which throttle the client had to observe is the definition's {@code ActionAnswerOracle.TimedProduce}.
+     */
+    public record NativeTimedProduce(String actor,int partition,String value,int timeoutMillis) implements Action {
+        public NativeTimedProduce{name(actor);Objects.requireNonNull(value);timeout(timeoutMillis);if(partition<0)throw new IllegalArgumentException("invalid native timed Produce");}
     }
     /** Single non-idempotent batch, in the record format its Produce version requires, on an exact-version connection to the advertised leader.
      * No retries or downgrade; the explicit per-partition error of the response is reported and judged against what the definition states. Whether the target supports the version is judged at preflight ({@link ExactWireVersions}). */
@@ -624,9 +627,12 @@ public record ActorWorkload(String topic, List<Actor> actors, List<PlannedAction
     public record StageTransactionalOffset(String transactionActor,String groupActor,long offset,int timeoutMillis) implements Action {
         public StageTransactionalOffset {name(transactionActor);name(groupActor);timeout(timeoutMillis);if(transactionActor.equals(groupActor) || offset<0)throw new IllegalArgumentException("invalid staged transaction offset");}
     }
-    /** RequireStable OffsetFetch v7, exact topic/partition error and offset; optional bounded retry of unstable replies only. */
-    public record StableOffsetFetch(String actor,int partitionError,OptionalLong offset,int timeoutMillis,boolean retryUnstable) implements Action {
-        public StableOffsetFetch {name(actor);timeout(timeoutMillis);Objects.requireNonNull(offset);if((partitionError!=0 && partitionError!=88) || (partitionError==0)!=offset.isPresent() || offset.orElse(0)<0 || retryUnstable && partitionError!=0)throw new IllegalArgumentException("invalid stable OffsetFetch expectation");}
+    /**
+     * RequireStable OffsetFetch v7 with an optional bounded retry of unstable replies only. What the partition must answer (its error and offset) is the definition's
+     * {@code ActionAnswerOracle.StableOffset}, never the request.
+     */
+    public record StableOffsetFetch(String actor,int timeoutMillis,boolean retryUnstable) implements Action {
+        public StableOffsetFetch {name(actor);timeout(timeoutMillis);}
     }
     /** Independent native producer seed; topic and partition are explicit, not recipe naming conventions. */
     public record SeedRecord(String topic,int partition,String value,int timeoutMillis) implements Action {
@@ -636,8 +642,9 @@ public record ActorWorkload(String topic, List<Actor> actors, List<PlannedAction
     public record ProcessOne(String actor,String input,String output,int timeoutMillis) implements Action {
         public ProcessOne { name(actor); Objects.requireNonNull(input); Objects.requireNonNull(output); timeout(timeoutMillis); }
     }
-    public record FinalizedFeature(String feature,int level,int timeoutMillis) implements Action {
-        public FinalizedFeature { if(feature.isBlank() || level<0 || level>Short.MAX_VALUE) throw new IllegalArgumentException("invalid feature expectation"); timeout(timeoutMillis); }
+    /** Read the level the cluster has finalized for one feature; the level it must be at is the definition's {@code ActionAnswerOracle.FeatureLevel}. */
+    public record FinalizedFeature(String feature,int timeoutMillis) implements Action {
+        public FinalizedFeature { if(feature.isBlank()) throw new IllegalArgumentException("invalid feature name"); timeout(timeoutMillis); }
     }
     public record Checkpoint(String name) implements Action { public Checkpoint { ActorWorkload.name(name); } }
 

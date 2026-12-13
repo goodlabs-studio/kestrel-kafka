@@ -167,6 +167,25 @@ public final class AssertionWireCodec {
                 var c = RemoteProto.BatchProduceAnswer.newBuilder();
                 for (var e : x.entities()) c.addEntities(RemoteProto.BatchProduceEntityAnswer.newBuilder().setEntity(partitionRef(e.entity())).addAllErrors(e.errors().stream().sorted().toList()));
                 a.setBatchProduce(c);
+            } else if (answer instanceof ActionAnswerOracle.AllAcknowledged) {
+                a.setAllAcknowledged(RemoteProto.ActionOutcomeAnswer.getDefaultInstance());
+            } else if (answer instanceof ActionAnswerOracle.NoCompletion) {
+                a.setNoCompletion(RemoteProto.ActionOutcomeAnswer.getDefaultInstance());
+            } else if (answer instanceof ActionAnswerOracle.OffsetStaged) {
+                a.setOffsetStaged(RemoteProto.ActionOutcomeAnswer.getDefaultInstance());
+            } else if (answer instanceof ActionAnswerOracle.PipelineQuiet) {
+                a.setPipelineQuiet(RemoteProto.ActionOutcomeAnswer.getDefaultInstance());
+            } else if (answer instanceof ActionAnswerOracle.FeatureLevel x) {
+                a.setFeatureLevel(RemoteProto.FeatureLevelAnswer.newBuilder().setLevel(x.level()));
+            } else if (answer instanceof ActionAnswerOracle.TimedProduce x) {
+                var c = RemoteProto.TimedProduceAnswer.newBuilder().setMinimumMillis(x.minimumMillis());
+                x.maximumExclusiveMillis().ifPresent(c::setMaximumExclusiveMillis);
+                x.throttleMillis().ifPresent(c::setThrottleMillis);
+                a.setTimedProduce(c);
+            } else if (answer instanceof ActionAnswerOracle.StableOffset x) {
+                var c = RemoteProto.StableOffsetAnswer.newBuilder().setPartitionError(x.partitionError());
+                x.offset().ifPresent(c::setOffset);
+                a.setStableOffset(c);
             } else if (answer instanceof ActionAnswerOracle.Observed) {
                 a.setObservedOnly(RemoteProto.ObservedOnlyAnswer.getDefaultInstance());
             } else throw new IllegalStateException("unsupported action answer " + answer);
@@ -218,6 +237,18 @@ public final class AssertionWireCodec {
                             ActionAnswerOracle.AttemptOutcome.valueOf(p.getOutcome().name().substring("PRODUCER_ATTEMPT_OUTCOME_".length())), java.util.Set.copyOf(p.getErrorCodesList()));
                 }
                 case OBSERVED_ONLY -> new ActionAnswerOracle.Observed(action);
+                case ALL_ACKNOWLEDGED -> new ActionAnswerOracle.AllAcknowledged(action);
+                case NO_COMPLETION -> new ActionAnswerOracle.NoCompletion(action);
+                case OFFSET_STAGED -> new ActionAnswerOracle.OffsetStaged(action);
+                case PIPELINE_QUIET -> new ActionAnswerOracle.PipelineQuiet(action);
+                case FEATURE_LEVEL -> new ActionAnswerOracle.FeatureLevel(action, a.getFeatureLevel().getLevel());
+                case TIMED_PRODUCE -> {
+                    var t = a.getTimedProduce();
+                    yield new ActionAnswerOracle.TimedProduce(action, t.getMinimumMillis(), t.hasMaximumExclusiveMillis() ? java.util.OptionalInt.of(t.getMaximumExclusiveMillis()) : java.util.OptionalInt.empty(),
+                            t.hasThrottleMillis() ? java.util.OptionalInt.of(t.getThrottleMillis()) : java.util.OptionalInt.empty());
+                }
+                case STABLE_OFFSET -> new ActionAnswerOracle.StableOffset(action, a.getStableOffset().getPartitionError(),
+                        a.getStableOffset().hasOffset() ? java.util.OptionalLong.of(a.getStableOffset().getOffset()) : java.util.OptionalLong.empty());
                 case BATCH_PRODUCE -> new ActionAnswerOracle.BatchProduce(action, a.getBatchProduce().getEntitiesList().stream().map(e -> {
                     if (!e.hasEntity()) throw new IllegalArgumentException("a batched Produce answer names its entity");
                     return new ActionAnswerOracle.EntityErrors(new studio.goodlabs.kafka.kestrel.domain.kafka.TopicPartition(e.getEntity().getTopic(), e.getEntity().getPartition()), java.util.Set.copyOf(e.getErrorsList()));

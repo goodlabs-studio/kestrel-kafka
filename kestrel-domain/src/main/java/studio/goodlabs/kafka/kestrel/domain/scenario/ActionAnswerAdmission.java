@@ -44,6 +44,13 @@ public final class ActionAnswerAdmission {
         if (a instanceof WireMetadata) return ActionAnswerOracle.Metadata.class;
         if (a instanceof ProduceAttempt) return ActionAnswerOracle.ProduceAttempt.class;
         if (a instanceof WireBatchProduce) return ActionAnswerOracle.BatchProduce.class;
+        if (a instanceof AwaitAcks) return ActionAnswerOracle.AllAcknowledged.class;
+        if (a instanceof NoAcks) return ActionAnswerOracle.NoCompletion.class;
+        if (a instanceof StageTransactionalOffset) return ActionAnswerOracle.OffsetStaged.class;
+        if (a instanceof MetadataPipeline m && m.mode() == PipelineMode.QUIET) return ActionAnswerOracle.PipelineQuiet.class;
+        if (a instanceof FinalizedFeature) return ActionAnswerOracle.FeatureLevel.class;
+        if (a instanceof NativeTimedProduce) return ActionAnswerOracle.TimedProduce.class;
+        if (a instanceof StableOffsetFetch) return ActionAnswerOracle.StableOffset.class;
         return null;
     }
 
@@ -75,7 +82,12 @@ public final class ActionAnswerAdmission {
                 require(p.record().partition() instanceof Fixed && actor != null && actor.producerProfile().isPresent() && p.timeoutMillis() > actor.producerProfile().orElseThrow().deliveryMillis(),
                         "a client failure requires a delivery profile and a longer observation deadline: action '" + id + "'");
             }
-        } else if (action instanceof WireBatchProduce b && answer instanceof ActionAnswerOracle.BatchProduce a)
+        } else if (action instanceof NativeTimedProduce p && answer instanceof ActionAnswerOracle.TimedProduce t)
+            require(t.minimumMillis() < p.timeoutMillis() && (t.maximumExclusiveMillis().isEmpty() || t.maximumExclusiveMillis().getAsInt() <= p.timeoutMillis()),
+                    "the time an acknowledgment must take lies within the request's bound: action '" + id + "'");
+        else if (action instanceof StableOffsetFetch f && answer instanceof ActionAnswerOracle.StableOffset s)
+            require(!f.retryUnstable() || s.partitionError() == 0, "retrying unstable replies belongs to a fetch that must answer an offset: action '" + id + "'");
+        else if (action instanceof WireBatchProduce b && answer instanceof ActionAnswerOracle.BatchProduce a)
             require(a.entities().stream().map(ActionAnswerOracle.EntityErrors::entity).collect(Collectors.toSet()).equals(b.entities().stream().map(ProduceEntity::partition).collect(Collectors.toSet())),
                     "the errors of action '" + id + "' name other entities than the request");
     }

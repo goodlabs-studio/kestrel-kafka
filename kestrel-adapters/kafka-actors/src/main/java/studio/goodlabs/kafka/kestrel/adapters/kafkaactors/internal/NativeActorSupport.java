@@ -116,7 +116,8 @@ public final class NativeActorSupport {
                 reasons.add("[not implemented] exact controller administration route (DIRECT_CONTROLLER) needs a control endpoint, separate from the consumer target, that the executor is not given (it receives bootstrap addresses only); whether the framework or the consumer should supply it is not established (#363)");
             else if (a instanceof TopicAdmin t && t.route() != AdminRoute.NATIVE)
                 reasons.add("[not implemented] exact controller administration route (" + t.route() + ") is not executed (#363)");
-            else if (a instanceof FinalizedFeature f && f.feature().equals("transaction.version") && f.level() >= 2)
+            else if (a instanceof FinalizedFeature f && f.feature().equals("transaction.version")
+                    && requiredFeatureLevel(definition, plan.actions().get(i).id(), 2))
                 reasons.add("[client limit] transaction version 2 implicit enrolment (KIP-890) needs a Java client newer than the pinned 3.9.2, which enrols with legacy AddPartitionsToTxn; independent protocol evidence rejected it on kfake (#534)");
             else if (a instanceof OpenDiscovery d && !supports(a)) discoveryReasons(d, reasons);
             else if (a instanceof ProtocolProbePair p && !supports(a)) reasons.add("[not implemented] " + ProtocolProbe.problem(p).orElseThrow() + " (#363)");
@@ -243,6 +244,11 @@ public final class NativeActorSupport {
     private static <T extends ActionAnswerOracle.Answer> java.util.stream.Stream<T> judged(PortableScenario definition, Class<T> kind) {
         return definition.scenario().assertions().stream().filter(ActionAnswerOracle.class::isInstance).map(ActionAnswerOracle.class::cast)
                 .flatMap(o -> o.answers().stream()).filter(kind::isInstance).map(kind::cast);
+    }
+
+    /** Whether the definition requires the feature read by the action {@code id} to be finalized at {@code level} or above. */
+    private static boolean requiredFeatureLevel(PortableScenario definition, studio.goodlabs.kafka.kestrel.domain.identity.ActionId id, int level) {
+        return judged(definition, ActionAnswerOracle.FeatureLevel.class).anyMatch(l -> l.level() >= level && l.action().id().equals(id));
     }
 
     /** A native Produce required to fail in the client's own callback before its observation deadline is not executed by this adapter. */

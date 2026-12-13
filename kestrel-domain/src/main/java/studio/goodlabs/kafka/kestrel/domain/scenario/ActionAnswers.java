@@ -54,6 +54,20 @@ public final class ActionAnswers {
     public static ActionAnswerOracle.EntityErrors entity(TopicPartition entity, Set<Integer> errors) { return new ActionAnswerOracle.EntityErrors(entity, errors); }
     public ActionAnswers batch(ActionRef action, ActionAnswerOracle.EntityErrors... entities) { return add(new ActionAnswerOracle.BatchProduce(action, List.of(entities))); }
 
+    /** Every callback the awaiting action drains must have been an acknowledgment. */
+    public ActionAnswers allAcknowledged(ActionRef action) { return add(new ActionAnswerOracle.AllAcknowledged(action)); }
+    /** No send may have completed during the interval. */
+    public ActionAnswers noCompletion(ActionRef action) { return add(new ActionAnswerOracle.NoCompletion(action)); }
+    /** Both requests staging the offset in the transaction must have succeeded. */
+    public ActionAnswers offsetStaged(ActionRef action) { return add(new ActionAnswerOracle.OffsetStaged(action)); }
+    /** The quiet step must have seen no response. */
+    public ActionAnswers pipelineQuiet(ActionRef action) { return add(new ActionAnswerOracle.PipelineQuiet(action)); }
+    public ActionAnswers featureLevel(ActionRef action, int level) { return add(new ActionAnswerOracle.FeatureLevel(action, level)); }
+    /** The acknowledged Produce took at least {@code minimumMillis}, with no other time or throttle stated. */
+    public ActionAnswers timed(ActionRef action, int minimumMillis) { return add(new ActionAnswerOracle.TimedProduce(action, minimumMillis, OptionalInt.empty(), OptionalInt.empty())); }
+    public ActionAnswers timed(ActionRef action, int minimumMillis, OptionalInt maximumExclusiveMillis, OptionalInt throttleMillis) { return add(new ActionAnswerOracle.TimedProduce(action, minimumMillis, maximumExclusiveMillis, throttleMillis)); }
+    public ActionAnswers stableOffset(ActionRef action, int partitionError, java.util.OptionalLong offset) { return add(new ActionAnswerOracle.StableOffset(action, partitionError, offset)); }
+
     /** The explicit statement that nothing is required of what this operation answered: it is performed and its receipt reported. */
     public ActionAnswers observed(ActionRef action) { return add(new ActionAnswerOracle.Observed(action)); }
 

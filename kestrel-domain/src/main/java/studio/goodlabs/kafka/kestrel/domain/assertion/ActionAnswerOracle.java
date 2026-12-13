@@ -30,8 +30,56 @@ public record ActionAnswerOracle(List<Answer> answers) implements EvidenceAssert
 
     /** The answer the experiment requires of one operation. */
     public sealed interface Answer permits ListOffset, EpochEndOffset, MemberError, OffsetCommit, OffsetFetch, CommitAttempt, ConsumerErrors,
-            Throttle, TopicVerdicts, Metadata, ProduceAttempt, BatchProduce, Observed {
+            Throttle, TopicVerdicts, Metadata, ProduceAttempt, BatchProduce, AllAcknowledged, NoCompletion, OffsetStaged, PipelineQuiet, FeatureLevel, TimedProduce, StableOffset, Observed {
         ActionRef action();
+    }
+
+    /** Every callback of the sends the awaiting action drains must have been an acknowledgment with no error. */
+    public record AllAcknowledged(ActionRef action) implements Answer {
+        public AllAcknowledged { Objects.requireNonNull(action, "action"); }
+    }
+
+    /** No send of the actor may have completed (acknowledged or failed) during the observation interval: absence. */
+    public record NoCompletion(ActionRef action) implements Answer {
+        public NoCompletion { Objects.requireNonNull(action, "action"); }
+    }
+
+    /** Both requests that stage a consumed offset in a transaction (the enrolment and the offset commit) must have been answered without error. */
+    public record OffsetStaged(ActionRef action) implements Answer {
+        public OffsetStaged { Objects.requireNonNull(action, "action"); }
+    }
+
+    /** The quiet step of a Metadata pipeline must have reported that no response arrived during its interval: absence. */
+    public record PipelineQuiet(ActionRef action) implements Answer {
+        public PipelineQuiet { Objects.requireNonNull(action, "action"); }
+    }
+
+    /** The level the cluster must have finalized for the feature the action reads. */
+    public record FeatureLevel(ActionRef action, int level) implements Answer {
+        public FeatureLevel { Objects.requireNonNull(action, "action"); if (level < 0 || level > Short.MAX_VALUE) throw new IllegalArgumentException("invalid feature level"); }
+    }
+
+    /**
+     * What an acknowledged native Produce must have shown about time: it took at least {@code minimumMillis}, less than {@code maximumExclusiveMillis} when stated
+     * and, when {@code throttleMillis} is stated, the client observed that throttle.
+     */
+    public record TimedProduce(ActionRef action, int minimumMillis, OptionalInt maximumExclusiveMillis, OptionalInt throttleMillis) implements Answer {
+        public TimedProduce {
+            Objects.requireNonNull(action, "action");
+            Objects.requireNonNull(maximumExclusiveMillis, "maximumExclusiveMillis");
+            Objects.requireNonNull(throttleMillis, "throttleMillis");
+            if (minimumMillis < 0 || maximumExclusiveMillis.isPresent() && maximumExclusiveMillis.getAsInt() <= minimumMillis || throttleMillis.isPresent() && throttleMillis.getAsInt() <= 0)
+                throw new IllegalArgumentException("invalid timed Produce obligation");
+        }
+    }
+
+    /** The error and the offset a RequireStable offset fetch must have answered for the partition: an offset exactly when there is no error. */
+    public record StableOffset(ActionRef action, int partitionError, OptionalLong offset) implements Answer {
+        public StableOffset {
+            Objects.requireNonNull(action, "action");
+            Objects.requireNonNull(offset, "offset");
+            if (partitionError != 0 && partitionError != 88 || (partitionError == 0) != offset.isPresent() || offset.orElse(0) < 0) throw new IllegalArgumentException("invalid stable offset obligation");
+        }
     }
 
     /** The offset a native consumer's offset lookup must have answered. */
@@ -311,6 +359,50 @@ public record ActionAnswerOracle(List<Answer> answers) implements EvidenceAssert
             };
             return held ? null : "the Produce attempt " + (seen.succeeded() ? "was acknowledged" : "failed (" + seen.error() + ", " + describe(seen.kafkaCode()) + ")") + ", which is not the required " + a.outcome()
                     + (a.outcome() == AttemptOutcome.ERROR_CODES ? " " + new java.util.TreeSet<>(a.errorCodes()) : "");
+        }
+        if (answer instanceof AllAcknowledged) {
+            var seen = evidence.workload(ControlLaneReport.class).receipts().stream().filter(r -> r.action().equals(id) && r instanceof ControlLaneReport.Acknowledged)
+                    .map(ControlLaneReport.Acknowledged.class::cast).findFirst().orElseThrow(() -> missing(answer, "acknowledgments"));
+            for (var callback : seen.callbacks()) if (!callback.error().isEmpty()) return "the send of " + callback.value() + " to partition " + callback.partition() + " failed (" + callback.error() + "), where an acknowledgment was required";
+            return null;
+        }
+        if (answer instanceof NoCompletion) {
+            var seen = evidence.workload(ControlLaneReport.class).receipts().stream().filter(r -> r.action().equals(id) && r instanceof ControlLaneReport.Quiet)
+                    .map(ControlLaneReport.Quiet.class::cast).findFirst().orElseThrow(() -> missing(answer, "quiet interval"));
+            return seen.completions() == 0 ? null : seen.completions() + " send(s) completed during the interval, where none was required to";
+        }
+        if (answer instanceof OffsetStaged) {
+            var seen = evidence.workload(ProducerOutcomeReport.class).receipts().stream().filter(r -> r.action().equals(id) && r instanceof ProducerOutcomeReport.StagedOffset)
+                    .map(ProducerOutcomeReport.StagedOffset.class::cast).findFirst().orElseThrow(() -> missing(answer, "staged offset"));
+            if (seen.addOffsetsError() != 0) return "the enrolment was answered error " + seen.addOffsetsError() + ", where success was required";
+            return seen.txnOffsetCommitError() == 0 ? null : "the staged offset commit was answered error " + seen.txnOffsetCommitError() + ", where success was required";
+        }
+        if (answer instanceof PipelineQuiet) {
+            var seen = evidence.workload(ProtocolExchangeReport.class).receipts().stream().filter(r -> r.action().equals(id) && r instanceof ProtocolExchangeReport.Pipeline)
+                    .map(ProtocolExchangeReport.Pipeline.class::cast).findFirst().orElseThrow(() -> missing(answer, "pipeline quiet interval"));
+            return seen.quiet().orElse(false) ? null : "a response arrived during the quiet interval, where none was required to";
+        }
+        if (answer instanceof FeatureLevel a) {
+            var seen = evidence.workload(ControlLaneReport.class).receipts().stream().filter(r -> r.action().equals(id) && r instanceof ControlLaneReport.Feature)
+                    .map(ControlLaneReport.Feature.class::cast).findFirst().orElseThrow(() -> missing(answer, "finalized feature level"));
+            return seen.level() == a.level() ? null : "feature " + seen.name() + " was finalized at level " + seen.level() + ", not the required " + a.level();
+        }
+        if (answer instanceof TimedProduce a) {
+            var seen = evidence.workload(ProtocolExchangeReport.class).receipts().stream().filter(r -> r.action().equals(id) && r instanceof ProtocolExchangeReport.TimedProduce)
+                    .map(ProtocolExchangeReport.TimedProduce.class::cast).findFirst().orElseThrow(() -> missing(answer, "timed Produce"));
+            if (seen.elapsedNanos() < a.minimumMillis() * 1_000_000L) return "the acknowledgment took " + seen.elapsedNanos() / 1_000_000L + " ms, less than the required " + a.minimumMillis();
+            if (a.maximumExclusiveMillis().isPresent() && seen.elapsedNanos() >= a.maximumExclusiveMillis().getAsInt() * 1_000_000L)
+                return "the acknowledgment took " + seen.elapsedNanos() / 1_000_000L + " ms, not less than " + a.maximumExclusiveMillis().getAsInt();
+            if (a.throttleMillis().isPresent() && !seen.observedThrottles().contains(a.throttleMillis().getAsInt()))
+                return "the client observed throttles " + seen.observedThrottles() + ", without the required " + a.throttleMillis().getAsInt();
+            return null;
+        }
+        if (answer instanceof StableOffset a) {
+            var seen = evidence.workload(ProducerOutcomeReport.class).receipts().stream().filter(r -> r.action().equals(id) && r instanceof ProducerOutcomeReport.StableOffset)
+                    .map(ProducerOutcomeReport.StableOffset.class::cast).findFirst().orElseThrow(() -> missing(answer, "stable offset"));
+            if (seen.topError() != 0) return "the offset fetch was answered top-level error " + seen.topError() + ", where success was required";
+            if (seen.partitionError() != a.partitionError()) return "the partition was answered error " + seen.partitionError() + ", not the required " + a.partitionError();
+            return seen.offset().equals(a.offset()) ? null : "the partition answered offset " + (seen.offset().isPresent() ? seen.offset().getAsLong() : "none") + ", not the required " + (a.offset().isPresent() ? a.offset().getAsLong() : "none");
         }
         var a = (BatchProduce) answer;
         var seen = evidence.workload(BatchProduceReport.class).receipts().stream().filter(r -> r.action().equals(id)).findFirst().orElseThrow(() -> missing(answer, "batched Produce answer"));

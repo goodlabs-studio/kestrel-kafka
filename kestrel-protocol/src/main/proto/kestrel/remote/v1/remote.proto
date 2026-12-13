@@ -2793,7 +2793,8 @@ enum ThrottleApi { THROTTLE_API_UNSPECIFIED = 0; THROTTLE_API_PRODUCE = 1; THROT
 message ActorWireThrottleProbe { string actor = 1; ThrottleApi api = 2; uint32 partition = 3; uint32 version = 4; string value = 5; reserved 6; reserved "expected_millis"; /* the answer it must have is the definition's ActionAnswerAssertion, never the request (#525, S21) */ uint32 timeout_millis = 7; }
 message ActorOpenAbandonablePoll { string actor = 1; uint32 fetch_max_wait_millis = 2; }
 message ActorResetPollObservation { ActionRef action = 101 [(legacy_ordinal) = {name: "action_ordinal" number: 1}]; uint32 sockets_reset = 2; bool poll_pending = 3; bool joined = 4;  reserved 1; reserved "action_ordinal"; }
-message ActorNativeTimedProduce { string actor = 1; uint32 partition = 2; string value = 3; uint32 minimum_millis = 4; optional uint32 maximum_exclusive_millis = 5; optional int32 observed_throttle_millis = 6; uint32 timeout_millis = 7; }
+// The time the acknowledgment must take and the throttle the client must observe are the definition's ActionAnswerAssertion (timed_produce), never the request (#525, S21).
+message ActorNativeTimedProduce { string actor = 1; uint32 partition = 2; string value = 3; reserved 4, 5, 6; reserved "minimum_millis", "maximum_exclusive_millis", "observed_throttle_millis"; uint32 timeout_millis = 7; }
 message ActorThrottleObservation { ActionRef action = 101 [(legacy_ordinal) = {name: "action_ordinal" number: 1}]; optional int32 millis = 2;  reserved 1; reserved "action_ordinal"; }
 message ActorTimedProduceObservation { ActionRef action = 101 [(legacy_ordinal) = {name: "action_ordinal" number: 1}]; optional uint64 elapsed_nanos = 2; optional int64 offset = 3; repeated int32 observed_throttles = 4;  reserved 1; reserved "action_ordinal"; }
 message ActorWireBatchProduce { string actor = 1; uint32 version = 2; optional int32 acks = 3; reserved 4; reserved "entities"; /* the entities and what each must be answered with are now ProduceEntity (the request) and the ActionAnswerAssertion (the answer) */ uint32 timeout_millis = 5; repeated ProduceEntity targets = 6; }
@@ -2901,10 +2902,12 @@ message ActorTransactionExchange {
   optional uint32 transaction_timeout_millis = 11; // INIT only; absence retains 60000
 }
 message ActorStageTransactionalOffset { string transaction_actor = 1; string group_actor = 2; optional int64 offset = 3; uint32 timeout_millis = 4; }
-message ActorStableOffsetFetch { string actor = 1; optional int32 partition_error = 2; optional int64 offset = 3; uint32 timeout_millis = 4; bool retry_unstable = 5; }
+// The error and offset the partition must answer are the definition's ActionAnswerAssertion (stable_offset), never the request (#525, S21).
+message ActorStableOffsetFetch { string actor = 1; reserved 2, 3; reserved "partition_error", "offset"; uint32 timeout_millis = 4; bool retry_unstable = 5; }
 message ActorSeedRecord { string topic = 1; uint32 partition = 2; string value = 3; uint32 timeout_millis = 4; }
 message ActorProcessOne { string actor = 1; string input = 2; string output = 3; uint32 timeout_millis = 4; }
-message ActorFinalizedFeature { string feature = 1; optional uint32 level = 2; uint32 timeout_millis = 3; }
+// The level it must be finalized at is the definition's ActionAnswerAssertion (feature_level), never the request (#525, S21).
+message ActorFinalizedFeature { string feature = 1; reserved 2; reserved "level"; uint32 timeout_millis = 3; }
 enum PartitionReadOperation {
   PARTITION_READ_OPERATION_UNSPECIFIED = 0;
   PARTITION_READ_OPERATION_FETCH = 1;
@@ -5147,8 +5150,22 @@ message ActionAnswer {
     // The explicit statement that the experiment requires nothing of what the operation answered (any operation that has a result to judge). It is the
     // only unrestricted form: an operation with no statement at all is refused (#455, #525 S21), so an omission never replaces an intended expectation.
     ObservedOnlyAnswer observed_only = 14;
+    ActionOutcomeAnswer all_acknowledged = 15;  // AwaitAcks: every drained callback was an acknowledgment without error
+    ActionOutcomeAnswer no_completion = 16;     // NoAcks: no send completed during the interval
+    ActionOutcomeAnswer offset_staged = 17;     // StageTransactionalOffset: both staging requests were answered without error
+    ActionOutcomeAnswer pipeline_quiet = 18;    // MetadataPipeline QUIET: no response arrived during the interval
+    FeatureLevelAnswer feature_level = 19;      // FinalizedFeature
+    TimedProduceAnswer timed_produce = 20;      // NativeTimedProduce
+    StableOffsetAnswer stable_offset = 21;      // StableOffsetFetch
   }
 }
+// An answer that carries no value of its own: the operation's kind says what is required (the field of the oneof names it).
+message ActionOutcomeAnswer {}
+message FeatureLevelAnswer { uint32 level = 1; }
+// `maximum_exclusive_millis` and `throttle_millis` unset: no upper time bound, no throttle required.
+message TimedProduceAnswer { uint32 minimum_millis = 1; optional uint32 maximum_exclusive_millis = 2; optional int32 throttle_millis = 3; }
+// `offset` is set exactly when `partition_error` is 0.
+message StableOffsetAnswer { int32 partition_error = 1; optional int64 offset = 2; }
 message ObservedOnlyAnswer {}
 message OffsetFetchAnswer { int32 error = 1; int64 offset = 2; }
 enum CommitResult { COMMIT_RESULT_UNSPECIFIED = 0; COMMIT_RESULT_REFUSED = 1; COMMIT_RESULT_SUCCEEDED = 2; }
