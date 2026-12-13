@@ -23,7 +23,7 @@ public record GroupBindingOracle(String actor,ActionRef action,String lookupActo
     @Override public AssertionResult evaluate(Evidence e){
         var report=e.workload(CoordinatorDiscoveryReport.class);var bound=report.groupBinding(actor,action);var found=report.lookup(lookupActor,lookup);var key=found.key(group);
         if(!bound.lookupActor().equals(lookupActor) || !bound.lookup().equals(lookup.id()) || !bound.group().equals(group) || bound.node()!=broker || found.kind()!=CoordinatorKind.GROUP || key.error()!=0 || key.node()!=broker || !key.endpoint().equals(bound.endpoint()))return AssertionResult.fail(name(),"binding does not use the successful entry");
-        if(CoordinatorLookupOracle.coordinator(e,before,CoordinatorKind.GROUP,group)!=broker || CoordinatorLookupOracle.coordinator(e,after,CoordinatorKind.GROUP,group)!=broker || GroupTrafficOracle.frontier(e,before)>GroupTrafficOracle.frontier(e,after))return AssertionResult.fail(name(),"independent group placement differs");
+        if(WitnessReading.coordinator(e,before,CoordinatorKind.GROUP,group)!=broker || WitnessReading.coordinator(e,after,CoordinatorKind.GROUP,group)!=broker || WitnessReading.frontier(e,before)>WitnessReading.frontier(e,after))return AssertionResult.fail(name(),"independent group placement differs");
         return AssertionResult.pass(name());
     }
 }

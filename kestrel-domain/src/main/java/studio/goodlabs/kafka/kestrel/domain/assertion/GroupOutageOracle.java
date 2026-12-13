@@ -19,14 +19,14 @@ public record GroupOutageOracle(String group,String before,String expired,String
         var initial=state(e,before);var terminal=state(e,expired);
         if(!initial.exists() || initial.members().size()!=1 || !terminal.members().isEmpty())return AssertionResult.fail(name(),"not a sole-member to empty transition");
         String member=initial.members().get(0).memberId();if(member.isBlank())throw new AssertionEvidenceException("missing old member identity");
-        long lo=GroupTrafficOracle.frontier(e,route),hi=GroupTrafficOracle.frontier(e,expired),premise=GroupTrafficOracle.frontier(e,before);
+        long lo=WitnessReading.frontier(e,route),hi=WitnessReading.frontier(e,expired),premise=WitnessReading.frontier(e,before);
         if(premise>lo || lo>=hi || hi>e.trace().size())throw new AssertionEvidenceException("invalid outage frontier");
-        int broker=GroupTrafficOracle.coordinator(e,route,group);var connections=new HashMap<ConnectionId,Integer>();long start=Long.MAX_VALUE;boolean heartbeat=false;
+        int broker=WitnessReading.coordinator(e,route,group);var connections=new HashMap<ConnectionId,Integer>();long start=Long.MAX_VALUE;boolean heartbeat=false;
         for(var event:e.trace()){
             if(event.sequence()>hi)break;
             if(event instanceof ScenarioEvent.RequestObserved r){
                 var connection=r.connection().orElseThrow(()->new AssertionEvidenceException("missing request connection"));var old=connections.putIfAbsent(connection,r.broker());if(old!=null && old!=r.broker())throw new AssertionEvidenceException("connection changed broker");
-                if(r.api().value()==12 && GroupTrafficOracle.names(r,group) && r.groupMember().orElseThrow().memberId().orElseThrow(()->new AssertionEvidenceException("missing Heartbeat member")).equals(member)){
+                if(r.api().value()==12 && WitnessReading.names(r,group) && r.groupMember().orElseThrow().memberId().orElseThrow(()->new AssertionEvidenceException("missing Heartbeat member")).equals(member)){
                     if(r.sequence()>start)return AssertionResult.fail(name(),"old member heartbeat after outage began");
                     if(r.sequence()<=lo && r.broker()==broker)heartbeat=true;
                 }

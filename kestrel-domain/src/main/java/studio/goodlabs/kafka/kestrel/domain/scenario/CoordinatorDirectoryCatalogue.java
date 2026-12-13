@@ -31,7 +31,7 @@ final class CoordinatorDirectoryCatalogue {
         actions.add(new LookupCoordinator("probe",CoordinatorKind.TRANSACTION,4,txnKeys,false,10000));at(actions,steps,"after",groups,transactions);
         assertions.add(new CoordinatorLookupOracle("probe",ActionRef.legacy(first),"before","groups",CoordinatorKind.GROUP,4,groupKeys,Optional.empty()));
         assertions.add(new CoordinatorLookupOracle("probe",ActionRef.legacy(second),"groups","after",CoordinatorKind.TRANSACTION,4,txnKeys,Optional.empty()));
-        for(int i=0;i<4;i++){assertions.add(new CoordinatorPlacementOracle(groups.get(i),i%2,"before","after"));assertions.add(new TransactionPlacementOracle(transactions.get(i),i%2,"before","after"));}
+        for(int i=0;i<4;i++){assertions.add(StateFacts.groupPlacement(groups.get(i),i%2,"before","after"));assertions.add(StateFacts.transactionPlacement(transactions.get(i),i%2,"before","after"));}
         actions.add(new Close("probe"));steps.add(new Step.AwaitWorkload());
         var scenario=new Scenario(id,new ClusterSpecification(2,List.of(new TopicSpec(topic,1)),KafkaTarget.of(3,7)),Set.of(),steps,assertions,Duration.ofMinutes(3));
         String desc="Two unsplit FindCoordinator v4 requests on a retained bootstrap connection name four alternating group and four alternating transaction keys. Each key returns its actual independently witnessed coordinator and validated advertised endpoint in request order.";

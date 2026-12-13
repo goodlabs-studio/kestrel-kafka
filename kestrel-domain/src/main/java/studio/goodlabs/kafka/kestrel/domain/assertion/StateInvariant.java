@@ -256,7 +256,7 @@ public sealed interface StateInvariant {
                 requireOrder(evidence, witnesses.get(i - 1), witnesses.get(i));
             }
             for (String witness : witnesses) {
-                int shown = CoordinatorLookupOracle.coordinator(evidence, witness, kind, key);
+                int shown = WitnessReading.coordinator(evidence, witness, kind, key);
                 if (shown != broker) {
                     return Optional.of(named(kind) + " " + key + " is placed on broker " + shown + " at " + witness + ", not " + broker);
                 }
@@ -290,17 +290,40 @@ public sealed interface StateInvariant {
         @Override
         public Optional<String> violation(Evidence evidence) {
             requireOrder(evidence, before, after);
-            int then = CoordinatorLookupOracle.coordinator(evidence, before, kind, key);
-            int now = CoordinatorLookupOracle.coordinator(evidence, after, kind, key);
+            int then = WitnessReading.coordinator(evidence, before, kind, key);
+            int now = WitnessReading.coordinator(evidence, after, kind, key);
             return then != now ? Optional.empty() : Optional.of(named(kind) + " " + key + " is still on broker " + now + ": its coordinator did not move");
         }
     }
 
-    /** The transactional id has no open transaction at the witness: its state is empty or a completed abort, with no start time and no partition. */
-    record TransactionClosed(String witness, String transactionalId) implements StateInvariant {
-        public TransactionClosed {
+    /** What a transaction's state at a witness must show for the transaction to be resolved the way the experiment claims. */
+    enum TransactionResolution {
+        /** No open transaction, however it ended: empty, a completed abort or a completed commit. */
+        CLOSED,
+        /** No open transaction and it ended by abort (or never began a transaction): empty or a completed abort. */
+        ABORTED,
+        /** No open transaction and it ended by commit: a completed commit. */
+        COMMITTED;
+
+        boolean admits(String state) {
+            return switch (this) {
+                case CLOSED -> Set.of("Empty", "CompleteAbort", "CompleteCommit").contains(state);
+                case ABORTED -> Set.of("Empty", "CompleteAbort").contains(state);
+                case COMMITTED -> state.equals("CompleteCommit");
+            };
+        }
+    }
+
+    /**
+     * The transactional id has no open transaction at the witness, and the one it had (if any) was resolved as {@code resolution} states: its state is
+     * a terminal one that resolution admits, with no start time and no partition. A committed transaction therefore fails {@code ABORTED}, as an aborted
+     * one fails {@code COMMITTED}, and only {@code CLOSED} does not say how it ended.
+     */
+    record TransactionResolved(String witness, String transactionalId, TransactionResolution resolution) implements StateInvariant {
+        public TransactionResolved {
             Objects.requireNonNull(witness, "witness");
             Objects.requireNonNull(transactionalId, "transactionalId");
+            Objects.requireNonNull(resolution, "resolution");
             if (witness.isBlank() || transactionalId.isBlank()) {
                 throw new IllegalArgumentException("missing transaction state scope");
             }
@@ -319,9 +342,9 @@ public sealed interface StateInvariant {
                     || !shown.transactionalId().equals(transactionalId) || !shown.exists()) {
                 throw new AssertionEvidenceException("missing transaction state");
             }
-            return Set.of("Empty", "CompleteAbort").contains(shown.state()) && shown.startMs().isEmpty() && shown.partitions().isEmpty()
+            return resolution.admits(shown.state()) && shown.startMs().isEmpty() && shown.partitions().isEmpty()
                     ? Optional.empty()
-                    : Optional.of("transaction " + transactionalId + " still active or in the wrong terminal state: " + shown.state());
+                    : Optional.of("transaction " + transactionalId + " is " + shown.state() + ", not resolved as " + resolution.name().toLowerCase(java.util.Locale.ROOT));
         }
     }
 
@@ -370,9 +393,9 @@ public sealed interface StateInvariant {
             if (members.size() != count || count > 0 && (!shown.exists() || !shown.state().equalsIgnoreCase("stable"))) {
                 return Optional.of("unexpected group state " + shown.state() + " members " + members);
             }
-            long end = GroupTrafficOracle.frontier(evidence, witness);
+            long end = WitnessReading.frontier(evidence, witness);
             if (!previous.isEmpty()) {
-                if (GroupTrafficOracle.frontier(evidence, previous) > end) {
+                if (WitnessReading.frontier(evidence, previous) > end) {
                     throw new AssertionEvidenceException("membership witness order");
                 }
                 Set<String> earlier = memberIds(groupState(evidence, previous));
@@ -381,14 +404,14 @@ public sealed interface StateInvariant {
                 }
             }
             if (!heartbeatAfter.isEmpty()) {
-                long start = GroupTrafficOracle.frontier(evidence, heartbeatAfter);
+                long start = WitnessReading.frontier(evidence, heartbeatAfter);
                 if (start > end) {
                     throw new AssertionEvidenceException("invalid heartbeat window");
                 }
                 String last = null;
                 for (var event : evidence.trace()) {
                     if (event instanceof ScenarioEvent.RequestObserved r && r.sequence() > start && r.sequence() <= end && (r.api().value() == 12 || r.api().value() == 14)
-                            && GroupTrafficOracle.names(r, group)) {
+                            && WitnessReading.names(r, group)) {
                         last = r.groupMember().orElseThrow().memberId().orElseThrow(() -> new AssertionEvidenceException("member identity missing"));
                     }
                 }

@@ -3717,8 +3717,6 @@ message PartitionedOffsetAssertion {
   string actor = 1; ActionRef action = 102 [(legacy_ordinal) = {name: "ordinal" number: 2}]; repeated ActorPartitionOffset expected = 3;
   reserved 2; reserved "ordinal";
 }
-message TransactionPlacementAssertion { string transactional_id = 1; optional int32 broker = 2; string before = 3; string after = 4; }
-message GroupPlacementAssertion { string group = 1; optional int32 broker = 2; string before = 3; string after = 4; }
 message GroupBindingAssertion { string actor = 1; ActionRef action = 102 [(legacy_ordinal) = {name: "ordinal" number: 2}]; string lookup_actor = 3; ActionRef lookup = 104 [(legacy_ordinal) = {name: "lookup_ordinal" number: 4}]; string group = 5; optional int32 broker = 6; string before = 7; string after = 8;  reserved 2, 4; reserved "ordinal", "lookup_ordinal"; }
 message CoordinatorLookupAssertion {
   string actor = 1;
@@ -3742,11 +3740,6 @@ message CoordinatorInitAssertion {
   optional int32 expected_error = 8;
   reserved 2, 5; reserved "action_ordinal", "lookup_ordinal";
 }
-message CoordinatorMovedAssertion {
-  string transactional_id = 1;
-  string before = 2;
-  string after = 3;
-}
 // Counts applications to requests in (after_witness, through_witness] on the complete trace.
 message RequestApiAllowlistAssertion { string after_witness = 1; string through_witness = 2; repeated int32 allowed_api_keys = 3; }
 message AppliedResponseAssertion { string rule_id = 1; optional int32 api_key = 2; TopicPartitionRef partition = 3; string before = 4; string after = 5; optional int32 broker = 6; optional uint32 version = 7; }
@@ -3768,7 +3761,6 @@ message ResolutionLog { string witness = 1; TopicPartitionRef partition = 2; rep
 message ResolutionOffset { string witness = 1; string group = 2; TopicPartitionRef partition = 3; int64 committed_offset = 4; }
 message TransactionResolutionAssertion { string actor = 1; ActionRef action = 102 [(legacy_ordinal) = {name: "ordinal" number: 2}]; repeated ResolutionLog logs = 3; ResolutionOffset offset = 4;  reserved 2; reserved "ordinal"; }
 message GroupMoveTriggerAssertion { string group = 1; uint32 api = 2; string before = 3; string after = 4; string rule_id = 5; }
-message TransactionClosedAssertion { string witness = 1; string transactional_id = 2; }
 // Broker lifecycle is observed through ordered topology and data-plane evidence.
 message BrokerLifecycleAssertion {
   enum Kind {
@@ -3815,6 +3807,10 @@ message OverlappingInitAssertion {
 message DepartedCommitAssertion { string held_rule = 1; string reject_rule = 2; string old_actor = 3; ActionRef departed = 104 [(legacy_ordinal) = {name: "departed_ordinal" number: 4}]; string fresh_actor = 5; ActionRef fetch_a = 106 [(legacy_ordinal) = {name: "fetch_a_ordinal" number: 6}]; ActionRef fetch_b = 107 [(legacy_ordinal) = {name: "fetch_b_ordinal" number: 7}]; ActionRef reject = 108 [(legacy_ordinal) = {name: "reject_ordinal" number: 8}]; string group_a = 9; string group_b = 10; TopicPartitionRef partition = 11; int64 committed = 12; string held_witness = 13; string final_a = 14; string final_b = 15;  reserved 4, 6, 7, 8; reserved "departed_ordinal", "fetch_a_ordinal", "fetch_b_ordinal", "reject_ordinal"; }
 message TopicIdFetchAssertion { string actor = 1; ActionRef action = 102 [(legacy_ordinal) = {name: "ordinal" number: 2}]; TopicPartitionRef partition = 3; string source = 4; string current = 5; string before = 6; string after = 7; optional int32 error_code = 8; optional int64 high_watermark = 9; bool require_records = 10; string required_token = 11;  reserved 2; reserved "ordinal"; }
 message ScenarioAssertion {
+  // The coordinator, transaction-state and group-state oracles are retired (#525, S19): their facts are the StateInvariantSpec kinds
+  // coordinator_is, coordinator_changed, transaction_resolved and group_members of state_invariant (7), judged identically.
+  reserved 21, 36, 38, 40, 55;
+  reserved "group_membership", "coordinator_moved", "group_placement", "transaction_placement", "transaction_closed";
   oneof kind {
     FaultAppliedAssertion fault_applied = 1;
     RequestObservedAssertion request_observed = 2;
@@ -3854,11 +3850,8 @@ message ScenarioAssertion {
     PartitionResponseWindowAssertion partition_response_window = 28; // scenario.assert.partition-response-window.v1
     CoordinatorLookupAssertion coordinator_lookup = 34; // scenario.coordinator-discovery.v1
     CoordinatorInitAssertion coordinator_init = 35;
-    CoordinatorMovedAssertion coordinator_moved = 36;
     GroupBindingAssertion group_binding = 37;
     BatchOffsetFetchAssertion batch_offset_fetch = 39; // scenario.batch-offset-fetch.v1
-    TransactionPlacementAssertion transaction_placement = 40; // scenario.transaction-coordinator-placement.v1
-    GroupPlacementAssertion group_placement = 38; // scenario.group-coordinator-binding.v1
     RequestApiAllowlistAssertion request_api_allowlist = 43; // scenario.topic-lifecycle.v1
     NegotiatedVersionsAssertion negotiated_versions = 91;
     ControllerCreateAssertion controller_create = 92;
@@ -3875,7 +3868,6 @@ message ScenarioAssertion {
     WireAcksAssertion wire_acks = 56; // scenario.wire-acknowledgments.v1
     TransactionResolutionAssertion transaction_resolution = 53; // scenario.transaction-resolution.v1
     GroupMoveTriggerAssertion group_move_trigger = 54;
-    TransactionClosedAssertion transaction_closed = 55;
     KeyedLogAssertion keyed_log = 81;
     BrokerLifecycleAssertion broker_lifecycle = 80; // scenario.broker-lifecycle.v1
     AppliedResponseAssertion applied_response = 52; // scenario.throttle-exchange.v1
@@ -3898,7 +3890,6 @@ message ScenarioAssertion {
     FetchSessionWindowsAssertion fetch_session_windows = 31; // scenario.fetch-session-windows.v1
     FetchLeaderTransitionAssertion fetch_leader_transition = 30; // scenario.fetch-leader-transition.v1
     FetchSessionAssertion fetch_session = 29; // scenario.fetch-session-evidence.v1
-    GroupMembershipAssertion group_membership = 21; // scenario.classic-group-wire.v1
   }
 }
 
@@ -3988,14 +3979,6 @@ enum MembershipRelation {
   MEMBERSHIP_RELATION_ANY = 1;
   MEMBERSHIP_RELATION_SAME = 2;
   MEMBERSHIP_RELATION_DISJOINT = 3;
-}
-message GroupMembershipAssertion {
-  string group = 1;
-  string witness = 2;
-  optional uint32 count = 3;
-  string previous = 4;
-  MembershipRelation relation = 5;
-  string heartbeat_after = 6;
 }
 message GroupChurnAssertion {
   string group = 1;
@@ -4206,7 +4189,7 @@ message StateInvariantSpec {
     // definition that uses one requires scenario.state-invariants.v1.
     CoordinatorIsInvariant coordinator_is = 10;
     CoordinatorChangedInvariant coordinator_changed = 11;
-    TransactionClosedInvariant transaction_closed = 12;
+    TransactionResolvedInvariant transaction_resolved = 12;
     GroupMembersInvariant group_members = 13;
   }
 }
@@ -4216,8 +4199,17 @@ message StateInvariantSpec {
 message CoordinatorIsInvariant { CoordinatorKind kind = 1; string key = 2; optional int32 broker = 3; repeated string witnesses = 4; }
 // The coordinator of key is not the same broker at before as at after (read later, by frontier).
 message CoordinatorChangedInvariant { CoordinatorKind kind = 1; string key = 2; string before = 3; string after = 4; }
-// The transactional id has no open transaction at the witness: empty or a completed abort, with no start time and no partition.
-message TransactionClosedInvariant { string witness = 1; string transactional_id = 2; }
+// What a transaction's state must show to be resolved as claimed: CLOSED is no open transaction however it ended (empty, a completed abort or a
+// completed commit), ABORTED is empty or a completed abort, COMMITTED is a completed commit. Unspecified is refused, never read as CLOSED.
+enum TransactionResolution {
+  TRANSACTION_RESOLUTION_UNSPECIFIED = 0;
+  TRANSACTION_RESOLUTION_CLOSED = 1;
+  TRANSACTION_RESOLUTION_ABORTED = 2;
+  TRANSACTION_RESOLUTION_COMMITTED = 3;
+}
+// The transactional id has no open transaction at the witness and its last one was resolved as stated: the state is one that resolution admits, with
+// no start time and no partition.
+message TransactionResolvedInvariant { string witness = 1; string transactional_id = 2; TransactionResolution resolution = 3; }
 // The group has exactly count members at witness (stable when it has any), related as stated to the members at previous (empty exactly for ANY),
 // and, when heartbeat_after names a witness, its sole member is the member identity of the group's last SyncGroup or Heartbeat after that witness.
 message GroupMembersInvariant {

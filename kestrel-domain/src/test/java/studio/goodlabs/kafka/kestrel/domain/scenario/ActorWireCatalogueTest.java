@@ -41,8 +41,8 @@ class ActorWireCatalogueTest {
         // an entry with no data read follows its recipe revision by one
         for (var id : List.of("consumer.classic-wire-lifecycle", "produce.non-transactional-init")) {
             assertFalse(Catalogue.contains(id, "1"), id);
-            // the lifecycle also sends records, so its sends are judged one revision on; the init does not
-            assertTrue(Catalogue.contains(id, id.equals("consumer.classic-wire-lifecycle") ? "3" : "2"), id);
+            // the lifecycle also sends records and states its group membership as a state invariant, so it is two revisions on; the init is not
+            assertTrue(Catalogue.contains(id, id.equals("consumer.classic-wire-lifecycle") ? "4" : "2"), id);
         }
         // an entry with no exact-wire request keeps its revision, and one that only reads keeps the read revision
         assertTrue(Catalogue.contains("fetch.compaction-offset-gaps", "2"));
@@ -51,7 +51,7 @@ class ActorWireCatalogueTest {
     }
 
     @Test void aRunCompletedWithoutItsResponsesIsNeverAPassOnBackendEvidenceAlone() {
-        var entry = Catalogue.instantiate("consumer.classic-wire-lifecycle", "3", Map.of());
+        var entry = Catalogue.instantiate("consumer.classic-wire-lifecycle", "4", Map.of());
         Catalogue.verify(entry);
         var oracle = entry.scenario().assertions().stream().filter(ActorWireOracle.class::isInstance).map(ActorWireOracle.class::cast).findFirst().orElseThrow();
         assertThrows(AssertionEvidenceException.class, () -> oracle.evaluate(new Evidence(List.of(), Map.of(), Optional.empty())));

@@ -15,7 +15,7 @@ import studio.goodlabs.kafka.kestrel.domain.kafka.*;
 import studio.goodlabs.kafka.kestrel.domain.state.*;
 import static studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload.*;
 import static studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload.GroupOperation.*;
-import static studio.goodlabs.kafka.kestrel.domain.assertion.GroupMembershipOracle.Relation.*;
+import static studio.goodlabs.kafka.kestrel.domain.assertion.StateInvariant.MembershipRelation.*;
 
 /** The classic group protocol family. Each recipe owns the exact protocol choreography and
  * independent state/trace expectations; the binding only knows typed wire operations. */
@@ -153,10 +153,10 @@ final class GroupWireCatalogue {
                     traffic("rediscovered","departed",false,List.of(13),e(13,1,"new",0));
                     join(); op(SYNC,0); op(HEARTBEAT,0); checkpoint("done",topology("done"),membership("stable"));
                     traffic("departed","done",false,List.of(11,11,14,12),e(11,2,"new",0,79),e(14,1,"new",0),e(12,1,"new",0));
-                    assertions.add(new GroupMembershipOracle(group,"before-leave",1,"",ANY,"start"));
-                    assertions.add(new GroupMembershipOracle(group,"rejected-members",1,"before-leave",SAME,""));
-                    assertions.add(new GroupMembershipOracle(group,"empty",0,"",ANY,""));
-                    assertions.add(new GroupMembershipOracle(group,"stable",1,"before-leave",DISJOINT,"departed")); }
+                    assertions.add(StateFacts.members(group,"before-leave",1,"",ANY,"start"));
+                    assertions.add(StateFacts.members(group,"rejected-members",1,"before-leave",SAME,""));
+                    assertions.add(StateFacts.members(group,"empty",0,"",ANY,""));
+                    assertions.add(StateFacts.members(group,"stable",1,"before-leave",DISJOINT,"departed")); }
                 default -> throw new IllegalStateException("unexpected recovery API");
             }
             description="Coordinator moves before classic API "+staleApi+": stale request rejected by old broker, discovery reaches backend, operation recovers on new coordinator with independent group/offset evidence.";
@@ -179,7 +179,7 @@ final class GroupWireCatalogue {
     private Step.Witness membership(String name) { return witness(name,new StateQuery.GroupState(group)); }
     private Step.Witness committed(String name) { return witness(name,new StateQuery.CommittedOffsets(group,Set.of(partition))); }
     private void offset(String name,long value) { assertions.add(new StateInvariantOracle("committed offset at "+name,List.of(new StateInvariant.CommittedOffset(name,partition,Comparison.EXACTLY,value)))); }
-    private void stable(String name,String since) { assertions.add(new GroupMembershipOracle(group,name,1,"",ANY,since)); }
+    private void stable(String name,String since) { assertions.add(StateFacts.members(group,name,1,"",ANY,since)); }
     private GroupTrafficOracle.Expected e(int api,int count,String route,Integer... errors) { return range(api,count,count,route,errors); }
     private GroupTrafficOracle.Expected range(int api,int min,int max,String route,Integer... errors) { return new GroupTrafficOracle.Expected(api,min,max,route,Set.of(errors)); }
     private void traffic(String from,String to,boolean moved,List<Integer> order,GroupTrafficOracle.Expected... expected) { assertions.add(new GroupTrafficOracle(group,from,to,List.of(expected),order,moved)); }

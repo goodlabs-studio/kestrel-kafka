@@ -69,7 +69,7 @@ final class InterventionCatalogue {
             at("before-external",groupState("membership-before")); slots=List.of("external");at("external");
             write("writer","after");actions.add(new AwaitValues("member",List.of("after"),60000));
             at("recovered",groupState("membership-after"));actions.add(new Close("member"));actions.add(new Close("writer"));steps.add(new Step.AwaitWorkload());
-            assertions.add(new GroupMembershipOracle(group,"membership-before",1,"",GroupMembershipOracle.Relation.ANY,""));
+            assertions.add(StateFacts.members(group,"membership-before",1,"",StateInvariant.MembershipRelation.ANY,""));
             // Do not require identity reuse: replays and a replacement member ID are legal.
             log("physical",ReadIsolation.READ_UNCOMMITTED,List.of("before","after"));
             description="The same continuously polling static client consumes before and after an external intervention, within a bounded recovery interval; identity reuse is not required.";

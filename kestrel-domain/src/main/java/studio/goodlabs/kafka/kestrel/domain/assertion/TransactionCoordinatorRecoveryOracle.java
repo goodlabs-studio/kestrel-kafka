@@ -25,10 +25,10 @@ public record TransactionCoordinatorRecoveryOracle(String transactionalId, Strin
         return Set.copyOf(required);
     }
     @Override public AssertionResult evaluate(Evidence e){
-        int old=CoordinatorRouteOracle.transactionCoordinator(e,before,transactionalId), successor=CoordinatorRouteOracle.transactionCoordinator(e,after,transactionalId);
-        long lo=GroupTrafficOracle.frontier(e,before),mid=GroupTrafficOracle.frontier(e,moved),hi=GroupTrafficOracle.frontier(e,after);
+        int old=WitnessReading.transactionCoordinator(e,before,transactionalId), successor=WitnessReading.transactionCoordinator(e,after,transactionalId);
+        long lo=WitnessReading.frontier(e,before),mid=WitnessReading.frontier(e,moved),hi=WitnessReading.frontier(e,after);
         if(lo>=mid || mid>hi || hi>e.trace().size())throw new AssertionEvidenceException("invalid coordinator recovery frontiers");
-        if(old==successor || CoordinatorRouteOracle.transactionCoordinator(e,moved,transactionalId)!=successor)return fail("transaction coordinator never moved");
+        if(old==successor || WitnessReading.transactionCoordinator(e,moved,transactionalId)!=successor)return fail("transaction coordinator never moved");
         Map<RequestId,ScenarioEvent.RequestObserved> requests=new HashMap<>();
         Map<RequestId,ScenarioEvent.ResponseWritten> answers=new HashMap<>();
         ScenarioEvent.FaultApplied trigger=null;

@@ -61,13 +61,13 @@ class DefinitionDigestGoldenTest {
                 .addStatedCapabilityIds("b").addStatedCapabilityIds("a")
                 .putArguments("records", "3").build());
         var traffic = RemoteProto.GroupTrafficAssertion.newBuilder().setGroup("g");
-        var membership = RemoteProto.GroupMembershipAssertion.newBuilder().setGroup("g").setCount(1);
+        var membership = RemoteProto.GroupMembersInvariant.newBuilder().setGroup("g").setCount(1).setRelation(RemoteProto.MembershipRelation.MEMBERSHIP_RELATION_ANY);
         var log = RemoteProto.LogValuesAssertion.newBuilder().addRequired("a");
         var protocol = RemoteProto.TransactionProtocolAssertion.newBuilder().setCommit(true);
         var topology = RemoteProto.TopologyRecoveryAssertion.newBuilder().setBeforeWitness("before");
         all.put("assertions", empty.clone().setName("golden-assertions")
                 .addAssertions(RemoteProto.ScenarioAssertion.newBuilder().setGroupTraffic(traffic))
-                .addAssertions(RemoteProto.ScenarioAssertion.newBuilder().setGroupMembership(membership))
+                .addAssertions(RemoteProto.ScenarioAssertion.newBuilder().setStateInvariant(RemoteProto.StateInvariantAssertion.newBuilder().setName("members").addInvariants(RemoteProto.StateInvariantSpec.newBuilder().setGroupMembers(membership))))
                 .addAssertions(RemoteProto.ScenarioAssertion.newBuilder().setLogValues(log))
                 .addAssertions(RemoteProto.ScenarioAssertion.newBuilder().setTransactionProtocol(protocol))
                 .addAssertions(RemoteProto.ScenarioAssertion.newBuilder().setTopologyRecovery(topology)).build());

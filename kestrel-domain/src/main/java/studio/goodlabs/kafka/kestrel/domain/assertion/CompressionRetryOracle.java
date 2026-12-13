@@ -18,7 +18,7 @@ public record CompressionRetryOracle(TopicPartition partition,String before,Stri
     @Override public List<WitnessRequirement> witnesses(){return List.of(before,after).stream().map(n->new WitnessRequirement(n,"partition-offsets",ConsistencyGuarantee.AT_LEAST_FRONTIER)).toList();}
     @Override public Set<CapabilityRequirement> requires(){var r=new LinkedHashSet<>(EvidenceAssertion.super.requires());for(var c:List.of(ObservationCapabilities.REQUEST_OBSERVED,ObservationCapabilities.PRODUCER_IDENTITY,ObservationCapabilities.PRODUCE_COMPRESSION,ObservationCapabilities.RESPONSE_WRITTEN,ObservationCapabilities.RESPONSE_ERRORS))r.add(new CapabilityRequirement(c));return Set.copyOf(r);}
     @Override public AssertionResult evaluate(Evidence e){
-        long lo=GroupTrafficOracle.frontier(e,before),hi=GroupTrafficOracle.frontier(e,after);
+        long lo=WitnessReading.frontier(e,before),hi=WitnessReading.frontier(e,after);
         if(lo>hi || hi>e.trace().size())throw new AssertionEvidenceException("invalid compression window");
         var target=new PartitionReference(new TopicReference.Resolved(partition.topic()),partition.partition());
         var requests=new HashMap<RequestId,ScenarioEvent.RequestObserved>();var answered=new HashSet<RequestId>();var identities=new HashMap<Integer,ProducerIdentity>();var failed=new HashSet<ProducerIdentity>(); boolean recovered=false;
