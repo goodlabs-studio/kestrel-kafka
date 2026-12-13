@@ -6808,6 +6808,45 @@ class HostContractTest {
     }
 
     /**
+     * #525, S21, fifth tranche: an observation that polls or waits is the request (when to stop, whether to record errors) and nothing else; the definition states what it
+     * must have returned or seen, exactly once, in the kind of the operation and in agreement with the stop condition of the request. A definition that declares one without
+     * stating it, states another kind, states it twice, or states what the request's own stop condition contradicts is refused before any run.
+     */
+    @Test
+    void c275_anObservationThatPollsOrWaitsHoldsNoExpectationAndTheDefinitionMustStateWhatItMustHaveShownExactlyOnceInItsKind() {
+        var reader = RemoteProto.ActorRef.newBuilder().setActor("reader");
+        var plan = RemoteProto.ActorWorkload.newBuilder().setTopic("t")
+                .addActors(RemoteProto.WorkloadActor.newBuilder().setId("reader").setRole(RemoteProto.WorkloadActorRole.WORKLOAD_ACTOR_ROLE_SUBSCRIBED_CONSUMER))
+                .addActions(RemoteProto.ActorAction.newBuilder().setOpen(reader))
+                .addActions(RemoteProto.ActorAction.newBuilder().setPollNative(RemoteProto.ActorPollNative.newBuilder().setActor("reader")
+                        .setMode(RemoteProto.ActorPollMode.ACTOR_POLL_MODE_CONTAINS_VALUE).setValue("v").setTimeoutMillis(1000)))
+                .addActions(RemoteProto.ActorAction.newBuilder().setClose(reader)).build();
+        java.util.function.Function<RemoteProto.PolledAnswer.Builder, RemoteProto.ScenarioAssertion> polled = answer -> RemoteProto.ScenarioAssertion.newBuilder()
+                .setActionAnswer(RemoteProto.ActionAnswerAssertion.newBuilder().addAnswers(RemoteProto.ActionAnswer.newBuilder()
+                        .setAction(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.ActionRef.newBuilder().setOrdinal(2)).setPolled(answer))).build();
+        var listOffset = RemoteProto.ScenarioAssertion.newBuilder().setActionAnswer(RemoteProto.ActionAnswerAssertion.newBuilder().addAnswers(RemoteProto.ActionAnswer.newBuilder()
+                .setAction(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.ActionRef.newBuilder().setOrdinal(2)).setListOffset(1))).build();
+        var features = java.util.List.of("scenario.actor-workload.v1", "scenario.action-ids.v1", ACTOR_REPORT_FEATURE, "scenario.action-answers.v1", "scenario.native-consumer.v1",
+                "scenario.protocol-actors.v1", "scenario.direct-consumer.v1");
+        var base = definition("c275").addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep())
+                .setWorkload(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.WorkloadContract.newBuilder().setActorPlan(plan)).build();
+        var contains = RemoteProto.PolledAnswer.newBuilder().setContains("v");
+        var refused = java.util.Map.of(
+                "no statement", base,
+                "another kind of answer", base.toBuilder().addAssertions(listOffset).build(),
+                "a statement that disagrees with the stop value", base.toBuilder().addAssertions(polled.apply(RemoteProto.PolledAnswer.newBuilder().setContains("other"))).build(),
+                "two statements for one operation", base.toBuilder().addAssertions(polled.apply(contains)).addAssertions(polled.apply(contains)).build(),
+                "errors permitted by a request that records none", base.toBuilder().addAssertions(polled.apply(RemoteProto.PolledAnswer.newBuilder().setContains("v")
+                        .setErrors(RemoteProto.PollErrorPolicy.POLL_ERROR_POLICY_ANY))).build());
+        refused.forEach((why, definition) -> {
+            var validate = RemoteProto.ValidateScenarioRequest.newBuilder().setDefinition(definition).addRequiredFeatures("scenario.workload-contract.v1").addAllRequiredFeatures(features).build();
+            assertThat(refusedWith(() -> principal.scenarios.validateScenario(validate))).as(why).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        });
+        principal.scenarios.validateScenario(RemoteProto.ValidateScenarioRequest.newBuilder().setDefinition(base.toBuilder().addAssertions(polled.apply(contains)).build())
+                .addRequiredFeatures("scenario.workload-contract.v1").addAllRequiredFeatures(features).build());
+    }
+
+    /**
      * #525, S21 and #455: one mandatory-judgment contract for every family of operation. An operation that has a result to judge (here a coordinator lookup and an
      * exact-wire request) is judged by exactly one statement, or the definition states explicitly that it is observed only; an omission is refused, an observed-only
      * statement for an operation that needs none or that has its own unrestricted form is refused, and so is a second statement.

@@ -193,3 +193,51 @@ func TestC274_everyOperationThatHasAResultIsJudgedByExactlyOneStatementOrExplici
 		t.Fatalf("a definition that states each operation, one of them as observed only, is valid: %v", err)
 	}
 }
+
+// S21: an observation that polls or waits is the request and nothing else (when to stop, whether to record errors); the definition states what it must have returned or seen,
+// exactly once, in the kind of the operation, in agreement with the stop condition of the request.
+func TestC275_anObservationThatPollsOrWaitsHoldsNoExpectationAndTheDefinitionMustStateWhatItMustHaveShownExactlyOnceInItsKind(t *testing.T) {
+	f := newFixture(t)
+	features := append(f.hostFeatures(t), "scenario.action-answers.v1")
+	reader := &remotev1.ActorRef{Actor: "reader"}
+	base := scenarioDefinition("c275")
+	base.Workload = actorPlan(&remotev1.ActorWorkload{Topic: "t",
+		Actors: []*remotev1.WorkloadActor{{Id: "reader", Role: remotev1.WorkloadActorRole_WORKLOAD_ACTOR_ROLE_SUBSCRIBED_CONSUMER}},
+		Actions: []*remotev1.ActorAction{
+			{Kind: &remotev1.ActorAction_Open{Open: reader}},
+			// when to stop and whether to record errors: no record, no value and no error policy is on the request
+			{Kind: &remotev1.ActorAction_PollNative{PollNative: &remotev1.ActorPollNative{Actor: "reader", Mode: remotev1.ActorPollMode_ACTOR_POLL_MODE_CONTAINS_VALUE, Value: "v", TimeoutMillis: 5000}}},
+			{Kind: &remotev1.ActorAction_Close{Close: reader}},
+		}})
+	statement := func(answer *remotev1.PolledAnswer) *remotev1.ScenarioAssertion {
+		return &remotev1.ScenarioAssertion{Kind: &remotev1.ScenarioAssertion_ActionAnswer{ActionAnswer: &remotev1.ActionAnswerAssertion{Answers: []*remotev1.ActionAnswer{{
+			Action: ord(2), Answer: &remotev1.ActionAnswer_Polled{Polled: answer}}}}}}
+	}
+	contains := func(value string) *remotev1.PolledAnswer {
+		return &remotev1.PolledAnswer{Delivery: &remotev1.PolledAnswer_Contains{Contains: value}}
+	}
+	listOffset := &remotev1.ScenarioAssertion{Kind: &remotev1.ScenarioAssertion_ActionAnswer{ActionAnswer: &remotev1.ActionAnswerAssertion{Answers: []*remotev1.ActionAnswer{{
+		Action: ord(2), Answer: &remotev1.ActionAnswer_ListOffset{ListOffset: 1}}}}}}
+	with := func(name string, assertions ...*remotev1.ScenarioAssertion) *remotev1.ScenarioDefinition {
+		d := scenarioDefinition(name)
+		d.Workload = base.Workload
+		d.Assertions = assertions
+		return d
+	}
+	for why, definition := range map[string]*remotev1.ScenarioDefinition{
+		"no statement":                                    with("c275-none"),
+		"another kind of answer":                          with("c275-kind", listOffset),
+		"a statement that disagrees with the stop value":  with("c275-stop", statement(contains("other"))),
+		"two statements for one operation":                with("c275-twice", statement(contains("v")), statement(contains("v"))),
+		"errors permitted by a request that records none": with("c275-errors", statement(&remotev1.PolledAnswer{Delivery: &remotev1.PolledAnswer_Contains{Contains: "v"}, Errors: remotev1.PollErrorPolicy_POLL_ERROR_POLICY_ANY})),
+	} {
+		_, err := f.scenarios().ValidateScenario(f.h.principal(), &remotev1.ValidateScenarioRequest{Definition: definition, RequiredFeatures: withContract(features)})
+		if err == nil {
+			t.Fatalf("%s was admitted", why)
+		}
+		mustBeRefusedWith(t, err, remotev1.ErrorKind_ERROR_KIND_INVALID_ARGUMENT)
+	}
+	if _, err := f.scenarios().ValidateScenario(f.h.principal(), &remotev1.ValidateScenarioRequest{Definition: with("c275-ok", statement(&remotev1.PolledAnswer{Delivery: &remotev1.PolledAnswer_Contains{Contains: "v"}, Errors: remotev1.PollErrorPolicy_POLL_ERROR_POLICY_UNSPECIFIED})), RequiredFeatures: withContract(features)}); err != nil {
+		t.Fatalf("a definition that states what the poll must have returned is valid: %v", err)
+	}
+}
