@@ -11197,7 +11197,7 @@ class HostContractTest {
         consumer.opened(open.getOpenId());
         // the message carries configuration only: no field of it states an answer, a record or an offset the experiment expects
         assertThat(RemoteProto.BindingActor.getDescriptor().getFields()).extracting(com.google.protobuf.Descriptors.FieldDescriptor::getName)
-                .containsExactlyInAnyOrder("id", "group", "transactional_id", "input_topic", "instance_id", "role");
+                .containsExactlyInAnyOrder("id", "group", "transactional_id", "input_topic", "instance_id", "role", "cooperative");
         // the run is performed to its end by a consumer that acknowledges what it was handed, so the open is not left dangling
         serve(consumer, new java.util.HashMap<>(), invoke -> {
             if (!invoke.getRequest().hasProduce()) return null;
@@ -11229,6 +11229,36 @@ class HostContractTest {
         assertThat(open.getActorsList()).extracting(RemoteProto.BindingActor::getId).containsExactly("writer", "member", "lookup");
         assertThat(open.getActorsList()).extracting(RemoteProto.BindingActor::getRole).containsExactly(RemoteProto.WorkloadActorRole.WORKLOAD_ACTOR_ROLE_PRODUCER,
                 RemoteProto.WorkloadActorRole.WORKLOAD_ACTOR_ROLE_CONSUMER, RemoteProto.WorkloadActorRole.WORKLOAD_ACTOR_ROLE_WIRE);
+        consumer.ack(open.getOpenId(), 1);
+        backend.last().request();
+        consumer.opened(open.getOpenId());
+        serve(consumer, new java.util.HashMap<>(), invoke -> {
+            if (!invoke.getRequest().hasProduce()) return null;
+            var produce = invoke.getRequest().getProduce();
+            boolean second = produce.getRecords(0).getValue().equals("b");
+            var record = second ? sent("audit", 1, 0, null, "b") : sent("t", 0, 0, null, "a");
+            return RemoteProto.ActorCompletionReport.newBuilder().addOperationReceipts(producedReceipt(0, "writer", record).setAction(invoke.getAction())).build();
+        });
+        assertThat(RUNS.isRunPass(awaitTerminal(id))).isTrue();
+    }
+
+    @Test
+    void c283_aRemoteBindingIsToldWhetherEachMemberRebalancesCooperativelySoThatItCreatesTheMemberThePlanDeclares() {
+        var declaration = RemoteProto.BindingDeclaration.newBuilder().addOperations("open").addOperations("produce").addOperations("close")
+                .setImplementationName("consumer-client").setImplementationVersion("1.0.0");
+        var definition = multiTopicDefinition("c283", "audit");
+        var plan = definition.getWorkloadBuilder().getActorPlanBuilder();
+        plan.addActors(RemoteProto.WorkloadActor.newBuilder().setId("eager").setRole(RemoteProto.WorkloadActorRole.WORKLOAD_ACTOR_ROLE_CONSUMER).setGroup("billing"));
+        plan.addActors(RemoteProto.WorkloadActor.newBuilder().setId("cooperative").setRole(RemoteProto.WorkloadActorRole.WORKLOAD_ACTOR_ROLE_CONSUMER).setGroup("billing").setCooperative(true));
+        for (var other : List.of("eager", "cooperative")) {
+            plan.addActions(RemoteProto.ActorAction.newBuilder().setOpen(RemoteProto.ActorRef.newBuilder().setActor(other)));
+            plan.addActions(RemoteProto.ActorAction.newBuilder().setClose(RemoteProto.ActorRef.newBuilder().setActor(other)));
+        }
+        String id = createBound("cooperative-" + java.util.UUID.randomUUID(), definition.build(), declaration);
+        var consumer = attach(id, 1, "process-1");
+        consumer.next(RemoteProto.BindingHostMessage.BodyCase.ATTACHED);
+        var open = consumer.next(RemoteProto.BindingHostMessage.BodyCase.OPEN).getOpen();
+        assertThat(open.getActorsList()).extracting(RemoteProto.BindingActor::getCooperative).containsExactly(false, false, true);
         consumer.ack(open.getOpenId(), 1);
         backend.last().request();
         consumer.opened(open.getOpenId());
