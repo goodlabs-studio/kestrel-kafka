@@ -278,11 +278,17 @@ var consumerEquivalents = []consumerEquivalent{
 	{"direct-consumer-retention-shifted-offsets", directRetention, rb.ReportsShiftedOffsets, false},
 	{"group-member-lifecycle", groupMemberLifecycle, rb.ConsumerHonest, false},
 	{"group-member-lifecycle-unreported", groupMemberLifecycle, rb.ConsumerHonest, true},
+	// the exact Produce request over raw protocol frames, beside the application's own publisher and a read of the log
+	{"wire-produce-replica-shortfall", replicaShortfall, rb.ConsumerHonest, false},
+	{"wire-produce-replica-shortfall-unreported", replicaShortfall, rb.ConsumerHonest, true},
+	{"wire-produce-duplicate-sequence", duplicateSequence, rb.ConsumerHonest, false},
+	{"wire-produce-duplicate-sequence-unreported", duplicateSequence, rb.ConsumerHonest, true},
 }
 
 // laneStoryNotCompared are the runs of a consumer that reports nothing of what it did (the lane story before the same INVALID verdict differs by a checkpoint).
 var laneStoryNotCompared = map[string]bool{"coordinator-discovery-unreported": true, "acknowledged-durability-unreported": true, "metadata-produce-fetch-roundtrip-unreported": true,
-	"request-triggered-leader-move-unreported": true, "leader-move-retry-unreported": true, "direct-consumer-retention-unreported": true, "group-member-lifecycle-unreported": true}
+	"request-triggered-leader-move-unreported": true, "leader-move-retry-unreported": true, "direct-consumer-retention-unreported": true, "group-member-lifecycle-unreported": true,
+	"wire-produce-replica-shortfall-unreported": true, "wire-produce-duplicate-sequence-unreported": true}
 
 func TestEquivalence_TheGoRemoteBindingIsJudgedLikeTheJavaLocalBinding(t *testing.T) {
 	s := connect(t)

@@ -113,7 +113,12 @@ class RemoteBindingEquivalenceTest {
             new Case("direct-consumer-retention-skips-the-poll", ConsumerBindingWorkflowTest.RETENTION, consumer(ConsumerClientBinding.Defect.SKIPS_THE_POLL)),
             new Case("direct-consumer-retention-shifted-offsets", ConsumerBindingWorkflowTest.RETENTION, consumer(ConsumerClientBinding.Defect.REPORTS_SHIFTED_OFFSETS)),
             new Case("group-member-lifecycle", ConsumerBindingWorkflowTest.LIFECYCLE, consumer(ConsumerClientBinding.Defect.NONE)),
-            new Case("group-member-lifecycle-unreported", ConsumerBindingWorkflowTest.LIFECYCLE, () -> new UnreportingBinding(new ConsumerClientBinding(ConsumerClientBinding.Defect.NONE))));
+            new Case("group-member-lifecycle-unreported", ConsumerBindingWorkflowTest.LIFECYCLE, () -> new UnreportingBinding(new ConsumerClientBinding(ConsumerClientBinding.Defect.NONE))),
+            // The exact Produce request over raw protocol frames on the connection to the leader, beside the application's own publisher and a read of the log.
+            new Case("wire-produce-replica-shortfall", ConsumerBindingWorkflowTest.SHORTFALL, consumer(ConsumerClientBinding.Defect.NONE)),
+            new Case("wire-produce-replica-shortfall-unreported", ConsumerBindingWorkflowTest.SHORTFALL, () -> new UnreportingBinding(new ConsumerClientBinding(ConsumerClientBinding.Defect.NONE))),
+            new Case("wire-produce-duplicate-sequence", ConsumerBindingWorkflowTest.DUPLICATE, consumer(ConsumerClientBinding.Defect.NONE)),
+            new Case("wire-produce-duplicate-sequence-unreported", ConsumerBindingWorkflowTest.DUPLICATE, () -> new UnreportingBinding(new ConsumerClientBinding(ConsumerClientBinding.Defect.NONE))));
 
     private static java.util.function.Supplier<studio.goodlabs.kafka.kestrel.api.OperationBinding> consumer(ConsumerClientBinding.Defect defect) { return () -> new ConsumerClientBinding(defect); }
 
@@ -126,7 +131,7 @@ class RemoteBindingEquivalenceTest {
      */
     private static final java.util.Set<String> LANE_STORY_NOT_COMPARED = java.util.Set.of("coordinator-discovery-unreported", "acknowledged-durability-unreported",
             "metadata-produce-fetch-roundtrip-unreported", "request-triggered-leader-move-unreported", "leader-move-retry-unreported",
-            "direct-consumer-retention-unreported", "group-member-lifecycle-unreported");
+            "direct-consumer-retention-unreported", "group-member-lifecycle-unreported", "wire-produce-replica-shortfall-unreported", "wire-produce-duplicate-sequence-unreported");
 
     private static String partitionOffsetValue(int partition, long offset, String value) { return partition + "@" + offset + "=" + value; }
 

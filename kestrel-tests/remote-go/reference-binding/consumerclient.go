@@ -7,11 +7,14 @@ package referencebinding
 
 import (
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
+	"hash/crc32"
 	"sync"
 	"time"
 
+	"github.com/twmb/franz-go/pkg/kbin"
 	"github.com/twmb/franz-go/pkg/kerr"
 	"github.com/twmb/franz-go/pkg/kgo"
 	"github.com/twmb/franz-go/pkg/kmsg"
@@ -61,6 +64,7 @@ func (c *ConsumerClient) Binding() *Binding {
 	binding.Operations["commit_consumed"] = c.commitConsumed
 	binding.Operations["wire_connect"] = c.wireConnect
 	binding.Operations["wire_list_offset"] = c.wireListOffset
+	binding.Operations["wire_produce"] = c.wireProduce
 	return binding
 }
 
@@ -397,4 +401,69 @@ func (c *ConsumerClient) wireListOffset(_ context.Context, call *Call) (*remotev
 		}
 	}
 	return nil, fmt.Errorf("the ListOffsets response does not name partition %d", action.GetPartition())
+}
+
+// wireProduce sends one Produce request at the version it was handed, with one record, on the connection to the leader of the partition, and reports the error the
+// broker answered for the partition.
+func (c *ConsumerClient) wireProduce(_ context.Context, call *Call) (*remotev1.ActorCompletionReport, error) {
+	action := call.Action.GetWireProduce()
+	w, err := c.wireOfActor(action.GetActor())
+	if err != nil {
+		return nil, err
+	}
+	topic := call.Opened.Topic
+	if action.GetTopic() != "" {
+		topic = action.GetTopic()
+	}
+	request := kmsg.NewPtrProduceRequest()
+	request.SetVersion(int16(action.GetVersion()))
+	request.Acks, request.TimeoutMillis = -1, int32(action.GetTimeoutMillis())
+	t := kmsg.NewProduceRequestTopic()
+	t.Topic = topic
+	p := kmsg.NewProduceRequestTopicPartition()
+	p.Partition, p.Records = int32(action.GetPartition()), recordBatchOf(action.GetValue())
+	t.Partitions = []kmsg.ProduceRequestTopicPartition{p}
+	request.Topics = []kmsg.ProduceRequestTopic{t}
+	response, err := w.call(request, millis(action.GetTimeoutMillis()))
+	if err != nil {
+		return nil, err
+	}
+	for _, rt := range response.(*kmsg.ProduceResponse).Topics {
+		for _, rp := range rt.Partitions {
+			if rp.Partition == int32(action.GetPartition()) {
+				return &remotev1.ActorCompletionReport{WireResponses: []*remotev1.ActorWireObservation{{Action: call.Ref, Kind: remotev1.ActorWireKind_ACTOR_WIRE_KIND_PRODUCE,
+					ErrorCodes: []int32{int32(rp.ErrorCode)}}}}, nil
+			}
+		}
+	}
+	return nil, fmt.Errorf("the Produce response does not name partition %d", action.GetPartition())
+}
+
+// recordBatchOf is a version 2 record batch of one record with no key: the frame a Produce request carries, written as the protocol states it.
+func recordBatchOf(value string) []byte {
+	body := []byte{0}                  // record attributes
+	body = kbin.AppendVarlong(body, 0) // timestamp delta
+	body = kbin.AppendVarint(body, 0)  // offset delta
+	body = kbin.AppendVarint(body, -1) // no key
+	body = kbin.AppendVarint(body, int32(len(value)))
+	body = append(body, value...)
+	body = kbin.AppendVarint(body, 0) // no headers
+	record := kbin.AppendVarint(nil, int32(len(body)))
+	record = append(record, body...)
+	now := uint64(time.Now().UnixMilli())
+	tail := binary.BigEndian.AppendUint16(nil, 0)          // attributes
+	tail = binary.BigEndian.AppendUint32(tail, 0)          // last offset delta
+	tail = binary.BigEndian.AppendUint64(tail, now)        // first timestamp
+	tail = binary.BigEndian.AppendUint64(tail, now)        // max timestamp
+	tail = binary.BigEndian.AppendUint64(tail, ^uint64(0)) // producer id -1
+	tail = binary.BigEndian.AppendUint16(tail, 0xffff)     // producer epoch -1
+	tail = binary.BigEndian.AppendUint32(tail, ^uint32(0)) // base sequence -1
+	tail = binary.BigEndian.AppendUint32(tail, 1)          // one record
+	tail = append(tail, record...)
+	batch := binary.BigEndian.AppendUint64(nil, 0)                        // base offset
+	batch = binary.BigEndian.AppendUint32(batch, uint32(4+1+4+len(tail))) // length: leader epoch, magic, crc and the rest
+	batch = binary.BigEndian.AppendUint32(batch, ^uint32(0))              // partition leader epoch -1
+	batch = append(batch, 2)                                              // magic
+	batch = binary.BigEndian.AppendUint32(batch, crc32.Checksum(tail, crc32.MakeTable(crc32.Castagnoli)))
+	return append(batch, tail...)
 }

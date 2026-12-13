@@ -1,0 +1,3 @@
+experiment produce.after-append-replica-shortfall 6
+digest sha-256:ce92b40c0270d5f8986df7c36237ab290edca790a328be0e7ac735227c889f35
+outcome INVALID

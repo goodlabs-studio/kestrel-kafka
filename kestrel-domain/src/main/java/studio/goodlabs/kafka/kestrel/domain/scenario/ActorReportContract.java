@@ -141,24 +141,34 @@ public final class ActorReportContract {
                 || ActorReadAdmission.supports(a) || incrementalConsumer(a) || lifecycleOnly(a)
                 // the outcome of a native Produce attempt, of a commit attempt, of a staged offset, of a stable offset fetch and of a producer's identity: each receipt is
                 // checked against its own request and the partitions the plan bound, and what became of the attempt is the definition's statement
-                || ProducerOutcomeAdmission.supports(a);
+                || ProducerOutcomeAdmission.supports(a)
+                // a window read for its whole interval against a named witness of the log: its receipt names that witness, which the request carries
+                || loggedWindow(a);
+    }
+
+    /** A values window that is compared with an independent witness of the log (named by the request); its receipt is the values the client read, keyed by that witness. */
+    private static boolean loggedWindow(Action a) {
+        return a instanceof ReadValuesWindow w && !w.logWitness().isEmpty();
     }
 
     /** The opening of a consumer or a discovery client and the pause of a fetch: performed, with no receipt family beyond completion by order. */
     private static boolean lifecycleOnly(Action a) {
-        return a instanceof OpenDirectConsumer || a instanceof OpenGroupConsumer || a instanceof OpenSubscription || a instanceof OpenDiscovery || a instanceof SetFetchPaused;
+        return a instanceof OpenDirectConsumer || a instanceof OpenGroupConsumer || a instanceof OpenSubscription || a instanceof OpenDiscovery || a instanceof OpenAbandonablePoll || a instanceof SetFetchPaused;
     }
 
     /** The native consumer's polls and commits, and the control-lane observations of a group member, whose receipts can be admitted on a prefix of the plan. */
     private static boolean incrementalConsumer(Action a) {
         return a instanceof PollRecords || a instanceof PollNative || a instanceof PollTopicRecords || a instanceof CommitConsumed || a instanceof CommitRecord || a instanceof NativeListOffset
-                || a instanceof AwaitAssignment || a instanceof BindPartition || a instanceof AwaitValues || a instanceof CheckRevocations || a instanceof ProcessOne || a instanceof FinalizedFeature;
+                || a instanceof AwaitAssignment || a instanceof BindPartition || a instanceof AwaitValues || a instanceof CheckRevocations || a instanceof ProcessOne || a instanceof FinalizedFeature
+                // the windows of a poll (a window joined after its own start), the readiness of a first Fetch, the reset of an abandoned poll and the discovery of a native client: each
+                // receipt is checked against its own request and, for a window, against the start before it, which a prefix of the plan carries
+                || a instanceof StartPollWindow || a instanceof JoinPollWindow || a instanceof AwaitDirectFetch || a instanceof ResetAbandonablePoll || a instanceof AwaitDiscovery;
     }
 
     private static boolean receiptRequired(Action a) {
-        return a instanceof AwaitAcks || incrementalConsumer(a) || ActorReadAdmission.supports(a) || a instanceof NoAcks || a instanceof Readback || a instanceof WireMetadata || ClientOperationAdmission.supports(a)
+        return a instanceof AwaitAcks || incrementalConsumer(a) && !(a instanceof StartPollWindow) || ActorReadAdmission.supports(a) || a instanceof NoAcks || a instanceof Readback || a instanceof WireMetadata || ClientOperationAdmission.supports(a)
                 || ActorWireAdmission.supports(a) || a instanceof PartitionedOffsetCommit || a instanceof PartitionedOffsetFetch
-                || a instanceof LookupCoordinator || a instanceof InitAtCoordinator || a instanceof BindGroupCoordinator || a instanceof BatchOffsetFetch || ProducerOutcomeAdmission.supports(a);
+                || a instanceof LookupCoordinator || a instanceof InitAtCoordinator || a instanceof BindGroupCoordinator || a instanceof BatchOffsetFetch || ProducerOutcomeAdmission.supports(a) || loggedWindow(a);
     }
 
     /**
@@ -196,7 +206,9 @@ public final class ActorReportContract {
         var consumer = new ArrayList<NativeConsumerReport.Receipt>();
         var outcomes = new ArrayList<ProducerOutcomeReport.Receipt>();
         var identities = new ArrayList<NativeProducerIdentityReport.Observation>();
+        var windows = new ArrayList<NamedLogReadReport.Read>();
         for (var report : reports) {
+            if (report instanceof NamedLogReadReport n) { windows.addAll(n.reads()); continue; }
             if (report instanceof ProducerOutcomeReport p) { outcomes.addAll(p.receipts()); continue; }
             if (report instanceof NativeProducerIdentityReport n) { identities.addAll(n.observations()); continue; }
             if (report instanceof NativeConsumerReport n) { consumer.addAll(n.receipts()); continue; }
@@ -216,6 +228,7 @@ public final class ActorReportContract {
         for (var receipt : consumer) if (!actions.containsKey(receipt.action())) throw new IllegalArgumentException("a native consumer receipt for '" + receipt.action() + "', which is not yet reached");
         var resolved = ControlLaneAdmission.validate(plan.topic(), inputs, actions, control, false);
         for (var receipt : outcomes) if (!actions.containsKey(receipt.action())) throw new IllegalArgumentException("a producer outcome receipt for '" + receipt.action() + "', which is not yet reached");
+        NamedLogReadAdmission.validate(plan.topic(), actions, windows);
         for (var observation : identities) if (!actions.containsKey(observation.action())) throw new IllegalArgumentException("a producer identity for '" + observation.action() + "', which is not yet reached");
         ProducerOutcomeAdmission.validate(plan.topic(), actions, outcomes.isEmpty() ? Optional.empty() : Optional.of(new ProducerOutcomeReport(outcomes)), identities, resolved);
         NativeConsumerAdmission.validate(actions, consumer.isEmpty() ? Optional.empty() : Optional.of(new NativeConsumerReport(consumer, Map.of())), false);
@@ -238,7 +251,7 @@ public final class ActorReportContract {
                 || operations.stream().anyMatch(r -> r.action().equals(action)) || wires.stream().anyMatch(r -> r.action().equals(action)) || offsets.stream().anyMatch(r -> r.action().equals(action))
                 || lookups.stream().anyMatch(r -> r.action().equals(action)) || inits.stream().anyMatch(r -> r.action().equals(action))
                 || bindings.stream().anyMatch(r -> r.action().equals(action)) || batches.stream().anyMatch(r -> r.action().equals(action))
-                || consumer.stream().anyMatch(r -> r.action().equals(action)) || outcomes.stream().anyMatch(r -> r.action().equals(action)) || identities.stream().anyMatch(r -> r.action().equals(action));
+                || consumer.stream().anyMatch(r -> r.action().equals(action)) || current.action() instanceof ReadValuesWindow w && windows.stream().anyMatch(r -> r.witness().equals(w.logWitness())) || outcomes.stream().anyMatch(r -> r.action().equals(action)) || identities.stream().anyMatch(r -> r.action().equals(action));
         if (receiptRequired(current.action()) && !has) throw new IllegalArgumentException("missing receipt for action '" + action + "'");
         if (!receiptRequired(current.action()) && has) throw new IllegalArgumentException("action '" + action + "' has no receipt family, yet a receipt was reported for it");
     }

@@ -57,6 +57,7 @@ final class BoundSession {
     private final List<studio.goodlabs.kafka.kestrel.domain.assertion.CoordinatorDiscoveryReport.GroupBinding> bindings = new ArrayList<>();
     private final List<studio.goodlabs.kafka.kestrel.domain.assertion.BatchOffsetFetchReport.Receipt> batches = new ArrayList<>();
     private final List<studio.goodlabs.kafka.kestrel.domain.assertion.NativeConsumerReport.Receipt> consumer = new ArrayList<>();
+    private final List<studio.goodlabs.kafka.kestrel.domain.assertion.NamedLogReadReport.Read> windows = new ArrayList<>();
     private final List<studio.goodlabs.kafka.kestrel.domain.assertion.ProducerOutcomeReport.Receipt> outcomes = new ArrayList<>();
     private final List<studio.goodlabs.kafka.kestrel.domain.assertion.NativeProducerIdentityReport.Observation> identities = new ArrayList<>();
     private volatile boolean cancelRequested;
@@ -121,8 +122,7 @@ final class BoundSession {
                 // A receipt answers its own action and nothing else: the families that can be admitted one action at a time are the observations of the control
                 // lane (acknowledgments, quiet intervals, a member's assignment, values and revocations), the reads, the polls and commits of a native consumer,
                 // the receipts of the operations that send records and the answers of the exact requests.
-                if (fragment.getCompletedCount() > 0 || fragment.getCoordinatorsCount() > 0 || fragment.getLogsCount() > 0
-                        || !onlyExactMetadata(fragment))
+                if (fragment.getCompletedCount() > 0 || fragment.getCoordinatorsCount() > 0 || !onlyExactMetadata(fragment))
                     return "a receipt carries only the typed receipt of its own action; a completion is the host's to assemble";
                 var newControl = ControlLaneReports.domain(fragment).map(ControlLaneReport::receipts).orElse(List.of());
                 var newReads = ActorReadReports.domain(wirePlan, fragment).map(ActorReadReport::reads).orElse(List.of());
@@ -138,6 +138,11 @@ final class BoundSession {
                     for (var r : newCoordinators.inits()) if (!r.action().equals(id)) return "a coordinator Init receipt for '" + r.action() + "' was reported as the receipt of '" + id + "'";
                     for (var r : newCoordinators.groupBindings()) if (!r.action().equals(id)) return "a group binding receipt for '" + r.action() + "' was reported as the receipt of '" + id + "'";
                 }
+                var newWindows = NamedLogReadReports.decode(wirePlan, fragment).map(studio.goodlabs.kafka.kestrel.domain.assertion.NamedLogReadReport::reads).orElse(List.of());
+                var invoked = plan.actions().stream().filter(p -> p.id().equals(id)).findFirst().map(studio.goodlabs.kafka.kestrel.domain.scenario.PlannedAction::action).orElse(null);
+                for (var r : newWindows)
+                    if (!(invoked instanceof studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload.ReadValuesWindow w && w.logWitness().equals(r.witness())))
+                        return "a window read for '" + r.witness() + "' was reported as the receipt of '" + id + "'";
                 var newOutcomes = ProducerOutcomeReports.domain(fragment).map(studio.goodlabs.kafka.kestrel.domain.assertion.ProducerOutcomeReport::receipts).orElse(List.of());
                 for (var r : newOutcomes) if (!r.action().equals(id)) return "a producer outcome receipt for '" + r.action() + "' was reported as the receipt of '" + id + "'";
                 var newIdentities = ProducerOutcomeReports.identities(fragment).map(studio.goodlabs.kafka.kestrel.domain.assertion.NativeProducerIdentityReport::observations).orElse(List.of());
@@ -177,6 +182,9 @@ final class BoundSession {
                 var allBindings = new ArrayList<>(bindings);
                 if (newCoordinators != null) { allLookups.addAll(newCoordinators.lookups()); allInits.addAll(newCoordinators.inits()); allBindings.addAll(newCoordinators.groupBindings()); }
                 if (!allLookups.isEmpty() || !allInits.isEmpty() || !allBindings.isEmpty()) all.add(new studio.goodlabs.kafka.kestrel.domain.assertion.CoordinatorDiscoveryReport(allLookups, allInits, allBindings));
+                var allWindows = new ArrayList<>(windows);
+                allWindows.addAll(newWindows);
+                if (!allWindows.isEmpty()) all.add(new studio.goodlabs.kafka.kestrel.domain.assertion.NamedLogReadReport(allWindows));
                 var allOutcomes = new ArrayList<>(outcomes);
                 allOutcomes.addAll(newOutcomes);
                 if (!allOutcomes.isEmpty()) all.add(new studio.goodlabs.kafka.kestrel.domain.assertion.ProducerOutcomeReport(allOutcomes));
@@ -196,6 +204,7 @@ final class BoundSession {
                 offsets.addAll(newOffsets);
                 if (newCoordinators != null) { lookups.addAll(newCoordinators.lookups()); inits.addAll(newCoordinators.inits()); bindings.addAll(newCoordinators.groupBindings()); }
                 batches.addAll(newBatches);
+                windows.addAll(newWindows);
                 outcomes.addAll(newOutcomes);
                 identities.addAll(newIdentities);
                 return null;
@@ -208,7 +217,7 @@ final class BoundSession {
     /** Whether the only actor observations a receipt carries are exact Metadata answers: the one protocol family a binding can be handed. */
     private static boolean onlyExactMetadata(RemoteProto.ActorCompletionReport fragment) {
         for (var observation : fragment.getActorsList())
-            if (!observation.toBuilder().clearActor().clearWireMetadata().clearNativePolls().clearTopicPolls().clearCompletedCommit().clearCommittedRecords().clearNativeListOffsets().clearPartitionedOffsets().clearCoordinatorLookups().clearCoordinatorInits().clearGroupBindings().clearBatchOffsets().clearProduceAttempts().clearCommitAttempts().clearStagedOffsets().clearStableOffsets().clearNativeProducerIdentities().build().equals(RemoteProto.ActorObservation.getDefaultInstance())) return false;
+            if (!observation.toBuilder().clearActor().clearWireMetadata().clearNativePolls().clearTopicPolls().clearCompletedCommit().clearCommittedRecords().clearNativeListOffsets().clearPartitionedOffsets().clearCoordinatorLookups().clearCoordinatorInits().clearGroupBindings().clearBatchOffsets().clearProduceAttempts().clearCommitAttempts().clearStagedOffsets().clearStableOffsets().clearNativeProducerIdentities().clearPollWindows().clearFetchStarts().clearResetPolls().clearDiscovery().build().equals(RemoteProto.ActorObservation.getDefaultInstance())) return false;
         return true;
     }
 
@@ -225,6 +234,7 @@ final class BoundSession {
             if (!lookups.isEmpty() || !inits.isEmpty() || !bindings.isEmpty()) all.add(new studio.goodlabs.kafka.kestrel.domain.assertion.CoordinatorDiscoveryReport(lookups, inits, bindings));
             if (!batches.isEmpty()) all.add(new studio.goodlabs.kafka.kestrel.domain.assertion.BatchOffsetFetchReport(batches));
             if (!consumer.isEmpty()) all.add(new studio.goodlabs.kafka.kestrel.domain.assertion.NativeConsumerReport(consumer, java.util.Map.of()));
+            if (!windows.isEmpty()) all.add(new studio.goodlabs.kafka.kestrel.domain.assertion.NamedLogReadReport(windows));
             if (!outcomes.isEmpty()) all.add(new studio.goodlabs.kafka.kestrel.domain.assertion.ProducerOutcomeReport(outcomes));
             if (!identities.isEmpty()) all.add(new studio.goodlabs.kafka.kestrel.domain.assertion.NativeProducerIdentityReport(identities));
             return List.copyOf(all);

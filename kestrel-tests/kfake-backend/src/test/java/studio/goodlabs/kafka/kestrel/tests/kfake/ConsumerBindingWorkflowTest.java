@@ -47,7 +47,10 @@ class ConsumerBindingWorkflowTest {
     static final Catalogue.Reference RETENTION = new Catalogue.Reference("fetch.retention-reset-policy", "5");
     /** A member of a consumer group that consumes, commits and leaves. */
     static final Catalogue.Reference LIFECYCLE = new Catalogue.Reference("consumer.native-classic-lifecycle", "3");
-    private static final List<Catalogue.Reference> RECIPES = List.of(RETENTION, LIFECYCLE);
+    /** An exact Produce request refused by the broker after it was applied, on the connection to the leader, beside the application's own publisher and a read of the log. */
+    static final Catalogue.Reference SHORTFALL = new Catalogue.Reference("produce.after-append-replica-shortfall", "6");
+    static final Catalogue.Reference DUPLICATE = new Catalogue.Reference("produce.duplicate-sequence-relay", "4");
+    private static final List<Catalogue.Reference> RECIPES = List.of(RETENTION, LIFECYCLE, SHORTFALL, DUPLICATE);
 
     private static ExecutionTarget target(SidecarProcess sidecar) { return new ExecutionTarget("kfake", Map.of("address", sidecar.address())); }
 

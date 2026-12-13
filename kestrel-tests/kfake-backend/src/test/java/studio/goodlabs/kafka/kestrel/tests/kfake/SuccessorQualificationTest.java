@@ -79,7 +79,8 @@ class SuccessorQualificationTest {
      * The catalogue recipes whose read, poll, commit or exact-wire operations a real consumer application has performed (#525, S21). Listing one here is a claim that is
      * held to the same standard as a successor: a recorded run that passed and a recorded run that did not, each produced by the Java binding and the Go binding.
      */
-    private static final List<Catalogue.Reference> CONSUMER_BOUND = List.of(ConsumerBindingWorkflowTest.RETENTION, ConsumerBindingWorkflowTest.LIFECYCLE);
+    private static final List<Catalogue.Reference> CONSUMER_BOUND = List.of(ConsumerBindingWorkflowTest.RETENTION, ConsumerBindingWorkflowTest.LIFECYCLE,
+            ConsumerBindingWorkflowTest.SHORTFALL, ConsumerBindingWorkflowTest.DUPLICATE);
 
     @Test void everyRecipeAConsumerApplicationPerformsForItsPollsReadsCommitsAndWireRequestsIsQualifiedByARecordedPositiveAndNegativeRunOnBothSurfaces() throws IOException {
         var runs = recordedRuns();

@@ -160,4 +160,33 @@ class ActorReportAdmitTest {
         assertThrows(IllegalArgumentException.class, () -> ActorReportContract.admit(plan, attempt, List.of(outcome.apply("another", true))), "an attempt at another topic than the request addressed");
         assertThrows(IllegalArgumentException.class, () -> ActorReportContract.admit(plan, ActionId.legacy(1), List.of(outcome.apply("t", true))), "an outcome for an action that has none");
     }
+    /** A poll window is admitted when it is joined: its receipt names its own start, which a prefix of the plan carries, and covers at least the interval it was started for (#525, S21). */
+    @Test void aPollWindowIsAdmittedWhenItIsJoinedForItsOwnStartAndItsWholeIntervalAndRefusedOtherwise() {
+        var plan = PlanBuilder.legacy("t", List.of(ActorWorkload.Actor.subscribedConsumer("r")), List.of(new ActorWorkload.Open("r"), new ActorWorkload.StartPollWindow("r", 4000),
+                new ActorWorkload.JoinPollWindow("r"), new ActorWorkload.Close("r")));
+        var start = ActionId.legacy(2);
+        var join = ActionId.legacy(3);
+        assertTrue(ActorReportContract.admitsIncrementally(new ActorWorkload.StartPollWindow("r", 4000)));
+        assertTrue(ActorReportContract.admitsIncrementally(new ActorWorkload.JoinPollWindow("r")));
+        java.util.function.BiFunction<ActionId, Long, WorkloadObservations> window = (from, elapsed) -> new studio.goodlabs.kafka.kestrel.domain.assertion.NativeConsumerReport(List.of(
+                new studio.goodlabs.kafka.kestrel.domain.assertion.NativeConsumerReport.Window("r", join, from, elapsed, 3)), java.util.Map.of());
+        assertDoesNotThrow(() -> ActorReportContract.admit(plan, start, List.of()), "the start of a window has no receipt of its own");
+        assertDoesNotThrow(() -> ActorReportContract.admit(plan, join, List.of(window.apply(start, 4000L))));
+        assertThrows(IllegalArgumentException.class, () -> ActorReportContract.admit(plan, join, List.of()), "a window that was never joined");
+        assertThrows(IllegalArgumentException.class, () -> ActorReportContract.admit(plan, join, List.of(window.apply(start, 3999L))), "a window shorter than the interval it was started for");
+        assertThrows(IllegalArgumentException.class, () -> ActorReportContract.admit(plan, join, List.of(window.apply(ActionId.legacy(1), 4000L))), "a window that names another action as its start");
+    }
+    /** A window compared with a named witness of the log reports the values it read for that witness; it is admitted when it is read for its whole interval, whatever it saw (#525, S21). */
+    @Test void aWindowAgainstANamedLogWitnessIsAdmittedForItsOwnWitnessAndItsWholeIntervalWhateverItSawAndRefusedOtherwise() {
+        var window = new ActorWorkload.ReadValuesWindow(0, ReadIsolation.READ_UNCOMMITTED, 4000, "durable");
+        var plan = PlanBuilder.legacy("t", List.of(ActorWorkload.Actor.producer("w", 1)), List.of(new ActorWorkload.Open("w"), window, new ActorWorkload.Close("w")));
+        var read = ActionId.legacy(2);
+        assertTrue(ActorReportContract.admitsIncrementally(window));
+        java.util.function.BiFunction<String, Long, WorkloadObservations> report = (witness, elapsed) -> new studio.goodlabs.kafka.kestrel.domain.assertion.NamedLogReadReport(List.of(
+                new studio.goodlabs.kafka.kestrel.domain.assertion.NamedLogReadReport.Read(witness, new studio.goodlabs.kafka.kestrel.domain.kafka.TopicPartition("t", 0), ReadIsolation.READ_UNCOMMITTED, elapsed, List.of("a"))));
+        assertDoesNotThrow(() -> ActorReportContract.admit(plan, read, List.of(report.apply("durable", 4000L))));
+        assertThrows(IllegalArgumentException.class, () -> ActorReportContract.admit(plan, read, List.of()), "a window that was never reported");
+        assertThrows(IllegalArgumentException.class, () -> ActorReportContract.admit(plan, read, List.of(report.apply("durable", 3999L))), "a window read for less than its interval");
+        assertThrows(IllegalArgumentException.class, () -> ActorReportContract.admit(plan, read, List.of(report.apply("another", 4000L))), "a read for a witness the plan does not name");
+    }
 }

@@ -27,6 +27,11 @@ import org.apache.kafka.common.KafkaException;
 import org.apache.kafka.common.TopicPartition;
 import org.apache.kafka.common.message.ListOffsetsRequestData;
 import org.apache.kafka.common.message.MetadataResponseData;
+import org.apache.kafka.common.message.ProduceRequestData;
+import org.apache.kafka.common.record.MemoryRecords;
+import org.apache.kafka.common.record.SimpleRecord;
+import org.apache.kafka.common.requests.ProduceRequest;
+import org.apache.kafka.common.requests.ProduceResponse;
 import org.apache.kafka.common.protocol.ApiKeys;
 import org.apache.kafka.common.protocol.Errors;
 import org.apache.kafka.common.requests.ListOffsetsRequest;
@@ -37,10 +42,13 @@ import org.apache.kafka.common.IsolationLevel;
 import org.apache.kafka.common.serialization.ByteArrayDeserializer;
 import org.apache.kafka.common.serialization.ByteArraySerializer;
 import studio.goodlabs.kafka.kestrel.api.OperationBinding;
+import studio.goodlabs.kafka.kestrel.domain.assertion.ActorReadReport;
 import studio.goodlabs.kafka.kestrel.domain.assertion.ActorWireReport;
 import studio.goodlabs.kafka.kestrel.domain.assertion.ClientOperationReport;
 import studio.goodlabs.kafka.kestrel.domain.assertion.ControlLaneReport;
+import studio.goodlabs.kafka.kestrel.domain.assertion.NamedLogReadReport;
 import studio.goodlabs.kafka.kestrel.domain.assertion.NativeConsumerReport;
+import studio.goodlabs.kafka.kestrel.domain.assertion.ProducerOutcomeReport;
 import studio.goodlabs.kafka.kestrel.domain.assertion.WorkloadObservations;
 import studio.goodlabs.kafka.kestrel.domain.cluster.BootstrapEndpoints;
 import studio.goodlabs.kafka.kestrel.domain.compatibility.ClientProfile;
@@ -69,7 +77,15 @@ final class ConsumerClientBinding implements OperationBinding {
     @Override public Capabilities capabilities() {
         return Capabilities.performing(ActorWorkload.Open.class, ActorWorkload.Close.class, ActorWorkload.Metadata.class, ActorWorkload.Produce.class,
                 ActorWorkload.OpenDirectConsumer.class, ActorWorkload.PollRecords.class, ActorWorkload.AwaitValues.class, ActorWorkload.CommitConsumed.class,
-                ActorWorkload.WireConnect.class, ActorWorkload.WireListOffset.class);
+                ActorWorkload.WireConnect.class, ActorWorkload.WireListOffset.class, ActorWorkload.WireProduce.class, ActorWorkload.ProduceAttempt.class,
+                ActorWorkload.ReadValuesWindow.class, ActorWorkload.Readback.class);
+    }
+
+    /** The Java client has no setting for a minimum interval between metadata refreshes: a plan that declares one is not performed faithfully, so it is refused and never run. */
+    @Override public java.util.Optional<String> unsupported(studio.goodlabs.kafka.kestrel.domain.scenario.OperationRequest request, studio.goodlabs.kafka.kestrel.api.ExecutionTarget target) {
+        for (var actor : request.plan().actors())
+            if (actor.metadataMinAgeMillis() != 0) return java.util.Optional.of("the consumer client cannot state a minimum metadata refresh age (actor " + actor.id() + "): the Java client has no such setting");
+        return OperationBinding.super.unsupported(request, target);
     }
 
     @Override public Session open(ActorWorkload plan, BootstrapEndpoints endpoints, BindingContext context) { return new Run(plan, endpoints.asBootstrapServers()); }
@@ -85,6 +101,9 @@ final class ConsumerClientBinding implements OperationBinding {
         private final List<NativeConsumerReport.Receipt> polls = new ArrayList<>();
         private final List<ControlLaneReport.Receipt> control = new ArrayList<>();
         private final List<ActorWireReport.Response> responses = new ArrayList<>();
+        private final List<ProducerOutcomeReport.Receipt> outcomes = new ArrayList<>();
+        private final List<NamedLogReadReport.Read> windows = new ArrayList<>();
+        private final List<ActorReadReport.Read> reads = new ArrayList<>();
 
         Run(ActorWorkload plan, String bootstrap) { this.plan = plan; this.bootstrap = bootstrap; }
 
@@ -99,6 +118,10 @@ final class ConsumerClientBinding implements OperationBinding {
             else if (inputs instanceof ActorWorkload.CommitConsumed commit) commit(id, commit);
             else if (inputs instanceof ActorWorkload.WireConnect connect) connect(connect);
             else if (inputs instanceof ActorWorkload.WireListOffset ask) listOffset(id, ask);
+            else if (inputs instanceof ActorWorkload.WireProduce produce) wireProduce(id, produce);
+            else if (inputs instanceof ActorWorkload.ProduceAttempt attempt) attempt(id, attempt);
+            else if (inputs instanceof ActorWorkload.ReadValuesWindow window) window(window);
+            else if (inputs instanceof ActorWorkload.Readback readback) reads.add(new ActorReadReport.Read(id, ActorReadReport.Kind.READBACK, readback.isolation(), 0, readTopic(readback.isolation())));
             else throw new UnsupportedOperationException(inputs.getClass().getSimpleName());
         }
 
@@ -249,12 +272,83 @@ final class ConsumerClientBinding implements OperationBinding {
                     offset >= 0 ? OptionalLong.of(offset) : OptionalLong.empty()));
         }
 
+        /** One Produce request at the version it was handed, with one record, on the connection to the leader of the partition: the error the broker answered for the partition. */
+        private void wireProduce(ActionId id, ActorWorkload.WireProduce request) throws IOException {
+            var partition = new ProduceRequestData.PartitionProduceData().setIndex(request.partition())
+                    .setRecords(MemoryRecords.withRecords(org.apache.kafka.common.compress.Compression.NONE, new SimpleRecord(request.value().getBytes(StandardCharsets.UTF_8))));
+            var topic = new ProduceRequestData.TopicProduceData().setName(plan.topicOf(request.topic())).setPartitionData(List.of(partition));
+            var data = new ProduceRequestData().setAcks((short) -1).setTimeoutMs(request.timeoutMillis()).setTopicData(new ProduceRequestData.TopicProduceDataCollection(List.of(topic).iterator()));
+            var response = wires.get(request.actor()).call(ProduceResponse.class, ApiKeys.PRODUCE, (short) request.version(),
+                    new ProduceRequest.Builder((short) request.version(), (short) request.version(), data), request.timeoutMillis());
+            var answered = response.data().responses().stream().flatMap(t -> t.partitionResponses().stream()).filter(p -> p.index() == request.partition()).findFirst()
+                    .orElseThrow(() -> new IOException("the Produce response does not name partition " + request.partition()));
+            responses.add(new ActorWireReport.Response(id, ActorWireReport.Kind.PRODUCE, List.of((int) answered.errorCode()), OptionalLong.empty()));
+        }
+
+        /** One native Produce, awaited for as long as the request allows (the client retries what it can, as it does): what the client reported, and nothing the experiment expects. */
+        private void attempt(ActionId id, ActorWorkload.ProduceAttempt request) {
+            var topic = request.topic().isEmpty() ? plan.topic() : request.topic();
+            int partition = ((ActorWorkload.Fixed) request.record().partition()).partition();
+            try {
+                producers.get(request.actor()).send(new ProducerRecord<>(topic, partition, null, request.record().value().getBytes(StandardCharsets.UTF_8))).get(request.timeoutMillis(), TimeUnit.MILLISECONDS);
+                outcomes.add(new ProducerOutcomeReport.Attempt(request.actor(), id, topic, partition, true, "", java.util.OptionalInt.empty(), false));
+            } catch (java.util.concurrent.ExecutionException failed) {
+                var cause = failed.getCause();
+                int code = cause instanceof KafkaException refusal ? Errors.forException(refusal).code() : -1;
+                outcomes.add(new ProducerOutcomeReport.Attempt(request.actor(), id, topic, partition, false, String.valueOf(cause), code > 0 ? java.util.OptionalInt.of(code) : java.util.OptionalInt.empty(), false));
+            } catch (java.util.concurrent.TimeoutException | InterruptedException expired) {
+                throw new IllegalStateException(expired);
+            }
+        }
+
+        /** The values a fresh consumer of the partition receives over the whole interval it is asked to read for, reported against the witness the request names. */
+        private void window(ActorWorkload.ReadValuesWindow request) {
+            var topic = request.topic().isEmpty() ? plan.topic() : request.topic();
+            var entity = new TopicPartition(topic, request.partition());
+            var config = common("window");
+            config.put(ConsumerConfig.ENABLE_AUTO_COMMIT_CONFIG, false);
+            config.put(ConsumerConfig.ISOLATION_LEVEL_CONFIG, request.isolation() == studio.goodlabs.kafka.kestrel.domain.state.ReadIsolation.READ_COMMITTED ? "read_committed" : "read_uncommitted");
+            var values = new ArrayList<String>();
+            long started = System.nanoTime();
+            try (var consumer = new KafkaConsumer<byte[], byte[]>(config, new ByteArrayDeserializer(), new ByteArrayDeserializer())) {
+                consumer.assign(List.of(entity));
+                consumer.seekToBeginning(List.of(entity));
+                long end = started + TimeUnit.MILLISECONDS.toNanos(request.durationMillis());
+                while (System.nanoTime() < end)
+                    for (var record : consumer.poll(Duration.ofNanos(Math.max(1, Math.min(end - System.nanoTime(), TimeUnit.MILLISECONDS.toNanos(200))))))
+                        values.add(new String(record.value(), StandardCharsets.UTF_8));
+            }
+            windows.add(new NamedLogReadReport.Read(request.logWitness(), new studio.goodlabs.kafka.kestrel.domain.kafka.TopicPartition(topic, request.partition()), request.isolation(), TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started), values));
+        }
+
+        /** What the application's own consumer receives from the start of every partition up to where the log ended when it looked. */
+        private List<ActorReadReport.ObservedRecord> readTopic(studio.goodlabs.kafka.kestrel.domain.state.ReadIsolation isolation) {
+            var config = common("readback");
+            config.put(ConsumerConfig.ENABLE_AUTO_COMMIT_CONFIG, false);
+            config.put(ConsumerConfig.ISOLATION_LEVEL_CONFIG, isolation == studio.goodlabs.kafka.kestrel.domain.state.ReadIsolation.READ_COMMITTED ? "read_committed" : "read_uncommitted");
+            var seen = new ArrayList<ActorReadReport.ObservedRecord>();
+            try (var consumer = new KafkaConsumer<byte[], byte[]>(config, new ByteArrayDeserializer(), new ByteArrayDeserializer())) {
+                var partitions = consumer.partitionsFor(plan.topic()).stream().map(p -> new TopicPartition(plan.topic(), p.partition())).toList();
+                consumer.assign(partitions);
+                consumer.seekToBeginning(partitions);
+                var ends = consumer.endOffsets(partitions);
+                long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
+                while (partitions.stream().anyMatch(p -> consumer.position(p) < ends.get(p)) && System.nanoTime() < deadline)
+                    consumer.poll(Duration.ofMillis(200)).forEach(r -> seen.add(new ActorReadReport.ObservedRecord(r.topic(), r.partition(), r.offset(),
+                            r.key() == null ? null : new String(r.key(), StandardCharsets.UTF_8), new String(r.value(), StandardCharsets.UTF_8))));
+            }
+            return seen;
+        }
+
         @Override public List<WorkloadObservations> reports() {
             var reports = new ArrayList<WorkloadObservations>();
             if (!sends.isEmpty()) reports.add(new ClientOperationReport(sends));
             if (!polls.isEmpty()) reports.add(new NativeConsumerReport(polls, Map.of()));
             if (!control.isEmpty()) reports.add(new ControlLaneReport(control));
             if (!responses.isEmpty()) reports.add(new ActorWireReport(responses));
+            if (!outcomes.isEmpty()) reports.add(new ProducerOutcomeReport(outcomes));
+            if (!windows.isEmpty()) reports.add(new NamedLogReadReport(windows));
+            if (!reads.isEmpty()) reports.add(new ActorReadReport(reads));
             return reports;
         }
 
