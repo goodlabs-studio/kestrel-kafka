@@ -143,4 +143,21 @@ class ActorReportAdmitTest {
     @Test void anUnknownActionIsRefused() {
         assertThrows(IllegalArgumentException.class, () -> ActorReportContract.admit(plan(), ActionId.legacy(99), List.of()));
     }
+    /**
+     * The outcome of a native Produce attempt is admitted as it is reported (#525, S21): the receipt must answer its own attempt, name the topic and partition the
+     * request addressed and never claim success from the client's own failure callback; whether the attempt had to succeed is the definition's statement.
+     */
+    @Test void aProduceAttemptsOutcomeIsAdmittedAsItIsReportedForItsOwnRequestWhateverBecameOfItAndRefusedWhenMalformedOrMissing() {
+        var plan = PlanBuilder.legacy("t", List.of(ActorWorkload.Actor.idempotentProducer("w")), List.of(new ActorWorkload.Open("w"),
+                new ActorWorkload.ProduceAttempt("w", new ActorWorkload.Record(new ActorWorkload.Fixed(0), "x"), 5000, 0), new ActorWorkload.Close("w")));
+        var attempt = ActionId.legacy(2);
+        assertTrue(ActorReportContract.admitsIncrementally(new ActorWorkload.ProduceAttempt("w", new ActorWorkload.Record(new ActorWorkload.Fixed(0), "x"), 5000, 0)));
+        java.util.function.BiFunction<String, Boolean, WorkloadObservations> outcome = (topic, succeeded) -> new studio.goodlabs.kafka.kestrel.domain.assertion.ProducerOutcomeReport(List.of(
+                new studio.goodlabs.kafka.kestrel.domain.assertion.ProducerOutcomeReport.Attempt("w", attempt, topic, 0, succeeded, succeeded ? "" : "boom", java.util.OptionalInt.empty(), false)));
+        assertDoesNotThrow(() -> ActorReportContract.admit(plan, attempt, List.of(outcome.apply("t", true))));
+        assertDoesNotThrow(() -> ActorReportContract.admit(plan, attempt, List.of(outcome.apply("t", false))), "a failed attempt is an honest observation");
+        assertThrows(IllegalArgumentException.class, () -> ActorReportContract.admit(plan, attempt, List.of()), "an attempt that was never reported is a skipped one");
+        assertThrows(IllegalArgumentException.class, () -> ActorReportContract.admit(plan, attempt, List.of(outcome.apply("another", true))), "an attempt at another topic than the request addressed");
+        assertThrows(IllegalArgumentException.class, () -> ActorReportContract.admit(plan, ActionId.legacy(1), List.of(outcome.apply("t", true))), "an outcome for an action that has none");
+    }
 }

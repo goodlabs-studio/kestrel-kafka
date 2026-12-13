@@ -138,7 +138,10 @@ public final class ActorReportContract {
                 || a instanceof LookupCoordinator || a instanceof InitAtCoordinator || a instanceof BindGroupCoordinator || a instanceof BatchOffsetFetch
                 // the data reads of every kind, the polls of a native consumer and its commits, and the group member's control-lane observations (#525, S21): none of
                 // them holds an expectation of its own receipt, so the receipt is admitted for its shape and identity the moment it is reported
-                || ActorReadAdmission.supports(a) || incrementalConsumer(a) || lifecycleOnly(a);
+                || ActorReadAdmission.supports(a) || incrementalConsumer(a) || lifecycleOnly(a)
+                // the outcome of a native Produce attempt, of a commit attempt, of a staged offset, of a stable offset fetch and of a producer's identity: each receipt is
+                // checked against its own request and the partitions the plan bound, and what became of the attempt is the definition's statement
+                || ProducerOutcomeAdmission.supports(a);
     }
 
     /** The opening of a consumer or a discovery client and the pause of a fetch: performed, with no receipt family beyond completion by order. */
@@ -155,7 +158,7 @@ public final class ActorReportContract {
     private static boolean receiptRequired(Action a) {
         return a instanceof AwaitAcks || incrementalConsumer(a) || ActorReadAdmission.supports(a) || a instanceof NoAcks || a instanceof Readback || a instanceof WireMetadata || ClientOperationAdmission.supports(a)
                 || ActorWireAdmission.supports(a) || a instanceof PartitionedOffsetCommit || a instanceof PartitionedOffsetFetch
-                || a instanceof LookupCoordinator || a instanceof InitAtCoordinator || a instanceof BindGroupCoordinator || a instanceof BatchOffsetFetch;
+                || a instanceof LookupCoordinator || a instanceof InitAtCoordinator || a instanceof BindGroupCoordinator || a instanceof BatchOffsetFetch || ProducerOutcomeAdmission.supports(a);
     }
 
     /**
@@ -191,7 +194,11 @@ public final class ActorReportContract {
         var bindings = new ArrayList<CoordinatorDiscoveryReport.GroupBinding>();
         var batches = new ArrayList<BatchOffsetFetchReport.Receipt>();
         var consumer = new ArrayList<NativeConsumerReport.Receipt>();
+        var outcomes = new ArrayList<ProducerOutcomeReport.Receipt>();
+        var identities = new ArrayList<NativeProducerIdentityReport.Observation>();
         for (var report : reports) {
+            if (report instanceof ProducerOutcomeReport p) { outcomes.addAll(p.receipts()); continue; }
+            if (report instanceof NativeProducerIdentityReport n) { identities.addAll(n.observations()); continue; }
             if (report instanceof NativeConsumerReport n) { consumer.addAll(n.receipts()); continue; }
             if (report instanceof CoordinatorDiscoveryReport c) { lookups.addAll(c.lookups()); inits.addAll(c.inits()); bindings.addAll(c.groupBindings()); continue; }
             if (report instanceof BatchOffsetFetchReport b) { batches.addAll(b.receipts()); continue; }
@@ -207,7 +214,10 @@ public final class ActorReportContract {
         for (var read : reads) if (!actions.containsKey(read.action())) throw new IllegalArgumentException("a read receipt for '" + read.action() + "', which is not yet reached");
         for (var receipt : operations) if (!actions.containsKey(receipt.action())) throw new IllegalArgumentException("an operation receipt for '" + receipt.action() + "', which is not yet reached");
         for (var receipt : consumer) if (!actions.containsKey(receipt.action())) throw new IllegalArgumentException("a native consumer receipt for '" + receipt.action() + "', which is not yet reached");
-        ControlLaneAdmission.validate(plan.topic(), inputs, actions, control, false);
+        var resolved = ControlLaneAdmission.validate(plan.topic(), inputs, actions, control, false);
+        for (var receipt : outcomes) if (!actions.containsKey(receipt.action())) throw new IllegalArgumentException("a producer outcome receipt for '" + receipt.action() + "', which is not yet reached");
+        for (var observation : identities) if (!actions.containsKey(observation.action())) throw new IllegalArgumentException("a producer identity for '" + observation.action() + "', which is not yet reached");
+        ProducerOutcomeAdmission.validate(plan.topic(), actions, outcomes.isEmpty() ? Optional.empty() : Optional.of(new ProducerOutcomeReport(outcomes)), identities, resolved);
         NativeConsumerAdmission.validate(actions, consumer.isEmpty() ? Optional.empty() : Optional.of(new NativeConsumerReport(consumer, Map.of())), false);
         ActorReadAdmission.validate(plan.topic(), actions, reads);
         ClientOperationAdmission.validate(plan.topic(), actions, control, operations);
@@ -228,7 +238,7 @@ public final class ActorReportContract {
                 || operations.stream().anyMatch(r -> r.action().equals(action)) || wires.stream().anyMatch(r -> r.action().equals(action)) || offsets.stream().anyMatch(r -> r.action().equals(action))
                 || lookups.stream().anyMatch(r -> r.action().equals(action)) || inits.stream().anyMatch(r -> r.action().equals(action))
                 || bindings.stream().anyMatch(r -> r.action().equals(action)) || batches.stream().anyMatch(r -> r.action().equals(action))
-                || consumer.stream().anyMatch(r -> r.action().equals(action));
+                || consumer.stream().anyMatch(r -> r.action().equals(action)) || outcomes.stream().anyMatch(r -> r.action().equals(action)) || identities.stream().anyMatch(r -> r.action().equals(action));
         if (receiptRequired(current.action()) && !has) throw new IllegalArgumentException("missing receipt for action '" + action + "'");
         if (!receiptRequired(current.action()) && has) throw new IllegalArgumentException("action '" + action + "' has no receipt family, yet a receipt was reported for it");
     }

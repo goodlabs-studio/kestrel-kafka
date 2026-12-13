@@ -173,6 +173,47 @@ func TestC277_aRemoteBindingPerformsAPollAndItsReceiptIsAdmittedForThatPollAlone
 	}), remotev1.RunOutcomeKind_RUN_OUTCOME_KIND_INVALID)
 }
 
+// S21: a remote binding that performs a native Produce attempt is handed the record to send and never what became of it; its outcome is admitted as it is
+// reported, for that attempt alone, and an outcome for another action or none at all is Invalid.
+func TestC281_aRemoteBindingPerformsANativeProduceAttemptAndItsOutcomeIsAdmittedForThatAttemptAloneAndNeverAsAnotherAttemptsOrAsNoneAtAll(t *testing.T) {
+	f := newFixture(t)
+	partitionZero := &remotev1.WorkloadPartition{Selector: &remotev1.WorkloadPartition_Fixed{Fixed: 0}}
+	d := scenarioDefinition("c281")
+	d.Workload = actorPlan(&remotev1.ActorWorkload{Topic: "t",
+		Actors: []*remotev1.WorkloadActor{{Id: "writer", Role: remotev1.WorkloadActorRole_WORKLOAD_ACTOR_ROLE_PRODUCER, MaxInflight: 1}},
+		Actions: []*remotev1.ActorAction{
+			{Kind: &remotev1.ActorAction_Open{Open: &remotev1.ActorRef{Actor: "writer"}}},
+			{Kind: &remotev1.ActorAction_ProduceAttempt{ProduceAttempt: &remotev1.ActorProduceAttempt{Actor: "writer", Record: &remotev1.ActorRecordInput{Partition: partitionZero, Value: "a"}, TimeoutMillis: 30000}}},
+			{Kind: &remotev1.ActorAction_Close{Close: &remotev1.ActorRef{Actor: "writer"}}},
+		}})
+	d.Assertions = []*remotev1.ScenarioAssertion{{Kind: &remotev1.ScenarioAssertion_ActionAnswer{ActionAnswer: &remotev1.ActionAnswerAssertion{
+		Answers: []*remotev1.ActionAnswer{{Action: ord(2), Answer: &remotev1.ActionAnswer_ProduceAttempt{ProduceAttempt: &remotev1.ProduceAttemptAnswer{
+			Outcome: remotev1.ProducerAttemptOutcome_PRODUCER_ATTEMPT_OUTCOME_SUCCESS}}}}}}}}
+	declaration := &remotev1.BindingDeclaration{Operations: []string{"open", "produce_attempt", "close"}, ImplementationName: "attempter", ImplementationVersion: "1.0.0"}
+	run := func(key string, observe func(*remotev1.BindingInvoke) *remotev1.ActorCompletionReport) *remotev1.Run {
+		id := f.createBound(t, key, d, declaration)
+		consumer := f.attachBound(t, id, 1, "process-1")
+		consumer.openAndServe(t, true)
+		consumer.serve(t, map[string]int{}, observe)
+		return f.awaitTerminal(t, id)
+	}
+	observed := func(i *remotev1.BindingInvoke, outcomeFor *remotev1.ActionRef) *remotev1.ActorCompletionReport {
+		if i.GetRequest().GetProduceAttempt() == nil {
+			return nil
+		}
+		if outcomeFor == nil {
+			outcomeFor = i.GetAction()
+		}
+		return &remotev1.ActorCompletionReport{Actors: []*remotev1.ActorObservation{{Actor: "writer", ProduceAttempts: []*remotev1.ActorProduceAttemptObservation{{Action: outcomeFor,
+			Topic: "t", Partition: 0, Succeeded: proto.Bool(true)}}}}}
+	}
+	if passed := run("c281-honest", func(i *remotev1.BindingInvoke) *remotev1.ActorCompletionReport { return observed(i, nil) }); !isRunPass(passed) {
+		t.Fatalf("an attempt whose outcome is its own passes: %v", passed.GetOutcome())
+	}
+	hasOutcome(t, run("c281-misattributed", func(i *remotev1.BindingInvoke) *remotev1.ActorCompletionReport { return observed(i, ord(1)) }), remotev1.RunOutcomeKind_RUN_OUTCOME_KIND_INVALID)
+	hasOutcome(t, run("c281-skipped", func(i *remotev1.BindingInvoke) *remotev1.ActorCompletionReport { return nil }), remotev1.RunOutcomeKind_RUN_OUTCOME_KIND_INVALID)
+}
+
 // S21 consumer qualification: a remote binding is told the configuration of its actors as an in-process binding is, so that it commits for the group the plan
 // declares and holds the transactional identity it declares; the message carries configuration and no expectation.
 func TestC276_aRemoteBindingIsToldTheConfigurationOfTheActorsItPerformsForAsInputsAndNeverWhatTheExperimentExpects(t *testing.T) {

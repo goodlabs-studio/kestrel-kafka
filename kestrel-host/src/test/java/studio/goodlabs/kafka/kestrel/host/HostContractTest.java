@@ -11090,6 +11090,42 @@ class HostContractTest {
     }
 
     @Test
+    void c281_aRemoteBindingPerformsANativeProduceAttemptAndItsOutcomeIsAdmittedForThatAttemptAloneAndNeverAsAnotherAttemptsOrAsNoneAtAll() {
+        var declaration = RemoteProto.BindingDeclaration.newBuilder().addOperations("open").addOperations("produce_attempt").addOperations("close")
+                .setImplementationName("attempter").setImplementationVersion("1.0.0");
+        var partitionZero = RemoteProto.WorkloadPartition.newBuilder().setFixed(0);
+        var plan = RemoteProto.ActorWorkload.newBuilder().setTopic("t")
+                .addActors(RemoteProto.WorkloadActor.newBuilder().setId("writer").setRole(RemoteProto.WorkloadActorRole.WORKLOAD_ACTOR_ROLE_PRODUCER).setMaxInflight(1))
+                .addActions(RemoteProto.ActorAction.newBuilder().setOpen(RemoteProto.ActorRef.newBuilder().setActor("writer")))
+                .addActions(RemoteProto.ActorAction.newBuilder().setProduceAttempt(RemoteProto.ActorProduceAttempt.newBuilder().setActor("writer")
+                        .setRecord(RemoteProto.ActorRecordInput.newBuilder().setValue("a").setPartition(partitionZero)).setTimeoutMillis(30000)))
+                .addActions(RemoteProto.ActorAction.newBuilder().setClose(RemoteProto.ActorRef.newBuilder().setActor("writer")));
+        var attempted = RemoteProto.ScenarioAssertion.newBuilder().setActionAnswer(RemoteProto.ActionAnswerAssertion.newBuilder().addAnswers(RemoteProto.ActionAnswer.newBuilder()
+                .setAction(ordinalRef(2)).setProduceAttempt(RemoteProto.ProduceAttemptAnswer.newBuilder().setOutcome(RemoteProto.ProducerAttemptOutcome.PRODUCER_ATTEMPT_OUTCOME_SUCCESS)))).build();
+        var definition = definition("c281").addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep())
+                .setWorkload(RemoteProto.WorkloadContract.newBuilder().setActorPlan(plan)).addAssertions(attempted).build();
+        java.util.function.Function<java.util.function.Function<RemoteProto.BindingInvoke, RemoteProto.ActorCompletionReport>, RemoteProto.Run> run = observe -> {
+            String id = createBound("attempt-" + java.util.UUID.randomUUID(), definition, declaration);
+            serve(attach(id, 1, "process-1"), new java.util.HashMap<>(), observe);
+            return awaitTerminal(id);
+        };
+        java.util.function.BiFunction<RemoteProto.BindingInvoke, String, RemoteProto.ActorCompletionReport> observed = (invoke, outcomeFor) -> {
+            if (!invoke.getRequest().hasProduceAttempt()) return null;
+            var attempt = RemoteProto.ActorProduceAttemptObservation.newBuilder().setAction(outcomeFor == null ? invoke.getAction() : ordinalRef(1)).setTopic("t").setPartition(0).setSucceeded(true);
+            return RemoteProto.ActorCompletionReport.newBuilder().addActors(RemoteProto.ActorObservation.newBuilder().setActor("writer").addProduceAttempts(attempt)).build();
+        };
+        // the attempt is handed as a request (the record to send, never what became of it) and its outcome, for that attempt, passes
+        var passed = run.apply(invoke -> observed.apply(invoke, null));
+        assertThat(RUNS.isRunPass(passed)).as(passed.toString()).isTrue();
+        assertThat(RemoteProto.ActorProduceAttempt.getDescriptor().getFields()).extracting(com.google.protobuf.Descriptors.FieldDescriptor::getName)
+                .as("the request holds no outcome or error code the attempt must end with").doesNotContain("outcome", "error_codes");
+        // an outcome that answers another action than the attempt it was reported for is misattributed: refused, and the run is Invalid
+        assertThat(run.apply(invoke -> observed.apply(invoke, "another")).getOutcome().getKind()).isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_INVALID);
+        // no outcome for the attempt is an attempt that was skipped, whatever the rest says
+        assertThat(run.apply(invoke -> null).getOutcome().getKind()).isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_INVALID);
+    }
+
+    @Test
     void c276_aRemoteBindingIsToldTheConfigurationOfTheActorsItPerformsForAsInputsAndNeverWhatTheExperimentExpects() {
         var declaration = RemoteProto.BindingDeclaration.newBuilder().addOperations("open").addOperations("produce").addOperations("close")
                 .setImplementationName("group-client").setImplementationVersion("1.0.0");
