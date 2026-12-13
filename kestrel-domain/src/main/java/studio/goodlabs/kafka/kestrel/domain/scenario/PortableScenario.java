@@ -33,7 +33,7 @@ import studio.goodlabs.kafka.kestrel.domain.cluster.ClusterSecurity;
  * Bound, transport-independent experiment and its declared workload contract. No target or client implementation.
  *
  * <p>Declared observations must be judged (#455). A typed plan that declares a verdict-bearing data read or exact-wire response is
- * valid only if the definition states the assertion that judges it ({@link ActorReadAdmission#oracle}, {@link OperationJudgment}).
+ * valid only if the definition states the assertion that judges it ({@link OperationJudgment}).
  * An exact-wire request holds no expectation of its response (#525, S21): the definition states one, and the plan is refused without it. The contract rejects a definition that omits one rather than deriving it: the definition digest then
  * always names the assertions that judge the run, and no derived-versus-explicit pair of definitions can differ in identity.
  * Catalogue construction states the assertions explicitly. Every Produce and SeedRecord is judged by a client operation assertion that states the outcome it requires (acknowledged or failed). Actions that remain completion ordinals (
