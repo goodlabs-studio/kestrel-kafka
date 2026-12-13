@@ -25,7 +25,7 @@ class ActorWireCatalogueTest {
             var carried = entry.scenario().assertions().stream().filter(ActorWireOracle.class::isInstance).map(ActorWireOracle.class::cast).toList();
             assertEquals(declares, !carried.isEmpty(), entry.id() + "@" + entry.revision());
             // the definition states one expectation for each exact-wire request of its plan, and none for anything else
-            if (declares) { ActorWireAdmission.requireJudged(plan.get(), carried); judged++; }
+            if (declares) { OperationJudgment.require(plan.get(), entry.scenario().assertions()); judged++; }
         }
         assertTrue(judged >= 30, "the catalogue declares many exact-wire requests: " + judged);
     }

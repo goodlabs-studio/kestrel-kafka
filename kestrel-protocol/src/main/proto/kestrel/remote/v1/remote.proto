@@ -5136,8 +5136,12 @@ message ActionAnswer {
     MetadataAnswer metadata = 11;
     ProduceAttemptAnswer produce_attempt = 12;
     BatchProduceAnswer batch_produce = 13;
+    // The explicit statement that the experiment requires nothing of what the operation answered (any operation that has a result to judge). It is the
+    // only unrestricted form: an operation with no statement at all is refused (#455, #525 S21), so an omission never replaces an intended expectation.
+    ObservedOnlyAnswer observed_only = 14;
   }
 }
+message ObservedOnlyAnswer {}
 message OffsetFetchAnswer { int32 error = 1; int64 offset = 2; }
 enum CommitResult { COMMIT_RESULT_UNSPECIFIED = 0; COMMIT_RESULT_REFUSED = 1; COMMIT_RESULT_SUCCEEDED = 2; }
 // REFUSED with `error` set: exactly that Kafka error; REFUSED without it: any refusal; SUCCEEDED: no error.

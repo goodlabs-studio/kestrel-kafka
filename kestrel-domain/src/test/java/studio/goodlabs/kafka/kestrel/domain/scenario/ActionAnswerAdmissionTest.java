@@ -34,25 +34,25 @@ class ActionAnswerAdmissionTest {
 
     @Test void anOperationWithNoStatedAnswerIsRefused() {
         var plan = plan(new WireConnect("w", 0, 1000), new WireMetadata("w", "t", 12, 1000));
-        assertThrows(IllegalArgumentException.class, () -> ActionAnswerAdmission.requireJudged(plan, stated()));
-        assertDoesNotThrow(() -> ActionAnswerAdmission.requireJudged(plan, stated(new ActionAnswerOracle.Metadata(OP, 0, List.of(), List.of()))));
+        assertThrows(IllegalArgumentException.class, () -> OperationJudgment.require(plan, stated()));
+        assertDoesNotThrow(() -> OperationJudgment.require(plan, stated(new ActionAnswerOracle.Metadata(OP, 0, List.of(), List.of()))));
     }
 
     @Test void anAnswerOfAnotherKindThanItsOperationIsRefused() {
         var plan = plan(new WireConnect("w", 0, 1000), new WireMetadata("w", "t", 12, 1000));
-        assertThrows(IllegalArgumentException.class, () -> ActionAnswerAdmission.requireJudged(plan, stated(new ActionAnswerOracle.ListOffset(OP, 1))));
+        assertThrows(IllegalArgumentException.class, () -> OperationJudgment.require(plan, stated(new ActionAnswerOracle.ListOffset(OP, 1))));
     }
 
     @Test void anAnswerForAnActionThatHasNoneIsRefused() {
         var plan = plan(new WireConnect("w", 0, 1000), new WireMetadata("w", "t", 12, 1000));
-        assertThrows(IllegalArgumentException.class, () -> ActionAnswerAdmission.requireJudged(plan, stated(
+        assertThrows(IllegalArgumentException.class, () -> OperationJudgment.require(plan, stated(
                 new ActionAnswerOracle.Metadata(OP, 0, List.of(), List.of()), new ActionAnswerOracle.MemberError(ActionRef.legacy(2), 0))));
     }
 
     @Test void twoStatementsOfOneAnswerAreRefused() {
         var plan = plan(new WireConnect("w", 0, 1000), new WireMetadata("w", "t", 12, 1000));
         var one = new ActionAnswerOracle(List.of(new ActionAnswerOracle.Metadata(OP, 0, List.of(), List.of())));
-        assertThrows(IllegalArgumentException.class, () -> ActionAnswerAdmission.requireJudged(plan, List.of(one, one)));
+        assertThrows(IllegalArgumentException.class, () -> OperationJudgment.require(plan, List.of(one, one)));
     }
 
     @Test void aRetryBoundBelongsToAnAttemptThatMustBeAcknowledged() {
@@ -60,14 +60,14 @@ class ActionAnswerAdmissionTest {
         var rec = new ActorWorkload.Record(new Fixed(0), "v");
         var plan = PlanBuilder.legacy("t", List.of(profile), List.of(new Open("p"), new ProduceAttempt("p", rec, 10000, 20000), new Close("p")));
         var op = ActionRef.legacy(2);
-        assertDoesNotThrow(() -> ActionAnswerAdmission.requireJudged(plan, stated(new ActionAnswerOracle.ProduceAttempt(op, ActionAnswerOracle.AttemptOutcome.SUCCESS, Set.of()))));
-        assertThrows(IllegalArgumentException.class, () -> ActionAnswerAdmission.requireJudged(plan, stated(new ActionAnswerOracle.ProduceAttempt(op, ActionAnswerOracle.AttemptOutcome.EITHER, Set.of()))));
+        assertDoesNotThrow(() -> OperationJudgment.require(plan, stated(new ActionAnswerOracle.ProduceAttempt(op, ActionAnswerOracle.AttemptOutcome.SUCCESS, Set.of()))));
+        assertThrows(IllegalArgumentException.class, () -> OperationJudgment.require(plan, stated(new ActionAnswerOracle.ProduceAttempt(op, ActionAnswerOracle.AttemptOutcome.EITHER, Set.of()))));
     }
 
     @Test void aClientFailureNeedsADeliveryProfileAndALongerObservationDeadline() {
         var rec = new ActorWorkload.Record(new Fixed(0), "v");
         var plain = PlanBuilder.legacy("t", List.of(Actor.producer("p", 1)), List.of(new Open("p"), new ProduceAttempt("p", rec, 30000, 0), new Close("p")));
         var op = ActionRef.legacy(2);
-        assertThrows(IllegalArgumentException.class, () -> ActionAnswerAdmission.requireJudged(plain, stated(new ActionAnswerOracle.ProduceAttempt(op, ActionAnswerOracle.AttemptOutcome.CLIENT_FAILURE, Set.of()))));
+        assertThrows(IllegalArgumentException.class, () -> OperationJudgment.require(plain, stated(new ActionAnswerOracle.ProduceAttempt(op, ActionAnswerOracle.AttemptOutcome.CLIENT_FAILURE, Set.of()))));
     }
 }

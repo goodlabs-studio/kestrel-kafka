@@ -49,24 +49,8 @@ public final class ActionAnswerAdmission {
 
     public static boolean supports(Action a) { return kind(a) != null; }
 
-    /** Whether the definition states, for every operation of the plan that needs one, exactly one answer, and for nothing else. */
-    public static void requireJudged(ActorWorkload plan, List<ActionAnswerOracle> oracles) {
-        var stated = new LinkedHashMap<ActionId, Answer>();
-        for (var oracle : oracles) for (var answer : oracle.answers())
-            require(stated.put(answer.action().id(), answer) == null, "two assertions state what the answer to action " + answer.action() + " must be");
-        var actors = plan.actors().stream().collect(Collectors.toMap(Actor::id, a -> a, (x, y) -> x, HashMap::new));
-        for (var planned : plan.actions()) {
-            var kind = kind(planned.action());
-            if (kind == null) continue;
-            var answer = stated.remove(planned.id());
-            require(answer != null, "the plan declares the operation '" + planned.id() + "' (" + planned.action().getClass().getSimpleName() + ") but the definition states no answer for it");
-            require(kind.isInstance(answer), "the assertion for action '" + planned.id() + "' states a " + answer.getClass().getSimpleName() + ", but the action is a " + planned.action().getClass().getSimpleName());
-            shape(planned.id(), planned.action(), answer, actors);
-        }
-        require(stated.isEmpty(), "an action answer names action(s) " + stated.keySet() + ", which are no operation that has one");
-    }
-
-    private static void shape(ActionId id, Action action, Answer answer, Map<String, Actor> actors) {
+    /** The shape of the statement of one operation: what the operation can come to (the constraints that used to be authored into the request). */
+    static void shape(ActionId id, Action action, Answer answer, Map<String, Actor> actors) {
         if (action instanceof NativeListOffset) return;
         if (action instanceof MemberRequest m && answer instanceof ActionAnswerOracle.MemberError e)
             require(m.operation() != MemberOperation.JOIN || e.error() != 0 || m.actor().equals(m.memberActor()), "a member joined on another actor's behalf is answered with an error: action '" + id + "'");

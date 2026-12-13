@@ -297,9 +297,15 @@ public final class Catalogue {
             "transaction.competing-producer-fencing", "transaction.invalid-epoch-end", "transaction.invalid-epoch-enrol",
             "transaction.invalid-state-end", "transaction.invalid-state-enrol", "transaction.producer-fenced-end",
             "transaction.producer-fenced-enrol", "transaction.rejected-end-reuse");
+    /**
+     * The entries that declared an operation whose observation no assertion judged (#525, S21, the mandatory-judgment contract of {@link OperationJudgment}: the
+     * group coordinator bindings of the group-capacity recipe, which no assertion stated anything of) and now state it explicitly, as observed only, are registered
+     * only as the revision that does, one revision after the revision that left the operation unjudged; the earlier revision is retired.
+     */
+    private static final Set<String> MANDATORY_JUDGMENT_IDS = Set.of("consumer.group-capacity-retained");
     private static int enforcements(String id) {
         return (ACTOR_READ_IDS.contains(id) ? 1 : 0) + (ACTOR_WIRE_IDS.contains(id) ? 1 : 0) + (ACTOR_SEND_IDS.contains(id) ? 1 : 0) + (ACTOR_TRANSACTION_IDS.contains(id) ? 1 : 0)
-                + (STATE_FACT_IDS.contains(id) ? 1 : 0) + (EXPECTATION_IDS.contains(id) ? 1 : 0) + (ACTION_ANSWER_IDS.contains(id) ? 1 : 0);
+                + (STATE_FACT_IDS.contains(id) ? 1 : 0) + (EXPECTATION_IDS.contains(id) ? 1 : 0) + (ACTION_ANSWER_IDS.contains(id) ? 1 : 0) + (MANDATORY_JUDGMENT_IDS.contains(id) ? 1 : 0);
     }
     private static String enforcedRevision(String id, String recipeRevision) {
         return Integer.toString(Integer.parseInt(recipeRevision) + enforcements(id));

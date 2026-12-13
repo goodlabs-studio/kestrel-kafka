@@ -70,12 +70,12 @@ class ActorWireAdmissionTest {
                 .partitionRead(ref(7), 74).partitionRead(ref(8), 0).transactionObserved(ref(9)).group(ref(10), 0);
     }
     private static void refused(List<ActorWireOracle> oracles, String reason) {
-        try { ActorWireAdmission.requireJudged(plan(), oracles); } catch (IllegalArgumentException expected) { return; }
+        try { OperationJudgment.require(plan(), oracles); } catch (IllegalArgumentException expected) { return; }
         throw new AssertionError(reason);
     }
 
     @Test void theDefinitionStatesWhatEachExactWireRequestMustAnswer() {
-        ActorWireAdmission.requireJudged(plan(), List.of(authored().oracle().orElseThrow()));
+        OperationJudgment.require(plan(), List.of(authored().oracle().orElseThrow()));
         var stated = authored().oracle().orElseThrow().responses();
         var byOrdinal = new java.util.HashMap<Integer, ActorWireOracle.Expected>();
         stated.forEach(e -> byOrdinal.put(e.action().id().legacyOrdinal(), e));
@@ -121,12 +121,12 @@ class ActorWireAdmissionTest {
                 new TransactionExchange("a", TransactionOperation.INIT, "", Optional.empty(), 0, 5000),                         // 4
                 new TransactionExchange("a", TransactionOperation.INIT, "", Optional.empty(), 0, 5000)));                       // 5
         var base = new WireExpectations().transaction(ref(3), 0).transaction(ref(4), 0).transaction(ref(5), 0);
-        ActorWireAdmission.requireJudged(plan, List.of(base.distinctIdentity(ref(5), ref(4)).oracle().orElseThrow()));
+        OperationJudgment.require(plan, List.of(base.distinctIdentity(ref(5), ref(4)).oracle().orElseThrow()));
         var wrongOrder = new WireExpectations().transaction(ref(3), 0).transaction(ref(4), 0).transaction(ref(5), 0).distinctIdentity(ref(4), ref(5));
-        try { ActorWireAdmission.requireJudged(plan, List.of(wrongOrder.oracle().orElseThrow())); throw new AssertionError("an earlier init was claimed to differ from a later one"); }
+        try { OperationJudgment.require(plan, List.of(wrongOrder.oracle().orElseThrow())); throw new AssertionError("an earlier init was claimed to differ from a later one"); }
         catch (IllegalArgumentException expected) { /* refused */ }
         var notInit = new WireExpectations().transaction(ref(3), 0).transaction(ref(4), 0).transaction(ref(5), 0).distinctIdentity(ref(5), ref(3));
-        try { ActorWireAdmission.requireJudged(plan, List.of(notInit.oracle().orElseThrow())); throw new AssertionError("a discovery was claimed to issue an identity"); }
+        try { OperationJudgment.require(plan, List.of(notInit.oracle().orElseThrow())); throw new AssertionError("a discovery was claimed to issue an identity"); }
         catch (IllegalArgumentException expected) { /* refused */ }
     }
 

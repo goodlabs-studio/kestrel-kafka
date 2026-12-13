@@ -30,7 +30,7 @@ public record ActionAnswerOracle(List<Answer> answers) implements EvidenceAssert
 
     /** The answer the experiment requires of one operation. */
     public sealed interface Answer permits ListOffset, EpochEndOffset, MemberError, OffsetCommit, OffsetFetch, CommitAttempt, ConsumerErrors,
-            Throttle, TopicVerdicts, Metadata, ProduceAttempt, BatchProduce {
+            Throttle, TopicVerdicts, Metadata, ProduceAttempt, BatchProduce, Observed {
         ActionRef action();
     }
 
@@ -166,6 +166,15 @@ public record ActionAnswerOracle(List<Answer> answers) implements EvidenceAssert
         }
     }
 
+    /**
+     * The explicit statement that the experiment requires nothing of what an operation observed: it must be performed and its receipt reported, and whatever
+     * it answered is accepted. It is the only way to leave an operation unrestricted (omitting the statement is refused, so an omission can never replace an
+     * intended expectation), and it states no verdict of its own: that the receipt exists is a requirement of the completion.
+     */
+    public record Observed(ActionRef action) implements Answer {
+        public Observed { Objects.requireNonNull(action, "action"); }
+    }
+
     /** The per-entity errors an exact batched Produce must have been answered with: exactly these entities. */
     public record BatchProduce(ActionRef action, List<EntityErrors> entities) implements Answer {
         public BatchProduce {
@@ -212,6 +221,7 @@ public record ActionAnswerOracle(List<Answer> answers) implements EvidenceAssert
     /** The violation of {@code answer} by what was reported, or null when it holds. */
     private static String violation(Evidence evidence, Answer answer) {
         var id = answer.action().id();
+        if (answer instanceof Observed) return null;
         if (answer instanceof ListOffset a) {
             var seen = evidence.workload(NativeConsumerReport.class).receipts().stream().filter(r -> r.action().equals(id) && r instanceof NativeConsumerReport.ListOffset)
                     .map(NativeConsumerReport.ListOffset.class::cast).findFirst().orElseThrow(() -> missing(answer, "offset lookup"));

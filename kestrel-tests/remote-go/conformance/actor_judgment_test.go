@@ -149,3 +149,47 @@ func TestC273_anOperationWithAnAnswerHoldsNoExpectationAndTheDefinitionMustState
 		t.Fatalf("a definition that states what the operation must answer is valid: %v", err)
 	}
 }
+
+// S21: every operation that has a result to judge is judged by exactly one statement or explicitly observed only, in every family; omission never means "unrestricted".
+func TestC274_everyOperationThatHasAResultIsJudgedByExactlyOneStatementOrExplicitlyObservedOnly(t *testing.T) {
+	f := newFixture(t)
+	features := append(f.hostFeatures(t), "scenario.action-answers.v1")
+	probe := &remotev1.ActorRef{Actor: "probe"}
+	base := scenarioDefinition("c274")
+	base.Workload = actorPlan(&remotev1.ActorWorkload{Topic: "t",
+		Actors: []*remotev1.WorkloadActor{{Id: "probe", Role: remotev1.WorkloadActorRole_WORKLOAD_ACTOR_ROLE_WIRE}},
+		Actions: []*remotev1.ActorAction{
+			{Kind: &remotev1.ActorAction_Open{Open: probe}},
+			{Kind: &remotev1.ActorAction_WireConnect{WireConnect: &remotev1.ActorWireConnect{Actor: "probe", Partition: 0, TimeoutMillis: 5000}}},
+			{Kind: &remotev1.ActorAction_LookupCoordinator{LookupCoordinator: &remotev1.ActorLookupCoordinator{Actor: "probe", Kind: remotev1.CoordinatorKind_COORDINATOR_KIND_GROUP, Version: 4, KeyNames: []string{"g"}, TimeoutMillis: 5000}}},
+			{Kind: &remotev1.ActorAction_WireProduce{WireProduce: &remotev1.ActorWireProduce{Actor: "probe", Partition: 0, Version: 7, Value: "x", TimeoutMillis: 5000}}},
+			{Kind: &remotev1.ActorAction_Close{Close: probe}},
+		}})
+	observed := func(ordinal uint32) *remotev1.ScenarioAssertion {
+		return &remotev1.ScenarioAssertion{Kind: &remotev1.ScenarioAssertion_ActionAnswer{ActionAnswer: &remotev1.ActionAnswerAssertion{Answers: []*remotev1.ActionAnswer{{
+			Action: ord(ordinal), Answer: &remotev1.ActionAnswer_ObservedOnly{ObservedOnly: &remotev1.ObservedOnlyAnswer{}}}}}}}
+	}
+	wireAny := &remotev1.ScenarioAssertion{Kind: &remotev1.ScenarioAssertion_ActorWire{ActorWire: &remotev1.ActorWireAssertion{Responses: []*remotev1.ActorWireExpectation{{
+		Action: ord(4), Kind: remotev1.ActorWireKind_ACTOR_WIRE_KIND_PRODUCE, Match: remotev1.ActorWireMatch_ACTOR_WIRE_MATCH_ANY}}}}}
+	with := func(name string, assertions ...*remotev1.ScenarioAssertion) *remotev1.ScenarioDefinition {
+		d := scenarioDefinition(name)
+		d.Workload = base.Workload
+		d.Assertions = assertions
+		return d
+	}
+	for why, definition := range map[string]*remotev1.ScenarioDefinition{
+		"a coordinator lookup that nothing judges":                         with("c274-none", wireAny),
+		"an observed-only statement for an action with no result to judge": with("c274-open", observed(3), observed(1), wireAny),
+		"an observed-only statement for an exact-wire request":             with("c274-wire", observed(3), observed(4)),
+		"two statements for one operation":                                 with("c274-twice", observed(3), observed(3), wireAny),
+	} {
+		_, err := f.scenarios().ValidateScenario(f.h.principal(), &remotev1.ValidateScenarioRequest{Definition: definition, RequiredFeatures: withContract(features)})
+		if err == nil {
+			t.Fatalf("%s was admitted", why)
+		}
+		mustBeRefusedWith(t, err, remotev1.ErrorKind_ERROR_KIND_INVALID_ARGUMENT)
+	}
+	if _, err := f.scenarios().ValidateScenario(f.h.principal(), &remotev1.ValidateScenarioRequest{Definition: with("c274-ok", observed(3), wireAny), RequiredFeatures: withContract(features)}); err != nil {
+		t.Fatalf("a definition that states each operation, one of them as observed only, is valid: %v", err)
+	}
+}

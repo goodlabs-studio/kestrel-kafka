@@ -46,7 +46,7 @@ class OracleConsolidationTest {
             Map.entry("transaction.coordinator-discovery", new String[] {"2", "4"}),
             Map.entry("consumer.mixed-coordinator-discovery", new String[] {"3", "5"}),
             Map.entry("coordinator.ordered-directory-batches", new String[] {"1", "3"}),
-            Map.entry("consumer.group-capacity-retained", new String[] {"2", "4"}),
+            Map.entry("consumer.group-capacity-retained", new String[] {"2", "5"}),
             Map.entry("consumer.late-join-after-removal", new String[] {"2", "5"}),
             Map.entry("consumer.retired-generation-late-heartbeat", new String[] {"2", "5"}),
             Map.entry("transaction.leader-crash-atomicity", new String[] {"3", "4"}),

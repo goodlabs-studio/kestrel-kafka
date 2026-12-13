@@ -28,7 +28,7 @@ import static studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload.*;
  * exactly its records in order (topic, partition, key and value), each acknowledged at an offset or failed with the client's error. An
  * action with no receipt was skipped, so the completion is refused and the run is invalid. A failed acknowledgement is an observation, not
  * an admission failure. Admission (structure and attribution) is kept apart from judgment (whether the outcome satisfies the experiment):
- * the definition states the outcome it requires of each send in a {@link ClientOperationOracle} ({@link #requireJudged}), which the engine
+ * the definition states the outcome it requires of each send in a {@link ClientOperationOracle} ({@link OperationJudgment}), which the engine
  * judges from the receipt, and the independent evidence (the exact log, the retry identity) is judged beside it, never instead of it.
  *
  * <p>{@code Metadata} (the native refresh) is deliberately not here. A native client does not expose its answer and no catalogue verdict
@@ -67,23 +67,6 @@ public final class ClientOperationAdmission {
             if (supports(planned.action())) expected.add(new ClientOperationOracle.Expected(new ActionRef(planned.id()), ClientOperationOracle.Outcome.ACKNOWLEDGED));
         }
         return expected.isEmpty() ? Optional.empty() : Optional.of(new ClientOperationOracle(expected));
-    }
-
-    /**
-     * The contract between what a plan sends and what is judged: exactly one obligation judges the outcome of every send of the plan, and it
-     * names no other action. A definition that declares a send but does not state its outcome, or states it twice, is refused, so the run
-     * cannot reach {@code Passed} without a judgment of what each client operation did.
-     */
-    public static void requireJudged(ActorWorkload plan, List<ClientOperationOracle> judges) {
-        var sends = new ArrayList<ActionRef>();
-        for (var planned : plan.actions()) if (supports(planned.action())) sends.add(new ActionRef(planned.id()));
-        if (sends.isEmpty()) {
-            if (!judges.isEmpty()) throw new IllegalArgumentException("a client operation assertion needs a Produce, SeedRecord, BeginTransaction, EndTransaction or AbandonTransaction action in the plan");
-            return;
-        }
-        if (judges.size() != 1 || !new java.util.HashSet<>(judges.get(0).references()).equals(new java.util.HashSet<>(sends)))
-            throw new IllegalArgumentException("the plan sends records or moves a transaction but the definition has " + (judges.size() == 1 ? "a client operation assertion that does not judge exactly its sends"
-                    : judges.size() + " client operation assertions, not one"));
     }
 
     /**

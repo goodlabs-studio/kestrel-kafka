@@ -167,6 +167,8 @@ public final class AssertionWireCodec {
                 var c = RemoteProto.BatchProduceAnswer.newBuilder();
                 for (var e : x.entities()) c.addEntities(RemoteProto.BatchProduceEntityAnswer.newBuilder().setEntity(partitionRef(e.entity())).addAllErrors(e.errors().stream().sorted().toList()));
                 a.setBatchProduce(c);
+            } else if (answer instanceof ActionAnswerOracle.Observed) {
+                a.setObservedOnly(RemoteProto.ObservedOnlyAnswer.getDefaultInstance());
             } else throw new IllegalStateException("unsupported action answer " + answer);
             wire.addAnswers(a);
         }
@@ -215,6 +217,7 @@ public final class AssertionWireCodec {
                     yield new ActionAnswerOracle.ProduceAttempt(action,
                             ActionAnswerOracle.AttemptOutcome.valueOf(p.getOutcome().name().substring("PRODUCER_ATTEMPT_OUTCOME_".length())), java.util.Set.copyOf(p.getErrorCodesList()));
                 }
+                case OBSERVED_ONLY -> new ActionAnswerOracle.Observed(action);
                 case BATCH_PRODUCE -> new ActionAnswerOracle.BatchProduce(action, a.getBatchProduce().getEntitiesList().stream().map(e -> {
                     if (!e.hasEntity()) throw new IllegalArgumentException("a batched Produce answer names its entity");
                     return new ActionAnswerOracle.EntityErrors(new studio.goodlabs.kafka.kestrel.domain.kafka.TopicPartition(e.getEntity().getTopic(), e.getEntity().getPartition()), java.util.Set.copyOf(e.getErrorsList()));

@@ -6807,6 +6807,45 @@ class HostContractTest {
                 .addRequiredFeatures("scenario.workload-contract.v1").addAllRequiredFeatures(features).build());
     }
 
+    /**
+     * #525, S21 and #455: one mandatory-judgment contract for every family of operation. An operation that has a result to judge (here a coordinator lookup and an
+     * exact-wire request) is judged by exactly one statement, or the definition states explicitly that it is observed only; an omission is refused, an observed-only
+     * statement for an operation that needs none or that has its own unrestricted form is refused, and so is a second statement.
+     */
+    @Test
+    void c274_everyOperationThatHasAResultIsJudgedByExactlyOneStatementOrExplicitlyObservedOnly() {
+        var probe = RemoteProto.ActorRef.newBuilder().setActor("probe");
+        var plan = RemoteProto.ActorWorkload.newBuilder().setTopic("t")
+                .addActors(RemoteProto.WorkloadActor.newBuilder().setId("probe").setRole(RemoteProto.WorkloadActorRole.WORKLOAD_ACTOR_ROLE_WIRE))
+                .addActions(RemoteProto.ActorAction.newBuilder().setOpen(probe))
+                .addActions(RemoteProto.ActorAction.newBuilder().setWireConnect(RemoteProto.ActorWireConnect.newBuilder().setActor("probe").setPartition(0).setTimeoutMillis(1000)))
+                .addActions(RemoteProto.ActorAction.newBuilder().setLookupCoordinator(RemoteProto.ActorLookupCoordinator.newBuilder().setActor("probe")
+                        .setKind(RemoteProto.CoordinatorKind.COORDINATOR_KIND_GROUP).setVersion(4).addKeyNames("g").setTimeoutMillis(1000)))
+                .addActions(RemoteProto.ActorAction.newBuilder().setWireProduce(RemoteProto.ActorWireProduce.newBuilder().setActor("probe").setPartition(0).setVersion(7).setValue("x").setTimeoutMillis(1000)))
+                .addActions(RemoteProto.ActorAction.newBuilder().setClose(probe)).build();
+        java.util.function.IntFunction<RemoteProto.ScenarioAssertion> observed = ordinal -> RemoteProto.ScenarioAssertion.newBuilder().setActionAnswer(RemoteProto.ActionAnswerAssertion.newBuilder()
+                .addAnswers(RemoteProto.ActionAnswer.newBuilder().setAction(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.ActionRef.newBuilder().setOrdinal(ordinal))
+                        .setObservedOnly(RemoteProto.ObservedOnlyAnswer.getDefaultInstance()))).build();
+        var wireAny = RemoteProto.ScenarioAssertion.newBuilder().setActorWire(RemoteProto.ActorWireAssertion.newBuilder().addResponses(RemoteProto.ActorWireExpectation.newBuilder()
+                .setAction(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.ActionRef.newBuilder().setOrdinal(4)).setKind(RemoteProto.ActorWireKind.ACTOR_WIRE_KIND_PRODUCE)
+                .setMatch(RemoteProto.ActorWireMatch.ACTOR_WIRE_MATCH_ANY))).build();
+        var features = java.util.List.of("scenario.actor-workload.v1", "scenario.action-ids.v1", ACTOR_REPORT_FEATURE, "scenario.action-answers.v1", "scenario.actor-wire-response.v1",
+                "scenario.coordinator-discovery.v1", "scenario.protocol-actors.v1", EXACT_WIRE_VERSIONS_FEATURE);
+        var base = definition("c274").addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep())
+                .setWorkload(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.WorkloadContract.newBuilder().setActorPlan(plan)).build();
+        var refused = java.util.Map.of(
+                "a coordinator lookup that nothing judges", base.toBuilder().addAssertions(wireAny).build(),
+                "an observed-only statement for an action that has no result to judge", base.toBuilder().addAssertions(observed.apply(3)).addAssertions(observed.apply(1)).addAssertions(wireAny).build(),
+                "an observed-only statement for an exact-wire request", base.toBuilder().addAssertions(observed.apply(3)).addAssertions(observed.apply(4)).build(),
+                "two statements for one operation", base.toBuilder().addAssertions(observed.apply(3)).addAssertions(observed.apply(3)).addAssertions(wireAny).build());
+        refused.forEach((why, definition) -> {
+            var validate = RemoteProto.ValidateScenarioRequest.newBuilder().setDefinition(definition).addRequiredFeatures("scenario.workload-contract.v1").addAllRequiredFeatures(features).build();
+            assertThat(refusedWith(() -> principal.scenarios.validateScenario(validate))).as(why).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        });
+        principal.scenarios.validateScenario(RemoteProto.ValidateScenarioRequest.newBuilder().setDefinition(base.toBuilder().addAssertions(observed.apply(3)).addAssertions(wireAny).build())
+                .addRequiredFeatures("scenario.workload-contract.v1").addAllRequiredFeatures(features).build());
+    }
+
     // ---- C223 .. C226: run synchronization (#525, S3; feature scenario.run-sync.v1) ---------------------------------------------
 
     private static final String RUN_SYNC_FEATURE = "scenario.run-sync.v1";

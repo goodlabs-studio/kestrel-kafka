@@ -157,11 +157,11 @@ class TransactionReceiptTest {
         var plan = plan();
         var derived = ClientOperationAdmission.oracle(plan).orElseThrow();
         assertTrue(derived.references().containsAll(List.of(new ActionRef(BEGIN1), new ActionRef(SEND1), new ActionRef(COMMIT), new ActionRef(BEGIN2), new ActionRef(SEND2), new ActionRef(ABANDON))));
-        assertDoesNotThrow(() -> ClientOperationAdmission.requireJudged(plan, List.of(derived)));
+        assertDoesNotThrow(() -> OperationJudgment.require(plan, List.of(derived)));
         var sendsOnly = new ClientOperationOracle(List.of(new ClientOperationOracle.Expected(new ActionRef(SEND1), ClientOperationOracle.Outcome.ACKNOWLEDGED),
                 new ClientOperationOracle.Expected(new ActionRef(SEND2), ClientOperationOracle.Outcome.ACKNOWLEDGED)));
-        assertThrows(IllegalArgumentException.class, () -> ClientOperationAdmission.requireJudged(plan, List.of(sendsOnly)), "the transaction operations are judged by none");
-        assertThrows(IllegalArgumentException.class, () -> ClientOperationAdmission.requireJudged(plan, List.of()));
-        assertThrows(IllegalArgumentException.class, () -> ClientOperationAdmission.requireJudged(plan, List.of(derived, derived)));
+        assertThrows(IllegalArgumentException.class, () -> OperationJudgment.require(plan, List.of(sendsOnly)), "the transaction operations are judged by none");
+        assertThrows(IllegalArgumentException.class, () -> OperationJudgment.require(plan, List.of()));
+        assertThrows(IllegalArgumentException.class, () -> OperationJudgment.require(plan, List.of(derived, derived)));
     }
 }

@@ -54,6 +54,9 @@ public final class ActionAnswers {
     public static ActionAnswerOracle.EntityErrors entity(TopicPartition entity, Set<Integer> errors) { return new ActionAnswerOracle.EntityErrors(entity, errors); }
     public ActionAnswers batch(ActionRef action, ActionAnswerOracle.EntityErrors... entities) { return add(new ActionAnswerOracle.BatchProduce(action, List.of(entities))); }
 
+    /** The explicit statement that nothing is required of what this operation answered: it is performed and its receipt reported. */
+    public ActionAnswers observed(ActionRef action) { return add(new ActionAnswerOracle.Observed(action)); }
+
     public boolean isEmpty() { return answers.isEmpty(); }
 
     /** The assertion that states the collected answers; empty when the plan has no operation that needs one. */

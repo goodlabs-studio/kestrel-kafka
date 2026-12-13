@@ -1,0 +1,94 @@
+AbandonTransaction	VERDICT_BEARING	what the client did is stated by a ClientOperationOracle, or Observed
+AwaitAcks	PENDING_SEPARATION	carries an expectation that its receipt family judges at admission (see operation-vocabulary.tsv): joins this contract when separated
+AwaitAssignment	PENDING_SEPARATION	carries an expectation that its receipt family judges at admission (see operation-vocabulary.tsv): joins this contract when separated
+AwaitDirectFetch	NOT_VERDICT_BEARING	coordination: starts, joins or awaits another operation, or binds a name; the operation it coordinates is the one that is judged
+AwaitDiscovery	NOT_VERDICT_BEARING	coordination: starts, joins or awaits another operation, or binds a name; the operation it coordinates is the one that is judged
+AwaitMemberRequest	NOT_VERDICT_BEARING	coordination: starts, joins or awaits another operation, or binds a name; the operation it coordinates is the one that is judged
+AwaitRawProduce	PENDING_SEPARATION	carries an expectation that its receipt family judges at admission (see operation-vocabulary.tsv): joins this contract when separated
+AwaitTransactionInit	VERDICT_BEARING	stated by its own oracle over the client report and the backend evidence
+AwaitValues	PENDING_SEPARATION	carries an expectation that its receipt family judges at admission (see operation-vocabulary.tsv): joins this contract when separated
+BatchOffsetFetch	VERDICT_BEARING	stated by a BatchOffsetFetchOracle, or Observed
+BeginTransaction	VERDICT_BEARING	what the client did is stated by a ClientOperationOracle, or Observed
+BindGroupCoordinator	VERDICT_BEARING	stated by a GroupBindingOracle, or Observed
+BindPartition	NOT_VERDICT_BEARING	coordination: starts, joins or awaits another operation, or binds a name; the operation it coordinates is the one that is judged
+CaptureLeaderEpoch	JUDGED_ELSEWHERE	a bespoke oracle judges it beside its receipt and the receipt is a claim that no verdict reads alone
+CheckConsumerErrors	VERDICT_BEARING	its answer is stated by an ActionAnswerOracle answer of its kind, or Observed
+CheckRawConnection	NOT_VERDICT_BEARING	coordination: starts, joins or awaits another operation, or binds a name; the operation it coordinates is the one that is judged
+CheckRevocations	PENDING_SEPARATION	carries an expectation that its receipt family judges at admission (see operation-vocabulary.tsv): joins this contract when separated
+Checkpoint	NOT_VERDICT_BEARING	engine-owned: a checkpoint, or time the engine performs and measures itself
+Close	NOT_VERDICT_BEARING	lifecycle or configuration of a client: it has no result to judge
+CommitAttempt	VERDICT_BEARING	its answer is stated by an ActionAnswerOracle answer of its kind, or Observed
+CommitConsumed	NOT_VERDICT_BEARING	a request whose reported result no verdict reads (setup or a claim that independent evidence judges)
+CommitRecord	NOT_VERDICT_BEARING	a request whose reported result no verdict reads (setup or a claim that independent evidence judges)
+ControllerExchange	VERDICT_BEARING	stated by its own oracle over the client report and the backend evidence
+CreateTopics	VERDICT_BEARING	its answer is stated by an ActionAnswerOracle answer of its kind, or Observed
+EndTransaction	VERDICT_BEARING	what the client did is stated by a ClientOperationOracle, or Observed
+EpochEndOffset	VERDICT_BEARING	its answer is stated by an ActionAnswerOracle answer of its kind, or Observed
+EstablishRouting	VERDICT_BEARING	its response is stated by an ActorWireOracle (Match.ANY is its explicit unrestricted form)
+ExternalFinish	PENDING_SEPARATION	carries an expectation that its receipt family judges at admission (see operation-vocabulary.tsv): joins this contract when separated
+ExternalOpen	NOT_VERDICT_BEARING	lifecycle or configuration of a client: it has no result to judge
+ExternalSend	NOT_VERDICT_BEARING	a request whose reported result no verdict reads (setup or a claim that independent evidence judges)
+FinalizedFeature	PENDING_SEPARATION	carries an expectation that its receipt family judges at admission (see operation-vocabulary.tsv): joins this contract when separated
+GroupExchange	VERDICT_BEARING	its response is stated by an ActorWireOracle (Match.ANY is its explicit unrestricted form)
+InitAtCoordinator	VERDICT_BEARING	stated by a CoordinatorInitOracle, or Observed
+JoinPollWindow	NOT_VERDICT_BEARING	coordination: starts, joins or awaits another operation, or binds a name; the operation it coordinates is the one that is judged
+LookupCoordinator	VERDICT_BEARING	stated by a CoordinatorLookupOracle, or Observed
+MemberRequest	VERDICT_BEARING	its answer is stated by an ActionAnswerOracle answer of its kind, or Observed
+Metadata	NOT_VERDICT_BEARING	ordinal-only by design: completing it is all that is required of it
+MetadataPipeline	JUDGED_ELSEWHERE	a bespoke oracle judges it beside its receipt and the receipt is a claim that no verdict reads alone
+NativeListOffset	VERDICT_BEARING	its answer is stated by an ActionAnswerOracle answer of its kind, or Observed
+NativeTimedProduce	PENDING_SEPARATION	carries an expectation that its receipt family judges at admission (see operation-vocabulary.tsv): joins this contract when separated
+NoAcks	PENDING_SEPARATION	carries an expectation that its receipt family judges at admission (see operation-vocabulary.tsv): joins this contract when separated
+NoCommittedRecords	JUDGED_ELSEWHERE	a data read: judged by an ActorReadOracle, which joins this contract with the read input model
+ObserveProducerIdentity	VERDICT_BEARING	stated by its own oracle over the client report and the backend evidence
+OffsetRequest	VERDICT_BEARING	its answer is stated by an ActionAnswerOracle answer of its kind, or Observed
+Open	NOT_VERDICT_BEARING	lifecycle or configuration of a client: it has no result to judge
+OpenAbandonablePoll	NOT_VERDICT_BEARING	lifecycle or configuration of a client: it has no result to judge
+OpenDirectConsumer	NOT_VERDICT_BEARING	lifecycle or configuration of a client: it has no result to judge
+OpenDiscovery	NOT_VERDICT_BEARING	lifecycle or configuration of a client: it has no result to judge
+OpenGroupConsumer	NOT_VERDICT_BEARING	lifecycle or configuration of a client: it has no result to judge
+OpenKeyedProducer	NOT_VERDICT_BEARING	lifecycle or configuration of a client: it has no result to judge
+OpenRawProducer	NOT_VERDICT_BEARING	lifecycle or configuration of a client: it has no result to judge
+OpenSubscription	NOT_VERDICT_BEARING	lifecycle or configuration of a client: it has no result to judge
+PartitionedOffsetCommit	VERDICT_BEARING	stated by a PartitionedOffsetOracle, or Observed
+PartitionedOffsetFetch	VERDICT_BEARING	stated by a PartitionedOffsetOracle, or Observed
+PollNative	PENDING_SEPARATION	carries an expectation that its receipt family judges at admission (see operation-vocabulary.tsv): joins this contract when separated
+PollProduced	NOT_VERDICT_BEARING	a request whose reported result no verdict reads (setup or a claim that independent evidence judges)
+PollRecords	PENDING_SEPARATION	carries an expectation that its receipt family judges at admission (see operation-vocabulary.tsv): joins this contract when separated
+PollTopicRecords	PENDING_SEPARATION	carries an expectation that its receipt family judges at admission (see operation-vocabulary.tsv): joins this contract when separated
+ProbeApiVersions	JUDGED_ELSEWHERE	a bespoke oracle judges it beside its receipt and the receipt is a claim that no verdict reads alone
+ProbeSupersededTransaction	VERDICT_BEARING	stated by its own oracle over the client report and the backend evidence
+ProcessOne	PENDING_SEPARATION	carries an expectation that its receipt family judges at admission (see operation-vocabulary.tsv): joins this contract when separated
+Produce	VERDICT_BEARING	what the client did is stated by a ClientOperationOracle, or Observed
+ProduceAttempt	VERDICT_BEARING	its answer is stated by an ActionAnswerOracle answer of its kind, or Observed
+ProduceKeyed	VERDICT_BEARING	stated by its own oracle over the client report and the backend evidence
+ProtocolProbePair	VERDICT_BEARING	stated by its own oracle over the client report and the backend evidence
+QueueProduce	NOT_VERDICT_BEARING	a request whose reported result no verdict reads (setup or a claim that independent evidence judges)
+ReadTopics	JUDGED_ELSEWHERE	a data read: judged by an ActorReadOracle, which joins this contract with the read input model
+ReadValuesWindow	JUDGED_ELSEWHERE	a data read: judged by an ActorReadOracle, which joins this contract with the read input model
+Readback	JUDGED_ELSEWHERE	a data read: judged by an ActorReadOracle, which joins this contract with the read input model
+RecoverTransaction	NOT_VERDICT_BEARING	a request whose reported result no verdict reads (setup or a claim that independent evidence judges)
+ResetAbandonablePoll	NOT_VERDICT_BEARING	lifecycle or configuration of a client: it has no result to judge
+ResolveTransaction	JUDGED_ELSEWHERE	its receipt is judged by TransactionResolutionOracle, several of which may state one resolution (one per log), so exactly one statement cannot be required
+ScopedTopicExchange	VERDICT_BEARING	stated by its own oracle over the client report and the backend evidence
+SeedRecord	VERDICT_BEARING	what the client did is stated by a ClientOperationOracle, or Observed
+SetFetchPaused	NOT_VERDICT_BEARING	a request whose reported result no verdict reads (setup or a claim that independent evidence judges)
+SettleTransaction	NOT_VERDICT_BEARING	a request whose reported result no verdict reads (setup or a claim that independent evidence judges)
+ShareCoordinatorLookup	VERDICT_BEARING	stated by its own oracle over the client report and the backend evidence
+StableOffsetFetch	PENDING_SEPARATION	carries an expectation that its receipt family judges at admission (see operation-vocabulary.tsv): joins this contract when separated
+StageTransactionalOffset	PENDING_SEPARATION	carries an expectation that its receipt family judges at admission (see operation-vocabulary.tsv): joins this contract when separated
+StartPollWindow	NOT_VERDICT_BEARING	coordination: starts, joins or awaits another operation, or binds a name; the operation it coordinates is the one that is judged
+StartRawProduce	VERDICT_BEARING	stated by its own oracle over the client report and the backend evidence
+StartTransactionInit	NOT_VERDICT_BEARING	coordination: starts, joins or awaits another operation, or binds a name; the operation it coordinates is the one that is judged
+TopicAdmin	VERDICT_BEARING	its answer is stated by an ActionAnswerOracle answer of its kind, or Observed
+TransactionExchange	VERDICT_BEARING	its response is stated by an ActorWireOracle (Match.ANY is its explicit unrestricted form)
+WaitInterval	NOT_VERDICT_BEARING	engine-owned: a checkpoint, or time the engine performs and measures itself
+WireAcksProduce	VERDICT_BEARING	stated by its own oracle over the client report and the backend evidence
+WireBatchProduce	VERDICT_BEARING	its answer is stated by an ActionAnswerOracle answer of its kind, or Observed
+WireConnect	NOT_VERDICT_BEARING	lifecycle or configuration of a client: it has no result to judge
+WireInitProducerId	NOT_VERDICT_BEARING	a request whose reported result no verdict reads (setup or a claim that independent evidence judges)
+WireListOffset	VERDICT_BEARING	its response is stated by an ActorWireOracle (Match.ANY is its explicit unrestricted form)
+WireMetadata	VERDICT_BEARING	its answer is stated by an ActionAnswerOracle answer of its kind, or Observed
+WirePartitionRead	VERDICT_BEARING	its response is stated by an ActorWireOracle (Match.ANY is its explicit unrestricted form)
+WireProduce	VERDICT_BEARING	its response is stated by an ActorWireOracle (Match.ANY is its explicit unrestricted form)
+WireThrottleProbe	VERDICT_BEARING	its answer is stated by an ActionAnswerOracle answer of its kind, or Observed
