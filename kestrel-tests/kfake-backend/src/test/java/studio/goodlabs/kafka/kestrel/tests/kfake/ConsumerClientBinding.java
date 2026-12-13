@@ -66,7 +66,7 @@ import studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload;
  * by one, and one that says every exact Produce was accepted although the broker answered another code, never pass. A consumer that reports nothing is the {@link UnreportingBinding} around it.
  */
 final class ConsumerClientBinding implements OperationBinding {
-    enum Defect { NONE, SKIPS_THE_POLL, REPORTS_SHIFTED_OFFSETS, ACCEPTS_EVERY_PRODUCE }
+    enum Defect { NONE, SKIPS_THE_POLL, REPORTS_SHIFTED_OFFSETS, ACCEPTS_EVERY_PRODUCE, ACCEPTS_EVERY_READ }
 
     private final Defect defect;
 
@@ -78,7 +78,7 @@ final class ConsumerClientBinding implements OperationBinding {
         return Capabilities.performing(ActorWorkload.Open.class, ActorWorkload.Close.class, ActorWorkload.Metadata.class, ActorWorkload.Produce.class,
                 ActorWorkload.OpenDirectConsumer.class, ActorWorkload.PollRecords.class, ActorWorkload.AwaitValues.class, ActorWorkload.CommitConsumed.class,
                 ActorWorkload.WireConnect.class, ActorWorkload.WireListOffset.class, ActorWorkload.WireProduce.class, ActorWorkload.ProduceAttempt.class,
-                ActorWorkload.ReadValuesWindow.class, ActorWorkload.Readback.class);
+                ActorWorkload.ReadValuesWindow.class, ActorWorkload.Readback.class, ActorWorkload.WirePartitionRead.class);
     }
 
     /** The Java client has no setting for a minimum interval between metadata refreshes: a plan that declares one is not performed faithfully, so it is refused and never run. */
@@ -87,6 +87,9 @@ final class ConsumerClientBinding implements OperationBinding {
             if (actor.role() == ActorWorkload.Role.SUBSCRIBED_CONSUMER) return java.util.Optional.of("the consumer client cannot subscribe to a topic without a group (actor " + actor.id() + "): the Java client has no ungrouped subscription");
         for (var actor : request.plan().actors())
             if (actor.metadataMinAgeMillis() != 0) return java.util.Optional.of("the consumer client cannot state a minimum metadata refresh age (actor " + actor.id() + "): the Java client has no such setting");
+        for (var operation : request.plan().operations())
+            if (operation instanceof ActorWorkload.WirePartitionRead read && (read.version() == 13 || read.version() == 16))
+                return java.util.Optional.of("the consumer client sends name-addressed partition reads only: a Fetch addressed by topic id (v" + read.version() + ") is not performed by this application");
         return OperationBinding.super.unsupported(request, target);
     }
 
@@ -121,6 +124,7 @@ final class ConsumerClientBinding implements OperationBinding {
             else if (inputs instanceof ActorWorkload.WireConnect connect) connect(connect);
             else if (inputs instanceof ActorWorkload.WireListOffset ask) listOffset(id, ask);
             else if (inputs instanceof ActorWorkload.WireProduce produce) wireProduce(id, produce);
+            else if (inputs instanceof ActorWorkload.WirePartitionRead read) partitionRead(id, read);
             else if (inputs instanceof ActorWorkload.ProduceAttempt attempt) attempt(id, attempt);
             else if (inputs instanceof ActorWorkload.ReadValuesWindow window) window(window);
             else if (inputs instanceof ActorWorkload.Readback readback) reads.add(new ActorReadReport.Read(id, ActorReadReport.Kind.READBACK, readback.isolation(), 0, readTopic(readback.isolation())));
@@ -272,6 +276,34 @@ final class ConsumerClientBinding implements OperationBinding {
             long offset = answered.offset() + (answered.offset() >= 0 && defect == Defect.REPORTS_SHIFTED_OFFSETS ? 1 : 0);
             responses.add(new ActorWireReport.Response(id, ActorWireReport.Kind.LIST_OFFSET, List.of((int) answered.errorCode()),
                     offset >= 0 ? OptionalLong.of(offset) : OptionalLong.empty()));
+        }
+
+        /**
+         * One name-addressed partition read at the version and leader epoch it was handed: a Fetch from offset zero, or a ListOffsets for the latest offset. The error the broker
+         * answered for the partition is the whole observation. An epoch the request's version has no field for is never silently dropped.
+         */
+        private void partitionRead(ActionId id, ActorWorkload.WirePartitionRead request) throws IOException {
+            var topicName = plan.topicOf(request.topic());
+            int error;
+            if (request.operation() == ActorWorkload.PartitionReadOperation.FETCH) {
+                if (request.currentEpoch() >= 0 && request.version() < 9) throw new IOException("Fetch version " + request.version() + " has no leader epoch: the exchange is refused instead of sent without it");
+                var part = new org.apache.kafka.common.requests.FetchRequest.PartitionData(org.apache.kafka.common.Uuid.ZERO_UUID, 0L, -1L, 1024 * 1024,
+                        request.currentEpoch() < 0 ? java.util.Optional.empty() : java.util.Optional.of(request.currentEpoch()));
+                var builder = org.apache.kafka.common.requests.FetchRequest.Builder.forConsumer((short) request.version(), 500, 1, Map.of(new TopicPartition(topicName, request.partition()), part));
+                var response = wires.get(request.actor()).call(org.apache.kafka.common.requests.FetchResponse.class, ApiKeys.FETCH, (short) request.version(), builder, request.timeoutMillis());
+                var answered = response.data().responses().stream().filter(t -> topicName.equals(t.topic())).flatMap(t -> t.partitions().stream()).filter(p -> p.partitionIndex() == request.partition()).toList();
+                if (answered.size() != 1) throw new IOException("the Fetch response does not name partition " + request.partition() + " exactly once");
+                error = answered.get(0).errorCode();
+            } else {
+                if (request.currentEpoch() >= 0 && request.version() < 4) throw new IOException("ListOffsets version " + request.version() + " has no leader epoch: the exchange is refused instead of sent without it");
+                var partition = new ListOffsetsRequestData.ListOffsetsPartition().setPartitionIndex(request.partition()).setTimestamp(-1L).setCurrentLeaderEpoch(request.currentEpoch());
+                var topic = new ListOffsetsRequestData.ListOffsetsTopic().setName(topicName).setPartitions(List.of(partition));
+                var builder = ListOffsetsRequest.Builder.forConsumer(true, IsolationLevel.READ_UNCOMMITTED).setTargetTimes(List.of(topic));
+                var response = wires.get(request.actor()).call(ListOffsetsResponse.class, ApiKeys.LIST_OFFSETS, (short) request.version(), builder, request.timeoutMillis());
+                error = response.data().topics().stream().filter(t -> topicName.equals(t.name())).flatMap(t -> t.partitions().stream()).filter(p -> p.partitionIndex() == request.partition()).findFirst()
+                        .orElseThrow(() -> new IOException("the ListOffsets response does not name partition " + request.partition())).errorCode();
+            }
+            responses.add(new ActorWireReport.Response(id, ActorWireReport.Kind.PARTITION_READ, List.of(defect == Defect.ACCEPTS_EVERY_READ ? 0 : error), OptionalLong.empty()));
         }
 
         /** One Produce request at the version it was handed, with one record, on the connection to the leader of the partition: the error the broker answered for the partition. */

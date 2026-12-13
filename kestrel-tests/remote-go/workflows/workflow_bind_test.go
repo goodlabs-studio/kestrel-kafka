@@ -47,6 +47,9 @@ var (
 	groupMemberLifecycle = reference{"consumer.native-classic-lifecycle", "3"}
 	replicaShortfall     = reference{"produce.after-append-replica-shortfall", "6"}
 	duplicateSequence    = reference{"produce.duplicate-sequence-relay", "4"}
+	// a stale and a future leader epoch on an exact name-addressed Fetch and ListOffsets
+	fencedEpoch = reference{"fetch.fenced-epoch-relay", "6"}
+	futureEpoch = reference{"fetch.future-epoch-relay", "6"}
 	unknownProducer     = reference{"produce.unknown-producer-recovery", "2"}
 	leaderMove          = reference{"produce.existing-client-leader-move", "4"}
 	// An experiment that demands what the product does not do: it is idempotent, and this one asks for a producer that is not.

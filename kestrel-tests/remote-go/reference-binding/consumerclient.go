@@ -33,6 +33,8 @@ const (
 	ReportsShiftedOffsets
 	// AcceptsEveryProduce reports that every exact Produce was accepted, whatever code the broker answered.
 	AcceptsEveryProduce
+	// AcceptsEveryRead reports that every exact partition read (Fetch, ListOffsets) succeeded, whatever code the broker answered.
+	AcceptsEveryRead
 )
 
 // ConsumerClient is a team's consumer application: the order publisher (a publisher on franz-go), a directly assigned consumer that resets by a policy, a
@@ -67,6 +69,7 @@ func (c *ConsumerClient) Binding() *Binding {
 	binding.Operations["wire_connect"] = c.wireConnect
 	binding.Operations["wire_list_offset"] = c.wireListOffset
 	binding.Operations["wire_produce"] = c.wireProduce
+	binding.Operations["wire_partition_read"] = c.wirePartitionRead
 	return binding
 }
 
@@ -439,6 +442,93 @@ func (c *ConsumerClient) wireProduce(_ context.Context, call *Call) (*remotev1.A
 		}
 	}
 	return nil, fmt.Errorf("the Produce response does not name partition %d", action.GetPartition())
+}
+
+// wirePartitionRead sends one name-addressed partition read at the version and leader epoch it was handed: a Fetch from offset zero, or a ListOffsets for the latest
+// offset. The error the broker answered for the partition is the whole observation; an epoch the version has no field for is refused, never sent without it.
+func (c *ConsumerClient) wirePartitionRead(_ context.Context, call *Call) (*remotev1.ActorCompletionReport, error) {
+	action := call.Action.GetWirePartitionRead()
+	w, err := c.wireOfActor(action.GetActor())
+	if err != nil {
+		return nil, err
+	}
+	topic := call.Opened.Topic
+	if action.GetTopic() != "" {
+		topic = action.GetTopic()
+	}
+	if action.GetVersion() >= 13 {
+		return nil, fmt.Errorf("the consumer application sends name-addressed partition reads only: a Fetch addressed by topic id (v%d) is not performed", action.GetVersion())
+	}
+	epoch := int32(-1)
+	if action.CurrentEpoch != nil {
+		epoch = action.GetCurrentEpoch()
+	}
+	var code int16
+	switch action.GetOperation() {
+	case remotev1.PartitionReadOperation_PARTITION_READ_OPERATION_FETCH:
+		if epoch >= 0 && action.GetVersion() < 9 {
+			return nil, fmt.Errorf("Fetch version %d has no leader epoch: the exchange is refused instead of sent without it", action.GetVersion())
+		}
+		request := kmsg.NewPtrFetchRequest()
+		request.SetVersion(int16(action.GetVersion()))
+		request.ReplicaID = -1
+		request.MaxWaitMillis, request.MinBytes, request.MaxBytes = 500, 1, 52428800
+		request.SessionID, request.SessionEpoch = 0, -1
+		t := kmsg.NewFetchRequestTopic()
+		t.Topic = topic
+		p := kmsg.NewFetchRequestTopicPartition()
+		p.Partition, p.CurrentLeaderEpoch, p.FetchOffset, p.LastFetchedEpoch, p.LogStartOffset, p.PartitionMaxBytes = int32(action.GetPartition()), epoch, 0, -1, -1, 1024*1024
+		t.Partitions = []kmsg.FetchRequestTopicPartition{p}
+		request.Topics = []kmsg.FetchRequestTopic{t}
+		response, err := w.call(request, millis(action.GetTimeoutMillis()))
+		if err != nil {
+			return nil, err
+		}
+		found := 0
+		for _, rt := range response.(*kmsg.FetchResponse).Topics {
+			for _, rp := range rt.Partitions {
+				if rt.Topic == topic && rp.Partition == int32(action.GetPartition()) {
+					code = rp.ErrorCode
+					found++
+				}
+			}
+		}
+		if found != 1 {
+			return nil, fmt.Errorf("the Fetch response does not name partition %d exactly once", action.GetPartition())
+		}
+	default:
+		if epoch >= 0 && action.GetVersion() < 4 {
+			return nil, fmt.Errorf("ListOffsets version %d has no leader epoch: the exchange is refused instead of sent without it", action.GetVersion())
+		}
+		request := kmsg.NewPtrListOffsetsRequest()
+		request.SetVersion(int16(action.GetVersion()))
+		request.ReplicaID = -1
+		t := kmsg.NewListOffsetsRequestTopic()
+		t.Topic = topic
+		p := kmsg.NewListOffsetsRequestTopicPartition()
+		p.Partition, p.Timestamp, p.CurrentLeaderEpoch = int32(action.GetPartition()), -1, epoch
+		t.Partitions = []kmsg.ListOffsetsRequestTopicPartition{p}
+		request.Topics = []kmsg.ListOffsetsRequestTopic{t}
+		response, err := w.call(request, millis(action.GetTimeoutMillis()))
+		if err != nil {
+			return nil, err
+		}
+		found := false
+		for _, rt := range response.(*kmsg.ListOffsetsResponse).Topics {
+			for _, rp := range rt.Partitions {
+				if rt.Topic == topic && rp.Partition == int32(action.GetPartition()) {
+					code, found = rp.ErrorCode, true
+				}
+			}
+		}
+		if !found {
+			return nil, fmt.Errorf("the ListOffsets response does not name partition %d", action.GetPartition())
+		}
+	}
+	if c.defect == AcceptsEveryRead {
+		code = 0
+	}
+	return &remotev1.ActorCompletionReport{WireResponses: []*remotev1.ActorWireObservation{{Action: call.Ref, Kind: remotev1.ActorWireKind_ACTOR_WIRE_KIND_PARTITION_READ, ErrorCodes: []int32{int32(code)}}}}, nil
 }
 
 // reportedProduceCode is the code the application reports for a Produce the broker answered with this one.

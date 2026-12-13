@@ -1,0 +1,4 @@
+experiment produce.after-append-replica-shortfall 6
+derived every exact Produce at v10
+digest sha-256:3bf82874b75d9cd00290ef82273b641063dde6877ddb56bbcc069122f2152476
+outcome INVALID

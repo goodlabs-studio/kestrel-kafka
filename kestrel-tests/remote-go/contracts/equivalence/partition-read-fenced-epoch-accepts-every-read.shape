@@ -1,0 +1,18 @@
+experiment fetch.fenced-epoch-relay 6
+digest sha-256:06f1bbd0e6167eb8a2f0d78ca3b701b3a84eec00d0fc39871c4dfd1190d06c82
+outcome FAILED
+assertion complete log values at complete-log true
+assertion no missing or extra appends true
+assertion partition traffic 1 orders-0 before..fenced true
+assertion required actor reads true
+assertion required client operation outcomes true
+assertion required wire responses false
+lane arrived:before
+lane resumed:before
+lane arrived:fenced
+lane resumed:fenced
+wire #10 PARTITION_READ errors=[0] offset=none
+wire #6 PARTITION_READ errors=[0] offset=none
+wire #8 PARTITION_READ errors=[0] offset=none
+read #12 READBACK READ_UNCOMMITTED [0@0=prime]
+sent #3 [0@0=prime]

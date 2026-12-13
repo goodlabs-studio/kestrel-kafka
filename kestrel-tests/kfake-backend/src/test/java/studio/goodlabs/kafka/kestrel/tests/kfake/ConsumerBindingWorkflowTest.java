@@ -50,7 +50,10 @@ class ConsumerBindingWorkflowTest {
     /** An exact Produce request refused by the broker after it was applied, on the connection to the leader, beside the application's own publisher and a read of the log. */
     static final Catalogue.Reference SHORTFALL = new Catalogue.Reference("produce.after-append-replica-shortfall", "6");
     static final Catalogue.Reference DUPLICATE = new Catalogue.Reference("produce.duplicate-sequence-relay", "4");
-    private static final List<Catalogue.Reference> RECIPES = List.of(RETENTION, LIFECYCLE, SHORTFALL, DUPLICATE);
+    /** A stale and a future leader epoch on an exact name-addressed Fetch (and ListOffsets), relayed from the actual leader, and a normal consumer's read of the record afterwards. */
+    static final Catalogue.Reference FENCED_EPOCH = new Catalogue.Reference("fetch.fenced-epoch-relay", "6");
+    static final Catalogue.Reference FUTURE_EPOCH = new Catalogue.Reference("fetch.future-epoch-relay", "6");
+    private static final List<Catalogue.Reference> RECIPES = List.of(RETENTION, LIFECYCLE, SHORTFALL, DUPLICATE, FENCED_EPOCH, FUTURE_EPOCH);
 
     private static ExecutionTarget target(SidecarProcess sidecar) { return new ExecutionTarget("kfake", Map.of("address", sidecar.address())); }
 
@@ -114,6 +117,17 @@ class ConsumerBindingWorkflowTest {
             for (var recipe : List.of(SHORTFALL, DUPLICATE)) {
                 var outcome = bound(kestrel, sidecar, recipe, new ConsumerClientBinding(ConsumerClientBinding.Defect.ACCEPTS_EVERY_PRODUCE));
                 assertThat(outcome).as("a response that is not the one the broker gave, %s: %s", recipe, outcome).isInstanceOf(ScenarioOutcome.Failed.class);
+            }
+        }
+    }
+
+    @Test void aConsumerThatSaysEveryExactPartitionReadSucceededIsFailedOnTheCodeTheBrokerAnsweredNeverAPass() throws Exception {
+        try (var sidecar = new SidecarProcess(0);
+                var registry = BackendRegistry.of(List.of(new KfakeBackendProvider()));
+                var kestrel = Kestrel.builder().sharedRegistry(registry).build()) {
+            for (var recipe : List.of(FENCED_EPOCH, FUTURE_EPOCH)) {
+                var outcome = bound(kestrel, sidecar, recipe, new ConsumerClientBinding(ConsumerClientBinding.Defect.ACCEPTS_EVERY_READ));
+                assertThat(outcome).as("a Fetch or ListOffsets answer that is not the one the broker gave, %s: %s", recipe, outcome).isInstanceOf(ScenarioOutcome.Failed.class);
             }
         }
     }

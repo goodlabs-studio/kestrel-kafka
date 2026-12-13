@@ -89,9 +89,12 @@ func refText(ref *remotev1.ActionRef) string {
 }
 
 // shapeOf is what an outcome is, left of its transport: nothing in it is a timing, an address, a run id or a host's word for a session.
-func shapeOf(experiment reference, run *remotev1.Run, events []*remotev1.RunEvent, lanes bool) string {
+func shapeOf(experiment reference, run *remotev1.Run, events []*remotev1.RunEvent, lanes bool, derivation string) string {
 	var out strings.Builder
 	fmt.Fprintf(&out, "experiment %s %s\n", experiment.id, experiment.revision)
+	if derivation != "" {
+		fmt.Fprintf(&out, "derived %s\n", derivation)
+	}
 	fmt.Fprintf(&out, "digest %s\n", run.GetProvenance().GetDigest())
 	fmt.Fprintf(&out, "outcome %s\n", strings.TrimPrefix(run.GetOutcome().GetKind().String(), "RUN_OUTCOME_KIND_"))
 	assertions := run.GetOutcome().GetAssertions()
@@ -285,12 +288,52 @@ var consumerEquivalents = []consumerEquivalent{
 	{"wire-produce-duplicate-sequence-unreported", duplicateSequence, rb.ConsumerHonest, true},
 	{"wire-produce-replica-shortfall-accepts-every-produce", replicaShortfall, rb.AcceptsEveryProduce, false},
 	{"wire-produce-duplicate-sequence-accepts-every-produce", duplicateSequence, rb.AcceptsEveryProduce, false},
+	// the exact name-addressed Fetch and ListOffsets with a stale and a future leader epoch
+	{"partition-read-fenced-epoch", fencedEpoch, rb.ConsumerHonest, false},
+	{"partition-read-fenced-epoch-unreported", fencedEpoch, rb.ConsumerHonest, true},
+	{"partition-read-fenced-epoch-accepts-every-read", fencedEpoch, rb.AcceptsEveryRead, false},
+	{"partition-read-future-epoch", futureEpoch, rb.ConsumerHonest, false},
+	{"partition-read-future-epoch-unreported", futureEpoch, rb.ConsumerHonest, true},
+	{"partition-read-future-epoch-accepts-every-read", futureEpoch, rb.AcceptsEveryRead, false},
+}
+
+// producedAt is a recipe of the consumer application derived by its own test with every exact Produce sent at one version (the derived definition has no revision and
+// its own digest; the Java side derives the same experiment).
+type producedAt struct {
+	file       string
+	ref        reference
+	defect     rb.ConsumerDefect
+	unreported bool
+	version    uint32
+}
+
+var producedAtEquivalents = []producedAt{
+	{"wire-produce-v10-replica-shortfall", replicaShortfall, rb.ConsumerHonest, false, 10},
+	{"wire-produce-v10-replica-shortfall-unreported", replicaShortfall, rb.ConsumerHonest, true, 10},
+	{"wire-produce-v10-replica-shortfall-accepts-every-produce", replicaShortfall, rb.AcceptsEveryProduce, false, 10},
+}
+
+// exactProduceAt changes the version of every exact Produce of the plan and nothing else; the result is a derived definition, as the Java side authors it.
+func exactProduceAt(t *testing.T, d *remotev1.ScenarioDefinition, version uint32) {
+	t.Helper()
+	d.Revision, d.Parameters, d.Arguments = "", nil, nil
+	changed := 0
+	for _, action := range d.GetWorkload().GetActorPlan().GetActions() {
+		if produce := action.GetWireProduce(); produce != nil {
+			produce.Version = version
+			changed++
+		}
+	}
+	if changed == 0 {
+		t.Fatalf("the definition has no exact Produce")
+	}
 }
 
 // laneStoryNotCompared are the runs of a consumer that reports nothing of what it did (the lane story before the same INVALID verdict differs by a checkpoint).
 var laneStoryNotCompared = map[string]bool{"coordinator-discovery-unreported": true, "acknowledged-durability-unreported": true, "metadata-produce-fetch-roundtrip-unreported": true,
 	"request-triggered-leader-move-unreported": true, "leader-move-retry-unreported": true, "direct-consumer-retention-unreported": true, "group-member-lifecycle-unreported": true,
-	"wire-produce-replica-shortfall-unreported": true, "wire-produce-duplicate-sequence-unreported": true}
+	"wire-produce-replica-shortfall-unreported": true, "wire-produce-duplicate-sequence-unreported": true,
+	"partition-read-fenced-epoch-unreported": true, "partition-read-future-epoch-unreported": true, "wire-produce-v10-replica-shortfall-unreported": true}
 
 func TestEquivalence_TheGoRemoteBindingIsJudgedLikeTheJavaLocalBinding(t *testing.T) {
 	s := connect(t)
@@ -301,6 +344,7 @@ func TestEquivalence_TheGoRemoteBindingIsJudgedLikeTheJavaLocalBinding(t *testin
 		binding        *rb.Binding
 		declaration    string
 		expectedToFail string
+		produceVersion uint32
 	}
 	var cases []bound
 	for _, experiment := range equivalents {
@@ -311,33 +355,43 @@ func TestEquivalence_TheGoRemoteBindingIsJudgedLikeTheJavaLocalBinding(t *testin
 		if experiment.impatient {
 			publisher.Impatient()
 		}
-		cases = append(cases, bound{experiment.file, experiment.ref, publisher.Binding(), "order-publisher", experiment.expectedToFail})
+		cases = append(cases, bound{experiment.file, experiment.ref, publisher.Binding(), "order-publisher", experiment.expectedToFail, 0})
 	}
 	for _, experiment := range ledgerEquivalents {
 		ledger := rb.NewLedgerWriter()
 		if experiment.lazy {
 			ledger.BeginsLazily()
 		}
-		cases = append(cases, bound{experiment.file, experiment.ref, ledger.Binding(), "ledger-writer", ""})
+		cases = append(cases, bound{experiment.file, experiment.ref, ledger.Binding(), "ledger-writer", "", 0})
 	}
 	for _, experiment := range unreportedEquivalents {
-		cases = append(cases, bound{experiment.file, experiment.ref, rb.Unreported(rb.NewOrderPublisher(true).Binding()), "order-publisher", ""})
+		cases = append(cases, bound{experiment.file, experiment.ref, rb.Unreported(rb.NewOrderPublisher(true).Binding()), "order-publisher", "", 0})
 	}
 	for _, experiment := range groupEquivalents {
-		cases = append(cases, bound{experiment.file, experiment.ref, rb.NewGroupClient(experiment.defect).Binding(), "group-client", ""})
+		cases = append(cases, bound{experiment.file, experiment.ref, rb.NewGroupClient(experiment.defect).Binding(), "group-client", "", 0})
 	}
 	for _, experiment := range consumerEquivalents {
 		binding := rb.NewConsumerClient(experiment.defect).Binding()
 		if experiment.unreported {
 			binding = rb.Unreported(binding)
 		}
-		cases = append(cases, bound{experiment.file, experiment.ref, binding, "consumer-client", ""})
+		cases = append(cases, bound{experiment.file, experiment.ref, binding, "consumer-client", "", 0})
+	}
+	for _, experiment := range producedAtEquivalents {
+		binding := rb.NewConsumerClient(experiment.defect).Binding()
+		if experiment.unreported {
+			binding = rb.Unreported(binding)
+		}
+		cases = append(cases, bound{experiment.file, experiment.ref, binding, "consumer-client", "", experiment.version})
 	}
 	for i, experiment := range cases {
 		binding := experiment.binding
 		d := s.instantiate(t, experiment.ref)
 		if experiment.expectedToFail != "" {
 			expectFailure(t, d, experiment.expectedToFail)
+		}
+		if experiment.produceVersion != 0 {
+			exactProduceAt(t, d, experiment.produceVersion)
 		}
 		run := s.createBound(t, fmt.Sprintf("equivalence-%d", i), d, binding.Declaration(experiment.declaration, "1.0.0"))
 		ended := s.serve(s.scenarios, run, binding, rb.NewJournal())
@@ -347,7 +401,11 @@ func TestEquivalence_TheGoRemoteBindingIsJudgedLikeTheJavaLocalBinding(t *testin
 		}
 		// A receipt the tool never reported ends the remote run at the invocation that lacks it (the host admits each receipt as it arrives), while the local run is
 		// ended by the engine at the next checkpoint it reaches: the verdict and the receipts are compared, the lane story before the same INVALID verdict is not.
-		got := shapeOf(experiment.ref, result, events, !laneStoryNotCompared[experiment.file])
+		derivation := ""
+		if experiment.produceVersion != 0 {
+			derivation = fmt.Sprintf("every exact Produce at v%d", experiment.produceVersion)
+		}
+		got := shapeOf(experiment.ref, result, events, !laneStoryNotCompared[experiment.file], derivation)
 		path := filepath.Join("..", "contracts", "equivalence", experiment.file+".shape")
 		if update {
 			if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
