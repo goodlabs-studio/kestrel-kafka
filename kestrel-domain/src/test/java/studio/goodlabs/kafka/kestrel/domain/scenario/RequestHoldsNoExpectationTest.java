@@ -22,7 +22,7 @@ import org.junit.jupiter.api.Test;
  * new action that embeds an expectation is refused.
  */
 class RequestHoldsNoExpectationTest {
-    private static final Pattern STATES_AN_ANSWER = Pattern.compile("expected.*|errors?|outcome|requiredToken|requireRecords|requireNewIdentity|requiredReplicas|requiredOfflineReplicas|absentBrokers");
+    static final Pattern STATES_AN_ANSWER = Pattern.compile("expected.*|errors?|outcome|requiredToken|requireRecords|requireNewIdentity|requiredReplicas|requiredOfflineReplicas|absentBrokers");
 
     /**
      * The components of the data reads that state the records, values or offsets the read must have returned: a read is a request (which isolation, which topic and
