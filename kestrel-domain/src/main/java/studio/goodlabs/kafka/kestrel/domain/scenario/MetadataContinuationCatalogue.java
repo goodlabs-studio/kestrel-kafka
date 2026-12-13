@@ -4,6 +4,7 @@
 // -- END LICENSE HEADER --------------------------------------
 package studio.goodlabs.kafka.kestrel.domain.scenario;
 
+import studio.goodlabs.kafka.kestrel.domain.assertion.ActionAnswerOracle;
 import java.time.Duration;
 import java.util.*;
 import studio.goodlabs.kafka.kestrel.domain.identity.ActionRef;
@@ -90,7 +91,7 @@ final class MetadataContinuationCatalogue {
             probe("wire",0,0,List.of(7),List.of(7),List.of(7));
             for(int i=0;i<3;i++)write("writer","during-"+i,0);
             actors.add(Actor.directConsumer("reader")); actions.add(new OpenDirectConsumer("reader",List.of(new DirectPartition(0,0)),ResetPolicy.EARLIEST,0));
-            actions.add(new PollRecords("reader",List.of(new OffsetValue(0,0,"before"),new OffsetValue(0,1,"during-0"),new OffsetValue(0,2,"during-1"),new OffsetValue(0,3,"during-2")),0,30000));
+            actions.add(new PollRecords("reader",4,30000));answers.delivered(ActionRef.legacy(actions.size()),List.of(ActionAnswers.at(0,0,"before"),ActionAnswers.at(0,1,"during-0"),ActionAnswers.at(0,2,"during-1"),ActionAnswers.at(0,3,"during-2")));
             actions.add(new Close("reader"));actions.add(new Close("wire"));
             steps.add(new Step.AwaitFaultApplied(md,Duration.ofSeconds(10)));
             boundary("done",false,topology("actual-after"),offsets("done"));
@@ -104,9 +105,9 @@ final class MetadataContinuationCatalogue {
             actions.add(new AwaitDirectFetch("reader",45000));
             boundary("first-fetch-written",true,new Step.AwaitFaultApplied(new RuleId("offset-unavailable"),Duration.ofSeconds(30)),new Step.AwaitObservation(new RuleId("first-fetch"),Optional.of(Duration.ofSeconds(45))),offsets("ready"));
             write("writer","new",20000);
-            actions.add(new PollRecords("reader",List.of(new OffsetValue(0,3,"new")),0,30000));actions.add(new Close("reader"));
+            actions.add(new PollRecords("reader",1,30000));answers.delivered(ActionRef.legacy(actions.size()),List.of(ActionAnswers.at(0,3,"new")));actions.add(new Close("reader"));
             actors.add(Actor.directConsumer("check"));actions.add(new OpenDirectConsumer("check",List.of(new DirectPartition(0,3)),ResetPolicy.EARLIEST,0));
-            actions.add(new PollRecords("check",List.of(new OffsetValue(0,3,"new")),0,20000));actions.add(new Close("check"));
+            actions.add(new PollRecords("check",1,20000));answers.delivered(ActionRef.legacy(actions.size()),List.of(ActionAnswers.at(0,3,"new")));actions.add(new Close("check"));
             boundary("done",false,offsets("done"));
             assertions.add(new FaultAppliedAssertion(new RuleId("offset-unavailable"),2));
             assertions.add(new StateInvariantOracle("end position before and after new record",List.of(new StateInvariant.EndOffset("ready",p,Comparison.EXACTLY,3),new StateInvariant.EndOffset("done",p,Comparison.EXACTLY,4))));
@@ -133,12 +134,12 @@ final class MetadataContinuationCatalogue {
         } else if(id.equals(UNAVAILABLE)) {
             write("writer","r0",0);
             actors.add(Actor.directConsumer("reader")); actions.add(new OpenDirectConsumer("reader",List.of(new DirectPartition(0,0)),ResetPolicy.EARLIEST,0));
-            actions.add(new PollRecords("reader",List.of(new OffsetValue(0,0,"r0")),0,30000));
+            actions.add(new PollRecords("reader",1,30000));answers.delivered(ActionRef.legacy(actions.size()),List.of(ActionAnswers.at(0,0,"r0")));
             var prod=new RuleId("produce-unavailable");var fetch=new RuleId("fetch-unavailable");
             boundary("faults",true,offsets("before"),patch(md,2,new ResponsePatch.SetPartitionLeader(topic,0,-1),new ResponsePatch.SetPartitionError(topic,0,KafkaErrorCode.of(5))),error(prod,0),error(fetch,1));
             actors.add(Actor.producer("fresh",1)); actions.add(new Open("fresh"));
             write("fresh","r1",60000);
-            actions.add(new PollRecords("reader",List.of(new OffsetValue(0,1,"r1")),0,45000));
+            actions.add(new PollRecords("reader",1,45000));answers.delivered(ActionRef.legacy(actions.size()),List.of(ActionAnswers.at(0,1,"r1")));
             boundary("recovered",true,new Step.AwaitFaultApplied(md,Duration.ofSeconds(5)),new Step.AwaitFaultApplied(prod,Duration.ofSeconds(5)),new Step.AwaitFaultApplied(fetch,Duration.ofSeconds(5)),offsets("after"));
             actions.add(new Close("fresh"));actions.add(new Close("reader"));
             assertions.add(new FaultAppliedAssertion(md,2));assertions.add(new FaultAppliedAssertion(prod,1));assertions.add(new FaultAppliedAssertion(fetch,1));

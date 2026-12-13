@@ -168,7 +168,7 @@ final class ExternalRunCases {
         }
         public ClientProfile clientProfile(){return CLIENT;}
         public Capabilities capabilities(){return Capabilities.OPERATIONS_ONLY;}
-        public Optional<String> unsupported(PortableScenario d,ExecutionTarget t){return unsupported?Optional.of("test unsupported native operation"):Optional.empty();}
+        public Optional<String> unsupported(studio.goodlabs.kafka.kestrel.domain.scenario.OperationRequest d,ExecutionTarget t){return unsupported?Optional.of("test unsupported native operation"):Optional.empty();}
         public Session open(ActorWorkload plan,BootstrapEndpoints endpoints,BindingContext context){
             check(endpoints.asBootstrapServers().equals("test-double:9092"),"managed endpoint differs");opened.incrementAndGet();
             return new Session(){

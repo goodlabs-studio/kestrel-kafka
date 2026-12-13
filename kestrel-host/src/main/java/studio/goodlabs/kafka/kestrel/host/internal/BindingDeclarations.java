@@ -37,21 +37,28 @@ final class BindingDeclarations {
 
     static final String FEATURE = studio.goodlabs.kafka.kestrel.definition.ScenarioFeatureRequirements.BINDING_SESSION;
 
-    /** The operation kinds a binding can be handed as inputs only, by the name of the {@code ActorAction.kind} field. */
-    private static final Map<String, Class<? extends ActorWorkload.Action>> BINDABLE = Map.ofEntries(
-            Map.entry("open", ActorWorkload.Open.class), Map.entry("close", ActorWorkload.Close.class), Map.entry("metadata", ActorWorkload.Metadata.class),
-            Map.entry("produce", ActorWorkload.Produce.class), Map.entry("queue_produce", ActorWorkload.QueueProduce.class),
-            Map.entry("await_acks", ActorWorkload.AwaitAcks.class), Map.entry("no_acks", ActorWorkload.NoAcks.class), Map.entry("readback", ActorWorkload.Readback.class),
-            Map.entry("seed_record", ActorWorkload.SeedRecord.class), Map.entry("wire_metadata", ActorWorkload.WireMetadata.class),
-            Map.entry("begin_transaction", ActorWorkload.BeginTransaction.class), Map.entry("end_transaction", ActorWorkload.EndTransaction.class),
-            Map.entry("abandon_transaction", ActorWorkload.AbandonTransaction.class),
-            Map.entry("wire_connect", ActorWorkload.WireConnect.class), Map.entry("wire_produce", ActorWorkload.WireProduce.class),
-            Map.entry("wire_list_offset", ActorWorkload.WireListOffset.class), Map.entry("group_exchange", ActorWorkload.GroupExchange.class),
-            Map.entry("transaction_exchange", ActorWorkload.TransactionExchange.class), Map.entry("establish_routing", ActorWorkload.EstablishRouting.class),
-            Map.entry("wire_partition_read", ActorWorkload.WirePartitionRead.class),
-            Map.entry("partitioned_offset_commit", ActorWorkload.PartitionedOffsetCommit.class), Map.entry("partitioned_offset_fetch", ActorWorkload.PartitionedOffsetFetch.class),
-            Map.entry("lookup_coordinator", ActorWorkload.LookupCoordinator.class), Map.entry("init_at_coordinator", ActorWorkload.InitAtCoordinator.class),
-            Map.entry("bind_group_coordinator", ActorWorkload.BindGroupCoordinator.class), Map.entry("batch_offset_fetch", ActorWorkload.BatchOffsetFetch.class));
+    /**
+     * The operation kinds a binding can be handed, by the name of the {@code ActorAction.kind} field: every kind of the closed vocabulary that a binding
+     * performs (a checkpoint and a bare wait are the engine's). No request holds an expectation of what its operation must observe, so no kind is withheld
+     * for that reason; whether the receipt of a kind can be admitted as it is reported is the plan's admission, which refuses a plan that needs one that cannot.
+     */
+    private static final Map<String, Class<? extends ActorWorkload.Action>> BINDABLE = bindable();
+
+    @SuppressWarnings("unchecked")
+    private static Map<String, Class<? extends ActorWorkload.Action>> bindable() {
+        var kinds = new java.util.TreeMap<String, Class<? extends ActorWorkload.Action>>();
+        for (var kind : RemoteProto.ActorAction.KindCase.values()) {
+            if (kind == RemoteProto.ActorAction.KindCase.KIND_NOT_SET) continue;
+            var name = kind.name().toLowerCase(Locale.ROOT);
+            var camel = new StringBuilder();
+            for (var part : name.split("_")) camel.append(Character.toUpperCase(part.charAt(0))).append(part.substring(1));
+            for (var nested : ActorWorkload.class.getDeclaredClasses())
+                if (nested.getSimpleName().equals(camel.toString()) && ActorWorkload.Action.class.isAssignableFrom(nested)) kinds.put(name, (Class<? extends ActorWorkload.Action>) nested);
+        }
+        kinds.remove("checkpoint");
+        kinds.remove("wait_interval");
+        return java.util.Collections.unmodifiableMap(kinds);
+    }
 
     /** The kinds of action a consumer can be handed, by the name of the {@code ActorAction.kind} field. */
     static java.util.Set<String> bindableKinds() { return BINDABLE.keySet(); }

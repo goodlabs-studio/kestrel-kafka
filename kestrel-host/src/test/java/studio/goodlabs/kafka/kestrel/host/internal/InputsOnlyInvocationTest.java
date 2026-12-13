@@ -17,7 +17,6 @@ import org.junit.jupiter.api.Test;
 import studio.goodlabs.kafka.kestrel.definition.internal.ActionRefs;
 import studio.goodlabs.kafka.kestrel.definition.internal.ActorWorkloadCodec;
 import studio.goodlabs.kafka.kestrel.domain.identity.ActionId;
-import studio.goodlabs.kafka.kestrel.domain.scenario.ActionInputs;
 import studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload;
 import studio.goodlabs.kafka.kestrel.domain.scenario.Catalogue;
 import studio.goodlabs.kafka.kestrel.domain.scenario.PlannedAction;
@@ -50,36 +49,32 @@ class InputsOnlyInvocationTest {
         return expectationFields(field.getMessageType(), new HashSet<>());
     }
 
-    @Test void everyKindAConsumerCanBeHandedCarriesNoFieldThatStatesAnExpectation() {
-        var bindable = BindingDeclarations.bindableKinds();
-        assertThat(bindable).isNotEmpty();
-        for (var name : bindable) {
-            var kind = RemoteProto.ActorAction.KindCase.valueOf(name.toUpperCase(Locale.ROOT));
-            // Readback is the one handed kind whose action holds the records the engine expects: the projection clears them, which the next test shows
-            if (kind == RemoteProto.ActorAction.KindCase.READBACK) continue;
-            assertThat(expectationsOf(kind)).as("%s is handed to a consumer as it is, so it states no expectation", name).isEmpty();
-        }
-    }
-
-    @Test void aKindWithAnEmbeddedExpectationIsNeverHandedToAConsumerAndItsPlanIsRefusedAtPreflight() {
-        var carriers = new ArrayList<String>();
+    /**
+     * Since S21 no kind of action holds an expectation (the algebra's request, actual and expectation are three statements), so every kind of the closed
+     * vocabulary is handed to a consumer as it is, and the walk below finds no field of any kind that states what is expected.
+     */
+    @Test void noKindOfActionCarriesAFieldThatStatesAnExpectation() {
+        int kinds = 0;
         for (var kind : RemoteProto.ActorAction.KindCase.values()) {
             if (kind == RemoteProto.ActorAction.KindCase.KIND_NOT_SET) continue;
-            if (!expectationsOf(kind).isEmpty()) carriers.add(kind.name().toLowerCase(Locale.ROOT));
+            kinds++;
+            assertThat(expectationsOf(kind)).as("%s states no expectation", kind).isEmpty();
         }
-        assertThat(carriers).as("the kinds that embed an expectation are many, so a guard that finds none is broken").isNotEmpty();
-        assertThat(BindingDeclarations.bindableKinds()).as("no kind that embeds an expectation can be registered as an operation a consumer is handed")
-                .doesNotContainAnyElementsOf(carriers);
-        assertThat(carriers).as("the exact Metadata request holds no expectation of its answer (S21)").doesNotContain("wire_metadata");
-        // and the domain projection agrees: none of them has an inputs-only form, so the engine's admission refuses the plan
-        assertThat(ActionInputs.projectable(new ActorWorkload.PollRecords("reader", List.of(new ActorWorkload.OffsetValue(0, 0, "v")), 0, 1000))).isFalse();
-        assertThat(ActionInputs.projectable(new ActorWorkload.WireProduce("wire", 0, 7, "v", 1000))).as("an exact-wire request is the input, its response is reported").isTrue();
+        assertThat(kinds).as("the walk must see the vocabulary, or it proves nothing").isGreaterThan(80);
+    }
+
+    @Test void everyKindOfTheVocabularyIsBindableExceptTheEnginesOwn() {
+        var all = new java.util.TreeSet<String>();
+        for (var kind : RemoteProto.ActorAction.KindCase.values()) if (kind != RemoteProto.ActorAction.KindCase.KIND_NOT_SET) all.add(kind.name().toLowerCase(Locale.ROOT));
+        all.removeAll(Set.of("checkpoint", "wait_interval"));
+        assertThat(BindingDeclarations.bindableKinds()).as("a checkpoint and a bare wait are performed by the engine, every other kind by a binding").containsExactlyInAnyOrderElementsOf(all);
+        assertThat(BindingDeclarations.bindableKinds()).contains("poll_records", "poll_native", "poll_topic_records", "await_values", "await_assignment", "check_revocations", "process_one", "external_finish");
     }
 
     @Test void theExactMetadataRequestHoldsNothingItExpectsOfTheAnswerSoItIsSentAsItIs() {
         var request = new ActorWorkload.WireMetadata("probe","t",12,20000);
         var id = new ActionId("meta");
-        var sent = RemoteOperationBinding.request(id, ActionInputs.of(request), ActionRefs.Form.ID).getWireMetadata();
+        var sent = RemoteOperationBinding.request(id, request, ActionRefs.Form.ID).getWireMetadata();
         assertThat(sent).as("the request the engine holds is the request the consumer is handed").isEqualTo(ActorWorkloadCodec.action(new PlannedAction(id, request), ActionRefs.Form.ID).getWireMetadata());
         assertThat(sent.getTopic()).isEqualTo("t");
         assertThat(sent.getVersion()).isEqualTo(12);
@@ -90,8 +85,8 @@ class InputsOnlyInvocationTest {
         var id = new ActionId("readback");
         var form = ActionRefs.Form.ID;
         var held = ActorWorkloadCodec.action(new PlannedAction(id, readback), form);
-        var sent = ActorWorkloadCodec.action(new PlannedAction(id, ActionInputs.of(readback)), form);
-        assertThat(sent).as("the projection of an action that holds no expectation is the action").isEqualTo(held);
+        var sent = ActorWorkloadCodec.action(new PlannedAction(id, readback), form);
+        assertThat(sent).as("an action that holds no expectation is handed over as it is").isEqualTo(held);
         assertThat(sent.getReadback().getExtentCount()).as("how much the consumer is told to read").isEqualTo(1);
         assertThat(sent.getReadback().getExtent(0).getRecords()).isEqualTo(2);
         assertThat(sent.getReadback().getIsolation()).isEqualTo(RemoteProto.ReadIsolation.READ_ISOLATION_READ_COMMITTED);

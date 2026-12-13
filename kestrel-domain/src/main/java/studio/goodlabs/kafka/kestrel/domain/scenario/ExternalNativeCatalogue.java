@@ -4,6 +4,7 @@
 // -- END LICENSE HEADER --------------------------------------
 
 package studio.goodlabs.kafka.kestrel.domain.scenario;
+import studio.goodlabs.kafka.kestrel.domain.assertion.ActionAnswerOracle;
 import studio.goodlabs.kafka.kestrel.domain.identity.ActionRef;
 import java.time.Duration;
 import java.util.*;
@@ -18,7 +19,7 @@ final class ExternalNativeCatalogue {
     static final String JAVA4="client.java4-broker-roll",JAVA37="client.java37-broker-roll",KCAT="client.librdkafka-broker-roll",SARAMA="client.sarama-broker-roll";
     static final List<String> IDS=List.of(JAVA4,JAVA37,KCAT,SARAMA);
     private static final Fragment.Parameter TOPIC=Fragment.Parameter.string("topic","[A-Za-z][A-Za-z0-9_-]{0,63}",Optional.of("orders"));
-    private final String topic;private final TopicPartition p;private final List<Action>a=new ArrayList<>();private final List<Step>s=new ArrayList<>();private final List<Actor>actors=new ArrayList<>();private final List<Assertion>checks=new ArrayList<>();
+    private final String topic;private final TopicPartition p;private final List<Action>a=new ArrayList<>();private final List<Step>s=new ArrayList<>();private final List<Actor>actors=new ArrayList<>();private final List<Assertion>checks=new ArrayList<>();private final ActionAnswers answers=new ActionAnswers();
     private ExternalNativeCatalogue(String topic){this.topic=topic;p=new TopicPartition(topic,0);}
     static Catalogue.Entry instantiate(String id,Map<String,String> args){return new ExternalNativeCatalogue(Fragment.binding(List.of(TOPIC),args).apply("${topic}")).build(id);}
     private Catalogue.Entry build(String id){
@@ -35,7 +36,7 @@ final class ExternalNativeCatalogue {
             int from=phase==0?0:phase==1?first:second,to=phase==0?first:phase==1?second:count,node=phase==1?1:0;
             String writer=streamingReader?"writer-"+phase:"writer";
             if(streamingReader){actors.add(Actor.external(writer));a.add(new ExternalOpen(writer,runtime,ExternalRole.PRODUCER,0,120000));}
-            a.add(new ExternalSend(writer,values.subList(from,to),120000,id.equals(SARAMA)));if(streamingReader)a.add(new ExternalFinish(writer,List.of(),120000));
+            a.add(new ExternalSend(writer,values.subList(from,to),120000,id.equals(SARAMA)));if(streamingReader){a.add(new ExternalFinish(writer,120000));answers.externalValues(ActionRef.legacy(a.size()),List.of());}
             String done="written-"+phase;var steps=new ArrayList<Step>();steps.add(progress(done,before,to,0,node));
             if(streamingReader&&phase>0){steps.add(progress("fetch-"+phase,before,to,1,node));checks.add(fetch(before,"fetch-"+phase,node));}
             checks.add(new PartitionTrafficOracle(KafkaApiKey.of(0),p,before,done,1,Integer.MAX_VALUE,OptionalInt.of(node),true,Set.of(0),true));
@@ -43,13 +44,14 @@ final class ExternalNativeCatalogue {
             else if(phase==1){steps.add(connections("live-before-crash"));steps.add(mutate(new ClusterMutation.SetBrokerAvailability(new BrokerId(1),BrokerAvailability.CRASHED)));steps.add(connections("closed-by-crash"));steps.add(offset("restored-start"));steps.add(mutate(new ClusterMutation.MoveLeader(p,new BrokerId(0))));steps.add(mutate(new ClusterMutation.SetBrokerAvailability(new BrokerId(1),BrokerAvailability.AVAILABLE)));steps.add(topology("restored-leader"));before="restored-start";}
             at("phase-"+phase,steps.toArray(Step[]::new));
         }
-        if(!streamingReader){a.add(new ExternalFinish("writer",List.of(),id.equals(JAVA37)?90000:120000));a.add(new ExternalOpen("reader",runtime,ExternalRole.CONSUMER,count,120000));}
-        a.add(new ExternalFinish("reader",values,id.equals(SARAMA)?45000:120000));a.add(new Checkpoint("completed"));s.add(new Step.AwaitWorkloadCheckpoint("completed",Step.CheckpointMode.QUIESCENT));s.add(offset("traffic-end"));s.add(new Step.ResumeWorkload("completed"));s.add(new Step.AwaitWorkload());
+        if(!streamingReader){a.add(new ExternalFinish("writer",id.equals(JAVA37)?90000:120000));answers.externalValues(ActionRef.legacy(a.size()),List.of());a.add(new ExternalOpen("reader",runtime,ExternalRole.CONSUMER,count,120000));}
+        a.add(new ExternalFinish("reader",id.equals(SARAMA)?45000:120000));answers.externalValues(ActionRef.legacy(a.size()),values);a.add(new Checkpoint("completed"));s.add(new Step.AwaitWorkloadCheckpoint("completed",Step.CheckpointMode.QUIESCENT));s.add(offset("traffic-end"));s.add(new Step.ResumeWorkload("completed"));s.add(new Step.AwaitWorkload());
         s.add(new Step.Witness("durable",new StateRequest(new StateQuery.LogRead(p,count+1,ReadIsolation.READ_UNCOMMITTED),ConsistencyGuarantee.UNORDERED),Step.WitnessTiming.AFTER_WORKLOAD));
         checks.add(new LogValuesOracle("durable",p,values,Set.of()));checks.add(new StateInvariantOracle("live roll and exact log extent",List.of(new StateInvariant.LeaderIs("initial-leader",p,0),new StateInvariant.LeaderIs("moved-leader",p,1),new StateInvariant.LeaderIs("restored-leader",p,0),new StateInvariant.OpenConnections("live-before-crash",1,Comparison.AT_LEAST,1),new StateInvariant.OpenConnections("closed-by-crash",1,Comparison.EXACTLY,0),new StateInvariant.EndOffset("traffic-end",p,Comparison.EXACTLY,count))));
         if(checkVersions){checks.add(new NegotiatedVersionsOracle("versions",ActionRef.legacy(probe),"start","traffic-end",0,id.equals(JAVA4)?12:0));checks.add(new NegotiatedVersionsOracle("versions",ActionRef.legacy(probe),"start","traffic-end",1,id.equals(JAVA4)?17:0));}
         String description="Native "+runtime+" clients execute an ordered workload across leader movement, crash, election and restoration. The definition owns exact durable progress, route evidence and ordered readback; the external adapter owns the actual runtime. "+(streamingReader?"One live consumer, three fresh producer bursts.":"One retained producer, then a fresh consumer.");
         var target=id.equals(JAVA4)||streamingReader?KafkaTarget.of(4,1):KafkaTarget.of(3,7);
+        answers.oracle().ifPresent(checks::add);
         return new Catalogue.Entry(id,"1",description,new Scenario(id,new ClusterSpecification(2,List.of(new TopicSpec(topic,1)),target),Set.of(),s,checks,Duration.ofMinutes(id.equals(JAVA4)||streamingReader?4:2)),List.of(TOPIC),Map.of("topic",topic),topic,"",List.of(description),Optional.of(PlanBuilder.legacy(topic,actors,a)));
     }
     private PartitionTrafficOracle fetch(String before,String after,int node){return new PartitionTrafficOracle(KafkaApiKey.of(1),p,before,after,1,Integer.MAX_VALUE,OptionalInt.of(node),false,Set.of(),true);}

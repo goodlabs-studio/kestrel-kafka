@@ -18,7 +18,7 @@ import studio.goodlabs.kafka.kestrel.domain.identity.ActionId;
 import studio.goodlabs.kafka.kestrel.domain.scenario.ActorBinding;
 import studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload;
 import studio.goodlabs.kafka.kestrel.domain.scenario.ElapsedIntervals;
-import studio.goodlabs.kafka.kestrel.domain.scenario.PortableScenario;
+import studio.goodlabs.kafka.kestrel.domain.scenario.OperationRequest;
 
 /**
  * The one contract by which an implementation performs the client operations of a typed actor plan while KESTREL runs the
@@ -35,13 +35,13 @@ import studio.goodlabs.kafka.kestrel.domain.scenario.PortableScenario;
  * endpoints and reports what it <em>actually observed</em>. It is never told the recipe, the next action or what is expected, and it
  * never decides a verdict.
  *
- * <p><b>Inputs, not expectations.</b> A binding supplied by a consumer ({@link Draft.Portable#operations}) is handed the
- * <em>inputs</em> of each operation ({@link studio.goodlabs.kafka.kestrel.domain.scenario.ActionInputs}) and never an expectation. A plan that
- * needs an operation with no inputs-only form is refused {@code Unsupported} at preflight. The managed executor is installed by the
- * operator of the facade or host, shares its trust domain and is still handed expectation-bearing actions it polls against until
- * every embedded expectation has left the action vocabulary (consolidation design slice S21); the engine judges its receipts
- * exactly as it judges a consumer's. {@link #open} receives the plan for the actors it must create: a binding must not read the
- * expectations of its actions from it (a remote binding is never given a plan).
+ * <p><b>Inputs, not expectations.</b> A binding is never handed the experiment. It is told the operations to perform and the configuration of the actors that
+ * perform them (an {@link ActorWorkload}, whose actions are requests and hold no expectation: what the experiment requires of each observation is the
+ * definition's own statement, which only the engine reads and judges), the capabilities the experiment needs of its performer ({@link OperationRequest},
+ * derived by the engine from the definition as typed {@link studio.goodlabs.kafka.kestrel.domain.scenario.PerformerRequirement}s) and the execution
+ * context ({@link ExecutionTarget}). The managed executor KESTREL ships with is handed exactly the same, by the same path, as a consumer's own binding
+ * ({@link Draft.Portable#operations}) or a remote consumer's: no kind of action is handed in another form to one of them, and there is no operation whose
+ * inputs a binding cannot be given.
  *
  * <p><b>Declare only what is honoured.</b> {@link #capabilities()} and {@link #unsupported} are pure and are asked before anything is
  * provisioned: an operation, intervention, barrier or runtime profile a binding does not declare ends the request {@code Unsupported}
@@ -56,16 +56,15 @@ public interface OperationBinding {
     Capabilities capabilities();
 
     /**
-     * Pure preflight over the entire plan and target: no clients, network or backend creation. Return the reason a plan cannot be
-     * performed by this binding on this target, or empty. The default admits exactly the plan whose every operation (a checkpoint and a bare wait
-     * are the engine's, not operations) is of a kind {@link Capabilities#operations()} declares, naming the actions it does not.
+     * Pure preflight over the operations and the capabilities the experiment needs, on this target: no clients, network or backend creation. Return the
+     * reason the plan cannot be performed faithfully by this binding on this target, or empty. The request holds the operations as inputs, the actors, and the
+     * typed requirements the engine derived; the binding never sees the definition. The default admits exactly the plan whose every operation (a checkpoint
+     * and a bare wait are the engine's, not operations) is of a kind {@link Capabilities#operations()} declares, naming the actions it does not.
      */
-    default Optional<String> unsupported(PortableScenario definition, ExecutionTarget target) {
-        var plan = definition.actorPlan();
-        if (plan.isEmpty()) return Optional.of("a binding performs the operations of a typed actor plan");
+    default Optional<String> unsupported(OperationRequest request, ExecutionTarget target) {
         var declared = capabilities().operations();
         var missing = new ArrayList<String>();
-        for (var planned : plan.get().actions()) {
+        for (var planned : request.plan().actions()) {
             var action = planned.action();
             if (action instanceof ActorWorkload.Checkpoint || ElapsedIntervals.enginePerformed(action)) continue;
             if (declared.stream().noneMatch(kind -> kind.isInstance(action)))
@@ -76,8 +75,8 @@ public interface OperationBinding {
     }
 
     /**
-     * Called once on the run-owned workload thread, after endpoint publication. Open failure must clean up any partially created
-     * resources. A fresh session owns all of its clients.
+     * Called once on the run-owned workload thread, after endpoint publication, with the operations and the actors it must create clients for (inputs only:
+     * the plan holds no expectation). Open failure must clean up any partially created resources. A fresh session owns all of its clients.
      */
     Session open(ActorWorkload plan, BootstrapEndpoints endpoints, BindingContext context) throws Exception;
 
@@ -113,8 +112,8 @@ public interface OperationBinding {
     /** One execution of a plan against one cluster. */
     interface Session extends AutoCloseable {
         /**
-         * Performs one declared non-checkpoint operation, under the stable id the plan gave it; a receipt answers to that id. For a consumer's
-         * binding {@code inputs} carries no expectation. A return means the operation has met its native execution contract, including actual
+         * Performs one declared non-checkpoint operation, under the stable id the plan gave it; a receipt answers to that id. {@code inputs} is the request
+         * and holds no expectation of what the operation must observe. A return means the operation has met its native execution contract, including actual
          * asynchronous submission for queue operations. Throw on unexpected failure; never turn cancellation or a local wait timeout into an
          * observed Kafka response.
          */

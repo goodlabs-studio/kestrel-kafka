@@ -124,6 +124,57 @@ public final class AssertionWireCodec {
         return x.build();
     }
 
+    private static RemoteProto.PolledRecords polledRecords(java.util.List<ActionAnswerOracle.DeliveredRecord> records) {
+        var c = RemoteProto.PolledRecords.newBuilder();
+        records.forEach(r -> c.addRecords(RemoteProto.DirectOffsetValue.newBuilder().setPartition(r.partition()).setOffset(r.offset()).setValue(r.value())));
+        return c.build();
+    }
+
+    private static RemoteProto.PolledAnswer polled(ActionAnswerOracle.Polled x) {
+        var c = RemoteProto.PolledAnswer.newBuilder().setErrors(x.errors() == ActionAnswerOracle.PollErrors.STRICT ? RemoteProto.PollErrorPolicy.POLL_ERROR_POLICY_UNSPECIFIED
+                : RemoteProto.PollErrorPolicy.valueOf("POLL_ERROR_POLICY_" + x.errors().name()));
+        var d = x.delivery();
+        if (d instanceof ActionAnswerOracle.Exact e) c.setExact(polledRecords(e.records()));
+        else if (d instanceof ActionAnswerOracle.Prefix e) c.setPrefix(polledRecords(e.records()));
+        else if (d instanceof ActionAnswerOracle.Positions e) c.setPositions(polledRecords(e.records()));
+        else if (d instanceof ActionAnswerOracle.UnorderedValues e) c.setUnorderedValues(polledRecords(e.records()));
+        else if (d instanceof ActionAnswerOracle.ErrorOnly e) c.setErrorOnly(e.error());
+        else if (d instanceof ActionAnswerOracle.Empty) c.setEmpty(RemoteProto.ActionOutcomeAnswer.getDefaultInstance());
+        else if (d instanceof ActionAnswerOracle.NonEmpty) c.setNonEmpty(RemoteProto.ActionOutcomeAnswer.getDefaultInstance());
+        else if (d instanceof ActionAnswerOracle.Contains e) c.setContains(e.value());
+        else c.setUnrestricted(RemoteProto.ActionOutcomeAnswer.getDefaultInstance());
+        return c.build();
+    }
+
+    private static java.util.List<ActionAnswerOracle.DeliveredRecord> deliveredRecords(RemoteProto.PolledRecords records) {
+        return records.getRecordsList().stream().map(r -> {
+            if (!r.hasOffset()) throw new IllegalArgumentException("a polled record states its offset");
+            return new ActionAnswerOracle.DeliveredRecord(r.getPartition(), r.getOffset(), r.getValue());
+        }).toList();
+    }
+
+    private static ActionAnswerOracle.Polled polled(ActionRef action, RemoteProto.PolledAnswer p) {
+        var errors = switch (p.getErrors()) {
+            case POLL_ERROR_POLICY_UNSPECIFIED -> ActionAnswerOracle.PollErrors.STRICT;
+            case POLL_ERROR_POLICY_DATA_LOSS_ONLY -> ActionAnswerOracle.PollErrors.DATA_LOSS_ONLY;
+            case POLL_ERROR_POLICY_ANY -> ActionAnswerOracle.PollErrors.ANY;
+            default -> throw new IllegalArgumentException("unknown poll error policy");
+        };
+        ActionAnswerOracle.Delivery delivery = switch (p.getDeliveryCase()) {
+            case EXACT -> new ActionAnswerOracle.Exact(deliveredRecords(p.getExact()));
+            case PREFIX -> new ActionAnswerOracle.Prefix(deliveredRecords(p.getPrefix()));
+            case POSITIONS -> new ActionAnswerOracle.Positions(deliveredRecords(p.getPositions()));
+            case UNORDERED_VALUES -> new ActionAnswerOracle.UnorderedValues(deliveredRecords(p.getUnorderedValues()));
+            case ERROR_ONLY -> new ActionAnswerOracle.ErrorOnly(p.getErrorOnly());
+            case EMPTY -> new ActionAnswerOracle.Empty();
+            case NON_EMPTY -> new ActionAnswerOracle.NonEmpty();
+            case CONTAINS -> new ActionAnswerOracle.Contains(p.getContains());
+            case UNRESTRICTED -> new ActionAnswerOracle.Unrestricted();
+            case DELIVERY_NOT_SET -> throw new IllegalArgumentException("a poll answer states what the poll must have returned");
+        };
+        return new ActionAnswerOracle.Polled(action, delivery, errors);
+    }
+
     /** What the definition requires of the answer to each client operation, in the wire form (feature scenario.action-answers.v1). */
     public static RemoteProto.ActionAnswerAssertion actionAnswerAssertion(ActionAnswerOracle oracle, ActionRefs.Form form) {
         var wire = RemoteProto.ActionAnswerAssertion.newBuilder();
@@ -190,6 +241,31 @@ public final class AssertionWireCodec {
                 var c = RemoteProto.StableOffsetAnswer.newBuilder().setPartitionError(x.partitionError());
                 x.offset().ifPresent(c::setOffset);
                 a.setStableOffset(c);
+            } else if (answer instanceof ActionAnswerOracle.Polled x) {
+                a.setPolled(polled(x));
+            } else if (answer instanceof ActionAnswerOracle.TopicDelivery x) {
+                var c = RemoteProto.TopicDeliveryAnswer.newBuilder().setTolerateErrors(x.tolerateErrors());
+                x.records().forEach(r -> c.addRecords(RemoteProto.TopicOffsetValue.newBuilder().setTopic(r.topic()).setPartition(r.partition()).setOffset(r.offset()).setValue(r.value())));
+                a.setTopicDelivery(c);
+            } else if (answer instanceof ActionAnswerOracle.ValuesReceived x) {
+                a.setValuesReceived(RemoteProto.ValuesReceivedAnswer.newBuilder().addAllValues(x.values()).setExact(x.exact()));
+            } else if (answer instanceof ActionAnswerOracle.Revocations x) {
+                var c = RemoteProto.RevocationsAnswer.newBuilder();
+                for (var event : x.events()) {
+                    var e = RemoteProto.ActorRevocation.newBuilder();
+                    for (var p : event) e.addPartitions(p instanceof ActionAnswerOracle.FixedPartition f ? RemoteProto.WorkloadPartition.newBuilder().setFixed(f.partition()).build()
+                            : RemoteProto.WorkloadPartition.newBuilder().setBinding(((ActionAnswerOracle.BoundPartition) p).name()).build());
+                    c.addEvents(e);
+                }
+                a.setRevocations(c);
+            } else if (answer instanceof ActionAnswerOracle.AssignmentShares x) {
+                var c = RemoteProto.AssignmentSharesAnswer.newBuilder().addAllPartitions(x.partitions());
+                x.shares().forEach(sh -> c.addShares(RemoteProto.ActorAssignment.newBuilder().setActor(sh.actor()).setCount(sh.count())));
+                a.setAssignmentShares(c);
+            } else if (answer instanceof ActionAnswerOracle.ExternalValues x) {
+                a.setExternalValues(RemoteProto.ExternalValuesAnswer.newBuilder().addAllValues(x.values()));
+            } else if (answer instanceof ActionAnswerOracle.ProcessedInput x) {
+                a.setProcessedInput(RemoteProto.ProcessedInputAnswer.newBuilder().setInput(x.input()));
             } else if (answer instanceof ActionAnswerOracle.Observed) {
                 a.setObservedOnly(RemoteProto.ObservedOnlyAnswer.getDefaultInstance());
             } else throw new IllegalStateException("unsupported action answer " + answer);
@@ -240,6 +316,22 @@ public final class AssertionWireCodec {
                     yield new ActionAnswerOracle.ProduceAttempt(action,
                             ActionAnswerOracle.AttemptOutcome.valueOf(p.getOutcome().name().substring("PRODUCER_ATTEMPT_OUTCOME_".length())), java.util.Set.copyOf(p.getErrorCodesList()));
                 }
+                case POLLED -> polled(action, a.getPolled());
+                case TOPIC_DELIVERY -> new ActionAnswerOracle.TopicDelivery(action, a.getTopicDelivery().getRecordsList().stream().map(r -> {
+                    if (!r.hasOffset()) throw new IllegalArgumentException("a topic poll answer states its offsets");
+                    return new ActionAnswerOracle.TopicDelivered(r.getTopic(), r.getPartition(), r.getOffset(), r.getValue());
+                }).toList(), a.getTopicDelivery().getTolerateErrors());
+                case VALUES_RECEIVED -> new ActionAnswerOracle.ValuesReceived(action, a.getValuesReceived().getValuesList(), a.getValuesReceived().getExact());
+                case REVOCATIONS -> new ActionAnswerOracle.Revocations(action, a.getRevocations().getEventsList().stream().map(e -> e.getPartitionsList().stream()
+                        .<ActionAnswerOracle.RevokedPartition>map(p -> switch (p.getSelectorCase()) {
+                            case FIXED -> new ActionAnswerOracle.FixedPartition(p.getFixed());
+                            case BINDING -> new ActionAnswerOracle.BoundPartition(p.getBinding());
+                            default -> throw new IllegalArgumentException("missing partition selector");
+                        }).toList()).toList());
+                case ASSIGNMENT_SHARES -> new ActionAnswerOracle.AssignmentShares(action, a.getAssignmentShares().getSharesList().stream()
+                        .map(sh -> new ActionAnswerOracle.Share(sh.getActor(), sh.getCount())).toList(), a.getAssignmentShares().getPartitionsList());
+                case EXTERNAL_VALUES -> new ActionAnswerOracle.ExternalValues(action, a.getExternalValues().getValuesList());
+                case PROCESSED_INPUT -> new ActionAnswerOracle.ProcessedInput(action, a.getProcessedInput().getInput());
                 case OBSERVED_ONLY -> new ActionAnswerOracle.Observed(action);
                 case ALL_ACKNOWLEDGED -> new ActionAnswerOracle.AllAcknowledged(action);
                 case NO_COMPLETION -> new ActionAnswerOracle.NoCompletion(action);

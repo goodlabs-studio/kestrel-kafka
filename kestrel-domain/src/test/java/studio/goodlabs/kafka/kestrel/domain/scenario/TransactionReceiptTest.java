@@ -150,7 +150,7 @@ class TransactionReceiptTest {
         assertTrue(ClientOperationAdmission.supports(new ActorWorkload.EndTransaction("w", true, 5000, 0)));
         assertTrue(ClientOperationAdmission.supports(new ActorWorkload.AbandonTransaction("w", false, 5000)));
         for (var a : List.<ActorWorkload.Action>of(new ActorWorkload.BeginTransaction("w"), new ActorWorkload.EndTransaction("w", true, 5000, 0), new ActorWorkload.AbandonTransaction("w", false, 5000)))
-            assertTrue(ActionInputs.projectable(a) && ActionInputs.of(a).equals(a), "no expectation is embedded, so the inputs are the action");
+            assertTrue(ActorReportContract.admitsIncrementally(a), "no expectation is embedded, so its receipt is admitted as it is reported");
     }
 
     @Test void thePlanIsRefusedUnlessExactlyOneAssertionJudgesExactlyItsSendsAndItsTransactionOperations() {

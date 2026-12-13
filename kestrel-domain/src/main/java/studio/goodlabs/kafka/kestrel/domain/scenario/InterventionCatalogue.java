@@ -4,6 +4,7 @@
 // -- END LICENSE HEADER --------------------------------------
 package studio.goodlabs.kafka.kestrel.domain.scenario;
 
+import studio.goodlabs.kafka.kestrel.domain.assertion.ActionAnswerOracle;
 import java.time.Duration;
 import java.util.*;
 import studio.goodlabs.kafka.kestrel.domain.identity.ActionRef;
@@ -68,9 +69,9 @@ final class InterventionCatalogue {
         } else if(id.equals(STATIC)) {
             actors.add(Actor.producer("writer",1)); actors.add(Actor.staticConsumer("member",group,group+"-instance",15000,1500));
             steps.add(new Step.StartWorkload()); actions.add(new Open("writer"));actions.add(new Metadata("writer")); actions.add(new Open("member"));
-            write("writer","before");actions.add(new AwaitValues("member",List.of("before"),45000));
+            write("writer","before");actions.add(new AwaitValues("member",List.of("before"),45000));answers.valuesIncluding(ActionRef.legacy(actions.size()),List.of("before"));
             at("before-external",groupState("membership-before")); slots=List.of("external");at("external");
-            write("writer","after");actions.add(new AwaitValues("member",List.of("after"),60000));
+            write("writer","after");actions.add(new AwaitValues("member",List.of("after"),60000));answers.valuesIncluding(ActionRef.legacy(actions.size()),List.of("after"));
             at("recovered",groupState("membership-after"));actions.add(new Close("member"));actions.add(new Close("writer"));steps.add(new Step.AwaitWorkload());
             assertions.add(StateFacts.members(group,"membership-before",1,"",StateInvariant.MembershipRelation.ANY,""));
             // Do not require identity reuse: replays and a replacement member ID are legal.

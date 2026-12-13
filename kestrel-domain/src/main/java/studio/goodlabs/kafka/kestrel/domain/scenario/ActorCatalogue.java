@@ -61,36 +61,37 @@ final class ActorCatalogue {
     private static Catalogue.Entry group(String id,List<Fragment.Parameter> parameters,Map<String,String> args) {
         String topic=args.get("topic"), group=args.get("group"); boolean coop=id.equals(COOPERATIVE);
         var actors=List.of(Actor.producer("writer",1),Actor.consumer("first",group,coop),Actor.consumer("second",group,coop));
-        List<Action> actions=new ArrayList<>(); List<Step> steps=new ArrayList<>(); List<Assertion> assertions=new ArrayList<>();
+        List<Action> actions=new ArrayList<>(); List<Step> steps=new ArrayList<>(); List<Assertion> assertions=new ArrayList<>(); var answers=new ActionAnswers();
         steps.add(new Step.StartWorkload()); actions.add(new Open("writer")); actions.add(new Metadata("writer")); actions.add(new Open("first"));
         if(coop) {
-            actions.add(assignment("first",2)); actions.add(send(new Fixed(0),"pre-0",new Fixed(1),"pre-1"));
-            actions.add(values("first","pre-0","pre-1")); actions.add(new CheckRevocations("first",List.of()));
+            assigned(actions,answers,"first",2); actions.add(send(new Fixed(0),"pre-0",new Fixed(1),"pre-1"));
+            values(actions,answers,"first","pre-0","pre-1"); actions.add(new CheckRevocations("first")); answers.revocations(ActionRef.legacy(actions.size()),List.of());
             at(actions,steps,"before-join",List.of(topology("routing-start",group)));
         }
         actions.add(new Open("second"));
-        actions.add(new AwaitAssignment(List.of(new Assignment("first",1),new Assignment("second",1)),List.of(0,1),45000));
+        actions.add(new AwaitAssignment(List.of("first","second"),2,45000)); answers.assignment(ActionRef.legacy(actions.size()),List.of(ActionAnswers.share("first",1),ActionAnswers.share("second",1)),List.of(0,1));
         // Capture the split before further traffic, so the no-rediscovery window starts at the split as in the source test.
         var split=new ArrayList<Step>(); if(!coop) split.add(topology("routing-start",group)); split.add(groupState("split",group));
         at(actions,steps,"split",split);
         if(coop) {
             actions.add(new BindPartition("second","moved")); actions.add(new BindPartition("first","kept"));
-            actions.add(new CheckRevocations("first",List.of(List.of(new Bound("moved")))));
+            actions.add(new CheckRevocations("first")); answers.revocations(ActionRef.legacy(actions.size()),List.of(List.of(ActionAnswers.bound("moved"))));
             actions.add(send(new Bound("moved"),"post-moved",new Bound("kept"),"post-kept"));
-            actions.add(values("second","post-moved")); actions.add(values("first","post-kept"));
+            values(actions,answers,"second","post-moved"); values(actions,answers,"first","post-kept");
         }
-        actions.add(new Close("second")); actions.add(assignment("first",2));
+        actions.add(new Close("second")); assigned(actions,answers,"first",2);
         if(coop) {
-            actions.add(new CheckRevocations("first",List.of(List.of(new Bound("moved")))));
+            actions.add(new CheckRevocations("first")); answers.revocations(ActionRef.legacy(actions.size()),List.of(List.of(ActionAnswers.bound("moved"))));
             actions.add(send(new Bound("moved"),"post-leave-moved",new Bound("kept"),"post-leave-kept"));
-            actions.add(values("first","post-leave-moved","post-leave-kept"));
+            values(actions,answers,"first","post-leave-moved","post-leave-kept");
         } else {
             actions.add(send(new Fixed(0),"after-leave-0",new Fixed(1),"after-leave-1"));
-            actions.add(values("first","after-leave-0","after-leave-1"));
+            values(actions,answers,"first","after-leave-0","after-leave-1");
         }
         at(actions,steps,"recovered",List.of(groupState("after",group),topology("routing-end",group)));
         actions.add(new Close("first")); actions.add(new Close("writer")); steps.add(new Step.AwaitWorkload());
         assertions.add(new GroupChurnOracle(group,topic,2,"routing-start","split","after","routing-end",!coop));
+        answers.oracle().ifPresent(assertions::add);
         String description=coop?"Cooperative member add/remove retains the unrevoked partition and the coordinator.":"Explicit LeaveGroup removes one member and the surviving member rejoins and consumes every partition on the same coordinator.";
         return entry(id,description,parameters,args,topic,group,2,steps,assertions,PlanBuilder.legacy(topic,actors,actions));
     }
@@ -296,8 +297,14 @@ final class ActorCatalogue {
     private static void at(List<Action> actions,List<Step> steps,String name,List<Step> inside) {
         actions.add(new Checkpoint(name)); steps.add(new Step.AwaitWorkloadCheckpoint(name)); steps.addAll(inside); steps.add(new Step.ResumeWorkload(name));
     }
-    private static AwaitAssignment assignment(String actor,int count) { return new AwaitAssignment(List.of(new Assignment(actor,count)),List.of(0,1),45000); }
-    private static AwaitValues values(String actor,String... values) { return new AwaitValues(actor,List.of(values),30000); }
+    /** One member waits for the whole topic (two partitions) and is judged to hold all of it. */
+    private static void assigned(List<Action> actions,ActionAnswers answers,String actor,int count) {
+        actions.add(new AwaitAssignment(List.of(actor),count,45000)); answers.assignment(ActionRef.legacy(actions.size()),List.of(ActionAnswers.share(actor,count)),List.of(0,1));
+    }
+    /** The member waits for these values and is judged to have received them. */
+    private static void values(List<Action> actions,ActionAnswers answers,String actor,String... values) {
+        actions.add(new AwaitValues(actor,List.of(values),30000)); answers.valuesIncluding(ActionRef.legacy(actions.size()),List.of(values));
+    }
     private static Produce send(Partition first,String firstValue,Partition second,String secondValue) {
         return new Produce("writer",List.of(new ActorWorkload.Record(first,firstValue),new ActorWorkload.Record(second,secondValue)));
     }

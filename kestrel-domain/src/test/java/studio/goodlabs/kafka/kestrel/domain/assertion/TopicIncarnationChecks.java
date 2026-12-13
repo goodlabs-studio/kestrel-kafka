@@ -60,8 +60,8 @@ public final class TopicIncarnationChecks {
         reject(()->new WirePartitionRead("wire",0,PartitionReadOperation.FETCH,16,-1,1000,Optional.of(ActionRef.legacy(2)),0));
         // an extent claimed beside a refusal is the assertion's to refuse, not the request's (#525, S21)
         reject(()->new TopicIdFetchOracle("wire",ActionRef.legacy(4),P,"source","current","before","after",100,OptionalLong.of(2),false,""));
-        reject(()->new PollRecords("reader",List.of(new OffsetValue(0,0,"value")),0,1000,false,false,PollErrors.STRICT,true));
-        reject(()->new PollRecords("reader",List.of(new OffsetValue(0,0,"")),0,1000,true,false,PollErrors.STRICT,true));
+        // positions are stated without values (the statement, not the request)
+        reject(()->new ActionAnswerOracle.Positions(List.of(new ActionAnswerOracle.DeliveredRecord(0,0,"value"))));
         reject(()->new TopicIdFetchReport.Receipt("wire",ActionId.legacy(1),0,"00000000000000000000000000000000",0,2,10,"x"));
     }
     public static void main(String[] args){checks=0;verdict(false);verdict(true);lifecycle();System.out.println(checks+" topic incarnation contract checks passed");}

@@ -137,6 +137,13 @@ public record PortableScenario(Scenario scenario, WorkloadContract workload, Lis
                 || assertion instanceof ActionReferences;
     }
 
+    private static java.util.Map<String, Integer> topicPartitions(Scenario scenario, ActorWorkload actorWorkload) {
+        var counts = new java.util.HashMap<String, Integer>();
+        scenario.cluster().topics().forEach(t -> counts.put(t.name(), t.partitions()));
+        counts.put(actorWorkload.topic(), actorWorkload.partitionCount(scenario.cluster().topics()));
+        return counts;
+    }
+
     private static void validateActor(Scenario scenario, ActorWorkload actorWorkload) {
         var assertions = scenario.assertions();
         if (!actorWorkload.checkpoints().equals(Steps.workloadCheckpoints(scenario.steps())))
@@ -163,6 +170,7 @@ public record PortableScenario(Scenario scenario, WorkloadContract workload, Lis
         // Every verdict-bearing operation is judged by exactly one statement of what its observation must show, or is explicitly observed only (#455, S21):
         // the one contract of every family, so that an omitted assertion can never let the run pass without the observation.
         OperationJudgment.require(actorWorkload, assertions);
+        ActionAnswerAdmission.topology(actorWorkload, topicPartitions(scenario, actorWorkload), actorWorkload.partitionCount(scenario.cluster().topics()), assertions);
         for(var assertion:assertions) if(assertion instanceof ProtocolProbeOracle x){if(!(actorWorkload.find(x.action()).orElse(null) instanceof ActorWorkload.ProtocolProbePair pair)||!x.exchange().equals(pair.expectation()))throw new IllegalArgumentException("protocol probe oracle must reference exact paired action");}
         for(var assertion:assertions) if(assertion instanceof ScopedTopicOracle x){if(!(actorWorkload.find(x.action()).orElse(null) instanceof ActorWorkload.ScopedTopicExchange a)||!a.actor().equals(x.actor())||!a.values().keySet().equals(x.expected().keySet()))throw new IllegalArgumentException("scoped assertion requires matching typed exchange");}
         for(var assertion:assertions) if(assertion instanceof ShareCoordinatorOracle x){if(!(actorWorkload.find(x.action()).orElse(null) instanceof ActorWorkload.ShareCoordinatorLookup a)||!a.actor().equals(x.actor())||!a.key().equals(x.key()))throw new IllegalArgumentException("share assertion requires matching typed lookup");}

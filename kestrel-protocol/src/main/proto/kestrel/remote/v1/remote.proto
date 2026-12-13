@@ -2770,15 +2770,20 @@ message ActorRecordInput {
 message ActorProduce { string actor = 1; repeated ActorRecordInput records = 2; uint32 timeout_millis = 3; string topic = 4; }
 message ActorWait { string actor = 1; uint32 timeout_millis = 2; }
 message ActorAssignment { string actor = 1; uint32 count = 2; }
+// The request: wait until the named members hold disjoint, non-empty assignments covering `partition_count` partitions (a coordination condition, not an expectation).
+// How many partitions each holds, and which, is the definition's ActionAnswerAssertion (assignment_shares), never the request (#525, S21).
 message ActorAssignments {
-  repeated ActorAssignment assignments = 1;
-  repeated uint32 partitions = 2;
+  reserved 1, 2; reserved "assignments", "partitions";
   uint32 timeout_millis = 3;
+  repeated string actors = 4;
+  uint32 partition_count = 5;
 }
 message ActorPartitionBinding { string actor = 1; string name = 2; }
-message ActorValues { string actor = 1; repeated string values = 2; uint32 timeout_millis = 3; bool exact = 4; }
+// The request: wait until the consumer has received every one of `values` (the stop condition). Whether they had to be exact is the definition's ActionAnswerAssertion (values_received) (#525, S21).
+message ActorValues { string actor = 1; repeated string values = 2; uint32 timeout_millis = 3; reserved 4; reserved "exact"; }
 message ActorRevocation { repeated WorkloadPartition partitions = 1; }
-message ActorRevocations { string actor = 1; repeated ActorRevocation events = 2; }
+// The request: report the revocation callbacks seen so far. Which callbacks were required is the definition's ActionAnswerAssertion (revocations) (#525, S21).
+message ActorRevocations { string actor = 1; reserved 2; reserved "events"; }
 message ActorEndTransaction {
   string actor = 1;
   optional bool commit = 2;
@@ -2905,7 +2910,8 @@ message ActorStageTransactionalOffset { string transaction_actor = 1; string gro
 // The error and offset the partition must answer are the definition's ActionAnswerAssertion (stable_offset), never the request (#525, S21).
 message ActorStableOffsetFetch { string actor = 1; reserved 2, 3; reserved "partition_error", "offset"; uint32 timeout_millis = 4; bool retry_unstable = 5; }
 message ActorSeedRecord { string topic = 1; uint32 partition = 2; string value = 3; uint32 timeout_millis = 4; }
-message ActorProcessOne { string actor = 1; string input = 2; string output = 3; uint32 timeout_millis = 4; }
+// The record it must have consumed is the definition's ActionAnswerAssertion (processed_input), never the request (#525, S21).
+message ActorProcessOne { string actor = 1; reserved 2; reserved "input"; string output = 3; uint32 timeout_millis = 4; }
 // The level it must be finalized at is the definition's ActionAnswerAssertion (feature_level), never the request (#525, S21).
 message ActorFinalizedFeature { string feature = 1; reserved 2; reserved "level"; uint32 timeout_millis = 3; }
 enum PartitionReadOperation {
@@ -2954,15 +2960,17 @@ message KeyedLogAssertion { string actor = 1; repeated ActionRef produce = 102 [
 message ActorCommitRecord { string actor = 1; uint32 partition = 2; optional int64 offset = 3; uint32 timeout_millis = 4; }
 // Unspecified is strict; data-loss-only accepts the native client's own reset notice, never a Kafka error.
 enum PollErrorPolicy { POLL_ERROR_POLICY_UNSPECIFIED = 0; POLL_ERROR_POLICY_DATA_LOSS_ONLY = 1; POLL_ERROR_POLICY_ANY = 2; }
+// The request: poll until `stop_after_records` records have been returned, or (until_error) until a poll ended in an error, or the deadline. With
+// `tolerate_errors` the consumer records the errors its polls raise and continues. The records, their matching mode and the errors the experiment
+// requires are the definition's ActionAnswerAssertion (polled), never the request (#525, S21).
 message ActorPollRecords {
   string actor = 1;
-  repeated DirectOffsetValue records = 2;
-  optional int32 expected_error = 3;
+  reserved 2, 3, 5, 6, 7, 8;
+  reserved "records", "expected_error", "allow_trailing", "unordered_values", "error_policy", "positions_only";
   uint32 timeout_millis = 4;
-  bool allow_trailing = 5; // prefix is allowed only for manual group consumption
-  bool unordered_values = 6; // exact unique value set and contiguous offsets from zero on one partition
-  PollErrorPolicy error_policy = 7; // scenario.native-client-recovery.v1
-  bool positions_only = 8; // exact positions, no record value claim
+  uint32 stop_after_records = 9;
+  bool until_error = 10;
+  bool tolerate_errors = 11;
 }
 message ActorEstablishRouting { string actor = 1; string group = 2; string transactional_id = 3; uint32 timeout_millis = 4; }
 message ActorTopicCreation { string topic = 1; uint32 partitions = 2; reserved 3; reserved "expected_error"; /* the answer it must have is the definition's ActionAnswerAssertion, never the request (#525, S21) */ }
@@ -2984,7 +2992,8 @@ message ActorWireListOffset {
   uint32 timeout_millis = 6;
   string topic = 7; // scenario.topic-addressing.v1; empty is the primary topic
 }
-enum ActorPollMode { ACTOR_POLL_MODE_UNSPECIFIED = 0; ACTOR_POLL_MODE_ONE_CALL = 1; ACTOR_POLL_MODE_NONEMPTY = 2; ACTOR_POLL_MODE_CONTAINS_VALUE = 3; ACTOR_POLL_MODE_EMPTY_CALL = 4; }
+// When a native poll stops: after one call, once a poll returned a record, or once it returned `value`. That a call must return nothing is the definition's statement, not a mode (#525, S21).
+enum ActorPollMode { ACTOR_POLL_MODE_UNSPECIFIED = 0; ACTOR_POLL_MODE_ONE_CALL = 1; ACTOR_POLL_MODE_NONEMPTY = 2; ACTOR_POLL_MODE_CONTAINS_VALUE = 3; reserved 4; reserved "ACTOR_POLL_MODE_EMPTY_CALL"; }
 message ActorPollNative { string actor = 1; ActorPollMode mode = 2; string value = 3; bool tolerate_errors = 4; uint32 timeout_millis = 5; }
 message MetadataPartitionExpectation {
   uint32 partition = 1;
@@ -3013,7 +3022,8 @@ message EpochEndOffsetResult { optional int32 error_code = 1; optional int32 epo
 message ActorEpochEndOffsetObservation { ActionRef action = 101 [(legacy_ordinal) = {name: "action_ordinal" number: 1}]; optional int32 current_epoch = 2; optional int32 requested_epoch = 3; EpochEndOffsetResult selected = 4; EpochEndOffsetResult direct = 5;  reserved 1; reserved "action_ordinal"; }
 message ActorOpenSubscription { string actor = 1; repeated string topics = 2; uint32 metadata_min_age_millis = 3; uint32 metadata_max_age_millis = 4; uint32 fetch_max_wait_millis = 5; }
 message TopicOffsetValue { string topic = 1; uint32 partition = 2; optional int64 offset = 3; string value = 4; }
-message ActorPollTopicRecords { string actor = 1; repeated TopicOffsetValue records = 2; bool tolerate_errors = 3; uint32 timeout_millis = 4; }
+// The request: poll until `stop_after_records` records have been returned or the deadline. The records are the definition's ActionAnswerAssertion (topic_delivery) (#525, S21).
+message ActorPollTopicRecords { string actor = 1; reserved 2; reserved "records"; bool tolerate_errors = 3; uint32 timeout_millis = 4; uint32 stop_after_records = 5; }
 message ActorTopicPollObservation { ActionRef action = 101 [(legacy_ordinal) = {name: "action_ordinal" number: 1}]; repeated TopicOffsetValue records = 2; repeated string errors = 3;  reserved 1; reserved "action_ordinal"; }
 message ActorSetFetchPaused { string actor = 1; repeated uint32 partitions = 2; bool paused = 3; }
 message ActorWaitInterval { uint32 duration_millis = 1; }
@@ -3096,7 +3106,8 @@ enum ExternalNativeRole {
 }
 message ActorExternalOpen { string actor = 1; string runtime = 2; ExternalNativeRole role = 3; uint32 read_count = 4; uint32 timeout_millis = 5; }
 message ActorExternalSend { string actor = 1; repeated string values = 2; uint32 timeout_millis = 3; bool require_acknowledgments = 4; }
-message ActorExternalFinish { string actor = 1; repeated string values = 2; uint32 timeout_millis = 3; }
+// The values a consumer must have read are the definition's ActionAnswerAssertion (external_values), never the request (#525, S21).
+message ActorExternalFinish { string actor = 1; reserved 2; reserved "values"; uint32 timeout_millis = 3; }
 enum MemberOperation {
   MEMBER_OPERATION_UNSPECIFIED = 0;
   MEMBER_OPERATION_JOIN = 1;
@@ -5159,8 +5170,41 @@ message ActionAnswer {
     StableOffsetAnswer stable_offset = 21;      // StableOffsetFetch
     ResolutionAbortAnswer resolution_abort = 22;  // ResolveTransaction
     KeyedDestinationsAnswer keyed_destinations = 23;  // ProduceKeyed
+    PolledAnswer polled = 24;                         // PollRecords and PollNative
+    TopicDeliveryAnswer topic_delivery = 25;          // PollTopicRecords
+    ValuesReceivedAnswer values_received = 26;        // AwaitValues
+    RevocationsAnswer revocations = 27;               // CheckRevocations
+    AssignmentSharesAnswer assignment_shares = 28;    // AwaitAssignment
+    ExternalValuesAnswer external_values = 29;        // ExternalFinish
+    ProcessedInputAnswer processed_input = 30;        // ProcessOne
   }
 }
+// What a native poll must have returned (`delivery`) and which errors its polls may have raised (`errors`: unspecified is strict; an `error_only` poll states no policy).
+message PolledAnswer {
+  oneof delivery {
+    PolledRecords exact = 1;             // exactly these records, per partition in order, and no others
+    PolledRecords prefix = 2;            // these records first, per partition; more may follow
+    PolledRecords positions = 3;         // exactly these positions (offsets per partition); values are not stated
+    PolledRecords unordered_values = 4;  // exactly this set of values at contiguous offsets from zero of one partition, in any order
+    int32 error_only = 5;                // no record, and every error carried this Kafka code (and there was one)
+    ActionOutcomeAnswer empty = 6;       // no record at all
+    ActionOutcomeAnswer non_empty = 7;   // at least one record
+    string contains = 8;                 // a record with this value among those returned
+    ActionOutcomeAnswer unrestricted = 9;  // nothing is required of the records
+  }
+  PollErrorPolicy errors = 10;
+}
+message PolledRecords { repeated DirectOffsetValue records = 1; }
+// Exactly these records per topic and partition, in order; errors are permitted only with `tolerate_errors`.
+message TopicDeliveryAnswer { repeated TopicOffsetValue records = 1; bool tolerate_errors = 2; }
+// Exactly these values in order with no consumer error when `exact`; otherwise at least these.
+message ValuesReceivedAnswer { repeated string values = 1; bool exact = 2; }
+// The revocation callbacks the member must have seen, in order, each as the partitions it listed.
+message RevocationsAnswer { repeated ActorRevocation events = 1; }
+// Each member holds exactly its share, and together they hold exactly `partitions`, none twice.
+message AssignmentSharesAnswer { repeated ActorAssignment shares = 1; repeated uint32 partitions = 2; }
+message ExternalValuesAnswer { repeated string values = 1; }
+message ProcessedInputAnswer { string input = 1; }
 // An answer that carries no value of its own: the operation's kind says what is required (the field of the oneof names it).
 message ActionOutcomeAnswer {}
 message FeatureLevelAnswer { uint32 level = 1; }

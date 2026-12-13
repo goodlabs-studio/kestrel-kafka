@@ -27,7 +27,7 @@ final class AtomicRecoveryCatalogue {
         int partitions=id.equals(LEADER)?2:1;String description;
         if(id.equals(GROUP)){
             actors.add(Actor.groupTransaction("writer",group,txn,input));actors.add(Actor.groupTransaction("replacement",group,txn,input));
-            steps.add(new Step.PlaceGroupCoordinator(group,0));steps.add(new Step.StartWorkload());actions.add(new SeedRecord(input,0,"to-process",45000));begin("writer");actions.add(new ProcessOne("writer","to-process","processed-to-process",45000));
+            steps.add(new Step.PlaceGroupCoordinator(group,0));steps.add(new Step.StartWorkload());actions.add(new SeedRecord(input,0,"to-process",45000));begin("writer");actions.add(new ProcessOne("writer","processed-to-process",45000));answers.processedInput(ActionRef.legacy(actions.size()),"to-process");
             var rule=new RuleId("move-on-offset-commit");var api=KafkaApiKey.of(28);
             at("arm",true,groupTopology("before"),new Step.Inject(new FaultRule(rule,RequestSelector.ofGroup(api,group,new Occurrence(1,OccurrenceScope.CLUSTER)),RequestPhase.BEFORE_APPLY,new RuleAction.ApplyMutation(ClusterMutation.MoveGroupCoordinator.of(group)))));
             int ordinal=resolve(Optional.empty(),0,0,60000,false,0,false);steps.add(new Step.AwaitFaultApplied(rule,Duration.ofSeconds(30)));

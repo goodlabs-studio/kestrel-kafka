@@ -21,7 +21,7 @@ class TransactionalOffsetWorkloadTest {
         // the shape of the answer a fetch must give is the statement of its definition
         assertThrows(IllegalArgumentException.class,()->new studio.goodlabs.kafka.kestrel.domain.assertion.ActionAnswerOracle.StableOffset(studio.goodlabs.kafka.kestrel.domain.identity.ActionRef.legacy(1),88,OptionalLong.of(6)));
         assertThrows(IllegalArgumentException.class,()->new studio.goodlabs.kafka.kestrel.domain.assertion.ActionAnswerOracle.StableOffset(studio.goodlabs.kafka.kestrel.domain.identity.ActionRef.legacy(1),0,OptionalLong.empty()));
-        assertThrows(IllegalArgumentException.class,()->ActionAnswerAdmission.shape(studio.goodlabs.kafka.kestrel.domain.identity.ActionId.legacy(1),new StableOffsetFetch("group",1000,true),new studio.goodlabs.kafka.kestrel.domain.assertion.ActionAnswerOracle.StableOffset(studio.goodlabs.kafka.kestrel.domain.identity.ActionRef.legacy(1),88,OptionalLong.empty()),java.util.Map.of()));
+        assertThrows(IllegalArgumentException.class,()->ActionAnswerAdmission.shape(studio.goodlabs.kafka.kestrel.domain.identity.ActionId.legacy(1),new StableOffsetFetch("group",1000,true),new studio.goodlabs.kafka.kestrel.domain.assertion.ActionAnswerOracle.StableOffset(studio.goodlabs.kafka.kestrel.domain.identity.ActionRef.legacy(1),88,OptionalLong.empty()),java.util.Map.of(),java.util.List.of()));
         assertThrows(IllegalArgumentException.class,()->new TransactionExchange("txn",PRODUCE,"a",Optional.empty(),0,1000,OptionalInt.of(1)));
         assertThrows(IllegalArgumentException.class,()->new TransactionExchange("txn",INIT,"",Optional.empty(),0,1000,OptionalInt.of(2)));
     }

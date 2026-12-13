@@ -868,44 +868,48 @@ public final class KafkaActorSession implements OperationBinding.Session {
         member.start();
     }
     GroupMember member(String id) { return Objects.requireNonNull(members.get(id), "group member not open: " + id); }
+    /**
+     * Wait until the named members hold disjoint, non-empty assignments that together cover the declared number of partitions (the request's stop condition),
+     * then report what each holds. How many each must hold and which they are is the definition's statement of the ownership, never this wait's.
+     */
     private void awaitAssignment(ActionId ordinal, AwaitAssignment a) throws Exception {
-        var expected = new LinkedHashMap<String, Integer>();
-        for (var m : a.assignments()) expected.put(m.actor(), m.count());
-        var wanted = new TreeSet<>(a.partitions());
         var deadline = new Deadline(a.timeoutMillis());
-        for (var m : a.assignments()) {
-            // Each member must hold its declared share; together they must be exactly the declared, disjoint partitions.
-            member(m.actor()).await(() -> member(m.actor()).assignment().size() == m.count(), deadline.left() / 1_000_000, "its declared assignment");
+        var first = member(a.actors().get(0));
+        // The members' views change under their own monitors, so the joint condition is re-checked on a short bound while one of them is waited on.
+        while (!covers(a)) {
+            long left = deadline.left() / 1_000_000;
+            require(left > 0, "the members did not reach their declared coverage before its deadline");
+            first.awaitOrDeadline(() -> covers(a), Math.min(left, 50));
         }
         var report = new ArrayList<ControlLaneReport.Member>();
-        var all = new TreeSet<Integer>();
-        for (var m : a.assignments()) {
-            var owned = member(m.actor()).assignment();
-            require(owned.size() == expected.get(m.actor()), "assignment count differs for " + m.actor());
-            for (var p : owned) require(all.add(p), "overlapping assignment of partition " + p);
-            report.add(new ControlLaneReport.Member(m.actor(), owned));
-        }
-        require(all.equals(wanted), "members do not cover exactly the declared partitions: " + all);
+        for (var actor : a.actors()) report.add(new ControlLaneReport.Member(actor, member(actor).assignment()));
         controls.add(new ControlLaneReport.Assignment(ordinal, report));
+    }
+    private boolean covers(AwaitAssignment a) {
+        var all = new TreeSet<Integer>();
+        int total = 0;
+        for (var actor : a.actors()) {
+            var owned = member(actor).assignment();
+            if (owned.isEmpty()) return false;
+            total += owned.size();
+            all.addAll(owned);
+        }
+        return all.size() == total && total == a.partitions();
     }
     private void bindPartition(ActionId ordinal, BindPartition a) {
         var owned = member(a.actor()).assignment();
         require(owned.size() == 1 && bindings.putIfAbsent(a.name(), owned.get(0)) == null, "a binding needs exactly one owned partition and a new name");
         controls.add(new ControlLaneReport.PartitionBinding(ordinal, a.actor(), a.name(), owned));
     }
+    /** Wait until the consumer has received every declared value (the stop condition), then report what it has received and the errors it has seen. */
     private void awaitValues(ActionId ordinal, AwaitValues a) throws Exception {
         var m = member(a.actor());
-        m.await(() -> a.exact() ? m.received().size() >= a.values().size() : m.received().containsAll(a.values()), a.timeoutMillis(), "its declared values");
-        var got = m.received();
-        require(a.exact() ? got.equals(a.values()) : got.containsAll(a.values()), "consumer values differ from the declared values");
-        controls.add(new ControlLaneReport.Values(ordinal, a.actor(), got, m.errorsSoFar()));
+        m.await(() -> m.received().containsAll(a.values()), a.timeoutMillis(), "its declared values");
+        controls.add(new ControlLaneReport.Values(ordinal, a.actor(), m.received(), m.errorsSoFar()));
     }
+    /** Report the revocation callbacks the member has seen so far; whether they were the required ones is the definition's statement. */
     private void checkRevocations(ActionId ordinal, CheckRevocations a) {
-        var events = member(a.actor()).revocationsSoFar();
-        var expected = a.events().stream().map(event -> event.stream().map(p -> p instanceof Fixed f ? f.partition()
-                : Objects.requireNonNull(bindings.get(((Bound) p).name()), "unbound partition")).sorted().toList()).toList();
-        require(expected.equals(events), "revocation callbacks differ: " + events);
-        controls.add(new ControlLaneReport.Revocations(ordinal, a.actor(), events));
+        controls.add(new ControlLaneReport.Revocations(ordinal, a.actor(), member(a.actor()).revocationsSoFar()));
     }
     /**
      * An exact group request that carries one member's identity on another actor's coordinator connection. An outstanding request
@@ -1260,10 +1264,10 @@ public final class KafkaActorSession implements OperationBinding.Session {
         var w = identifiedWriter(a.actor());
         require(w.input != null && w.inTransaction && w.drained() && !w.input.holdsRecord(), "ProcessOne needs an open group transaction that has consumed nothing");
         var deadline = new Deadline(a.timeoutMillis());
-        var record = w.input.consume(a.input(), deadline);
+        var record = w.input.consume(deadline);
         var metadata = w.producer.send(new ProducerRecord<>(plan.topic(), 0, null, bytes(a.output()))).get(deadline.remaining().toMillis(), TimeUnit.MILLISECONDS);
         w.used = true;
-        controls.add(new ControlLaneReport.Processed(ordinal, a.actor(), record.topic(), record.partition(), record.offset(), a.input(),
+        controls.add(new ControlLaneReport.Processed(ordinal, a.actor(), record.topic(), record.partition(), record.offset(), record.value() == null ? null : new String(record.value(), StandardCharsets.UTF_8),
                 metadata.topic(), metadata.partition(), metadata.offset(), a.output()));
     }
     private void begin(ActionId ordinal, BeginTransaction a) {
@@ -1454,19 +1458,16 @@ public final class KafkaActorSession implements OperationBinding.Session {
     private void pollRecords(ActionId ordinal, PollRecords a) throws Exception {
         var errors = new ArrayList<String>();
         var codes = new ArrayList<Integer>();
-        boolean expectError = a.expectedError() != 0;
+        // the stop condition is the request's; what the poll must have returned, and which errors it may have raised, is the definition's statement
         var records = poll(reader(a.actor()), a.actor(), new Deadline(a.timeoutMillis()),
-                got -> expectError ? !errors.isEmpty() : got.size() >= a.records().size(),
-                expectError || a.errorPolicy() != PollErrors.STRICT, errors, codes);
-        if (expectError) require(records.isEmpty() && !errors.isEmpty() && codes.size() == errors.size() && codes.stream().allMatch(c -> c == a.expectedError()),
-                "poll expected Kafka error " + a.expectedError() + " with no records, observed errors " + errors + " codes " + codes + " records " + records.size());
+                got -> a.untilError() ? !errors.isEmpty() : got.size() >= a.records(), a.tolerateErrors(), errors, codes);
         admitPoll(ordinal,a,new NativeConsumerReport.Poll(a.actor(),ordinal,records,errors,codes));
     }
     private void pollNative(ActionId ordinal, PollNative a) throws Exception {
         var errors = new ArrayList<String>();
         var codes = new ArrayList<Integer>();
         var records = poll(reader(a.actor()),a.actor(),new Deadline(a.timeoutMillis()),got -> switch (a.mode()) {
-            case ONE_CALL, EMPTY_CALL -> true;
+            case ONE_CALL -> true;
             case NONEMPTY -> !got.isEmpty();
             case CONTAINS_VALUE -> got.stream().anyMatch(r -> r.value().equals(a.value()));
         }, a.tolerateErrors(), errors, codes);

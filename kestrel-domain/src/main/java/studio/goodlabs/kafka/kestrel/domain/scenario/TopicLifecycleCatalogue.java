@@ -4,6 +4,7 @@
 // -- END LICENSE HEADER --------------------------------------
 
 package studio.goodlabs.kafka.kestrel.domain.scenario;
+import studio.goodlabs.kafka.kestrel.domain.assertion.ActionAnswerOracle;
 import studio.goodlabs.kafka.kestrel.domain.identity.ActionRef;
 
 import java.time.Duration;
@@ -46,17 +47,17 @@ final class TopicLifecycleCatalogue {
             states.add(new StateInvariant.TopicLayout("created",topic,OptionalInt.of(1)));states.add(new StateInvariant.EndOffset("stored",p,Comparison.EXACTLY,4));
             assertions.add(new LogValuesOracle("stored-log",p,values,Set.of(),true));
             actors.add(Actor.directConsumer("reader"));actions.add(new OpenDirectConsumer("reader",List.of(new DirectPartition(0,0)),ResetPolicy.EARLIEST,0));
-            actions.add(new PollRecords("reader",java.util.stream.IntStream.range(0,4).mapToObj(i->new OffsetValue(0,i,values.get(i))).toList(),0,60000,false,true));actions.add(new Close("reader"));
+            actions.add(new PollRecords("reader",4,60000));answers.deliveredUnordered(ActionRef.legacy(actions.size()),ActionAnswers.run(0,0,4,values::get));actions.add(new Close("reader"));
             mark("read",false,layout("after-read",topic));states.add(new StateInvariant.TopicIdentityUnchanged("created","after-read",topic));
             description="Four separate native producers queue writes to a missing auto-created topic before any acknowledgement wait. Every record is acknowledged, stored once and read back; independent topology proves one stable topic incarnation.";
         }else if(id.equals(LATE)){
             actors.add(Actor.producer("writer",1));actors.add(Actor.subscribedConsumer("reader"));
             actions.add(new OpenDiscovery("writer",false,OptionalInt.of(-1),90000,200,2000));actions.add(new OpenDiscovery("reader",false,OptionalInt.empty(),0,200,2000));
             actions.add(new QueueProduce("writer",List.of(record("early"))));
-            actions.add(new PollNative("reader",PollMode.EMPTY_CALL,"",true,1000));
+            actions.add(new PollNative("reader",PollMode.ONE_CALL,"",true,1000));answers.pollEmpty(ActionRef.legacy(actions.size()));
             actions.add(new AwaitDiscovery("reader",false,30000));actions.add(new AwaitDiscovery("writer",true,30000));
             mark("missing",true,layout("still-absent",topic),new Step.Mutate(new ClusterMutation.CreateTopic(new TopicSpec(topic,1)),Step.MutationTiming.DURING_WORKLOAD));states.add(absent("still-absent",topic));
-            actions.add(new AwaitAcks("writer",90000));answers.allAcknowledged(ActionRef.legacy(actions.size()));actions.add(new PollRecords("reader",List.of(new OffsetValue(0,0,"early")),0,60000));actions.add(new Close("reader"));actions.add(new Close("writer"));
+            actions.add(new AwaitAcks("writer",90000));answers.allAcknowledged(ActionRef.legacy(actions.size()));actions.add(new PollRecords("reader",1,60000));answers.delivered(ActionRef.legacy(actions.size()),List.of(ActionAnswers.at(0,0,"early")));actions.add(new Close("reader"));actions.add(new Close("writer"));
             mark("done",false,layout("created",topic),offsets("stored",p),log("stored-log"));states.add(new StateInvariant.TopicLayout("created",topic,OptionalInt.of(1)));states.add(new StateInvariant.EndOffset("stored",p,Comparison.EXACTLY,1));assertions.add(new LogValuesOracle("stored-log",p,List.of("early"),Set.of()));
             description="A producer and subscribed consumer each read Metadata while the primary topic is independently absent, the first consumer poll is empty and Produce has no callback. Explicit creation occurs with the producer outstanding; the same clients recover and independently witnessed storage contains one record.";
         }else if(id.equals(MISSING)){

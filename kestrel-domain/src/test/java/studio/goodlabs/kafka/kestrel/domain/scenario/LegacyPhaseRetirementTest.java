@@ -60,19 +60,17 @@ class LegacyPhaseRetirementTest {
     }
 
     /**
-     * Consumer-bound qualification is outstanding for the successors whose actions have no inputs-only form yet (S7c; S13 gave the exact Metadata request and the
-     * seeded record theirs, which brings metadata isolation in; the transaction followed with S14, and the exact-wire family (the two offset commits) with S21; discovery and the partial commit still wait for their own embedded expectations):
-     * a consumer's own binding, Java or remote, can be handed only the successors below. This states the boundary; when the projection grows,
-     * this test changes with it, and the claim that a successor is consumer-bindable never outruns it.
+     * Every successor of a retired legacy phase recipe is performable by a consumer's own binding, Java or remote: no action of the vocabulary embeds an
+     * expectation any more (#525, S21), so a consumer is handed each action as the request it is, and the receipt of each is admitted as it is reported.
+     * The consumer-bound qualification runs of the successors (rather than this admission boundary) are the work that remains.
      */
-    @Test void theSuccessorsAConsumerBindingCanBeHandedTodayAreThoseWhoseActionsAreAllInputsOnly() {
-        var bindable = new java.util.TreeSet<String>();
+    @Test void everySuccessorIsMadeOfOperationsAConsumerBindingCanBeHandedAndWhoseReceiptsAreAdmittedOneAtATime() {
+        var notAdmitted = new java.util.TreeSet<String>();
         for (var r : RETIRED) {
             var plan = Catalogue.instantiate(r.successor().id(), r.successor().revision(), Map.of()).actorWorkload().orElseThrow();
-            if (plan.operations().stream().allMatch(a -> a instanceof ActorWorkload.Checkpoint || ActionInputs.projectable(a))) bindable.add(r.successor().id() + "@" + r.successor().revision());
+            for (var a : plan.operations()) if (!(a instanceof ActorWorkload.Checkpoint) && !ElapsedIntervals.enginePerformed(a) && !ActorReportContract.admitsIncrementally(a))
+                notAdmitted.add(r.successor().id() + "@" + r.successor().revision() + ": " + a.getClass().getSimpleName());
         }
-        assertEquals(java.util.List.of(Catalogue.APPLIED_TIMEOUT + "@5", Catalogue.DURABILITY + "@3", Catalogue.LEADER + "@5", Catalogue.PRODUCE + "@11",
-                Catalogue.TRIGGERED_LEADER + "@3", Catalogue.ROUNDTRIP + "@5", Catalogue.METADATA_ISOLATION + "@3", Catalogue.TRANSACTION + "@8",
-                Catalogue.OFFSET + "@9", Catalogue.OFFSET + "@10", Catalogue.PARTIAL_COMMIT + "@4", Catalogue.DISCOVERY + "@3").stream().sorted().toList(), List.copyOf(bindable));
+        assertEquals(java.util.Set.of(), notAdmitted);
     }
 }

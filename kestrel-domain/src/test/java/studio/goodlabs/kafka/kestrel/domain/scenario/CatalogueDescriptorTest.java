@@ -55,7 +55,7 @@ class CatalogueDescriptorTest {
 
     /** A retired revision is removed from the registration, not filtered from discovery: it is an unknown revision like any other, and never resolves to its replacement. */
     @Test void aRetiredRevisionIsUnregisteredAndNeverResolvesToItsReplacement() {
-        for (var current : java.util.Map.of("produce.acknowledgment-modes", "5", "consumer.live-unknown-member", "3").entrySet()) {
+        for (var current : java.util.Map.of("produce.acknowledgment-modes", "5", "consumer.live-unknown-member", "4").entrySet()) {
             var id = current.getKey();
             var retired = new Catalogue.Reference(id, "1");
             assertTrue(!Catalogue.contains(id, "1"), id);

@@ -96,17 +96,6 @@ class OperationVocabularyClassificationTest {
                 "an action or request type that still carries an expectation: separate it (and remove it from this list and from the vocabulary), never add one");
     }
 
-    /** The types that still carry an expectation, as the inventory classifies them: a list that can only shrink. */
-    static final Set<String> EXPECTATION_CARRIERS = new TreeSet<>(Set.<String>of(
-            "PollRecords",
-            "OffsetValue",
-            "PollNative",
-            "TopicOffsetValue",
-            "PollTopicRecords",
-            "ExternalFinish",
-            "Assignment",
-            "AwaitAssignment",
-            "AwaitValues",
-            "CheckRevocations",
-            "ProcessOne"));
+    /** The types that still carry an expectation, as the inventory classifies them: empty, and it stays so (a request never holds what its answer must be). */
+    static final Set<String> EXPECTATION_CARRIERS = Set.of();
 }

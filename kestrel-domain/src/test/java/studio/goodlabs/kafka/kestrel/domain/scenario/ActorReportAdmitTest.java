@@ -85,7 +85,7 @@ class ActorReportAdmitTest {
         assertTrue(ActorReportContract.admitsIncrementally(new ActorWorkload.Open("w")));
         assertTrue(ActorReportContract.admitsIncrementally(new ActorWorkload.Readback(ReadIsolation.READ_COMMITTED, List.of(new ActorWorkload.ReadExtent(0, 1)))));
         assertTrue(ActorReportContract.admitsIncrementally(new ActorWorkload.WireProduce("wire", 0, 7, "v", 1000)), "an exact-wire request holds no expectation, so its response is admitted as it is reported");
-        assertFalse(ActorReportContract.admitsIncrementally(new ActorWorkload.PollRecords("reader", java.util.List.of(new ActorWorkload.OffsetValue(0, 0, "v")), 0, 1000)));
+        assertTrue(ActorReportContract.admitsIncrementally(new ActorWorkload.PollRecords("reader", 1, 1000)), "a poll holds no expectation: its receipt is admitted as it is reported");
         assertFalse(ActorReportContract.admitsIncrementally(new ActorWorkload.Checkpoint("c")), "a checkpoint is the engine's, never reported");
     }
 

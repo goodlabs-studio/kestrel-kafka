@@ -40,9 +40,9 @@ class OracleConsolidationTest {
             Map.entry("consumer.classic-wire-lifecycle", new String[] {"3", "5"}),
             Map.entry("consumer.group-authorization-retained", new String[] {"3", "5"}),
             Map.entry("consumer.applied-commit-timeout-retained", new String[] {"3", "5"}),
-            Map.entry("consumer.static-member-intervention", new String[] {"2", "3"}),
-            Map.entry("consumer.commit-coordinator-loading", new String[] {"2", "3"}),
-            Map.entry("consumer.membership-errors-then-move", new String[] {"2", "3"}),
+            Map.entry("consumer.static-member-intervention", new String[] {"2", "4"}),
+            Map.entry("consumer.commit-coordinator-loading", new String[] {"2", "4"}),
+            Map.entry("consumer.membership-errors-then-move", new String[] {"2", "4"}),
             Map.entry("transaction.coordinator-discovery", new String[] {"2", "4"}),
             Map.entry("consumer.mixed-coordinator-discovery", new String[] {"3", "5"}),
             Map.entry("coordinator.ordered-directory-batches", new String[] {"1", "3"}),
@@ -52,8 +52,8 @@ class OracleConsolidationTest {
             Map.entry("transaction.leader-crash-atomicity", new String[] {"3", "7"}),
             Map.entry("transaction.coordinator-restart-atomicity", new String[] {"3", "6"}),
             Map.entry("transaction.coordinator-restart-abort", new String[] {"4", "6"}),
-            Map.entry("consumer.duplicate-static-fencing", new String[] {"2", "4"}),
-            Map.entry("consumer.coordinator-outage-expiry", new String[] {"2", "3"})));
+            Map.entry("consumer.duplicate-static-fencing", new String[] {"2", "5"}),
+            Map.entry("consumer.coordinator-outage-expiry", new String[] {"2", "4"})));
 
     @Test
     void theSpecialisedOraclesTheGenericInvariantsReplaceAreGone() {

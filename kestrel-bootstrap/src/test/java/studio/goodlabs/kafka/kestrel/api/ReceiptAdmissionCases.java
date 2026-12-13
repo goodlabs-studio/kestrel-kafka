@@ -73,7 +73,7 @@ final class ReceiptAdmissionCases {
         reject(()->ActorReceiptFamilies.groupBindings(plan,Map.of("member","g"),List.of(g,t),List.of(new CoordinatorDiscoveryReport.GroupBinding("member",ActionId.legacy(2),"probe",ActionId.legacy(1),"g",0,"other:9092"))));
     }
     static void external(){
-        var plan=PlanBuilder.legacy("topic",List.of(Actor.external("writer"),Actor.wire("wire")),List.of(new ExternalOpen("writer","native-profile",ExternalRole.PRODUCER,0,BOUND),new ExternalSend("writer",List.of("r0"),BOUND,true),new ExternalFinish("writer",List.of(),BOUND),new Open("wire"),new ProbeApiVersions("wire",List.of(0),BOUND),new Close("wire")));
+        var plan=PlanBuilder.legacy("topic",List.of(Actor.external("writer"),Actor.wire("wire")),List.of(new ExternalOpen("writer","native-profile",ExternalRole.PRODUCER,0,BOUND),new ExternalSend("writer",List.of("r0"),BOUND,true),new ExternalFinish("writer",BOUND),new Open("wire"),new ProbeApiVersions("wire",List.of(0),BOUND),new Close("wire")));
         var open=new ExternalNativeReport.Receipt("writer",ActionId.legacy(1),"native-profile",true,List.of(),List.of());
         var sent=new ExternalNativeReport.Receipt("writer",ActionId.legacy(2),"native-profile",true,List.of("r0"),List.of("r0"));
         var finished=new ExternalNativeReport.Receipt("writer",ActionId.legacy(3),"native-profile",true,List.of(),List.of());

@@ -74,6 +74,58 @@ public final class ActionAnswers {
     public ActionAnswers resolutionAbortObserved(ActionRef action) { return add(new ActionAnswerOracle.ResolutionAbort(action, false)); }
     public ActionAnswers keyedDestinations(ActionRef action, List<Integer> partitions) { return add(new ActionAnswerOracle.KeyedDestinations(action, partitions)); }
 
+    // ---- what an observation that polls or waits must have shown (#525, S21, fifth tranche) ---------------------------------------------------------------
+
+    /** The record a poll must have returned. */
+    public static ActionAnswerOracle.DeliveredRecord at(int partition, long offset, String value) { return new ActionAnswerOracle.DeliveredRecord(partition, offset, value); }
+    /** The records of one partition from offset {@code from} (inclusive) to {@code to} (exclusive), valued by {@code value}. */
+    public static List<ActionAnswerOracle.DeliveredRecord> run(int partition, int from, int to, java.util.function.IntFunction<String> value) {
+        var records = new ArrayList<ActionAnswerOracle.DeliveredRecord>();
+        for (int i = from; i < to; i++) records.add(at(partition, i, value.apply(i)));
+        return records;
+    }
+    /** The records of one partition carrying these values from offset {@code from}. */
+    public static List<ActionAnswerOracle.DeliveredRecord> run(int partition, int from, List<String> values) {
+        var records = new ArrayList<ActionAnswerOracle.DeliveredRecord>();
+        for (int i = 0; i < values.size(); i++) records.add(at(partition, from + i, values.get(i)));
+        return records;
+    }
+    public ActionAnswers polled(ActionRef action, ActionAnswerOracle.Delivery delivery, ActionAnswerOracle.PollErrors errors) { return add(new ActionAnswerOracle.Polled(action, delivery, errors)); }
+    /** The poll must have returned exactly these records, per partition in order, and raised no error. */
+    public ActionAnswers delivered(ActionRef action, List<ActionAnswerOracle.DeliveredRecord> records) { return polled(action, new ActionAnswerOracle.Exact(records), ActionAnswerOracle.PollErrors.STRICT); }
+    /** The poll must have returned exactly these records and may have raised errors within {@code errors}. */
+    public ActionAnswers delivered(ActionRef action, List<ActionAnswerOracle.DeliveredRecord> records, ActionAnswerOracle.PollErrors errors) { return polled(action, new ActionAnswerOracle.Exact(records), errors); }
+    /** The poll must have begun with these records, per partition, and raised no error; more records may follow. */
+    public ActionAnswers deliveredPrefix(ActionRef action, List<ActionAnswerOracle.DeliveredRecord> records) { return polled(action, new ActionAnswerOracle.Prefix(records), ActionAnswerOracle.PollErrors.STRICT); }
+    /** The poll must have returned exactly these positions (offsets per partition, in order) and raised no error. */
+    public ActionAnswers deliveredPositions(ActionRef action, List<ActionAnswerOracle.DeliveredRecord> records) { return polled(action, new ActionAnswerOracle.Positions(records), ActionAnswerOracle.PollErrors.STRICT); }
+    /** The poll must have returned exactly this set of values at contiguous offsets from zero of one partition, in any order, and raised no error. */
+    public ActionAnswers deliveredUnordered(ActionRef action, List<ActionAnswerOracle.DeliveredRecord> records) { return polled(action, new ActionAnswerOracle.UnorderedValues(records), ActionAnswerOracle.PollErrors.STRICT); }
+    /** The poll must have returned no record and ended in exactly this Kafka error. */
+    public ActionAnswers pollError(ActionRef action, int error) { return polled(action, new ActionAnswerOracle.ErrorOnly(error), ActionAnswerOracle.PollErrors.STRICT); }
+    /** The native poll must have returned no record; it recorded errors. */
+    public ActionAnswers pollEmpty(ActionRef action) { return polled(action, new ActionAnswerOracle.Empty(), ActionAnswerOracle.PollErrors.ANY); }
+    /** The native poll must have returned a record, and raised no error (it did not record them). */
+    public ActionAnswers pollNonEmpty(ActionRef action) { return polled(action, new ActionAnswerOracle.NonEmpty(), ActionAnswerOracle.PollErrors.STRICT); }
+    /** The native poll must have returned a record with this value; it recorded errors, any of which may have been raised. */
+    public ActionAnswers pollContains(ActionRef action, String value) { return polled(action, new ActionAnswerOracle.Contains(value), ActionAnswerOracle.PollErrors.ANY); }
+    /** The native poll is observed: a single call that states nothing of what it returned; it recorded errors. */
+    public ActionAnswers pollUnrestricted(ActionRef action) { return polled(action, new ActionAnswerOracle.Unrestricted(), ActionAnswerOracle.PollErrors.ANY); }
+    public static ActionAnswerOracle.TopicDelivered topicAt(String topic, int partition, long offset, String value) { return new ActionAnswerOracle.TopicDelivered(topic, partition, offset, value); }
+    public ActionAnswers topicDelivery(ActionRef action, boolean tolerateErrors, ActionAnswerOracle.TopicDelivered... records) { return add(new ActionAnswerOracle.TopicDelivery(action, List.of(records), tolerateErrors)); }
+    /** The member must have consumed exactly these values, in order, with no consumer error. */
+    public ActionAnswers valuesExactly(ActionRef action, List<String> values) { return add(new ActionAnswerOracle.ValuesReceived(action, values, true)); }
+    /** The member must have consumed at least these values. */
+    public ActionAnswers valuesIncluding(ActionRef action, List<String> values) { return add(new ActionAnswerOracle.ValuesReceived(action, values, false)); }
+    public static ActionAnswerOracle.RevokedPartition fixed(int partition) { return new ActionAnswerOracle.FixedPartition(partition); }
+    public static ActionAnswerOracle.RevokedPartition bound(String name) { return new ActionAnswerOracle.BoundPartition(name); }
+    /** The member must have seen exactly these revocation callbacks, in order, each listing these partitions. */
+    public ActionAnswers revocations(ActionRef action, List<List<ActionAnswerOracle.RevokedPartition>> events) { return add(new ActionAnswerOracle.Revocations(action, events)); }
+    public static ActionAnswerOracle.Share share(String actor, int count) { return new ActionAnswerOracle.Share(actor, count); }
+    public ActionAnswers assignment(ActionRef action, List<ActionAnswerOracle.Share> shares, List<Integer> partitions) { return add(new ActionAnswerOracle.AssignmentShares(action, shares, partitions)); }
+    public ActionAnswers externalValues(ActionRef action, List<String> values) { return add(new ActionAnswerOracle.ExternalValues(action, values)); }
+    public ActionAnswers processedInput(ActionRef action, String input) { return add(new ActionAnswerOracle.ProcessedInput(action, input)); }
+
     /** The explicit statement that nothing is required of what this operation answered: it is performed and its receipt reported. */
     public ActionAnswers observed(ActionRef action) { return add(new ActionAnswerOracle.Observed(action)); }
 

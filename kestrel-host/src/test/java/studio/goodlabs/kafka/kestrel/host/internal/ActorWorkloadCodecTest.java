@@ -93,7 +93,7 @@ class ActorWorkloadCodecTest {
             var w=d.getWorkload().getActorPlan().toBuilder();boolean found=false;
             for(int i=0;i<w.getActionsCount();i++){var a=w.getActionsBuilder(i);
                 if(a.hasCheckConsumerErrors()){a.getCheckConsumerErrorsBuilder().setTimeoutMillis(9999);found=true;break;}
-                if(a.hasPollRecords() && a.getPollRecords().getErrorPolicy()!=RemoteProto.PollErrorPolicy.POLL_ERROR_POLICY_UNSPECIFIED){a.getPollRecordsBuilder().setErrorPolicy(RemoteProto.PollErrorPolicy.POLL_ERROR_POLICY_UNSPECIFIED);found=true;break;}}
+                if(a.hasPollRecords() && a.getPollRecords().getTolerateErrors()){a.getPollRecordsBuilder().setTolerateErrors(false);found=true;break;}}
             if(found)assertNotEquals(Fingerprint.ofDefinition(d),Fingerprint.ofDefinition(d.toBuilder().setWorkload(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.WorkloadContract.newBuilder().setActorPlan(w)).build()));
             var b=d.toBuilder();found=false;
             for(int i=0;i<b.getAssertionsCount();i++){var a=b.getAssertionsBuilder(i);
@@ -281,7 +281,7 @@ class ActorWorkloadCodecTest {
         }
     }
     @Test void fetchSessionScopeAndWaitAndErrorSurviveCatalogueEncoding() {
-        var d=DefinitionEncoder.definition(Catalogue.instantiate("fetch.session-id-recovery","2",Map.of()));
+        var d=DefinitionEncoder.definition(Catalogue.instantiate("fetch.session-id-recovery","3",Map.of()));
         var arm=d.getStepsList().stream().filter(RemoteProto.ScenarioStep::hasArm).findFirst().orElseThrow().getArm().getRule().getSelector();
         assertTrue(arm.hasBrokerId());assertEquals(0,arm.getBrokerId());assertTrue(arm.getIncludePending());
         assertDoesNotThrow(()->RemoteScenarios.toPlan(d,true));
@@ -291,12 +291,12 @@ class ActorWorkloadCodecTest {
         changed=d.toBuilder();
         for(int i=0;i<changed.getAssertionsCount();i++) if(changed.getAssertions(i).hasFetchSession()) changed.getAssertionsBuilder(i).getFetchSessionBuilder().setErrorCode(71);
         assertNotEquals(Fingerprint.ofDefinition(d),Fingerprint.ofDefinition(changed.build()));
-        var move=DefinitionEncoder.definition(Catalogue.instantiate("fetch.triggered-leader-move","3",Map.of()));
+        var move=DefinitionEncoder.definition(Catalogue.instantiate("fetch.triggered-leader-move","4",Map.of()));
         var scoped=move.getStepsList().stream().filter(RemoteProto.ScenarioStep::hasArm).findFirst().orElseThrow().getArm().getRule().getSelector();
         assertTrue(scoped.hasBrokerId());assertEquals(0,scoped.getBrokerId());assertFalse(scoped.getIncludePending());
     }
     @Test void keyedInputsPreservePresenceAndFingerprint() {
-        var d=DefinitionEncoder.definition(Catalogue.instantiate("fetch.compaction-offset-gaps","3",Map.of()));
+        var d=DefinitionEncoder.definition(Catalogue.instantiate("fetch.compaction-offset-gaps","4",Map.of()));
         var w=d.getWorkload().getActorPlan().toBuilder();
         for(int i=0;i<w.getActionsCount();i++) if(w.getActions(i).hasProduce()) {
             var r=w.getActionsBuilder(i).getProduceBuilder().getRecordsBuilder(0);
@@ -311,7 +311,7 @@ class ActorWorkloadCodecTest {
         fail("missing keyed Produce");
     }
     @Test void groupContinuationEncodesRecoveryAndBindsItsParameters() {
-        var move=DefinitionEncoder.definition(Catalogue.instantiate("consumer.membership-errors-then-move","3",Map.of("topic","bound-topic","group","bound-group")));
+        var move=DefinitionEncoder.definition(Catalogue.instantiate("consumer.membership-errors-then-move","4",Map.of("topic","bound-topic","group","bound-group")));
         var recovery=move.getAssertionsList().stream().filter(RemoteProto.ScenarioAssertion::hasGroupRecovery).findFirst().orElseThrow().getGroupRecovery();
         assertEquals("initial",recovery.getBefore());
         assertEquals("rejoined-state",recovery.getAfter());
@@ -323,7 +323,7 @@ class ActorWorkloadCodecTest {
         assertDoesNotThrow(()->RemoteScenarios.toPlan(move,true));
     }
     @Test void scopedCommitResponseWindowsAreDigestBoundAndRequireGroup() {
-        var d=DefinitionEncoder.definition(Catalogue.instantiate("consumer.commit-unavailable-isolation","2",Map.of("topic","t","group","g")));
+        var d=DefinitionEncoder.definition(Catalogue.instantiate("consumer.commit-unavailable-isolation","3",Map.of("topic","t","group","g")));
         var altered=d.toBuilder();
         for(int i=0;i<d.getAssertionsCount();i++) if(d.getAssertions(i).hasPartitionResponseWindow()) {
             assertEquals("g",d.getAssertions(i).getPartitionResponseWindow().getGroup());
@@ -466,7 +466,7 @@ class ActorWorkloadCodecTest {
         assertEquals("2000",oversized.getCluster().getTopics(0).getConfigsMap().get("max.message.bytes"));
     }
     @Test void externalSlotsAndStaticProfileAreFingerprintBound() {
-        var d=DefinitionEncoder.definition(Catalogue.instantiate("consumer.static-member-intervention","3",Map.of()));
+        var d=DefinitionEncoder.definition(Catalogue.instantiate("consumer.static-member-intervention","4",Map.of()));
         var a=d.getWorkload().getActorPlan().toBuilder();
         a.clearInterventionCheckpoints();
         assertNotEquals(Fingerprint.ofDefinition(d),Fingerprint.ofDefinition(d.toBuilder().setWorkload(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.WorkloadContract.newBuilder().setActorPlan(a)).build()));
@@ -482,7 +482,7 @@ class ActorWorkloadCodecTest {
         fail("missing static actor");
     }
     @Test void directConsumerOffsetsResetAndErrorsAreDigestBound() {
-        var d=DefinitionEncoder.definition(Catalogue.instantiate("fetch.retention-reset-policy","4",Map.of()));
+        var d=DefinitionEncoder.definition(Catalogue.instantiate("fetch.retention-reset-policy","5",Map.of()));
         var a=d.getWorkload().getActorPlan().toBuilder();
         boolean opened=false, polled=false, listed=false;
         for(int i=0;i<a.getActionsCount();i++) {
@@ -498,12 +498,10 @@ class ActorWorkloadCodecTest {
             if(a.getActions(i).hasPollRecords() && !polled) {
                 polled=true;
                 var op=a.getActionsBuilder(i).getPollRecordsBuilder();
-                op.clearExpectedError();
+                // a poll stops after records or at an error, never both and never neither (the request holds no expectation of what it returns)
+                op.setUntilError(!op.getUntilError());
                 assertThrows(IllegalArgumentException.class,()->ActorWorkloadCodec.decode(a.build()));
-                op.setExpectedError(0);
-                op.getRecordsBuilder(0).clearOffset();
-                assertThrows(IllegalArgumentException.class,()->ActorWorkloadCodec.decode(a.build()));
-                op.getRecordsBuilder(0).setOffset(6);
+                op.setUntilError(!op.getUntilError());
             }
             if(a.getActions(i).hasWireListOffset() && !listed) {
                 listed=true;
@@ -516,7 +514,7 @@ class ActorWorkloadCodecTest {
         assertTrue(opened && polled && listed);
     }
     @Test void retentionMutationAndHoldSurviveEncoding() {
-        var d=DefinitionEncoder.definition(Catalogue.instantiate("fetch.retention-mid-read","4",Map.of()));
+        var d=DefinitionEncoder.definition(Catalogue.instantiate("fetch.retention-mid-read","5",Map.of()));
         assertTrue(d.getStepsList().stream().anyMatch(s->s.hasMutateDuringWorkload() && s.getMutateDuringWorkload().getAdvanceLogStart().getOffset()==15));
         assertTrue(d.getStepsList().stream().anyMatch(s->s.hasArm() && s.getArm().getRule().getAction().hasHoldRequest() && s.getArm().getRule().getSelector().getOccurrence()==6));
         assertDoesNotThrow(()->RemoteScenarios.toPlan(d,true));

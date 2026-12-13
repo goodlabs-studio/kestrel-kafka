@@ -22,7 +22,9 @@ final class NativeReceiptAdmissionCases {
     private static void protocol(Map<studio.goodlabs.kafka.kestrel.domain.identity.ActionId,Action> a,ProtocolExchangeReport.Receipt... r){ProtocolExchangeAdmission.validate(a,Optional.of(new ProtocolExchangeReport(List.of(r))));}
     private static void producer(Map<studio.goodlabs.kafka.kestrel.domain.identity.ActionId,Action> a,ProducerOutcomeReport.Receipt... r){ProducerOutcomeAdmission.validate("topic",a,Optional.of(new ProducerOutcomeReport(List.of(r))),List.of());}
     static void polls(){
-        var p=actions(new PollRecords("r",List.of(new OffsetValue(0,0,"a"),new OffsetValue(0,1,"b")),0,BOUND),new CommitRecord("r",0,0,BOUND),new NativeListOffset("r",0,-1,BOUND));
+        // the requests: when to stop and whether to record errors. What a poll must have returned is the definition's statement (ActionAnswerOracle.Polled),
+        // so admission is of the receipt's shape and identity only
+        var p=actions(new PollRecords("r",2,BOUND),new CommitRecord("r",0,0,BOUND),new NativeListOffset("r",0,-1,BOUND));
         var a=new NativeConsumerReport.Record(0,0,"a");var b=new NativeConsumerReport.Record(0,1,"b");
         var poll=new NativeConsumerReport.Poll("r",ActionId.legacy(1),List.of(a,b),List.of(),List.of());
         var commit=new NativeConsumerReport.SelectedCommit("r",ActionId.legacy(2),0,0);var offset=new NativeConsumerReport.ListOffset("r",ActionId.legacy(3),0,2);
@@ -30,34 +32,32 @@ final class NativeReceiptAdmissionCases {
         reject(()->consumer(p,poll,offset));
         reject(()->consumer(p,poll,commit,offset,offset));
         reject(()->consumer(p,new NativeConsumerReport.Poll("other",ActionId.legacy(1),List.of(a,b),List.of(),List.of()),commit,offset));
-        reject(()->consumer(p,new NativeConsumerReport.Poll("r",ActionId.legacy(1),List.of(b,a),List.of(),List.of()),commit,offset));
+        // the order, the positions and the values of what a poll returned are judged by the definition: admitted here
+        pass(()->consumer(p,new NativeConsumerReport.Poll("r",ActionId.legacy(1),List.of(b,a),List.of(),List.of()),commit,offset));
+        pass(()->consumer(actions(new PollRecords("r",2,BOUND)),new NativeConsumerReport.Poll("r",ActionId.legacy(1),List.of(),List.of(),List.of())));
         reject(()->consumer(p,poll,new NativeConsumerReport.SelectedCommit("r",ActionId.legacy(2),0,1),offset));
         reject(()->consumer(p,poll,commit,new NativeConsumerReport.ListOffset("r",ActionId.legacy(3),1,2)));
         var noPrior=actions(new CommitRecord("r",0,0,BOUND));
         reject(()->consumer(noPrior,new NativeConsumerReport.SelectedCommit("r",ActionId.legacy(1),0,0)));
-        var prefix=actions(new PollRecords("r",List.of(new OffsetValue(0,0,"a")),0,BOUND,true));
-        pass(()->consumer(prefix,poll));
-        reject(()->consumer(prefix,new NativeConsumerReport.Poll("r",ActionId.legacy(1),List.of(a,new NativeConsumerReport.Record(1,0,"b")),List.of(),List.of())));
-        reject(()->consumer(prefix,new NativeConsumerReport.Poll("r",ActionId.legacy(1),List.of(a,a),List.of(),List.of())));
-        var positions=actions(new PollRecords("r",List.of(new OffsetValue(0,0,""),new OffsetValue(0,1,"")),0,BOUND,false,false,PollErrors.STRICT,true));
-        pass(()->consumer(positions,poll));
-        var unordered=actions(new PollRecords("r",List.of(new OffsetValue(0,0,"b"),new OffsetValue(0,1,"a")),0,BOUND,false,true));
-        pass(()->consumer(unordered,poll));
-        reject(()->consumer(unordered,new NativeConsumerReport.Poll("r",ActionId.legacy(1),List.of(a,new NativeConsumerReport.Record(0,1,"c")),List.of(),List.of())));
-        var error=actions(new PollRecords("r",List.of(),6,BOUND));
-        pass(()->consumer(error,new NativeConsumerReport.Poll("r",ActionId.legacy(1),List.of(),List.of("not leader"),List.of(6))));
-        reject(()->consumer(error,new NativeConsumerReport.Poll("r",ActionId.legacy(1),List.of(),List.of("not leader"),List.of(7))));
-        reject(()->consumer(error,new NativeConsumerReport.Poll("r",ActionId.legacy(1),List.of(a),List.of("not leader"),List.of(6))));
-        var tolerant=actions(new PollRecords("r",List.of(new OffsetValue(0,0,"a")),0,BOUND,false,false,PollErrors.DATA_LOSS_ONLY));
+        // errors: a poll that did not record them reports none; one that did reports each with its code, bounded and unblank
+        var strict=actions(new PollRecords("r",1,BOUND));
+        reject(()->consumer(strict,new NativeConsumerReport.Poll("r",ActionId.legacy(1),List.of(a),List.of("not leader"),List.of(6))));
+        var tolerant=actions(new PollRecords("r",1,false,true,BOUND));
         pass(()->consumer(tolerant,new NativeConsumerReport.Poll("r",ActionId.legacy(1),List.of(a),List.of("data loss"),List.of(-2))));
-        reject(()->consumer(tolerant,new NativeConsumerReport.Poll("r",ActionId.legacy(1),List.of(a),List.of("data loss"),List.of(-1))));
+        pass(()->consumer(tolerant,new NativeConsumerReport.Poll("r",ActionId.legacy(1),List.of(a),List.of("data loss"),List.of(-1))));
+        reject(()->consumer(tolerant,new NativeConsumerReport.Poll("r",ActionId.legacy(1),List.of(a),List.of("data loss"),List.of())));
+        reject(()->consumer(tolerant,new NativeConsumerReport.Poll("r",ActionId.legacy(1),List.of(a),List.of(" "),List.of(-2))));
+        var error=actions(new PollRecords("r",0,true,true,BOUND));
+        pass(()->consumer(error,new NativeConsumerReport.Poll("r",ActionId.legacy(1),List.of(),List.of("not leader"),List.of(6))));
         var nativePlan=actions(new PollNative("r",PollMode.CONTAINS_VALUE,"a",false,BOUND));
         pass(()->consumer(nativePlan,poll));
-        reject(()->consumer(nativePlan,new NativeConsumerReport.Poll("r",ActionId.legacy(1),List.of(b),List.of(),List.of())));
-        var topicPlan=actions(new PollTopicRecords("r",List.of(new TopicOffsetValue("x",0,0,"a"),new TopicOffsetValue("y",0,0,"b")),false,BOUND));
+        pass(()->consumer(nativePlan,new NativeConsumerReport.Poll("r",ActionId.legacy(1),List.of(b),List.of(),List.of())));
+        reject(()->consumer(nativePlan,new NativeConsumerReport.Poll("r",ActionId.legacy(1),List.of(b),List.of("x"),List.of(1))));
+        var topicPlan=actions(new PollTopicRecords("r",2,false,BOUND));
         var x=new NativeConsumerReport.TopicRecord("x",0,0,"a");var y=new NativeConsumerReport.TopicRecord("y",0,0,"b");
         pass(()->consumer(topicPlan,new NativeConsumerReport.TopicPoll("r",ActionId.legacy(1),List.of(y,x),List.of())));
-        reject(()->consumer(topicPlan,new NativeConsumerReport.TopicPoll("r",ActionId.legacy(1),List.of(x,x),List.of())));
+        pass(()->consumer(topicPlan,new NativeConsumerReport.TopicPoll("r",ActionId.legacy(1),List.of(x,x),List.of())));
+        reject(()->consumer(topicPlan,new NativeConsumerReport.TopicPoll("r",ActionId.legacy(1),List.of(x),List.of("late"))));
     }
     static void consumerLifecycle(){
         var p=actions(new StartPollWindow("r",100),new JoinPollWindow("r"),new AwaitDirectFetch("r",BOUND),new ResetAbandonablePoll("r",BOUND),new AwaitDiscovery("r",true,BOUND),new CommitConsumed("r",BOUND));

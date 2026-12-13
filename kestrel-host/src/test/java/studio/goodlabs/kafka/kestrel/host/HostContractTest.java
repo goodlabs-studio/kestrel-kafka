@@ -4768,13 +4768,13 @@ class HostContractTest {
 
     @Test
     void nativeSubscriptionDefinitionsRequireExplicitFeatureNegotiation() {
-        var request=RemoteProto.InstantiateScenarioRequest.newBuilder().addRequiredFeatures("scenario.workload-contract.v1").setId("consumer.subscription-all-partitions").setRevision("2")
-                .addRequiredFeatures("scenario.actor-workload.v1").addRequiredFeatures("scenario.action-ids.v1").addRequiredFeatures(ACTOR_REPORT_FEATURE).addRequiredFeatures("scenario.client-operation-receipts.v1").addRequiredFeatures("scenario.direct-consumer.v1").addRequiredFeatures("scenario.protocol-actors.v1")
+        var request=RemoteProto.InstantiateScenarioRequest.newBuilder().addRequiredFeatures("scenario.workload-contract.v1").setId("consumer.subscription-all-partitions").setRevision("3")
+                .addRequiredFeatures("scenario.action-answers.v1").addRequiredFeatures("scenario.actor-workload.v1").addRequiredFeatures("scenario.action-ids.v1").addRequiredFeatures(ACTOR_REPORT_FEATURE).addRequiredFeatures("scenario.client-operation-receipts.v1").addRequiredFeatures("scenario.direct-consumer.v1").addRequiredFeatures("scenario.protocol-actors.v1")
                 .addRequiredFeatures("scenario.assert.count-window.v1");
         assertThat(refusedWith(()->principal.catalogue.instantiateScenario(request.build())))
                 .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED);
         var entry=principal.catalogue.instantiateScenario(request.addRequiredFeatures("scenario.native-consumer.v1").build());
-        var validate=RemoteProto.ValidateScenarioRequest.newBuilder().setDefinition(entry.getDefinition()).addRequiredFeatures("scenario.workload-contract.v1").addRequiredFeatures("scenario.actor-workload.v1").addRequiredFeatures("scenario.action-ids.v1").addRequiredFeatures(ACTOR_REPORT_FEATURE).addRequiredFeatures("scenario.client-operation-receipts.v1")
+        var validate=RemoteProto.ValidateScenarioRequest.newBuilder().setDefinition(entry.getDefinition()).addRequiredFeatures("scenario.action-answers.v1").addRequiredFeatures("scenario.workload-contract.v1").addRequiredFeatures("scenario.actor-workload.v1").addRequiredFeatures("scenario.action-ids.v1").addRequiredFeatures(ACTOR_REPORT_FEATURE).addRequiredFeatures("scenario.client-operation-receipts.v1")
                 .addRequiredFeatures("scenario.direct-consumer.v1").addRequiredFeatures("scenario.protocol-actors.v1").addRequiredFeatures("scenario.assert.count-window.v1");
         assertThat(refusedWith(()->principal.scenarios.validateScenario(validate.build())))
                 .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED);
@@ -9282,7 +9282,7 @@ class HostContractTest {
                 return new studio.goodlabs.kafka.kestrel.api.OperationBinding() {
                     @Override public Capabilities capabilities() { return Capabilities.OPERATIONS_ONLY; }
                     @Override public studio.goodlabs.kafka.kestrel.domain.compatibility.ClientProfile clientProfile() { return client; }
-                    @Override public java.util.Optional<String> unsupported(studio.goodlabs.kafka.kestrel.domain.scenario.PortableScenario definition,
+                    @Override public java.util.Optional<String> unsupported(studio.goodlabs.kafka.kestrel.domain.scenario.OperationRequest request,
                             studio.goodlabs.kafka.kestrel.api.ExecutionTarget target) { return java.util.Optional.of("this test executor runs no plan"); }
                     @Override public Session open(studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload plan,
                             studio.goodlabs.kafka.kestrel.domain.cluster.BootstrapEndpoints endpoints, BindingContext context) { throw new AssertionError("never opened"); }
@@ -9762,7 +9762,7 @@ class HostContractTest {
         }
         var features = principal.host.getCapabilities(RemoteProto.GetCapabilitiesRequest.getDefaultInstance()).getSupportedFeaturesList();
         for (var recipe : List.of(java.util.Map.entry("produce.held-head-pipeline", "5"), java.util.Map.entry("transaction.end-commit-response-loss", "5"),
-                java.util.Map.entry("consumer.cooperative-member-churn", "2"))) {
+                java.util.Map.entry("consumer.cooperative-member-churn", "3"))) {
             var entry = principal.catalogue.instantiateScenario(RemoteProto.InstantiateScenarioRequest.newBuilder().addRequiredFeatures("scenario.workload-contract.v1")
                     .setId(recipe.getKey()).setRevision(recipe.getValue()).addAllRequiredFeatures(features).build());
             var golden = baseline.get("catalogue " + recipe.getKey() + " " + recipe.getValue());

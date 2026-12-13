@@ -128,7 +128,7 @@ final class JudgmentFamilies {
             var actors = plan.actors().stream().collect(Collectors.toMap(Actor::id, a -> a, (x, y) -> x, HashMap::new));
             var answer = (Answer) statement.body();
             require(ActionAnswerAdmission.kind(planned.action()).isInstance(answer), "the assertion for action '" + planned.id() + "' states a " + answer.getClass().getSimpleName() + ", but the action is a " + planned.action().getClass().getSimpleName());
-            ActionAnswerAdmission.shape(planned.id(), planned.action(), answer, actors);
+            ActionAnswerAdmission.shape(planned.id(), planned.action(), answer, actors, plan.actions());
         }
     };
 

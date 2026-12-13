@@ -4,6 +4,7 @@
 // -- END LICENSE HEADER --------------------------------------
 
 package studio.goodlabs.kafka.kestrel.domain.scenario;
+import studio.goodlabs.kafka.kestrel.domain.assertion.ActionAnswerOracle;
 import studio.goodlabs.kafka.kestrel.domain.identity.ActionRef;
 import java.time.Duration;
 import java.util.*;
@@ -37,7 +38,7 @@ final class OutageCatalogue {
         var hold=new RuleId("applied-answer");
         actors.add(Actor.idempotentProducer("writer"));actors.add(Actor.subscribedConsumer("reader"));
         steps.add(new Step.Mutate(new ClusterMutation.MoveLeader(p,new BrokerId(1))));steps.add(new Step.StartWorkload());
-        actions.add(new Open("writer"));actions.add(new Open("reader"));actions.add(new Produce("writer",List.of(record("before")),45000));actions.add(new PollRecords("reader",List.of(new OffsetValue(0,0,"before")),0,45000));
+        actions.add(new Open("writer"));actions.add(new Open("reader"));actions.add(new Produce("writer",List.of(record("before")),45000));actions.add(new PollRecords("reader",1,45000));answers.delivered(ActionRef.legacy(actions.size()),List.of(ActionAnswers.at(0,0,"before")));
         at("arm",true,topology("before"),new Step.Inject(new FaultRule(hold,RequestSelector.of(KafkaApiKey.of(0),topic,0,new Occurrence(1,OccurrenceScope.CLUSTER)),RequestPhase.BEFORE_SEND,new RuleAction.WithholdResponse())));
         actions.add(new QueueProduce("writer",List.of(record("ambiguous"))));
         at("applied",true,new Step.AwaitHold(hold,Optional.of(Duration.ofSeconds(30))),offset("applied"),stats("before-crash"));
@@ -45,7 +46,7 @@ final class OutageCatalogue {
         at("crash",true,new Step.Mutate(new ClusterMutation.SetBrokerAvailability(new BrokerId(1),BrokerAvailability.CRASHED),Step.MutationTiming.DURING_WORKLOAD),new Step.ReleaseHold(hold),new Step.AwaitConnectionRejection("refused","before-crash",1,1,Duration.ofSeconds(30)),offset("before-election"));
         actions.add(new NoAcks("writer",100));answers.noCompletion(ActionRef.legacy(actions.size()));
         at("elect",true,new Step.Mutate(new ClusterMutation.MoveLeader(p,new BrokerId(0)),Step.MutationTiming.DURING_WORKLOAD),topology("elected"));
-        actions.add(new AwaitAcks("writer",90000));answers.allAcknowledged(ActionRef.legacy(actions.size()));actions.add(new PollRecords("reader",List.of(new OffsetValue(0,1,"ambiguous")),0,60000,false,false,PollErrors.ANY));
+        actions.add(new AwaitAcks("writer",90000));answers.allAcknowledged(ActionRef.legacy(actions.size()));actions.add(new PollRecords("reader",1,false,true,60000));answers.delivered(ActionRef.legacy(actions.size()),List.of(ActionAnswers.at(0,1,"ambiguous")),ActionAnswerOracle.PollErrors.ANY);
         at("recovered",true,topology("recovered"),offset("end"),new Step.Witness("log",StateRequest.unordered(new StateQuery.LogRead(p,3,ReadIsolation.READ_UNCOMMITTED)),Step.WitnessTiming.WHEN_REACHED),new Step.Mutate(new ClusterMutation.SetBrokerAvailability(new BrokerId(1),BrokerAvailability.AVAILABLE),Step.MutationTiming.DURING_WORKLOAD));
         actions.add(new Close("reader"));actions.add(new Close("writer"));steps.add(new Step.AwaitWorkload());
         assertions.add(new ConnectionRejectionOracle("before-crash","refused",1,1));assertions.add(new FaultResultOracle(hold,KafkaApiKey.of(0),RequestPhase.BEFORE_SEND,Optional.empty(),OptionalInt.empty()));
@@ -88,11 +89,12 @@ final class OutageCatalogue {
         at("parked",true,new Step.AwaitObservation(parked,Optional.of(Duration.ofSeconds(30))),offset("parked"));
         actions.add(new ResetAbandonablePoll("abandoned",15000));at("resource-released",false,offset("released"));
         actions.add(new Open("writer"));actions.add(new Produce("writer",List.of(record("after-abandon")),45000));actions.add(new Close("writer"));
-        actions.add(new Open("fresh"));actions.add(new PollRecords("fresh",List.of(new OffsetValue(0,0,"after-abandon")),0,45000));actions.add(new Close("fresh"));
+        actions.add(new Open("fresh"));actions.add(new PollRecords("fresh",1,45000));answers.delivered(ActionRef.legacy(actions.size()),List.of(ActionAnswers.at(0,0,"after-abandon")));actions.add(new Close("fresh"));
         steps.add(new Step.AwaitWorkload());steps.add(new Step.Witness("final",new StateRequest(new StateQuery.PartitionOffsets(Set.of(p)),ConsistencyGuarantee.AT_LEAST_FRONTIER),Step.WitnessTiming.AFTER_WORKLOAD));steps.add(new Step.Witness("log",StateRequest.unordered(new StateQuery.LogRead(p,2,ReadIsolation.READ_UNCOMMITTED)),Step.WitnessTiming.AFTER_WORKLOAD));
         assertions.add(new PartitionRequestWindowOracle(KafkaApiKey.of(1),p,"before","parked",1,Integer.MAX_VALUE));assertions.add(new PartitionRequestWindowOracle(KafkaApiKey.of(1),p,"released","final",1,Integer.MAX_VALUE));
         assertions.add(new StateInvariantOracle("empty until abandoned client releases",List.of(new StateInvariant.EndOffset("before",p,Comparison.EXACTLY,0),new StateInvariant.EndOffset("parked",p,Comparison.EXACTLY,0),new StateInvariant.EndOffset("released",p,Comparison.EXACTLY,0),new StateInvariant.EndOffset("final",p,Comparison.EXACTLY,1))));assertions.add(new LogValuesOracle("log",p,List.of("after-abandon"),Set.of()));
         String description="Observe an admitted Fetch on an empty topic while a single native poll is pending, reset its actual client sockets, close and join it, and verify resource release through an external slot. A fresh native consumer then reads exactly the new record.";
+        answers.oracle().ifPresent(assertions::add);
         var scenario=new Scenario(ABANDON,new ClusterSpecification(2,List.of(new TopicSpec(topic,1)),KafkaTarget.of(3,7)),Set.of(),steps,assertions,Duration.ofMinutes(5));return new Catalogue.Entry(ABANDON,"1",description,scenario,List.of(TOPIC),Map.of("topic",topic),topic,"",List.of(description),Optional.of(PlanBuilder.legacy(topic,actors,actions,List.of("resource-baseline","resource-released"))));
     }
     private Catalogue.Entry down(){

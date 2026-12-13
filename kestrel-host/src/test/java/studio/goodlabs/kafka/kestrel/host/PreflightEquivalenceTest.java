@@ -5,6 +5,7 @@
 
 package studio.goodlabs.kafka.kestrel.host;
 
+import studio.goodlabs.kafka.kestrel.domain.scenario.OperationRequest;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import com.google.protobuf.Empty;
@@ -73,7 +74,7 @@ class PreflightEquivalenceTest {
                 return new OperationBinding() {
                     @Override public Capabilities capabilities() { return Capabilities.OPERATIONS_ONLY; }
                     @Override public ClientProfile clientProfile() { return CLIENT; }
-                    @Override public Optional<String> unsupported(PortableScenario definition, ExecutionTarget target) { return Optional.empty(); }
+                    @Override public Optional<String> unsupported(OperationRequest request, ExecutionTarget target) { return Optional.empty(); }
                     @Override public Session open(ActorWorkload plan, BootstrapEndpoints endpoints, BindingContext context) { throw new AssertionError("a preflight never opens a client"); }
                 };
             }

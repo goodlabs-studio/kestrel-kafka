@@ -48,7 +48,7 @@ class OperationJudgmentTest {
                 if (line.isBlank()) continue;
                 var cells = line.split("\t", -1);
                 assertEquals(3, cells.length, line);
-                assertTrue(Set.of("VERDICT_BEARING", "JUDGED_ELSEWHERE", "PENDING_SEPARATION", "NOT_VERDICT_BEARING").contains(cells[1]), line);
+                assertTrue(Set.of("VERDICT_BEARING", "JUDGED_ELSEWHERE", "NOT_VERDICT_BEARING").contains(cells[1]), line);
                 assertTrue(!cells[2].isBlank(), "a decision states why: " + cells[0]);
                 assertTrue(rows.put(cells[0], cells[1]) == null, cells[0]);
             }
@@ -79,13 +79,9 @@ class OperationJudgmentTest {
         assertEquals(Set.of(), wrong, "a family declares an operation that the inventory does not call verdict-bearing");
     }
 
-    @Test void theOperationsThatPendSeparationAreExactlyTheExpectationCarriersOfTheVocabulary() throws IOException {
-        var pending = new TreeSet<String>();
-        inventory().forEach((k, v) -> { if (v.equals("PENDING_SEPARATION")) pending.add(k); });
-        var carriers = new TreeSet<>(OperationVocabularyClassificationTest.EXPECTATION_CARRIERS);
-        // the keyed and wire-acknowledgment requests and the overlapping init are judged by their own families already; the rest wait for their separation
-        carriers.removeAll(Set.of("OffsetValue", "TopicOffsetValue", "Assignment", "ProduceKeyed", "WireAcksProduce", "AwaitTransactionInit", "ResolveTransaction", "MetadataPipeline"));
-        assertEquals(carriers, pending);
+    @Test void noRequestCarriesAnExpectationSoNoOperationPendsSeparation() {
+        // the decision "pending separation" no longer exists: an operation is verdict-bearing, judged elsewhere or not verdict-bearing
+        assertEquals(Set.of(), OperationVocabularyClassificationTest.EXPECTATION_CARRIERS, "a request never holds what its answer must be");
     }
 
     /** The entries of the catalogue that declare an operation of a family, at most a few per family. */

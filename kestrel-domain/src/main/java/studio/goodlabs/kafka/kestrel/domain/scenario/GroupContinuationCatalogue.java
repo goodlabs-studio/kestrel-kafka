@@ -4,6 +4,8 @@
 // -- END LICENSE HEADER --------------------------------------
 package studio.goodlabs.kafka.kestrel.domain.scenario;
 
+import studio.goodlabs.kafka.kestrel.domain.assertion.ActionAnswerOracle;
+import studio.goodlabs.kafka.kestrel.domain.identity.ActionRef;
 import java.time.Duration;
 import java.util.*;
 import studio.goodlabs.kafka.kestrel.domain.assertion.*;
@@ -27,6 +29,7 @@ final class GroupContinuationCatalogue {
     private final List<Action> actions=new ArrayList<>();
     private final List<Step> steps=new ArrayList<>();
     private final List<Assertion> assertions=new ArrayList<>();
+    private final ActionAnswers answers=new ActionAnswers();
     private GroupContinuationCatalogue(String topic,String group) {
         this.topic=topic;this.group=group;other=group+"-other";partition=new TopicPartition(topic,0);
     }
@@ -39,12 +42,12 @@ final class GroupContinuationCatalogue {
         steps.add(new Step.StartWorkload());actions.add(new Open("writer"));actions.add(new Metadata("writer"));
         String description;
         if(id.equals(MOVE)) {
-            write("before");actions.add(new Open("member"));actions.add(new AwaitValues("member",List.of("before"),45000));
+            write("before");actions.add(new Open("member"));actions.add(new AwaitValues("member",List.of("before"),45000));answers.valuesIncluding(ActionRef.legacy(actions.size()),List.of("before"));
             var rebalance=new RuleId("rebalance"); var generation=new RuleId("generation"); var move=new RuleId("move"); var rejoined=new RuleId("rejoined"); var successor=new RuleId("successor-heartbeat"); var recovered=new RuleId("recovered");
             at("membership-errors",topology("original"),membership("initial",group),error(rebalance,12,27,1),waitApplied(rebalance),error(generation,12,22,1),waitApplied(generation),observe(rejoined,group),waitObserved(rejoined,30),topology("membership-recovered"),membership("rejoined-state",group));
             // Only after the membership-only recovery window is closed may the actual move be armed.
             at("move",topology("move-armed"),new Step.PrepareObservation(successor,RequestSelector.ofGroup(KafkaApiKey.of(12),group,new Occurrence(3,OccurrenceScope.CLUSTER,1))),new Step.Inject(new FaultRule(move,selector(12,group,1),RequestPhase.BEFORE_APPLY,new RuleAction.ApplyMutation(ClusterMutation.MoveGroupCoordinator.of(group)))),waitApplied(move),topology("moved"));
-            write("after-move");actions.add(new AwaitValues("member",List.of("after-move"),60000));
+            write("after-move");actions.add(new AwaitValues("member",List.of("after-move"),60000));answers.valuesIncluding(ActionRef.legacy(actions.size()),List.of("after-move"));
             // The first Heartbeat after the move triggers it; the second is answered NOT_COORDINATOR by the old coordinator; the third is the first the member can send to the
             // successor (the original waited 30 s for a Heartbeat on it). Waiting for the third also holds if the client reaches the successor sooner.
             at("recovered",waitObserved(successor,30),topology("final"),membership("final-state",group));
@@ -65,8 +68,8 @@ final class GroupContinuationCatalogue {
             boolean isolation=id.equals(UNAVAILABLE);
             if(!isolation && !id.equals(LOADING)) throw new IllegalArgumentException("unknown group continuation");
             var values=new ArrayList<String>();for(int i=0;i<10;i++){values.add("r"+i);write("r"+i);}
-            actions.add(new Open("member"));actions.add(new AwaitValues("member",values,45000,true));
-            if(isolation) {actors.add(Actor.consumer("steady",other,false));actions.add(new Open("steady"));actions.add(new AwaitValues("steady",values,45000,true));}
+            actions.add(new Open("member"));actions.add(new AwaitValues("member",values,45000));answers.valuesExactly(ActionRef.legacy(actions.size()),values);
+            if(isolation) {actors.add(Actor.consumer("steady",other,false));actions.add(new Open("steady"));actions.add(new AwaitValues("steady",values,45000));answers.valuesExactly(ActionRef.legacy(actions.size()),values);}
             int code=isolation?15:14;
             var rule=new RuleId("commit-refusal"); var heartbeat=new RuleId("post-commit-heartbeat");
             at("before-commit",topology("before"),offsets("before-offsets"),membership("member-before",group),error(rule,8,code,2));
@@ -97,6 +100,7 @@ final class GroupContinuationCatalogue {
             description=isolation?"A native commit retries two scoped COORDINATOR_NOT_AVAILABLE refusals within 30 seconds; the other live group remains error-free, does not rejoin or rediscover, and continues to heartbeat on its unchanged coordinator.":"A native commit retries two scoped COORDINATOR_LOAD_IN_PROGRESS refusals, advances its durable offset to ten, and the same member heartbeats on the retained coordinator without rejoining.";
         }
         actions.add(new Close("member"));actions.add(new Close("writer"));steps.add(new Step.AwaitWorkload());
+        answers.oracle().ifPresent(assertions::add);
         var scenario=new Scenario(id,new ClusterSpecification(2,List.of(new TopicSpec(topic,1)),KafkaTarget.of(3,7)),Set.of(),steps,assertions,Duration.ofMinutes(5));
         return new Catalogue.Entry(id,"1",description,scenario,List.of(TOPIC,GROUP),Map.of("topic",topic,"group",group),topic,group,List.of(description),Optional.of(PlanBuilder.legacy(topic,actors,actions)));
     }

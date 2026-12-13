@@ -49,7 +49,7 @@ class ActorReadCatalogueTest {
         // an entry that also declares an exact-wire request is one revision further on (see ActorWireCatalogueTest)
         assertFalse(Catalogue.contains("fetch.fenced-epoch-relay", "3"));
         // an entry with no data read follows its recipe revision by the revision that judges its sends (see ClientOperationCatalogueTest)
-        assertTrue(Catalogue.contains("fetch.compaction-offset-gaps", "3"));
+        assertTrue(Catalogue.contains("fetch.compaction-offset-gaps", "4"));
     }
 
     @Test void aRunCompletedWithoutItsReadsIsNeverAPassOnBackendEvidenceAlone() {

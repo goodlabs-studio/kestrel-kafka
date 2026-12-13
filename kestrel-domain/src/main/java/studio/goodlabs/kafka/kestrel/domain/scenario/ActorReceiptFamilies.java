@@ -142,9 +142,9 @@ public final class ActorReceiptFamilies {
             var action=entry.getValue();String actor;List<String> expected,acks=List.of();
             if(action instanceof ExternalOpen a){actor=a.actor();runtimes.put(actor,a.runtime());expected=List.of();}
             else if(action instanceof ExternalSend a){actor=a.actor();expected=a.values();if(a.requireAcknowledgments())acks=expected;}
-            else if(action instanceof ExternalFinish a){actor=a.actor();expected=a.values();}
+            else if(action instanceof ExternalFinish a){actor=a.actor();expected=null;}
             else continue;
-            var r=remaining.remove(entry.getKey());require(r!=null && r.actor().equals(actor) && r.completed() && r.runtime().equals(runtimes.get(actor)) && r.values().equals(expected) && r.acknowledgedValues().equals(acks),"external lifecycle or output receipt contradicts declaration");
+            var r=remaining.remove(entry.getKey());require(r!=null && r.actor().equals(actor) && r.completed() && r.runtime().equals(runtimes.get(actor)) && (expected==null || r.values().equals(expected)) && r.acknowledgedValues().equals(acks),"external lifecycle or output receipt contradicts declaration");
         }
         require(remaining.isEmpty(),"unexpected external native receipt");
         each(actions,ProbeApiVersions.class,probes,ApiVersionReport.Probe::action,ProbeApiVersions::actor,ApiVersionReport.Probe::actor,(a,r)->require(new HashSet<>(a.apis()).equals(new HashSet<>(r.ranges().stream().map(ApiVersionReport.Range::api).toList())),"wrong API ranges"));

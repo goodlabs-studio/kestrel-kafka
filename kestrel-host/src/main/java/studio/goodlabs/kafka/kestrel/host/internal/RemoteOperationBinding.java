@@ -18,10 +18,9 @@ import studio.goodlabs.kafka.kestrel.domain.assertion.WorkloadObservations;
 import studio.goodlabs.kafka.kestrel.domain.cluster.BootstrapEndpoints;
 import studio.goodlabs.kafka.kestrel.domain.compatibility.ClientProfile;
 import studio.goodlabs.kafka.kestrel.domain.identity.ActionId;
-import studio.goodlabs.kafka.kestrel.domain.scenario.ActionInputs;
+import studio.goodlabs.kafka.kestrel.domain.scenario.OperationRequest;
 import studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload;
 import studio.goodlabs.kafka.kestrel.domain.scenario.PlannedAction;
-import studio.goodlabs.kafka.kestrel.domain.scenario.PortableScenario;
 import studio.goodlabs.kafka.kestrel.host.wire.RemoteProto;
 
 /**
@@ -29,7 +28,7 @@ import studio.goodlabs.kafka.kestrel.host.wire.RemoteProto;
  * host adapter that makes a binding of another process indistinguishable, to the engine, from a binding in the same JVM. {@code execute} sends one
  * {@code Invoke} with the inputs of the action and returns once the host's receipt contract has admitted what the consumer reported; {@code
  * intervene} sends {@code Intervene}; {@code close} releases the consumer. The engine, its admission, its cleanup order and its judging are shared;
- * nothing here walks a recipe, and what the consumer is told is only the inputs ({@link ActionInputs}), never an expectation.
+ * nothing here walks a recipe, and what the consumer is told is only the inputs (the requests of the plan), never an expectation.
  */
 final class RemoteOperationBinding implements OperationBinding {
 
@@ -47,7 +46,7 @@ final class RemoteOperationBinding implements OperationBinding {
 
     @Override public Capabilities capabilities() { return declared.capabilities(); }
 
-    @Override public Optional<String> unsupported(PortableScenario definition, ExecutionTarget target) { return declared.unsupported(definition, target); }
+    @Override public Optional<String> unsupported(OperationRequest request, ExecutionTarget target) { return declared.unsupported(request, target); }
 
     @Override public Session open(ActorWorkload actors, BootstrapEndpoints endpoints, BindingContext context) throws Exception {
         var open = RemoteProto.BindingOpen.newBuilder().addAllBootstrapServers(List.of(endpoints.asBootstrapServers().split(",")))

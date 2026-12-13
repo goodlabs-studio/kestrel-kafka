@@ -4,6 +4,7 @@
 // -- END LICENSE HEADER --------------------------------------
 package studio.goodlabs.kafka.kestrel.domain.scenario;
 
+import studio.goodlabs.kafka.kestrel.domain.assertion.ActionAnswerOracle;
 import java.time.Duration;
 import java.util.*;
 import studio.goodlabs.kafka.kestrel.domain.identity.ActionRef;
@@ -44,7 +45,7 @@ final class NativeConsumerCatalogue {
         String description;
         if(multi) {
             write(0,"p0");write(1,"p1");at("seeded",false,offsets("seeded",2));
-            actions.add(new Open("reader"));actions.add(new PollRecords("reader",List.of(new OffsetValue(0,0,"p0"),new OffsetValue(1,0,"p1")),0,45000));actions.add(new Close("reader"));
+            actions.add(new Open("reader"));actions.add(new PollRecords("reader",2,45000));answers.delivered(ActionRef.legacy(actions.size()),List.of(ActionAnswers.at(0,0,"p0"),ActionAnswers.at(1,0,"p1")));actions.add(new Close("reader"));
             assertions.add(new CountOracle(KafkaApiKey.of(1),CountOracle.Target.REQUESTS,Comparison.AT_LEAST,1,"seeded"));
             description="A native ungrouped topic subscription (not a fixed partition assignment) discovers and consumes both partitions; independent Fetch traffic follows seeding.";
         } else if(id.equals(CONCURRENT)) {
@@ -58,7 +59,7 @@ final class NativeConsumerCatalogue {
         } else if(Set.of(PRODUCER_OUTAGE,CONSUMER_OUTAGE,ALL_OUTAGE).contains(id)) {
             boolean consuming=id.equals(CONSUMER_OUTAGE), all=id.equals(ALL_OUTAGE);
             write(0,"before-outage");
-            if(consuming) {actions.add(new Open("reader"));actions.add(new PollRecords("reader",List.of(new OffsetValue(0,0,"before-outage")),0,45000));}
+            if(consuming) {actions.add(new Open("reader"));actions.add(new PollRecords("reader",1,45000));answers.delivered(ActionRef.legacy(actions.size()),List.of(ActionAnswers.at(0,0,"before-outage")));}
             var down=new ArrayList<Step>(); var up=new ArrayList<Step>();
             for(int broker=0;broker<(all?2:1);broker++) {
                 var timing=consuming?Step.MutationTiming.DURING_WORKLOAD:Step.MutationTiming.QUIESCENT;
@@ -66,14 +67,14 @@ final class NativeConsumerCatalogue {
                 up.add(new Step.Mutate(new ClusterMutation.SetBrokerAvailability(new BrokerId(broker),BrokerAvailability.AVAILABLE),timing));
             }
             at("outage",consuming,down.toArray(Step[]::new));
-            if(consuming) actions.add(new PollNative("reader",PollMode.ONE_CALL,"",true,5000));
+            if(consuming) {actions.add(new PollNative("reader",PollMode.ONE_CALL,"",true,5000));answers.pollUnrestricted(ActionRef.legacy(actions.size()));}
             else {actions.add(new ProduceAttempt("writer",new ActorWorkload.Record(new Fixed(0),"during-outage"),5000,0));answers.outcome(ActionRef.legacy(actions.size()),ActionAnswerOracle.AttemptOutcome.EITHER,Set.of());}
             up.add(offsets("restored",1)); at("restored",consuming,up.toArray(Step[]::new));
             actions.add(new ProduceAttempt("writer",new ActorWorkload.Record(new Fixed(0),"after-recovery"),15000,all?90000:60000));answers.outcome(ActionRef.legacy(actions.size()),ActionAnswerOracle.AttemptOutcome.SUCCESS,Set.of());
             if(!consuming) actions.add(new Open("reader"));
-            if(consuming) actions.add(new PollNative("reader",PollMode.CONTAINS_VALUE,"after-recovery",true,60000));
-            else if(all) actions.add(new PollRecords("reader",List.of(new OffsetValue(0,0,"before-outage"),new OffsetValue(0,1,"after-recovery")),0,60000));
-            else actions.add(new PollNative("reader",PollMode.NONEMPTY,"",false,45000));
+            if(consuming) {actions.add(new PollNative("reader",PollMode.CONTAINS_VALUE,"after-recovery",true,60000));answers.pollContains(ActionRef.legacy(actions.size()),"after-recovery");}
+            else if(all) {actions.add(new PollRecords("reader",2,60000));answers.delivered(ActionRef.legacy(actions.size()),List.of(ActionAnswers.at(0,0,"before-outage"),ActionAnswers.at(0,1,"after-recovery")));}
+            else {actions.add(new PollNative("reader",PollMode.NONEMPTY,"",false,45000));answers.pollNonEmpty(ActionRef.legacy(actions.size()));}
             actions.add(new Close("reader"));
             at("recovered",false,offsets("recovered",1));
             assertions.add(new PartitionTrafficOracle(KafkaApiKey.of(0),p,"restored","recovered",1,Integer.MAX_VALUE,OptionalInt.of(0),true,Set.of()));
@@ -82,7 +83,7 @@ final class NativeConsumerCatalogue {
             for(int i=1;i<=3;i++)write(0,"lifecycle-"+i);
             var heartbeat=new RuleId("live-heartbeat");
             at("seeded",false,topology("before"),offsets("seeded",1),observe(heartbeat));
-            actions.add(new Open("reader"));actions.add(new AwaitValues("reader",List.of("lifecycle-1","lifecycle-2","lifecycle-3"),45000,true));
+            actions.add(new Open("reader"));actions.add(new AwaitValues("reader",List.of("lifecycle-1","lifecycle-2","lifecycle-3"),45000));answers.valuesExactly(ActionRef.legacy(actions.size()),List.of("lifecycle-1","lifecycle-2","lifecycle-3"));
             actions.add(new CommitConsumed("reader",60000));
             at("committed",true,new Step.AwaitObservation(heartbeat,Optional.of(Duration.ofSeconds(20))),committed("committed"));
             actions.add(new Close("reader"));
@@ -94,10 +95,10 @@ final class NativeConsumerCatalogue {
             assertions.add(new StateInvariantOracle("native commit is durable",List.of(new StateInvariant.CommittedOffset("committed",p,Comparison.EXACTLY,3))));
             description="Native classic group lifecycle: exact records, own offset commit, live Heartbeat and explicit LeaveGroup, all required coordinator-routed traffic on its coordinator, Fetch on its leader, Join before Sync.";
         } else if(id.equals(MOVE)) {
-            write(0,"before-move");actions.add(new Open("reader"));actions.add(new AwaitValues("reader",List.of("before-move"),45000,true));
+            write(0,"before-move");actions.add(new Open("reader"));actions.add(new AwaitValues("reader",List.of("before-move"),45000));answers.valuesExactly(ActionRef.legacy(actions.size()),List.of("before-move"));
             var move=new RuleId("heartbeat-move");var heartbeat=new RuleId("recovered-heartbeat");
             at("joined",true,topology("before"),new Step.Inject(new FaultRule(move,RequestSelector.ofGroup(KafkaApiKey.of(12),group,new Occurrence(1,OccurrenceScope.CLUSTER)),RequestPhase.BEFORE_APPLY,new RuleAction.ApplyMutation(ClusterMutation.MoveGroupCoordinator.of(group)))),new Step.AwaitFaultApplied(move,Duration.ofSeconds(30)),topology("moved"));
-            write(0,"after-move");actions.add(new AwaitValues("reader",List.of("before-move","after-move"),60000,true));actions.add(new CommitConsumed("reader",60000));
+            write(0,"after-move");actions.add(new AwaitValues("reader",List.of("before-move","after-move"),60000));answers.valuesExactly(ActionRef.legacy(actions.size()),List.of("before-move","after-move"));actions.add(new CommitConsumed("reader",60000));
             at("committed",true,observe(heartbeat),new Step.AwaitObservation(heartbeat,Optional.of(Duration.ofSeconds(30))),topology("after"),committed("committed"));
             actions.add(new Close("reader"));
             var expects=new ArrayList<GroupTrafficOracle.Expected>();

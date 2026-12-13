@@ -27,7 +27,7 @@ import studio.goodlabs.kafka.kestrel.domain.compatibility.ClientProfile;
 import studio.goodlabs.kafka.kestrel.domain.identity.ActionId;
 import studio.goodlabs.kafka.kestrel.domain.outcome.ScenarioOutcome;
 import studio.goodlabs.kafka.kestrel.domain.outcome.UnsupportedStage;
-import studio.goodlabs.kafka.kestrel.domain.scenario.ActionInputs;
+import studio.goodlabs.kafka.kestrel.domain.scenario.OperationRequest;
 import studio.goodlabs.kafka.kestrel.domain.scenario.ActorBinding;
 import studio.goodlabs.kafka.kestrel.domain.scenario.ActorReportContract;
 import studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload;
@@ -46,10 +46,11 @@ public final class ManagedActorExecution {
     private ManagedActorExecution() {}
 
     /**
-     * How a binding is hosted: a managed executor is installed by the operator and is handed its actions whole; a consumer-supplied
-     * binding is handed inputs only and has the consumer's explicit choice for each intervention checkpoint.
+     * How a binding is hosted. Every binding is handed the same, by the same path: requests that hold no expectation. A managed executor is installed by
+     * the operator; a consumer-owned binding is the consumer's own, has the consumer's explicit choice for each intervention checkpoint, and a report of it
+     * that the contract does not admit is the consumer's omission ({@code Invalid}), not a failure of the host.
      */
-    record Hosting(boolean inputsOnly, List<ActorBinding.Intervention> interventions) {
+    record Hosting(boolean consumerOwned, List<ActorBinding.Intervention> interventions) {
         static final Hosting MANAGED = new Hosting(false, List.of());
 
         Hosting { interventions = List.copyOf(interventions); }
@@ -158,15 +159,16 @@ public final class ManagedActorExecution {
         }
         if (!ActorReportContract.supportsJava(plan))
             return unsupported("executor.receipt-vocabulary", "Java typed receipt vocabulary does not cover this actor plan", before);
-        var refusal = binding.unsupported(definition, target);
+        var refusal = binding.unsupported(OperationRequest.of(definition, target.security().orElse(definition.scenario().cluster().security())), target);
         if (refusal.isPresent()) return unsupported("executor.unsupported", refusal.orElseThrow(), before);
-        if (hosting.inputsOnly()) {
-            var unprojectable = plan.actions().stream()
-                    .filter(p -> !(p.action() instanceof ActorWorkload.Checkpoint) && !ElapsedIntervals.enginePerformed(p.action()) && !ActionInputs.projectable(p.action()))
+        if (hosting.consumerOwned()) {
+            // A consumer's binding reports one action at a time: a plan whose receipts can only be admitted with the whole completion cannot be driven through it.
+            var notIncremental = plan.actions().stream()
+                    .filter(p -> !(p.action() instanceof ActorWorkload.Checkpoint) && !ElapsedIntervals.enginePerformed(p.action()) && !ActorReportContract.admitsIncrementally(p.action()))
                     .map(p -> p.id().value() + " (" + p.action().getClass().getSimpleName() + ")").toList();
-            if (!unprojectable.isEmpty())
-                return unsupported("executor.no-inputs-only-form", "actions " + unprojectable
-                        + " embed an expectation that cannot yet be separated from what the performer is told, so a consumer's binding is never handed them", before);
+            if (!notIncremental.isEmpty())
+                return unsupported("executor.receipt-not-incremental", "actions " + notIncremental
+                        + " have receipts that are admitted only with the whole completion, so a consumer's binding, which reports one action at a time, cannot be handed them yet", before);
         }
         var executed = new Preflight.Part[] {Preflight.Part.DEFINITION, Preflight.Part.BINDING, Preflight.Part.EXECUTOR};
         final Scenario bound;
@@ -233,7 +235,7 @@ public final class ManagedActorExecution {
                             intervals.add(measured(planned.id(), requested, time.nanoTime() - begin));
                         } else {
                             long begin = time.nanoTime();
-                            session.execute(planned.id(), hosting.inputsOnly() ? ActionInputs.of(action) : action);
+                            session.execute(planned.id(), action);
                             // An observation interval is performed by the binding and measured by the engine around the call: a binding that
                             // returns early cannot make the time pass by reporting that it did.
                             var requested = ElapsedIntervals.requestedMillis(action);
@@ -303,7 +305,7 @@ public final class ManagedActorExecution {
             all.add(new IntervalReport(intervals));
             return new ActorReportContract.Completion(done, completion.actors(), all);
         } catch (IllegalArgumentException | NullPointerException inadmissible) {
-            if (hosting.inputsOnly()) throw new WorkloadDriver.Rejected(inadmissible.getMessage(), inadmissible);
+            if (hosting.consumerOwned()) throw new WorkloadDriver.Rejected(inadmissible.getMessage(), inadmissible);
             throw inadmissible;
         }
     }

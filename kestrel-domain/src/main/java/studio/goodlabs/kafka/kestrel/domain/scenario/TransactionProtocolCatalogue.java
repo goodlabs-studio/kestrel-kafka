@@ -39,7 +39,7 @@ final class TransactionProtocolCatalogue {
             actions.add(new Open("writer"));
         } else { actions.add(new Open("writer")); at(actions,steps,"start",offset("start",p)); }
         actions.add(new BeginTransaction("writer"));
-        if(eos) actions.add(new ProcessOne("writer","in-1","out-in-1",45000));
+        if(eos) {actions.add(new ProcessOne("writer","out-in-1",45000));answers.processedInput(ActionRef.legacy(actions.size()),"in-1");}
         else actions.add(new Produce("writer",List.of(new ActorWorkload.Record(new Fixed(0),implicit?"committed":"kept")),45000));
         actions.add(new EndTransaction("writer",true,60000,0));
         at(actions,steps,"committed",offset("committed",p),log("first-log",p));
@@ -62,7 +62,7 @@ final class TransactionProtocolCatalogue {
         if(eos) actions.add(new SeedRecord(input,0,"in-2",45000));
         at(actions,steps,"before-abort",offset("before-abort",p));
         actions.add(new BeginTransaction("writer"));
-        if(eos) actions.add(new ProcessOne("writer","in-2","out-in-2",45000));
+        if(eos) {actions.add(new ProcessOne("writer","out-in-2",45000));answers.processedInput(ActionRef.legacy(actions.size()),"in-2");}
         else actions.add(new Produce("writer",List.of(new ActorWorkload.Record(new Fixed(0),implicit?"aborted":"dropped")),45000));
         actions.add(new EndTransaction("writer",false,60000,0));
         at(actions,steps,"aborted",offset("aborted",p),log("last-log",p));

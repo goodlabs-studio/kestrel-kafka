@@ -4,6 +4,7 @@
 // -- END LICENSE HEADER --------------------------------------
 package studio.goodlabs.kafka.kestrel.domain.scenario;
 
+import studio.goodlabs.kafka.kestrel.domain.assertion.ActionAnswerOracle;
 import org.junit.jupiter.api.Test;
 import java.util.List;
 import static org.junit.jupiter.api.Assertions.*;
@@ -92,7 +93,8 @@ class ActorWorkloadTest {
     @Test void actorKindsAndBoundPartitionsAreChecked() {
         assertThrows(IllegalArgumentException.class,()->PlanBuilder.legacy("t",List.of(MEMBER),List.of(new Open("member"),new Metadata("member"),new Close("member"))));
         assertThrows(IllegalArgumentException.class,()->PlanBuilder.legacy("t",List.of(WRITER),List.of(new Open("writer"),new Produce("writer",List.of(new ActorWorkload.Record(new Bound("missing"),"v"))),new Close("writer"))));
-        assertThrows(IllegalArgumentException.class,()->new AwaitAssignment(List.of(new Assignment("member",1)),List.of(0,1),1000));
+        assertThrows(IllegalArgumentException.class,()->new AwaitAssignment(List.of("member","member"),2,1000));
+        assertThrows(IllegalArgumentException.class,()->new AwaitAssignment(List.of("member","other"),1,1000),"two members cannot hold fewer partitions than there are members");
     }
     @Test void checkpointDoesNotTurnAnActiveConsumerIntoAQuiescentWorkload() {
         var plan=PlanBuilder.legacy("t",List.of(MEMBER),List.of(new Open("member"),new Checkpoint("ready"),new Close("member")));
@@ -122,16 +124,16 @@ class ActorWorkloadTest {
     @Test void directConsumerContractRejectsWrongLifecycleAndPositions() {
         var reader=Actor.directConsumer("reader");
         var open=new OpenDirectConsumer("reader",List.of(new DirectPartition(0,0)),ResetPolicy.NONE,1);
-        var poll=new PollRecords("reader",List.of(new OffsetValue(0,6,"a"),new OffsetValue(0,9,"b")),0,1000);
+        var poll=new PollRecords("reader",2,1000);
         assertDoesNotThrow(()->PlanBuilder.legacy("t",List.of(reader),List.of(open,poll,new Close("reader"))));
         assertThrows(IllegalArgumentException.class,()->PlanBuilder.legacy("t",List.of(reader),List.of(new Open("reader"),new Close("reader"))));
         assertThrows(IllegalArgumentException.class,()->PlanBuilder.legacy("t",List.of(reader),List.of(poll,open,new Close("reader"))));
-        assertThrows(IllegalArgumentException.class,()->PlanBuilder.legacy("t",List.of(reader),List.of(open,new PollRecords("reader",List.of(new OffsetValue(1,0,"v")),0,1000),new Close("reader"))));
         assertThrows(IllegalArgumentException.class,()->new DirectPartition(0,-3));
         assertThrows(IllegalArgumentException.class,()->new OpenDirectConsumer("reader",List.of(new DirectPartition(0,0),new DirectPartition(0,1)),ResetPolicy.NONE,0));
-        assertThrows(IllegalArgumentException.class,()->new PollRecords("reader",List.of(),0,1000));
-        assertThrows(IllegalArgumentException.class,()->new PollRecords("reader",List.of(new OffsetValue(0,0,"v")),1,1000));
-        assertThrows(IllegalArgumentException.class,()->new PollRecords("reader",List.of(new OffsetValue(0,2,"a"),new OffsetValue(0,2,"b")),0,1000));
+        assertThrows(IllegalArgumentException.class,()->new PollRecords("reader",0,1000),"a poll stops after records or at an error");
+        assertThrows(IllegalArgumentException.class,()->new PollRecords("reader",2,true,true,1000),"not both");
+        assertThrows(IllegalArgumentException.class,()->new PollRecords("reader",0,true,false,1000),"an error is observed only when tolerated");
+        assertThrows(IllegalArgumentException.class,()->new ActionAnswerOracle.Exact(List.of(ActionAnswers.at(0,2,"a"),ActionAnswers.at(0,2,"b"))),"offsets increase per partition (the statement, not the request)");
     }
     @Test void nativePollWorkersRequireExclusiveOwnershipAndJoinBeforeClose() {
         var reader=Actor.subscribedConsumer("reader");
@@ -148,9 +150,9 @@ class ActorWorkloadTest {
 
     @Test void selectedCommitRequiresPreviouslyConsumedRecordAndNativeGroupProfile() {
         var group=Actor.manualGroupConsumer("g","group");
-        var poll=new PollRecords("g",List.of(new OffsetValue(0,3,"r3")),0,1000,true);
+        var poll=new PollRecords("g",1,1000);
         assertThrows(IllegalArgumentException.class,()->PlanBuilder.legacy("t",List.of(group),List.of(new Open("g"),new Close("g"))));
-        assertThrows(IllegalArgumentException.class,()->PlanBuilder.legacy("t",List.of(group),List.of(new OpenGroupConsumer("g",ResetPolicy.EARLIEST),poll,new CommitRecord("g",0,4,1000),new Close("g"))));
+        assertThrows(IllegalArgumentException.class,()->PlanBuilder.legacy("t",List.of(group),List.of(new OpenGroupConsumer("g",ResetPolicy.EARLIEST),new CommitRecord("g",0,3,1000),new Close("g"))),"a record is committed after its consumer polled");
         assertDoesNotThrow(()->PlanBuilder.legacy("t",List.of(group),List.of(new OpenGroupConsumer("g",ResetPolicy.EARLIEST),poll,new CommitRecord("g",0,3,1000),new Close("g"))));
     }
 

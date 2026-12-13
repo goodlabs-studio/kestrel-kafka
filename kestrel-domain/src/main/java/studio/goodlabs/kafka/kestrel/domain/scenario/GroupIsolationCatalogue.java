@@ -4,6 +4,7 @@
 // -- END LICENSE HEADER --------------------------------------
 
 package studio.goodlabs.kafka.kestrel.domain.scenario;
+import studio.goodlabs.kafka.kestrel.domain.assertion.ActionAnswerOracle;
 import java.time.Duration;
 import java.util.*;
 import studio.goodlabs.kafka.kestrel.domain.identity.ActionRef;
@@ -30,12 +31,12 @@ final class GroupIsolationCatalogue {
         actors.add(Actor.producer("writer",1));actors.add(fencing?Actor.staticConsumer("member",group,group+"-instance",6000,300):Actor.consumer("member",group,false));
         steps.add(new Step.StartWorkload());actions.add(new Open("writer"));actions.add(new Open("member"));
         if(moving){actors.add(Actor.consumer("steady",steady,false));actions.add(new Open("steady"));}
-        write("before");actions.add(new AwaitValues("member",List.of("before"),45000));if(moving)actions.add(new AwaitValues("steady",List.of("before"),45000));
+        write("before");actions.add(new AwaitValues("member",List.of("before"),45000));answers.valuesIncluding(ActionRef.legacy(actions.size()),List.of("before"));if(moving){actions.add(new AwaitValues("steady",List.of("before"),45000));answers.valuesIncluding(ActionRef.legacy(actions.size()),List.of("before"));}
         String description;
         if(moving){
             var move=new RuleId("move");var next=new RuleId("successor");var quiet=new RuleId("steady-heartbeat");
             at("move",topology("before"),new Step.Inject(new FaultRule(move,RequestSelector.ofGroup(KafkaApiKey.of(12),group,new Occurrence(1,OccurrenceScope.CLUSTER)),RequestPhase.BEFORE_APPLY,new RuleAction.ApplyMutation(new ClusterMutation.MoveGroupCoordinator(group,Optional.of(new BrokerId(1)))))),new Step.AwaitFaultApplied(move,Duration.ofSeconds(30)),topology("moved"),observe(next,group,1),observe(quiet,steady,0));
-            write("after");actions.add(new AwaitValues("member",List.of("after"),60000));actions.add(new AwaitValues("steady",List.of("after"),60000));
+            write("after");actions.add(new AwaitValues("member",List.of("after"),60000));answers.valuesIncluding(ActionRef.legacy(actions.size()),List.of("after"));actions.add(new AwaitValues("steady",List.of("after"),60000));answers.valuesIncluding(ActionRef.legacy(actions.size()),List.of("after"));
             at("heartbeats",waitFor(next,30),waitFor(quiet,20));at("done",topology("after"));actions.add(new CheckConsumerErrors("steady",OptionalInt.empty(),false,1000));answers.noConsumerErrors(ActionRef.legacy(actions.size()));
             assertions.add(new FaultAppliedAssertion(move,1));assertions.add(new GroupTrafficOracle(group,"before","after",traffic("",true,false),List.of(),true));
             assertions.add(new GroupResponseOracle(group,"before","after","before",List.of(12),16,List.of()));
@@ -51,7 +52,7 @@ final class GroupIsolationCatalogue {
             actions.add(new Close("duplicate"));description="A second native client with the same static instance id causes an actual FENCED_INSTANCE_ID response. The first client's background poll surfaces the non-retriable Kafka error; no group rediscovery follows the observed fencing response and all membership traffic stays on the retained coordinator.";
         }else{
             var old=new RuleId("old-heartbeat");at("outage",membership("initial"),observe(old,group,0),waitFor(old,30),topology("before"),new Step.Mutate(new ClusterMutation.SetBrokerAvailability(new BrokerId(0),BrokerAvailability.UNAVAILABLE),Step.MutationTiming.DURING_WORKLOAD),new Step.AwaitGroupEmpty("expired","initial",group,Duration.ofSeconds(45)),new Step.Mutate(new ClusterMutation.SetBrokerAvailability(new BrokerId(0),BrokerAvailability.AVAILABLE),Step.MutationTiming.DURING_WORKLOAD));
-            write("after");actions.add(new AwaitValues("member",List.of("after"),90000));at("rejoined",membership("rejoined"));
+            write("after");actions.add(new AwaitValues("member",List.of("after"),90000));answers.valuesIncluding(ActionRef.legacy(actions.size()),List.of("after"));at("rejoined",membership("rejoined"));
             assertions.add(StateFacts.members(group,"initial",1,"",StateInvariant.MembershipRelation.ANY,""));assertions.add(new GroupOutageOracle(group,"initial","expired","before"));assertions.add(StateFacts.members(group,"rejoined",1,"initial",StateInvariant.MembershipRelation.DISJOINT,""));description="The coordinator becomes unavailable after a witnessed live Heartbeat. The old member expires with no Heartbeat after the first recorded outage close; the same native client rejoins under a new member id and consumes after restoration.";
         }
         actions.add(new Close("member"));actions.add(new Close("writer"));steps.add(new Step.AwaitWorkload());

@@ -5,6 +5,7 @@
 
 package studio.goodlabs.kafka.kestrel.tests.kfake;
 
+import studio.goodlabs.kafka.kestrel.domain.scenario.OperationRequest;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import io.grpc.Grpc;
@@ -234,8 +235,8 @@ class ManagedHostWorkflowTest {
             return new OperationBinding() {
                 @Override public ClientProfile clientProfile() { return delegate.clientProfile(); }
                 @Override public Capabilities capabilities() { return Capabilities.OPERATIONS_ONLY; }
-                @Override public java.util.Optional<String> unsupported(PortableScenario definition, ExecutionTarget target) {
-                    return delegate.unsupported(definition, target);
+                @Override public java.util.Optional<String> unsupported(OperationRequest request, ExecutionTarget target) {
+                    return delegate.unsupported(request, target);
                 }
                 @Override public Session open(ActorWorkload plan, BootstrapEndpoints endpoints, BindingContext context) {
                     return new Session() {
@@ -278,7 +279,7 @@ class ManagedHostWorkflowTest {
                 return new OperationBinding() {
                     @Override public ClientProfile clientProfile() { return ClientProfile.undeclared(); }
                     @Override public Capabilities capabilities() { return Capabilities.OPERATIONS_ONLY; }
-                    @Override public java.util.Optional<String> unsupported(PortableScenario definition, ExecutionTarget target) { return java.util.Optional.empty(); }
+                    @Override public java.util.Optional<String> unsupported(OperationRequest request, ExecutionTarget target) { return java.util.Optional.empty(); }
                     @Override public Session open(ActorWorkload plan, BootstrapEndpoints endpoints, BindingContext context) { throw new AssertionError("a refused plan must never be provisioned or opened"); }
                 };
             }
@@ -324,7 +325,7 @@ class ManagedHostWorkflowTest {
     private static List<studio.goodlabs.kafka.kestrel.domain.scenario.Catalogue.Reference> admittedByTheProvider() {
         var executor = new KafkaActorExecutor();
         var target = new ExecutionTarget("kfake", java.util.Map.of());
-        return AdmittedPlans.of(e -> executor.unsupported(e.definition(), target).isEmpty()).stream().map(AdmittedPlans.Plan::reference).toList();
+        return AdmittedPlans.of(e -> executor.unsupported(OperationRequest.of(e.definition()), target).isEmpty()).stream().map(AdmittedPlans.Plan::reference).toList();
     }
 
     /**

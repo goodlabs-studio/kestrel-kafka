@@ -4,6 +4,7 @@
 // -- END LICENSE HEADER --------------------------------------
 
 package studio.goodlabs.kafka.kestrel.domain.scenario;
+import studio.goodlabs.kafka.kestrel.domain.assertion.ActionAnswerOracle;
 import java.time.Duration;
 import java.util.*;
 import studio.goodlabs.kafka.kestrel.domain.assertion.*;
@@ -42,14 +43,14 @@ final class ClientRecoveryCatalogue {
                 if(i==6)at("crash",true,topology("before-crash"),new Step.Mutate(new ClusterMutation.SetBrokerAvailability(new BrokerId(1),BrokerAvailability.CRASHED),Step.MutationTiming.DURING_WORKLOAD),new Step.Mutate(new ClusterMutation.MoveLeader(p,new BrokerId(0)),Step.MutationTiming.DURING_WORKLOAD),new Step.Mutate(new ClusterMutation.SetBrokerAvailability(new BrokerId(1),BrokerAvailability.AVAILABLE),Step.MutationTiming.DURING_WORKLOAD),topology("after-crash"));
                 write(String.format(Locale.ROOT,"n%02d",i),60000);
             }
-            at("finished",true,topology("finished"));actions.add(new PollRecords("reader",expected(0,9),0,60000,false,false,PollErrors.ANY));
+            at("finished",true,topology("finished"));actions.add(new PollRecords("reader",9,false,true,60000));answers.delivered(ActionRef.legacy(actions.size()),expected(0,9),ActionAnswerOracle.PollErrors.ANY);
             assertions.add(new TopologyRecoveryOracle(p,Optional.empty(),"before-move","after-move","before-crash"));assertions.add(new TopologyRecoveryOracle(p,Optional.empty(),"before-crash","after-crash","finished"));
             description="Uncapped native client negotiation across a leader move and subsequent crash, election and restoration; same producer and direct reader, all nine acknowledged and ordered, exact independent log.";
         }else{
-            steps.add(new Step.StartWorkload());actions.add(new Open("writer"));for(int i=0;i<5;i++)write("r"+i,45000);actions.add(new OpenDirectConsumer("reader",List.of(new DirectPartition(0,3)),ResetPolicy.EARLIEST,0));actions.add(new PollRecords("reader",expected(3,5),0,30000));
+            steps.add(new Step.StartWorkload());actions.add(new Open("writer"));for(int i=0;i<5;i++)write("r"+i,45000);actions.add(new OpenDirectConsumer("reader",List.of(new DirectPartition(0,3)),ResetPolicy.EARLIEST,0));actions.add(new PollRecords("reader",2,30000));answers.delivered(ActionRef.legacy(actions.size()),expected(3,5));
             var rule=new RuleId("truncating-answer");var selector=new RequestSelector(KafkaApiKey.of(1),Optional.empty(),Optional.empty(),new Occurrence(1,OccurrenceScope.CLUSTER)).onBroker(0);
             at("arm",true,offset("seeded"),new Step.Inject(new FaultRule(rule,selector,RequestPhase.BEFORE_SEND,new RuleAction.PatchResponse(List.of(new ResponsePatch.SetPartitionError(topic,0,KafkaErrorCode.of(1)),new ResponsePatch.SetHighWatermark(topic,0,1),new ResponsePatch.SetLastStableOffset(topic,0,1),new ResponsePatch.SetLogStartOffset(topic,0,0),new ResponsePatch.StripRecords(topic,0))))),new Step.AwaitFaultMatched(rule,Duration.ofSeconds(30)));
-            write("r5",45000);at("applied",true,new Step.AwaitFaultApplied(rule,Duration.ofSeconds(30)));actions.add(new PollRecords("reader",expected(0,6),0,60000,false,false,PollErrors.DATA_LOSS_ONLY));
+            write("r5",45000);at("applied",true,new Step.AwaitFaultApplied(rule,Duration.ofSeconds(30)));actions.add(new PollRecords("reader",6,false,true,60000));answers.delivered(ActionRef.legacy(actions.size()),expected(0,6),ActionAnswerOracle.PollErrors.DATA_LOSS_ONLY);
             assertions.add(new FaultResultOracle(rule,KafkaApiKey.of(1),RequestPhase.BEFORE_SEND,Optional.of(p),OptionalInt.of(1)));assertions.add(new StateInvariantOracle("original log extent retained before patch",List.of(new StateInvariant.EndOffset("seeded",p,Comparison.EXACTLY,5))));
             description="A native direct consumer reads offsets 3 and 4; next actual matched Fetch is patched at before-send with OFFSET_OUT_OF_RANGE, HWM/LSO 1, start 0 and no records. Produce r5 after match, wait actual application, then the same client resets to earliest and reads exact offsets 0..5, tolerating only its own data-loss notice. The actual log was not truncated.";
         }
@@ -59,7 +60,7 @@ final class ClientRecoveryCatalogue {
     }
     private ActorWorkload.Record record(String v){return new ActorWorkload.Record(new Fixed(0),v);}
     private void write(String v,int timeout){values.add(v);actions.add(new Produce("writer",List.of(record(v)),timeout));}
-    private List<OffsetValue> expected(int from,int through){return java.util.stream.IntStream.range(from,through).mapToObj(i->new OffsetValue(0,i,values.get(i))).toList();}
+    private List<ActionAnswerOracle.DeliveredRecord> expected(int from,int through){return java.util.stream.IntStream.range(from,through).mapToObj(i->ActionAnswers.at(0,i,values.get(i))).toList();}
     private void at(String name,boolean live,Step... body){actions.add(new Checkpoint(name));steps.add(new Step.AwaitWorkloadCheckpoint(name,live?Step.CheckpointMode.LIVE_CONTROL_LANE:Step.CheckpointMode.QUIESCENT));steps.addAll(List.of(body));steps.add(new Step.ResumeWorkload(name));}
     private Step.Witness topology(String name){return new Step.Witness(name,new StateRequest(StateQuery.Topology.ofTopics(topic),ConsistencyGuarantee.AT_LEAST_FRONTIER),Step.WitnessTiming.WHEN_REACHED);}
     private Step.Witness offset(String name){return new Step.Witness(name,new StateRequest(new StateQuery.PartitionOffsets(Set.of(p)),ConsistencyGuarantee.AT_LEAST_FRONTIER),Step.WitnessTiming.WHEN_REACHED);}

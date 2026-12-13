@@ -67,7 +67,8 @@ class NativeRecoveryOracleTest {
   events.set(2,produce(3,0,0));events.set(5,produce(6,1,1));check(!oracle.evaluate(evidence(events,witnesses)).passed());
  }
  static void validation(){
-  reject(()->new PollRecords("reader",List.of(),1,1000,false,false,PollErrors.DATA_LOSS_ONLY));
+  // a poll that must end in one error states that error and no policy (the statement, not the request)
+  reject(()->new ActionAnswerOracle.Polled(studio.goodlabs.kafka.kestrel.domain.identity.ActionRef.legacy(1),new ActionAnswerOracle.ErrorOnly(1),ActionAnswerOracle.PollErrors.DATA_LOSS_ONLY));
   reject(()->new CheckConsumerErrors("reader",OptionalInt.empty(),true,1000));
   reject(()->new Step.AwaitFaultMatched(RULE,Duration.ZERO));
   reject(()->new Step.AwaitGroupEmpty("same","same","g",Duration.ofSeconds(1)));

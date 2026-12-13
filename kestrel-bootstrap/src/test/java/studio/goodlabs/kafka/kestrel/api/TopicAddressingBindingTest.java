@@ -28,7 +28,6 @@ import studio.goodlabs.kafka.kestrel.domain.compatibility.KafkaTarget;
 import studio.goodlabs.kafka.kestrel.domain.identity.ActionId;
 import studio.goodlabs.kafka.kestrel.domain.identity.TopicRef;
 import studio.goodlabs.kafka.kestrel.domain.outcome.ScenarioOutcome;
-import studio.goodlabs.kafka.kestrel.domain.scenario.ActionInputs;
 import studio.goodlabs.kafka.kestrel.domain.scenario.ActorReadAdmission;
 import studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload;
 import studio.goodlabs.kafka.kestrel.domain.scenario.Catalogue;
@@ -114,7 +113,6 @@ class TopicAddressingBindingTest {
         assertInstanceOf(ScenarioOutcome.Passed.class, outcome, outcome.toString());
         var sends = binding.handed.stream().filter(ActorWorkload.Produce.class::isInstance).map(ActorWorkload.Produce.class::cast).toList();
         assertEquals(List.of(TopicRef.primary(), TopicRef.named("audit")), sends.stream().map(ActorWorkload.Produce::topic).toList());
-        assertEquals(sends.get(1), ActionInputs.of(sends.get(1)), "the topic is an input, so projection keeps it");
     }
 
     @Test void aSendAcknowledgedOnAnotherTopicThanTheOneItAddressedIsRejectedNotPassed() throws Exception {

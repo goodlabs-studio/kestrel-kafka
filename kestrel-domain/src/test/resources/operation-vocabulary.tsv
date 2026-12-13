@@ -23,12 +23,10 @@ ActorWorkload.actors	ACTOR_CONFIG
 ActorWorkload.initiallyAbsentPartitions	INPUT	
 ActorWorkload.interventionCheckpoints	COORDINATION	where the control lane stops
 ActorWorkload.topic	INPUT	
-Assignment.actor	EXPECTATION	the ownership the group must reach
-Assignment.count	EXPECTATION	the ownership the group must reach
 AwaitAcks.actor	INPUT	
 AwaitAcks.timeoutMillis	BOUND	
-AwaitAssignment.assignments	EXPECTATION	the ownership the group must reach
-AwaitAssignment.partitions	EXPECTATION	the ownership the group must reach
+AwaitAssignment.actors	COORDINATION	the members whose assignments the wait ends on: a stop condition
+AwaitAssignment.partitions	COORDINATION	the stop condition: the members hold disjoint, non-empty assignments covering this many partitions
 AwaitAssignment.timeoutMillis	BOUND	
 AwaitDirectFetch.actor	INPUT	
 AwaitDirectFetch.timeoutMillis	BOUND	
@@ -43,9 +41,8 @@ AwaitRawProduce.start	COORDINATION	the outstanding Produce awaited
 AwaitTransactionInit.actor	INPUT	
 AwaitTransactionInit.start	COORDINATION	the outstanding init awaited
 AwaitValues.actor	INPUT	
-AwaitValues.exact	EXPECTATION	matching mode (exact or containing, no errors)
 AwaitValues.timeoutMillis	BOUND	
-AwaitValues.values	EXPECTATION	the values the member must have consumed
+AwaitValues.values	COORDINATION	the stop condition: the wait ends once the consumer has received these values
 BatchOffsetFetch.actor	INPUT	
 BatchOffsetFetch.groups	INPUT	
 BatchOffsetFetch.partition	INPUT	
@@ -70,7 +67,6 @@ CheckConsumerErrors.untilNonRetriable	COORDINATION	the stop condition of the obs
 CheckRawConnection.actor	INPUT	
 CheckRawConnection.start	COORDINATION	the Produce checked
 CheckRevocations.actor	INPUT	
-CheckRevocations.events	EXPECTATION	the revocation callbacks the member must have seen
 Checkpoint.name	COORDINATION	where the control lane stops
 Close.actor	INPUT	
 CommitAttempt.actor	INPUT	
@@ -111,7 +107,6 @@ EstablishRouting.timeoutMillis	BOUND
 EstablishRouting.transactionalId	INPUT	
 ExternalFinish.actor	INPUT	
 ExternalFinish.timeoutMillis	BOUND	
-ExternalFinish.values	EXPECTATION	the exact ordered readback the external consumer must report
 ExternalOpen.actor	INPUT	
 ExternalOpen.readCount	INPUT	
 ExternalOpen.role	INPUT	
@@ -176,9 +171,6 @@ OffsetRequest.mode	INPUT
 OffsetRequest.offset	INPUT	
 OffsetRequest.start	COORDINATION	the outstanding commit a departure joins
 OffsetRequest.timeoutMillis	BOUND	
-OffsetValue.offset	EXPECTATION	a record the poll must return
-OffsetValue.partition	EXPECTATION	a record the poll must return
-OffsetValue.value	EXPECTATION	a record the poll must return
 Open.actor	INPUT	
 OpenAbandonablePoll.actor	INPUT	
 OpenAbandonablePoll.fetchMaxWaitMillis	INPUT	
@@ -214,26 +206,23 @@ PartitionedOffsetFetch.actor	INPUT
 PartitionedOffsetFetch.partitions	INPUT	
 PartitionedOffsetFetch.timeoutMillis	BOUND	
 PollNative.actor	INPUT	
-PollNative.mode	EXPECTATION	NONEMPTY, CONTAINS_VALUE and EMPTY_CALL state what the poll must return
+PollNative.mode	COORDINATION	the stop condition: one poll call, a first record, or the stated value
 PollNative.timeoutMillis	BOUND	
-PollNative.tolerateErrors	EXPECTATION	which poll errors are acceptable
-PollNative.value	EXPECTATION	the value a poll must contain
+PollNative.tolerateErrors	INPUT	whether the consumer records the errors its polls raise and continues, or ends the action at the first
+PollNative.value	COORDINATION	the stop value of CONTAINS_VALUE
 PollProduced.actor	INPUT	
 PollProduced.produce	COORDINATION	the earlier keyed Produce read back
 PollProduced.producer	INPUT	
 PollProduced.timeoutMillis	BOUND	
 PollRecords.actor	INPUT	
-PollRecords.allowTrailing	EXPECTATION	matching mode of the expected records
-PollRecords.errorPolicy	EXPECTATION	which poll errors are acceptable: a verdict on the errors seen
-PollRecords.expectedError	EXPECTATION	the error the poll must end in: outcome
-PollRecords.positionsOnly	EXPECTATION	matching mode of the expected records
-PollRecords.records	EXPECTATION	the records the poll must return (offsets, values): contents
+PollRecords.records	COORDINATION	the stop condition: the poll ends once this many records have been returned
 PollRecords.timeoutMillis	BOUND	
-PollRecords.unorderedValues	EXPECTATION	matching mode of the expected records
+PollRecords.tolerateErrors	INPUT	whether the consumer records the errors its polls raise and continues, or ends the action at the first
+PollRecords.untilError	COORDINATION	the stop condition: the poll ends at the first error
 PollTopicRecords.actor	INPUT	
-PollTopicRecords.records	EXPECTATION	the records the poll must return
+PollTopicRecords.records	COORDINATION	the stop condition: the poll ends once this many records have been returned
 PollTopicRecords.timeoutMillis	BOUND	
-PollTopicRecords.tolerateErrors	EXPECTATION	which poll errors are acceptable
+PollTopicRecords.tolerateErrors	INPUT	whether the consumer records the errors its polls raise and continues, or ends the action at the first
 ProbeApiVersions.actor	INPUT	
 ProbeApiVersions.apis	INPUT	
 ProbeApiVersions.timeoutMillis	BOUND	
@@ -242,7 +231,6 @@ ProbeSupersededTransaction.peerActor	INPUT
 ProbeSupersededTransaction.timeoutMillis	BOUND	
 ProbeSupersededTransaction.value	INPUT	
 ProcessOne.actor	INPUT	
-ProcessOne.input	EXPECTATION	the input record the member must have polled
 ProcessOne.output	INPUT	
 ProcessOne.timeoutMillis	BOUND	
 Produce.actor	INPUT	
@@ -354,10 +342,6 @@ TopicAdminResource.partitions	INPUT
 TopicAdminResource.topic	INPUT	
 TopicCreation.partitions	INPUT	
 TopicCreation.topic	INPUT	
-TopicOffsetValue.offset	EXPECTATION	a record the poll must return
-TopicOffsetValue.partition	EXPECTATION	a record the poll must return
-TopicOffsetValue.topic	EXPECTATION	a record the poll must return
-TopicOffsetValue.value	EXPECTATION	a record the poll must return
 TopicRead.extent	INPUT	
 TopicRead.topic	INPUT	
 TransactionExchange.actor	INPUT	

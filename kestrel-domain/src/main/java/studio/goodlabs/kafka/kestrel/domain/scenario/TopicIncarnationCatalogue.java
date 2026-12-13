@@ -4,6 +4,7 @@
 // -- END LICENSE HEADER --------------------------------------
 
 package studio.goodlabs.kafka.kestrel.domain.scenario;
+import studio.goodlabs.kafka.kestrel.domain.assertion.ActionAnswerOracle;
 import studio.goodlabs.kafka.kestrel.domain.identity.ActionRef;
 
 import java.time.Duration;
@@ -38,7 +39,7 @@ final class TopicIncarnationCatalogue {
         fetch("new",fresh,0,0,OptionalLong.of(2),true,"","new-topology","new-topology","retired-end","current-end");
         fetch("new",fresh,3,1,OptionalLong.empty(),false,"","new-topology","new-topology","current-end","range-end");
         actions.add(new Close("new"));actions.add(new OpenDirectConsumer("reader",List.of(new DirectPartition(0,0)),ResetPolicy.EARLIEST,0));
-        actions.add(new PollRecords("reader",List.of(new OffsetValue(0,0,""),new OffsetValue(0,1,"")),0,45000,false,false,PollErrors.STRICT,true));
+        actions.add(new PollRecords("reader",2,45000));answers.deliveredPositions(ActionRef.legacy(actions.size()),List.of(ActionAnswers.at(0,0,""),ActionAnswers.at(0,1,"")));
         actions.add(new NativeListOffset("reader",0,-2,10000));answers.listOffset(ActionRef.legacy(actions.size()),0);actions.add(new NativeListOffset("reader",0,-1,10000));answers.listOffset(ActionRef.legacy(actions.size()),2);actions.add(new Close("reader"));
         at("new-pointer",layout("final-topology"),offset("final-offset"));steps.add(new Step.AwaitWorkload());
         assertions.add(new LogValuesOracle("old-log",p,List.of("old0","old1","old2"),Set.of()));

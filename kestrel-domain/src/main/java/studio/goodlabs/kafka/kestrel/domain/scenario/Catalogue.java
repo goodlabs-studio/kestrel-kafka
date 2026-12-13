@@ -363,9 +363,74 @@ public final class Catalogue {
             "transaction.leader-crash-atomicity",
             "transaction.overlapping-init-fencing",
             "transaction.unknown-producer-recovery");
+    /**
+     * The entries whose polls, awaits, observations of a group member and external readbacks no longer embed what they must have returned or seen, and whose definitions state it as an
+     * action answer instead (#525, S21, fifth tranche: the observations that poll or wait until a condition), are registered only as the revision that does, one revision after the one
+     * whose request named the records, values, errors or ownership it expected; the earlier revision is retired.
+     */
+    private static final Set<String> OBSERVATION_IDS = Set.of(
+            "client.broker-incarnation-recovery",
+            "client.broker-retirement-recovery",
+            "client.java37-broker-roll",
+            "client.java4-broker-roll",
+            "client.librdkafka-broker-roll",
+            "client.native-version-broker-roll",
+            "client.new-broker-discovery",
+            "client.sarama-broker-roll",
+            "consumer.commit-coordinator-loading",
+            "consumer.commit-unavailable-isolation",
+            "consumer.cooperative-member-churn",
+            "consumer.coordinator-move-fetch",
+            "consumer.coordinator-outage-expiry",
+            "consumer.duplicate-static-fencing",
+            "consumer.explicit-member-leave",
+            "consumer.group-retention-disconnected",
+            "consumer.isolated-coordinator-move",
+            "consumer.live-illegal-generation",
+            "consumer.live-rebalance-in-progress",
+            "consumer.live-unknown-member",
+            "consumer.membership-errors-then-move",
+            "consumer.native-broker-outage",
+            "consumer.native-classic-lifecycle",
+            "consumer.native-coordinator-move",
+            "consumer.static-member-intervention",
+            "consumer.subscription-all-partitions",
+            "fetch.abandoned-native-poll",
+            "fetch.compaction-offset-gaps",
+            "fetch.concurrent-reader-sessions",
+            "fetch.held-response-leader-move",
+            "fetch.latest-offset-election",
+            "fetch.live-fenced-epoch",
+            "fetch.live-inconsistent-topic-id",
+            "fetch.live-unknown-topic-id",
+            "fetch.retention-mid-read",
+            "fetch.retention-reset-policy",
+            "fetch.sequential-reader-sessions",
+            "fetch.session-epoch-recovery",
+            "fetch.session-id-recovery",
+            "fetch.session-partition-move",
+            "fetch.session-pause-resume",
+            "fetch.session-reuse",
+            "fetch.session-topic-id-recovery",
+            "fetch.successor-fresh-session",
+            "fetch.triggered-leader-move",
+            "fetch.truncation-reset-policy",
+            "metadata.concurrent-auto-create",
+            "metadata.create-after-discovery",
+            "metadata.deleted-subscription-topic",
+            "metadata.leader-unavailable-recovery",
+            "metadata.offline-replica-routing",
+            "metadata.topic-incarnation",
+            "produce.crash-after-apply-election",
+            "produce.graceful-leader-restart",
+            "produce.native-all-broker-outage",
+            "produce.native-broker-outage",
+            "transaction.classic-offset-atomicity",
+            "transaction.group-coordinator-move-atomicity",
+            "transaction.implicit-offset-atomicity");
     private static int enforcements(String id) {
         return (ACTOR_READ_IDS.contains(id) ? 1 : 0) + (ACTOR_WIRE_IDS.contains(id) ? 1 : 0) + (ACTOR_SEND_IDS.contains(id) ? 1 : 0) + (ACTOR_TRANSACTION_IDS.contains(id) ? 1 : 0)
-                + (STATE_FACT_IDS.contains(id) ? 1 : 0) + (EXPECTATION_IDS.contains(id) ? 1 : 0) + (ACTION_ANSWER_IDS.contains(id) ? 1 : 0) + (MANDATORY_JUDGMENT_IDS.contains(id) ? 1 : 0) + (READ_INPUT_IDS.contains(id) ? 1 : 0) + (OUTCOME_ANSWER_IDS.contains(id) ? 1 : 0) + (SEPARATED_OUTCOME_IDS.contains(id) ? 1 : 0);
+                + (STATE_FACT_IDS.contains(id) ? 1 : 0) + (EXPECTATION_IDS.contains(id) ? 1 : 0) + (ACTION_ANSWER_IDS.contains(id) ? 1 : 0) + (MANDATORY_JUDGMENT_IDS.contains(id) ? 1 : 0) + (READ_INPUT_IDS.contains(id) ? 1 : 0) + (OUTCOME_ANSWER_IDS.contains(id) ? 1 : 0) + (SEPARATED_OUTCOME_IDS.contains(id) ? 1 : 0) + (OBSERVATION_IDS.contains(id) ? 1 : 0);
     }
     private static String enforcedRevision(String id, String recipeRevision) {
         return Integer.toString(Integer.parseInt(recipeRevision) + enforcements(id));

@@ -135,11 +135,25 @@ public final class ActorReportContract {
                 || a instanceof AwaitAcks || a instanceof NoAcks || a instanceof Readback || a instanceof WireMetadata
                 || a instanceof BeginTransaction || a instanceof EndTransaction || a instanceof AbandonTransaction
                 || a instanceof WireConnect || ActorWireAdmission.supports(a) || a instanceof PartitionedOffsetCommit || a instanceof PartitionedOffsetFetch
-                || a instanceof LookupCoordinator || a instanceof InitAtCoordinator || a instanceof BindGroupCoordinator || a instanceof BatchOffsetFetch;
+                || a instanceof LookupCoordinator || a instanceof InitAtCoordinator || a instanceof BindGroupCoordinator || a instanceof BatchOffsetFetch
+                // the data reads of every kind, the polls of a native consumer and its commits, and the group member's control-lane observations (#525, S21): none of
+                // them holds an expectation of its own receipt, so the receipt is admitted for its shape and identity the moment it is reported
+                || ActorReadAdmission.supports(a) || incrementalConsumer(a) || lifecycleOnly(a);
+    }
+
+    /** The opening of a consumer or a discovery client and the pause of a fetch: performed, with no receipt family beyond completion by order. */
+    private static boolean lifecycleOnly(Action a) {
+        return a instanceof OpenDirectConsumer || a instanceof OpenGroupConsumer || a instanceof OpenSubscription || a instanceof OpenDiscovery || a instanceof SetFetchPaused;
+    }
+
+    /** The native consumer's polls and commits, and the control-lane observations of a group member, whose receipts can be admitted on a prefix of the plan. */
+    private static boolean incrementalConsumer(Action a) {
+        return a instanceof PollRecords || a instanceof PollNative || a instanceof PollTopicRecords || a instanceof CommitConsumed || a instanceof CommitRecord || a instanceof NativeListOffset
+                || a instanceof AwaitAssignment || a instanceof BindPartition || a instanceof AwaitValues || a instanceof CheckRevocations || a instanceof ProcessOne || a instanceof FinalizedFeature;
     }
 
     private static boolean receiptRequired(Action a) {
-        return a instanceof AwaitAcks || a instanceof NoAcks || a instanceof Readback || a instanceof WireMetadata || ClientOperationAdmission.supports(a)
+        return a instanceof AwaitAcks || incrementalConsumer(a) || ActorReadAdmission.supports(a) || a instanceof NoAcks || a instanceof Readback || a instanceof WireMetadata || ClientOperationAdmission.supports(a)
                 || ActorWireAdmission.supports(a) || a instanceof PartitionedOffsetCommit || a instanceof PartitionedOffsetFetch
                 || a instanceof LookupCoordinator || a instanceof InitAtCoordinator || a instanceof BindGroupCoordinator || a instanceof BatchOffsetFetch;
     }
@@ -176,7 +190,9 @@ public final class ActorReportContract {
         var inits = new ArrayList<CoordinatorDiscoveryReport.Init>();
         var bindings = new ArrayList<CoordinatorDiscoveryReport.GroupBinding>();
         var batches = new ArrayList<BatchOffsetFetchReport.Receipt>();
+        var consumer = new ArrayList<NativeConsumerReport.Receipt>();
         for (var report : reports) {
+            if (report instanceof NativeConsumerReport n) { consumer.addAll(n.receipts()); continue; }
             if (report instanceof CoordinatorDiscoveryReport c) { lookups.addAll(c.lookups()); inits.addAll(c.inits()); bindings.addAll(c.groupBindings()); continue; }
             if (report instanceof BatchOffsetFetchReport b) { batches.addAll(b.receipts()); continue; }
             if (report instanceof PartitionedOffsetReport p) { offsets.addAll(p.receipts()); continue; }
@@ -190,7 +206,9 @@ public final class ActorReportContract {
         for (var receipt : control) if (!actions.containsKey(receipt.action())) throw new IllegalArgumentException("a control receipt for '" + receipt.action() + "', which is not yet reached");
         for (var read : reads) if (!actions.containsKey(read.action())) throw new IllegalArgumentException("a read receipt for '" + read.action() + "', which is not yet reached");
         for (var receipt : operations) if (!actions.containsKey(receipt.action())) throw new IllegalArgumentException("an operation receipt for '" + receipt.action() + "', which is not yet reached");
+        for (var receipt : consumer) if (!actions.containsKey(receipt.action())) throw new IllegalArgumentException("a native consumer receipt for '" + receipt.action() + "', which is not yet reached");
         ControlLaneAdmission.validate(plan.topic(), inputs, actions, control, false);
+        NativeConsumerAdmission.validate(actions, consumer.isEmpty() ? Optional.empty() : Optional.of(new NativeConsumerReport(consumer, Map.of())), false);
         ActorReadAdmission.validate(plan.topic(), actions, reads);
         ClientOperationAdmission.validate(plan.topic(), actions, control, operations);
         for (var receipt : exchanges) if (!actions.containsKey(receipt.action())) throw new IllegalArgumentException("a protocol receipt for '" + receipt.action() + "', which is not yet reached");
@@ -209,7 +227,8 @@ public final class ActorReportContract {
         boolean has = exchanges.stream().anyMatch(r -> r.action().equals(action)) || control.stream().anyMatch(r -> r.action().equals(action)) || reads.stream().anyMatch(r -> r.action().equals(action))
                 || operations.stream().anyMatch(r -> r.action().equals(action)) || wires.stream().anyMatch(r -> r.action().equals(action)) || offsets.stream().anyMatch(r -> r.action().equals(action))
                 || lookups.stream().anyMatch(r -> r.action().equals(action)) || inits.stream().anyMatch(r -> r.action().equals(action))
-                || bindings.stream().anyMatch(r -> r.action().equals(action)) || batches.stream().anyMatch(r -> r.action().equals(action));
+                || bindings.stream().anyMatch(r -> r.action().equals(action)) || batches.stream().anyMatch(r -> r.action().equals(action))
+                || consumer.stream().anyMatch(r -> r.action().equals(action));
         if (receiptRequired(current.action()) && !has) throw new IllegalArgumentException("missing receipt for action '" + action + "'");
         if (!receiptRequired(current.action()) && has) throw new IllegalArgumentException("action '" + action + "' has no receipt family, yet a receipt was reported for it");
     }

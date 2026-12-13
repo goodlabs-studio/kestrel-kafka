@@ -55,18 +55,6 @@ class ActorReportsTest {
         assertThrows(RuntimeException.class,()->BatchProduceReports.validate(w,obs.toBuilder().setBatchProduces(0,r.toBuilder().setEntities(1,r.getEntities(0))).build()));
         assertThrows(RuntimeException.class,()->BatchProduceReports.validate(w,obs.toBuilder().setBatchProduces(0,r.toBuilder().setEntities(1,r.getEntities(1).toBuilder().clearErrorCode())).build()));
     }
-    @Test void exactNativePollErrorsDistinguishClientResetFromKafkaFailure(){
-        var exact=ActorPollRecords.newBuilder().setActor("reader").setExpectedError(0);
-        var receipt=ActorNativePollObservation.newBuilder().addErrors("native data loss").addKafkaErrorCodes(-2).build();
-        assertFalse(ActorReports.allowedExactPollErrors(exact.build(),receipt));
-        exact.setErrorPolicy(PollErrorPolicy.POLL_ERROR_POLICY_DATA_LOSS_ONLY);
-        assertTrue(ActorReports.allowedExactPollErrors(exact.build(),receipt));
-        assertFalse(ActorReports.allowedExactPollErrors(exact.build(),receipt.toBuilder().setKafkaErrorCodes(0,1).build()));
-        assertFalse(ActorReports.allowedExactPollErrors(exact.build(),receipt.toBuilder().clearKafkaErrorCodes().build()));
-        exact.setErrorPolicy(PollErrorPolicy.POLL_ERROR_POLICY_ANY);
-        assertTrue(ActorReports.allowedExactPollErrors(exact.build(),receipt.toBuilder().setKafkaErrorCodes(0,1).build()));
-        assertFalse(ActorReports.allowedExactPollErrors(exact.build(),receipt.toBuilder().setKafkaErrorCodes(0,-99).build()));
-    }
     @Test void nativeConsumerErrorReceiptsMustBeOrderedTypedAndTerminalConsistent(){
         var check=ActorCheckConsumerErrors.newBuilder().setActor("member").setUntilError(82).setUntilNonRetriable(true).setTimeoutMillis(1000);
         var w=ActorWorkload.newBuilder().setTopic("t").addActions(ActorAction.newBuilder().setCheckConsumerErrors(check)).build();
@@ -85,12 +73,13 @@ class ActorReportsTest {
     }
     @Test void multiTopicPollReceiptsRejectMissingOrWrongTopicAndUnexpectedErrors(){
         var a=TopicOffsetValue.newBuilder().setTopic("a").setPartition(0).setOffset(0).setValue("a0").build();var b=a.toBuilder().setTopic("b").setValue("b0").build();
-        var w=ActorWorkload.newBuilder().setTopic("a").addActions(ActorAction.newBuilder().setPollTopicRecords(ActorPollTopicRecords.newBuilder().setActor("reader").setTimeoutMillis(1000).addRecords(a).addRecords(b))).build();
+        var w=ActorWorkload.newBuilder().setTopic("a").addActions(ActorAction.newBuilder().setPollTopicRecords(ActorPollTopicRecords.newBuilder().setActor("reader").setTimeoutMillis(1000).setStopAfterRecords(2))).build();
         var receipt=ActorTopicPollObservation.newBuilder().setAction(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.ActionRef.newBuilder().setOrdinal(1)).addRecords(b).addRecords(a).build();var obs=ActorObservation.newBuilder().setActor("reader").addTopicPolls(receipt).build();
         assertDoesNotThrow(()->NativeConsumerReports.validate(w,obs));
         assertThrows(RuntimeException.class,()->NativeConsumerReports.validate(w,obs.toBuilder().clearTopicPolls().build()));
         assertThrows(RuntimeException.class,()->NativeConsumerReports.validate(w,obs.toBuilder().addTopicPolls(receipt).build()));
-        assertThrows(RuntimeException.class,()->NativeConsumerReports.validate(w,obs.toBuilder().setTopicPolls(0,receipt.toBuilder().setRecords(0,b.toBuilder().setTopic("c"))).build()));
+        // which records a subscription poll returned is the definition's statement (ActionAnswerOracle.TopicDelivery): a record of another topic is admitted here for its shape
+        assertDoesNotThrow(()->NativeConsumerReports.validate(w,obs.toBuilder().setTopicPolls(0,receipt.toBuilder().setRecords(0,b.toBuilder().setTopic("c"))).build()));
         assertThrows(RuntimeException.class,()->NativeConsumerReports.validate(w,obs.toBuilder().setTopicPolls(0,receipt.toBuilder().addErrors("unexpected")).build()));
         assertThrows(RuntimeException.class,()->NativeConsumerReports.validate(w,obs.toBuilder().setTopicPolls(0,receipt.toBuilder().setRecords(0,b.toBuilder().clearOffset())).build()));
     }
@@ -259,7 +248,7 @@ class ActorReportsTest {
         assertDoesNotThrow(()->ActorReports.report(w,report));
         assertThrows(RuntimeException.class,()->ActorReports.report(w,report.toBuilder().setActors(0,observation.clone().setPollWindows(0,window.clone().setElapsedMillis(999))).build()));
         assertThrows(RuntimeException.class,()->ActorReports.report(w,report.toBuilder().setActors(0,observation.clone().setPollWindows(0,window.clone().setPolls(0))).build()));
-        assertThrows(RuntimeException.class,()->ActorReports.report(w,report.toBuilder().setActors(0,observation.clone().setNativePolls(0,poll.clone().clearRecords())).build()));
+        assertDoesNotThrow(()->ActorReports.report(w,report.toBuilder().setActors(0,observation.clone().setNativePolls(0,poll.clone().clearRecords())).build()),"what a native poll returned is judged by the definition (ActionAnswerOracle.Polled), so a poll that returned nothing is an honest observation");
         assertThrows(RuntimeException.class,()->ActorReports.report(w,report.toBuilder().setActors(0,observation.clone().setNativePolls(0,poll.clone().setAction(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.ActionRef.newBuilder().setOrdinal(2)))).build()));
     }
     @Test void nativeDeliveryFailureRequiresAnAttributedCallbackClaim() {
@@ -308,33 +297,33 @@ class ActorReportsTest {
     }
     @Test void exactSubscriptionReportsRetainOffsetsAndPartitionOrder() {
         var w=ActorWorkload.newBuilder().setTopic("orders").addActors(WorkloadActor.newBuilder().setId("reader").setRole(WorkloadActorRole.WORKLOAD_ACTOR_ROLE_SUBSCRIBED_CONSUMER))
-                .addActions(ActorAction.newBuilder().setPollRecords(ActorPollRecords.newBuilder().setActor("reader").setExpectedError(0).setTimeoutMillis(1000)
-                        .addRecords(DirectOffsetValue.newBuilder().setPartition(0).setOffset(1).setValue("a"))
-                        .addRecords(DirectOffsetValue.newBuilder().setPartition(1).setOffset(2).setValue("b")))).build();
+                .addActions(ActorAction.newBuilder().setPollRecords(ActorPollRecords.newBuilder().setActor("reader").setStopAfterRecords(2).setTimeoutMillis(1000))).build();
         var poll=ActorNativePollObservation.newBuilder().setAction(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.ActionRef.newBuilder().setOrdinal(1))
                 .addRecords(ActorRecordObservation.newBuilder().setPartition(1).setOffset(2).setValue("b"))
                 .addRecords(ActorRecordObservation.newBuilder().setPartition(0).setOffset(1).setValue("a"));
         var obs=ActorObservation.newBuilder().setActor("reader").addNativePolls(poll);
         var report=ActorCompletionReport.newBuilder().addCompleted(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.ActionRef.newBuilder().setOrdinal(1)).addActors(obs).build();
         assertDoesNotThrow(()->ActorReports.report(w,report));
-        assertThrows(RuntimeException.class,()->ActorReports.report(w,report.toBuilder().setActors(0,obs.clone().setNativePolls(0,poll.clone().setRecords(0,poll.getRecords(0).toBuilder().setOffset(3)))).build()));
+        // the offsets and the order of what a poll returned are judged by the definition (ActionAnswerOracle.Polled), so another offset is admitted here
+        assertDoesNotThrow(()->ActorReports.report(w,report.toBuilder().setActors(0,obs.clone().setNativePolls(0,poll.clone().setRecords(0,poll.getRecords(0).toBuilder().setOffset(3)))).build()));
+        assertThrows(RuntimeException.class,()->ActorReports.report(w,report.toBuilder().setActors(0,obs.clone().clearNativePolls()).build()), "a poll with no receipt is never admitted");
     }
 
     @Test void directPollMustRetainSparseOffsetsAndSameActorListOffsets() {
         var w=ActorWorkload.newBuilder().setTopic("orders").addActors(WorkloadActor.newBuilder().setId("reader").setRole(WorkloadActorRole.WORKLOAD_ACTOR_ROLE_DIRECT_CONSUMER))
-                .addActions(ActorAction.newBuilder().setPollRecords(ActorPollRecords.newBuilder().setActor("reader").setExpectedError(0).setTimeoutMillis(1000).addRecords(DirectOffsetValue.newBuilder().setPartition(0).setOffset(2).setValue("v"))))
+                .addActions(ActorAction.newBuilder().setPollRecords(ActorPollRecords.newBuilder().setActor("reader").setStopAfterRecords(1).setTimeoutMillis(1000)))
                 .addActions(ActorAction.newBuilder().setNativeListOffset(ActorNativeListOffset.newBuilder().setActor("reader").setPartition(0).setTimestamp(-1).setTimeoutMillis(1000))).build();
         var poll=ActorNativePollObservation.newBuilder().setAction(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.ActionRef.newBuilder().setOrdinal(1)).addRecords(ActorRecordObservation.newBuilder().setPartition(0).setOffset(2).setValue("v"));
         var obs=ActorObservation.newBuilder().setActor("reader").addNativePolls(poll).addNativeListOffsets(ActorListOffsetObservation.newBuilder().setAction(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.ActionRef.newBuilder().setOrdinal(2)).setPartition(0).setOffset(5));
         var report=ActorCompletionReport.newBuilder().addCompleted(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.ActionRef.newBuilder().setOrdinal(1)).addCompleted(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.ActionRef.newBuilder().setOrdinal(2)).addActors(obs).build();
         assertDoesNotThrow(()->ActorReports.report(w,report));
         assertThrows(RuntimeException.class,()->ActorReports.report(w,report.toBuilder().setActors(0,obs.clone().clearNativePolls()).build()));
-        assertThrows(RuntimeException.class,()->ActorReports.report(w,report.toBuilder().setActors(0,obs.clone().setNativePolls(0,poll.clone().setRecords(0,poll.getRecords(0).toBuilder().setOffset(0)))).build()));
+        assertDoesNotThrow(()->ActorReports.report(w,report.toBuilder().setActors(0,obs.clone().setNativePolls(0,poll.clone().setRecords(0,poll.getRecords(0).toBuilder().setOffset(0)))).build()), "the offsets a poll returned are judged by the definition");
         assertThrows(RuntimeException.class,()->ActorReports.report(w,report.toBuilder().setActors(0,obs.clone().clearNativeListOffsets()).build()));
     }
     @Test void manualCommitRetainsConsumedRecordAndNativeOffsetOutcome() {
         var w=ActorWorkload.newBuilder().setTopic("orders").addActors(WorkloadActor.newBuilder().setId("reader").setRole(WorkloadActorRole.WORKLOAD_ACTOR_ROLE_MANUAL_GROUP_CONSUMER))
-                .addActions(ActorAction.newBuilder().setPollRecords(ActorPollRecords.newBuilder().setActor("reader").setExpectedError(0).setTimeoutMillis(1000).setAllowTrailing(true).addRecords(DirectOffsetValue.newBuilder().setPartition(0).setOffset(3).setValue("r3"))))
+                .addActions(ActorAction.newBuilder().setPollRecords(ActorPollRecords.newBuilder().setActor("reader").setStopAfterRecords(1).setTimeoutMillis(1000)))
                 .addActions(ActorAction.newBuilder().setCommitRecord(ActorCommitRecord.newBuilder().setActor("reader").setPartition(0).setOffset(3).setTimeoutMillis(1000)))
                 .addActions(ActorAction.newBuilder().setNativeListOffset(ActorNativeListOffset.newBuilder().setActor("reader").setPartition(0).setTimestamp(-2).setTimeoutMillis(1000))).build();
         var poll=ActorNativePollObservation.newBuilder().setAction(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.ActionRef.newBuilder().setOrdinal(1)).addRecords(ActorRecordObservation.newBuilder().setPartition(0).setOffset(3).setValue("r3")).addRecords(ActorRecordObservation.newBuilder().setPartition(0).setOffset(4).setValue("r4"));

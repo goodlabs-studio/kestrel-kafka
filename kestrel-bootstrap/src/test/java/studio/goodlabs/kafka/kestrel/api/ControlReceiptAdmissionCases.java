@@ -22,7 +22,7 @@ final class ControlReceiptAdmissionCases {
     private static Map<studio.goodlabs.kafka.kestrel.domain.identity.ActionId,Action> actions(Action... a){var all=new java.util.LinkedHashMap<studio.goodlabs.kafka.kestrel.domain.identity.ActionId,Action>();for(int i=0;i<a.length;i++)all.put(studio.goodlabs.kafka.kestrel.domain.identity.ActionId.legacy(i+1),a[i]);return all;}
     private static void control(Map<studio.goodlabs.kafka.kestrel.domain.identity.ActionId,Action> a,ControlLaneReport.Receipt... r){ControlLaneAdmission.validate("topic",Map.of("tx","input"),a,List.of(r));}
     static void controlLane(){
-        var a=actions(new AwaitAssignment(List.of(new Assignment("c",1),new Assignment("d",1)),List.of(0,1),1000),new BindPartition("c","p"),new QueueProduce("w",List.of(new ActorWorkload.Record(new Bound("p"),"v"))),new NoAcks("w",100),new AwaitAcks("w",1000),new AwaitValues("c",List.of("v"),1000,true),new CheckRevocations("c",List.of(List.of(new Bound("p")))),new FinalizedFeature("f",1000),new ProcessOne("tx","in","out",1000),new ProduceAttempt("w",new ActorWorkload.Record(new Bound("p"),"x"),1000,0));
+        var a=actions(new AwaitAssignment(List.of("c","d"),2,1000),new BindPartition("c","p"),new QueueProduce("w",List.of(new ActorWorkload.Record(new Bound("p"),"v"))),new NoAcks("w",100),new AwaitAcks("w",1000),new AwaitValues("c",List.of("v"),1000),new CheckRevocations("c"),new FinalizedFeature("f",1000),new ProcessOne("tx","out",1000),new ProduceAttempt("w",new ActorWorkload.Record(new Bound("p"),"x"),1000,0));
         var assignment=new ControlLaneReport.Assignment(ActionId.legacy(1),List.of(new ControlLaneReport.Member("c",List.of(1)),new ControlLaneReport.Member("d",List.of(0))));
         var binding=new ControlLaneReport.PartitionBinding(ActionId.legacy(2),"c","p",List.of(1));
         var quiet=new ControlLaneReport.Quiet(ActionId.legacy(4),"w",100_000_000,0);
@@ -39,8 +39,13 @@ final class ControlReceiptAdmissionCases {
         pass(()->control(a,assignment,binding,new ControlLaneReport.Quiet(ActionId.legacy(4),"w",1_000_000,1),ack,values,revokes,feature,processed));
         reject(()->control(a,assignment,binding,quiet,new ControlLaneReport.Acknowledged(ActionId.legacy(5),"w",List.of(new ControlLaneReport.Ack(0,0,"v",""))),values,revokes,feature,processed));
         reject(()->control(a,new ControlLaneReport.Assignment(ActionId.legacy(1),List.of(new ControlLaneReport.Member("c",List.of(1)),new ControlLaneReport.Member("d",List.of(1)))),binding,quiet,ack,values,revokes,feature,processed));
-        reject(()->control(a,assignment,binding,quiet,ack,new ControlLaneReport.Values(ActionId.legacy(6),"c",List.of("v"),List.of("unexpected")),revokes,feature,processed));
-        reject(()->control(a,assignment,binding,quiet,ack,values,new ControlLaneReport.Revocations(ActionId.legacy(7),"c",List.of(List.of(0))),feature,processed));
+        // what the member consumed, the errors it saw and the callbacks it was told of are honest observations: admitted here for their shape, judged by the definition
+        // (ActionAnswerOracle.ValuesReceived and Revocations), never by this admission
+        pass(()->control(a,assignment,binding,quiet,ack,new ControlLaneReport.Values(ActionId.legacy(6),"c",List.of("v"),List.of("unexpected")),revokes,feature,processed));
+        pass(()->control(a,assignment,binding,quiet,ack,values,new ControlLaneReport.Revocations(ActionId.legacy(7),"c",List.of(List.of(0))),feature,processed));
+        reject(()->control(a,assignment,binding,quiet,ack,values,new ControlLaneReport.Revocations(ActionId.legacy(7),"other",List.of(List.of(1))),feature,processed));
+        reject(()->control(a,assignment,binding,quiet,ack,values,new ControlLaneReport.Revocations(ActionId.legacy(7),"c",List.of(List.of())),feature,processed));
+        reject(()->control(a,new ControlLaneReport.Assignment(ActionId.legacy(1),List.of(new ControlLaneReport.Member("c",List.of(1)))),binding,quiet,ack,values,revokes,feature,processed));
         reject(()->control(a,assignment,binding,quiet,ack,values,revokes,new ControlLaneReport.Feature(ActionId.legacy(8),"g",1),processed));
         reject(()->control(a,assignment,binding,quiet,ack,values,revokes,feature,new ControlLaneReport.Processed(ActionId.legacy(9),"tx","other",0,0,"in","topic",0,1,"out")));
         reject(()->control(a,assignment,binding,ack,quiet,values,revokes,feature,processed));

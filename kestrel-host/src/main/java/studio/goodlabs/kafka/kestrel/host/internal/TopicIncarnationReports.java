@@ -14,7 +14,7 @@ import studio.goodlabs.kafka.kestrel.domain.scenario.TopicIdFetchAdmission;
 
 final class TopicIncarnationReports {
     static final String FEATURE="scenario.topic-incarnation.v1";
-    static boolean typedAction(RemoteProto.ActorAction a){return a.hasWirePartitionRead() && a.getWirePartitionRead().getVersion()==13 || a.hasPollRecords() && a.getPollRecords().getPositionsOnly();}
+    static boolean typedAction(RemoteProto.ActorAction a){return a.hasWirePartitionRead() && a.getWirePartitionRead().getVersion()==13;}
     static void validate(RemoteProto.ActorWorkload plan,RemoteProto.ActorCompletionReport report){
         ReportActions.admit(()->TopicIdFetchAdmission.validate(plan.getTopic(),ReportActions.select(plan,a->a.hasWireMetadata() || a.hasWirePartitionRead()),domain(report).map(TopicIdFetchReport::receipts).orElse(List.of()),ProtocolExchangeReports.domain(plan,report).map(ProtocolExchangeReport::receipts).orElse(List.of()).stream().filter(ProtocolExchangeReport.Metadata.class::isInstance).map(ProtocolExchangeReport.Metadata.class::cast).toList()));
     }

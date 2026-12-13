@@ -188,4 +188,140 @@ class ActionAnswerOracleTest {
         assertTrue(passes(answer, new OffsetDepartureReport(List.of(new OffsetDepartureReport.Receipt("f", ID, "g", OptionalInt.of(0), OptionalLong.of(7), Optional.empty())))));
         assertFalse(passes(answer, new OffsetDepartureReport(List.of(new OffsetDepartureReport.Receipt("f", ID, "g", OptionalInt.of(0), OptionalLong.of(8), Optional.empty())))));
     }
+
+    // ---- the observations that poll or wait (#525, S21, fifth tranche): the request says when to stop, the statement what must have been seen ----------------
+
+    private static NativeConsumerReport polled(List<NativeConsumerReport.Record> records, List<String> errors, List<Integer> codes) {
+        return new NativeConsumerReport(List.of(new NativeConsumerReport.Poll("r", ID, records, errors, codes)), Map.of());
+    }
+
+    private static NativeConsumerReport.Record rec(int partition, long offset, String value) { return new NativeConsumerReport.Record(partition, offset, value); }
+
+    private static ActionAnswerOracle.DeliveredRecord at(int partition, long offset, String value) { return new ActionAnswerOracle.DeliveredRecord(partition, offset, value); }
+
+    private static ActionAnswerOracle.Polled polledAnswer(ActionAnswerOracle.Delivery delivery) { return new ActionAnswerOracle.Polled(A, delivery, ActionAnswerOracle.PollErrors.STRICT); }
+
+    @Test void aPollMustHaveReturnedExactlyTheStatedRecordsPerPartitionInOrder() {
+        var answer = polledAnswer(new ActionAnswerOracle.Exact(List.of(at(0, 0, "a"), at(0, 1, "b"), at(1, 0, "c"))));
+        assertTrue(passes(answer, polled(List.of(rec(0, 0, "a"), rec(1, 0, "c"), rec(0, 1, "b")), List.of(), List.of())), "partitions interleave, each stays in order");
+        assertFalse(passes(answer, polled(List.of(rec(0, 1, "b"), rec(0, 0, "a"), rec(1, 0, "c")), List.of(), List.of())), "a partition out of order");
+        assertFalse(passes(answer, polled(List.of(rec(0, 0, "a"), rec(0, 1, "b")), List.of(), List.of())), "a record fewer");
+        assertFalse(passes(answer, polled(List.of(rec(0, 0, "a"), rec(0, 1, "b"), rec(1, 0, "c"), rec(1, 1, "d")), List.of(), List.of())), "a record more");
+        assertFalse(passes(answer, polled(List.of(rec(0, 0, "a"), rec(0, 1, "x"), rec(1, 0, "c")), List.of(), List.of())), "another value");
+        assertFalse(passes(answer, polled(List.of(rec(0, 0, "a"), rec(0, 1, "b"), rec(2, 0, "c")), List.of(), List.of())), "another partition");
+    }
+
+    @Test void aPrefixPollMayHaveReturnedMoreButMustBeginWithTheStatedRecords() {
+        var answer = polledAnswer(new ActionAnswerOracle.Prefix(List.of(at(0, 3, "r3"))));
+        assertTrue(passes(answer, polled(List.of(rec(0, 3, "r3"), rec(0, 4, "r4")), List.of(), List.of())));
+        assertFalse(passes(answer, polled(List.of(rec(0, 4, "r4")), List.of(), List.of())), "it does not begin with the stated record");
+        assertFalse(passes(answer, polled(List.of(rec(0, 3, "r3"), rec(0, 3, "r3")), List.of(), List.of())), "offsets that do not increase");
+        assertFalse(passes(answer, polled(List.of(rec(0, 3, "r3"), rec(1, 0, "x")), List.of(), List.of())), "a partition the statement does not name");
+    }
+
+    @Test void aPositionsPollStatesOffsetsAndNoValues() {
+        var answer = polledAnswer(new ActionAnswerOracle.Positions(List.of(at(0, 0, ""), at(0, 1, ""))));
+        assertTrue(passes(answer, polled(List.of(rec(0, 0, "anything"), rec(0, 1, "else")), List.of(), List.of())));
+        assertFalse(passes(answer, polled(List.of(rec(0, 0, "x"), rec(0, 2, "y")), List.of(), List.of())), "another position");
+        assertThrows(IllegalArgumentException.class, () -> new ActionAnswerOracle.Positions(List.of(at(0, 0, "value"))));
+    }
+
+    @Test void anUnorderedPollStatesASetOfValuesAtContiguousOffsets() {
+        var answer = polledAnswer(new ActionAnswerOracle.UnorderedValues(List.of(at(0, 0, "b"), at(0, 1, "a"))));
+        assertTrue(passes(answer, polled(List.of(rec(0, 0, "a"), rec(0, 1, "b")), List.of(), List.of())), "the values, in either order");
+        assertFalse(passes(answer, polled(List.of(rec(0, 0, "a"), rec(0, 1, "c")), List.of(), List.of())), "another value set");
+        assertFalse(passes(answer, polled(List.of(rec(0, 0, "a"), rec(0, 2, "b")), List.of(), List.of())), "another position");
+    }
+
+    @Test void aPollThatMustEndInOneErrorMustHaveReturnedNoRecordAndOnlyThatError() {
+        var answer = polledAnswer(new ActionAnswerOracle.ErrorOnly(6));
+        assertTrue(passes(answer, polled(List.of(), List.of("not leader"), List.of(6))));
+        assertTrue(passes(answer, polled(List.of(), List.of("not leader", "again"), List.of(6, 6))));
+        assertFalse(passes(answer, polled(List.of(), List.of("not leader"), List.of(7))), "another error");
+        assertFalse(passes(answer, polled(List.of(rec(0, 0, "a")), List.of("not leader"), List.of(6))), "a record beside the error");
+        assertFalse(passes(answer, polled(List.of(), List.of(), List.of())), "no error at all");
+    }
+
+    @Test void theErrorsAPollMayHaveRaisedAreThePolicyOfItsStatement() {
+        var records = new ActionAnswerOracle.Exact(List.of(at(0, 0, "a")));
+        var lossy = polled(List.of(rec(0, 0, "a")), List.of("data loss"), List.of(-2));
+        var kafka = polled(List.of(rec(0, 0, "a")), List.of("not leader"), List.of(6));
+        assertFalse(passes(new ActionAnswerOracle.Polled(A, records, ActionAnswerOracle.PollErrors.STRICT), lossy));
+        assertTrue(passes(new ActionAnswerOracle.Polled(A, records, ActionAnswerOracle.PollErrors.DATA_LOSS_ONLY), lossy));
+        assertFalse(passes(new ActionAnswerOracle.Polled(A, records, ActionAnswerOracle.PollErrors.DATA_LOSS_ONLY), kafka), "a Kafka failure is never a data-loss notice");
+        assertTrue(passes(new ActionAnswerOracle.Polled(A, records, ActionAnswerOracle.PollErrors.ANY), kafka));
+        assertFalse(passes(new ActionAnswerOracle.Polled(A, records, ActionAnswerOracle.PollErrors.ANY), polled(List.of(rec(0, 0, "a")), List.of("x"), List.of(-99))), "a code that is no Kafka error");
+        assertFalse(passes(new ActionAnswerOracle.Polled(A, records, ActionAnswerOracle.PollErrors.DATA_LOSS_ONLY), polled(List.of(rec(0, 0, "a")), List.of("data loss"), List.of())), "an error without its code");
+    }
+
+    @Test void aNativePollIsJudgedByItsStatementOfWhatItReturned() {
+        var one = polled(List.of(rec(0, 0, "a")), List.of(), List.of());
+        var none = polled(List.of(), List.of(), List.of());
+        assertTrue(passes(polledAnswer(new ActionAnswerOracle.NonEmpty()), one));
+        assertFalse(passes(polledAnswer(new ActionAnswerOracle.NonEmpty()), none));
+        assertTrue(passes(polledAnswer(new ActionAnswerOracle.Empty()), none));
+        assertFalse(passes(polledAnswer(new ActionAnswerOracle.Empty()), one));
+        assertTrue(passes(polledAnswer(new ActionAnswerOracle.Contains("a")), one));
+        assertFalse(passes(polledAnswer(new ActionAnswerOracle.Contains("z")), one));
+        assertTrue(passes(polledAnswer(new ActionAnswerOracle.Unrestricted()), none), "a single call that claims no delivery result");
+    }
+
+    @Test void aSubscriptionPollMustHaveReturnedExactlyTheStatedRecordsPerTopicPartition() {
+        var answer = new ActionAnswerOracle.TopicDelivery(A, List.of(new ActionAnswerOracle.TopicDelivered("x", 0, 0, "a"), new ActionAnswerOracle.TopicDelivered("y", 0, 0, "b")), false);
+        var x = new NativeConsumerReport.TopicRecord("x", 0, 0, "a");
+        var y = new NativeConsumerReport.TopicRecord("y", 0, 0, "b");
+        java.util.function.BiFunction<List<NativeConsumerReport.TopicRecord>, List<String>, NativeConsumerReport> poll = (records, errors) ->
+                new NativeConsumerReport(List.of(new NativeConsumerReport.TopicPoll("r", ID, records, errors)), Map.of());
+        assertTrue(passes(answer, poll.apply(List.of(y, x), List.of())), "topics interleave");
+        assertFalse(passes(answer, poll.apply(List.of(x, x), List.of())), "the same record twice");
+        assertFalse(passes(answer, poll.apply(List.of(x), List.of())), "a record fewer");
+        assertFalse(passes(answer, poll.apply(List.of(x, y), List.of("late"))), "an error that was not permitted");
+        assertTrue(passes(new ActionAnswerOracle.TopicDelivery(A, answer.records(), true), poll.apply(List.of(x, y), List.of("late"))));
+    }
+
+    @Test void aMemberMustHaveConsumedTheStatedValuesExactlyOrAtLeast() {
+        var seen = new ControlLaneReport(List.of(new ControlLaneReport.Values(ID, "m", List.of("a", "b", "c"), List.of())));
+        var erred = new ControlLaneReport(List.of(new ControlLaneReport.Values(ID, "m", List.of("a", "b", "c"), List.of("fenced"))));
+        assertTrue(passes(new ActionAnswerOracle.ValuesReceived(A, List.of("a", "b", "c"), true), seen));
+        assertFalse(passes(new ActionAnswerOracle.ValuesReceived(A, List.of("a", "b"), true), seen), "an extra value where exactly these were required");
+        assertFalse(passes(new ActionAnswerOracle.ValuesReceived(A, List.of("c", "b", "a"), true), seen), "another order");
+        assertFalse(passes(new ActionAnswerOracle.ValuesReceived(A, List.of("a", "b", "c"), true), erred), "an error where none was permitted");
+        assertTrue(passes(new ActionAnswerOracle.ValuesReceived(A, List.of("b", "a"), false), erred), "at least these, in any order, with errors permitted");
+        assertFalse(passes(new ActionAnswerOracle.ValuesReceived(A, List.of("a", "z"), false), seen));
+    }
+
+    @Test void theRevocationCallbacksOfAMemberAreJudgedWithTheBindingsOfThePlan() {
+        var binding = new ControlLaneReport.PartitionBinding(ActionId.legacy(2), "m", "moved", List.of(1));
+        var revoked = new ControlLaneReport.Revocations(ID, "m", List.of(List.of(1)));
+        var answer = new ActionAnswerOracle.Revocations(A, List.of(List.of(new ActionAnswerOracle.BoundPartition("moved"))));
+        assertTrue(passes(answer, new ControlLaneReport(List.of(revoked, binding))));
+        assertTrue(passes(new ActionAnswerOracle.Revocations(A, List.of(List.of(new ActionAnswerOracle.FixedPartition(1)))), new ControlLaneReport(List.of(revoked))));
+        assertFalse(passes(new ActionAnswerOracle.Revocations(A, List.of(List.of(new ActionAnswerOracle.FixedPartition(0)))), new ControlLaneReport(List.of(revoked))), "another partition");
+        assertFalse(passes(new ActionAnswerOracle.Revocations(A, List.of()), new ControlLaneReport(List.of(revoked))), "a callback where none was required");
+        assertTrue(passes(new ActionAnswerOracle.Revocations(A, List.of()), new ControlLaneReport(List.of(new ControlLaneReport.Revocations(ID, "m", List.of())))));
+        assertThrows(AssertionEvidenceException.class, () -> new ActionAnswerOracle(List.of(answer)).evaluate(with(new ControlLaneReport(List.of(revoked)))), "a binding the member never reported is missing evidence");
+    }
+
+    @Test void theOwnershipOfAGroupIsJudgedByEachMembersShareAndTheirUnion() {
+        var seen = new ControlLaneReport(List.of(new ControlLaneReport.Assignment(ID, List.of(new ControlLaneReport.Member("a", List.of(0, 2)), new ControlLaneReport.Member("b", List.of(1))))));
+        var answer = new ActionAnswerOracle.AssignmentShares(A, List.of(new ActionAnswerOracle.Share("a", 2), new ActionAnswerOracle.Share("b", 1)), List.of(0, 1, 2));
+        assertTrue(passes(answer, seen));
+        assertFalse(passes(new ActionAnswerOracle.AssignmentShares(A, List.of(new ActionAnswerOracle.Share("a", 1), new ActionAnswerOracle.Share("b", 2)), List.of(0, 1, 2)), seen), "another split");
+        assertFalse(passes(new ActionAnswerOracle.AssignmentShares(A, List.of(new ActionAnswerOracle.Share("a", 2), new ActionAnswerOracle.Share("b", 1)), List.of(0, 1, 3)), seen), "other partitions");
+        assertFalse(passes(new ActionAnswerOracle.AssignmentShares(A, List.of(new ActionAnswerOracle.Share("a", 3)), List.of(0, 1, 2)), seen), "a member the statement does not name");
+        assertThrows(IllegalArgumentException.class, () -> new ActionAnswerOracle.AssignmentShares(A, List.of(new ActionAnswerOracle.Share("a", 1)), List.of(0, 1)), "the shares add up to the partitions");
+    }
+
+    @Test void anExternalConsumerMustHaveReadExactlyTheStatedValues() {
+        var read = new ExternalNativeReport(List.of(new ExternalNativeReport.Receipt("r", ID, "rt", true, List.of("a", "b"), List.of())));
+        assertTrue(passes(new ActionAnswerOracle.ExternalValues(A, List.of("a", "b")), read));
+        assertFalse(passes(new ActionAnswerOracle.ExternalValues(A, List.of("b", "a")), read), "another order");
+        assertFalse(passes(new ActionAnswerOracle.ExternalValues(A, List.of("a")), read), "a value fewer");
+    }
+
+    @Test void aGroupTransactionMustHaveConsumedTheStatedInput() {
+        var processed = new ControlLaneReport(List.of(new ControlLaneReport.Processed(ID, "tx", "in", 0, 0, "to-process", "out", 0, 1, "done")));
+        assertTrue(passes(new ActionAnswerOracle.ProcessedInput(A, "to-process"), processed));
+        assertFalse(passes(new ActionAnswerOracle.ProcessedInput(A, "another"), processed));
+    }
 }

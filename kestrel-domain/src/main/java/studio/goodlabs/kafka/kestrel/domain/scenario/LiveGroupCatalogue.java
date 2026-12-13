@@ -4,6 +4,8 @@
 // -- END LICENSE HEADER --------------------------------------
 package studio.goodlabs.kafka.kestrel.domain.scenario;
 
+import studio.goodlabs.kafka.kestrel.domain.assertion.ActionAnswerOracle;
+import studio.goodlabs.kafka.kestrel.domain.identity.ActionRef;
 import java.time.Duration;
 import java.util.*;
 import studio.goodlabs.kafka.kestrel.domain.assertion.*;
@@ -34,11 +36,13 @@ final class LiveGroupCatalogue {
         int error=switch(id) {case REBALANCE->27; case GENERATION->22; case MEMBER->25; default->throw new IllegalArgumentException("unknown membership recipe");};
         var rule=new RuleId("membership-error");
         var fault=new FaultRule(rule, new RequestSelector(KafkaApiKey.of(12),Optional.empty(),Optional.empty(),Optional.of(group),new Occurrence(1,OccurrenceScope.CLUSTER)),RequestPhase.BEFORE_APPLY,new RuleAction.ReturnError(KafkaErrorCode.of(error)));
-        var actions=List.<Action>of(new Open("writer"),new Metadata("writer"),new Produce("writer",List.of(new ActorWorkload.Record(new Fixed(0),"before"))),new Open("member"),new AwaitValues("member",List.of("before"),45000,true),new Checkpoint("armed"),new Produce("writer",List.of(new ActorWorkload.Record(new Fixed(0),"after"))),new AwaitValues("member",List.of("after"),60000),new Checkpoint("recovered"),new Close("member"),new Close("writer"));
+        var actions=List.<Action>of(new Open("writer"),new Metadata("writer"),new Produce("writer",List.of(new ActorWorkload.Record(new Fixed(0),"before"))),new Open("member"),new AwaitValues("member",List.of("before"),45000),new Checkpoint("armed"),new Produce("writer",List.of(new ActorWorkload.Record(new Fixed(0),"after"))),new AwaitValues("member",List.of("after"),60000),new Checkpoint("recovered"),new Close("member"),new Close("writer"));
         var steps=List.<Step>of(new Step.StartWorkload(),new Step.AwaitWorkloadCheckpoint("armed",Step.CheckpointMode.LIVE_CONTROL_LANE),topology(topic,group,"before"),new Step.Inject(fault),new Step.AwaitFaultApplied(rule,Duration.ofSeconds(30)),new Step.ResumeWorkload("armed"),new Step.AwaitWorkloadCheckpoint("recovered",Step.CheckpointMode.LIVE_CONTROL_LANE),topology(topic,group,"after"),new Step.ResumeWorkload("recovered"),new Step.AwaitWorkload());
         var expectations=new ArrayList<GroupTrafficOracle.Expected>();
         for(int api:List.of(8,9,10,11,12,13,14)) expectations.add(new GroupTrafficOracle.Expected(api,api==12?1:0,api==10?0:Integer.MAX_VALUE,Set.of(8,11,12,14).contains(api)?"before":"",Set.of()));
-        var assertions=List.<Assertion>of(new FaultAppliedAssertion(rule,1),new GroupTrafficOracle(group,"before","after",expectations,List.of(),false));
+        // the member consumes the first value exactly, and the second among others (positions 5 and 8 of the plan)
+        var assertions=List.<Assertion>of(new FaultAppliedAssertion(rule,1),new GroupTrafficOracle(group,"before","after",expectations,List.of(),false),
+                new ActionAnswers().valuesExactly(ActionRef.legacy(5),List.of("before")).valuesIncluding(ActionRef.legacy(8),List.of("after")).oracle().orElseThrow());
         String description="An established native consumer receives one scoped Heartbeat membership error "+error+", then consumes the next record within 60 seconds without group coordinator rediscovery or rerouting; replays are permitted."
                 +(timed?" Revision 2 states the member's session timeout (10 s) and heartbeat interval (3 s) so that the rejoin after the error does not wait for the client's 45 s default session timeout; the injected error, the recovery and every traffic bound of revision 1 are unchanged.":"");
         var scenario=new Scenario(id,new ClusterSpecification(2,List.of(new TopicSpec(topic,1)),KafkaTarget.of(3,7)),Set.of(),steps,assertions,Duration.ofMinutes(4));

@@ -25,7 +25,7 @@ class RequestHoldsNoExpectationTest {
     static final Pattern STATES_AN_ANSWER = Pattern.compile("expected.*|errors?|outcome|requiredToken|requireRecords|requireNewIdentity|requiredReplicas|requiredOfflineReplicas|absentBrokers");
 
     /** Records of {@link ActorWorkload} that still state what their answer must be in the request: slated for the remaining S21 families. */
-    private static final Set<String> NOT_YET_SEPARATED = Set.of("PollRecords");
+    private static final Set<String> NOT_YET_SEPARATED = Set.of();
 
     private static Set<String> carriers() {
         var found = new TreeSet<String>();
@@ -53,7 +53,8 @@ class RequestHoldsNoExpectationTest {
     @Test void theSeparatedRequestsHoldNoExpectationOfTheirAnswer() {
         for (var name : Set.of("WireProduce", "WireListOffset", "WirePartitionRead", "GroupExchange", "TransactionExchange", "EstablishRouting",
                 "NativeListOffset", "MemberRequest", "OffsetRequest", "TopicCreation", "TopicAdminResource", "EpochEndOffset", "WireMetadata", "CheckConsumerErrors",
-                "WireThrottleProbe", "ProduceAttempt", "CommitAttempt", "ProduceEntity")) {
+                "WireThrottleProbe", "ProduceAttempt", "CommitAttempt", "ProduceEntity", "PollRecords", "PollNative", "PollTopicRecords", "AwaitValues", "CheckRevocations",
+                "AwaitAssignment", "ExternalFinish", "ProcessOne")) {
             assertTrue(!carriers().contains(name), name + " holds no expectation of its answer");
         }
     }

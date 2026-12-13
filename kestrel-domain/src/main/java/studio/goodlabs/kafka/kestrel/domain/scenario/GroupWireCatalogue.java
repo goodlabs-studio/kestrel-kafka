@@ -4,6 +4,7 @@
 // -- END LICENSE HEADER --------------------------------------
 
 package studio.goodlabs.kafka.kestrel.domain.scenario;
+import studio.goodlabs.kafka.kestrel.domain.assertion.ActionAnswerOracle;
 import studio.goodlabs.kafka.kestrel.domain.identity.ActionRef;
 
 import java.time.Duration;
@@ -34,6 +35,7 @@ final class GroupWireCatalogue {
     private final List<Action> actions=new ArrayList<>();
     private final List<Step> steps=new ArrayList<>();
     private final List<Assertion> assertions=new ArrayList<>();
+    private final ActionAnswers answers=new ActionAnswers();
     private final WireExpectations wire=new WireExpectations();
     private final List<Actor> actors=new ArrayList<>();
     private GroupWireCatalogue(String topic,String group) { this.topic=topic; this.group=group; partition=new TopicPartition(topic,0); }
@@ -150,7 +152,7 @@ final class GroupWireCatalogue {
                     traffic("rediscovered","done",false,List.of(8,8,9),e(8,2,"new",0),e(9,1,"new",0)); offset("baseline",3); offset("rejected-offset",3); offset("final",5); }
                 case 9 -> { fetch(7); checkpoint("done",topology("done"),committed("final"));
                     traffic("rediscovered","done",false,List.of(9),e(9,1,"new",0)); offset("final",7);
-                    actors.add(Actor.consumer("reader",group,false)); actions.add(new Open("reader")); actions.add(new AwaitValues("reader",List.of("r7","r8","r9"),45000,true)); actions.add(new Close("reader")); }
+                    actors.add(Actor.consumer("reader",group,false)); actions.add(new Open("reader")); actions.add(new AwaitValues("reader",List.of("r7","r8","r9"),45000));answers.valuesExactly(ActionRef.legacy(actions.size()),List.of("r7","r8","r9")); actions.add(new Close("reader")); }
                 case 13 -> { op(LEAVE,0); checkpoint("departed",topology("departed"),membership("empty"));
                     traffic("rediscovered","departed",false,List.of(13),e(13,1,"new",0));
                     join(); op(SYNC,0); op(HEARTBEAT,0); checkpoint("done",topology("done"),membership("stable"));
@@ -165,6 +167,7 @@ final class GroupWireCatalogue {
         }
         actions.add(new Close("member")); steps.add(new Step.AwaitWorkload());
         wire.oracle().ifPresent(assertions::add);
+        answers.oracle().ifPresent(assertions::add);
         var scenario=new Scenario(id,new ClusterSpecification(2,List.of(new TopicSpec(topic,1)),KafkaTarget.of(3,7)),Set.of(),steps,assertions,Duration.ofMinutes(4));
         return new Catalogue.Entry(id,"1",description,scenario,parameters,bound,topic,group,List.of(description),Optional.of(PlanBuilder.legacy(topic,actors,actions)));
     }

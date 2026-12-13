@@ -37,7 +37,7 @@ final class LogLifecycleCatalogue {
         }
         actions.add(new Checkpoint("seeded"));
         actions.add(new OpenDirectConsumer("reader",List.of(new DirectPartition(0,0)),ResetPolicy.EARLIEST,0));
-        actions.add(new PollRecords("reader",List.of(new OffsetValue(0,2,"2"),new OffsetValue(0,3,"2"),new OffsetValue(0,4,"3")),0,45000));
+        actions.add(new PollRecords("reader",3,45000));answers.delivered(ActionRef.legacy(actions.size()),List.of(ActionAnswers.at(0,2,"2"),ActionAnswers.at(0,3,"2"),ActionAnswers.at(0,4,"3")));
         actions.add(new NativeListOffset("reader",0,-1,15000));answers.listOffset(ActionRef.legacy(actions.size()),5);
         actions.add(new Close("reader"));actions.add(new Close("writer"));
         steps.add(new Step.StartWorkload());

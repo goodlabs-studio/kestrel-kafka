@@ -5,6 +5,7 @@
 
 package studio.goodlabs.kafka.kestrel.tests.kfake;
 
+import studio.goodlabs.kafka.kestrel.domain.scenario.OperationRequest;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
@@ -54,7 +55,7 @@ class RealKafkaActorExecutorTest {
         var backend = new RealKafkaBackendProvider().create(Map.of("provisioner", "managed"));
         for (var entry : Catalogue.list()) {
             if (entry.actorWorkload().isEmpty()) continue;
-            var blockers = executor.unsupported(entry.definition(), TARGET);
+            var blockers = executor.unsupported(OperationRequest.of(entry.definition()), TARGET);
             if (blockers.isPresent()) { lines.add(entry.id() + "	executor-refused	" + blockers.get()); continue; }
             var scenario = entry.definition().scenario();
             var preflight = backend.preflight(scenario.cluster(), scenario.requiredCapabilities());

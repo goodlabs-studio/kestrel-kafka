@@ -30,7 +30,7 @@ public record ActionAnswerOracle(List<Answer> answers) implements EvidenceAssert
 
     /** The answer the experiment requires of one operation. */
     public sealed interface Answer permits ListOffset, EpochEndOffset, MemberError, OffsetCommit, OffsetFetch, CommitAttempt, ConsumerErrors,
-            Throttle, TopicVerdicts, Metadata, ProduceAttempt, BatchProduce, AllAcknowledged, NoCompletion, OffsetStaged, PipelineQuiet, FeatureLevel, TimedProduce, StableOffset, ResolutionAbort, KeyedDestinations, Observed {
+            Throttle, TopicVerdicts, Metadata, ProduceAttempt, BatchProduce, AllAcknowledged, NoCompletion, OffsetStaged, PipelineQuiet, FeatureLevel, TimedProduce, StableOffset, ResolutionAbort, KeyedDestinations, Polled, TopicDelivery, ValuesReceived, Revocations, AssignmentShares, ExternalValues, ProcessedInput, Observed {
         ActionRef action();
     }
 
@@ -226,6 +226,174 @@ public record ActionAnswerOracle(List<Answer> answers) implements EvidenceAssert
             errors = Set.copyOf(errors);
             if (errors.isEmpty() || errors.stream().anyMatch(e -> e < 0 || e > Short.MAX_VALUE)) throw new IllegalArgumentException("invalid Produce entity obligation");
         }
+    }
+
+    /** One record a poll must have returned: its partition, its offset and its value. */
+    public record DeliveredRecord(int partition, long offset, String value) {
+        public DeliveredRecord {
+            Objects.requireNonNull(value, "value");
+            if (partition < 0 || offset < 0) throw new IllegalArgumentException("invalid delivered record position");
+        }
+    }
+
+    /** Which errors the polls of an observation may have raised: none, only the client's own data-loss notice, or any native error. */
+    public enum PollErrors { STRICT, DATA_LOSS_ONLY, ANY }
+
+    /** What a poll must have returned. */
+    public sealed interface Delivery permits Exact, Prefix, Positions, UnorderedValues, ErrorOnly, Empty, NonEmpty, Contains, Unrestricted {}
+
+    private static List<DeliveredRecord> increasing(List<DeliveredRecord> records) {
+        records = List.copyOf(records);
+        var previous = new java.util.HashMap<Integer, Long>();
+        for (var r : records) {
+            var p = previous.put(r.partition(), r.offset());
+            if (p != null && p >= r.offset()) throw new IllegalArgumentException("delivered offsets must increase per partition");
+        }
+        return records;
+    }
+
+    /** Exactly these records, per partition in order, and no others. */
+    public record Exact(List<DeliveredRecord> records) implements Delivery {
+        public Exact { records = increasing(records); if (records.isEmpty() || records.size() > 4096) throw new IllegalArgumentException("a poll that must return records names them"); }
+    }
+
+    /** These records first, per partition, and any records after them (a consumer that is not asked to stop at the last of them). */
+    public record Prefix(List<DeliveredRecord> records) implements Delivery {
+        public Prefix { records = increasing(records); if (records.isEmpty() || records.size() > 4096) throw new IllegalArgumentException("a poll that must return records names them"); }
+    }
+
+    /** Exactly these positions, per partition in order; the values are not stated. */
+    public record Positions(List<DeliveredRecord> records) implements Delivery {
+        public Positions {
+            records = increasing(records);
+            if (records.isEmpty() || records.size() > 4096 || records.stream().anyMatch(r -> !r.value().isEmpty())) throw new IllegalArgumentException("positions are stated without values");
+        }
+    }
+
+    /** Exactly this set of values at these contiguous offsets from zero on one partition, in any order. */
+    public record UnorderedValues(List<DeliveredRecord> records) implements Delivery {
+        public UnorderedValues {
+            records = increasing(records);
+            if (records.isEmpty() || records.size() > 4096 || records.stream().map(DeliveredRecord::partition).distinct().count() != 1
+                    || records.stream().map(DeliveredRecord::value).distinct().count() != records.size()) throw new IllegalArgumentException("unordered values are one distinct set on one partition");
+            for (int i = 0; i < records.size(); i++) if (records.get(i).offset() != i) throw new IllegalArgumentException("unordered values are contiguous from offset zero");
+        }
+    }
+
+    /** No record, and every error the polls raised carries this Kafka code (and there was at least one). */
+    public record ErrorOnly(int error) implements Delivery {
+        public ErrorOnly { if (error < 1 || error > Short.MAX_VALUE) throw new IllegalArgumentException("invalid poll error code"); }
+    }
+
+    /** No record at all. */
+    public record Empty() implements Delivery {}
+
+    /** At least one record. */
+    public record NonEmpty() implements Delivery {}
+
+    /** A record with this value among those returned. */
+    public record Contains(String value) implements Delivery {
+        public Contains { if (Objects.requireNonNull(value, "value").isEmpty()) throw new IllegalArgumentException("a poll that must contain a value names it"); }
+    }
+
+    /** No requirement on the records (the errors are still judged). */
+    public record Unrestricted() implements Delivery {}
+
+    /**
+     * What a native poll must have returned and which errors its polls may have raised. The request holds neither: it only says when the poll stops and
+     * whether it records the errors it meets.
+     */
+    public record Polled(ActionRef action, Delivery delivery, PollErrors errors) implements Answer {
+        public Polled {
+            Objects.requireNonNull(action, "action");
+            Objects.requireNonNull(delivery, "delivery");
+            Objects.requireNonNull(errors, "errors");
+            if (delivery instanceof ErrorOnly && errors != PollErrors.STRICT) throw new IllegalArgumentException("a poll that must end in one error states that error and no policy");
+        }
+    }
+
+    /** One record of a topic a subscription poll must have returned. */
+    public record TopicDelivered(String topic, int partition, long offset, String value) {
+        public TopicDelivered {
+            Objects.requireNonNull(value, "value");
+            if (Objects.requireNonNull(topic, "topic").isBlank() || partition < 0 || offset < 0) throw new IllegalArgumentException("invalid topic record position");
+        }
+    }
+
+    /** Exactly these records, per topic and partition in order, and no others; the polls may have raised errors only when {@code tolerateErrors}. */
+    public record TopicDelivery(ActionRef action, List<TopicDelivered> records, boolean tolerateErrors) implements Answer {
+        public TopicDelivery {
+            Objects.requireNonNull(action, "action");
+            records = List.copyOf(records);
+            if (records.isEmpty() || records.size() > 4096) throw new IllegalArgumentException("invalid topic poll size");
+            var previous = new java.util.HashMap<TopicPartition, Long>();
+            for (var r : records) {
+                var offset = previous.put(new TopicPartition(r.topic(), r.partition()), r.offset());
+                if (offset != null && offset >= r.offset()) throw new IllegalArgumentException("topic poll offsets must increase per partition");
+            }
+        }
+    }
+
+    /**
+     * The values a group member must have consumed by the time of the observation: exactly {@code values}, in order and with no error, or, when not
+     * {@code exact}, at least these (in any order, with other values and errors permitted).
+     */
+    public record ValuesReceived(ActionRef action, List<String> values, boolean exact) implements Answer {
+        public ValuesReceived {
+            Objects.requireNonNull(action, "action");
+            values = List.copyOf(values);
+            if (values.isEmpty() || values.size() > 4096 || values.stream().anyMatch(Objects::isNull)) throw new IllegalArgumentException("invalid consumed values");
+        }
+    }
+
+    /** A partition a revocation callback must have listed: a fixed one, or the one a plan's partition binding named. */
+    public sealed interface RevokedPartition permits FixedPartition, BoundPartition {}
+
+    public record FixedPartition(int partition) implements RevokedPartition {
+        public FixedPartition { if (partition < 0) throw new IllegalArgumentException("negative partition"); }
+    }
+
+    public record BoundPartition(String name) implements RevokedPartition {
+        public BoundPartition { if (Objects.requireNonNull(name, "name").isBlank()) throw new IllegalArgumentException("blank partition binding"); }
+    }
+
+    /** The revocation callbacks a member must have seen, in observation order (empty callbacks are not callbacks), each as the partitions it listed. */
+    public record Revocations(ActionRef action, List<List<RevokedPartition>> events) implements Answer {
+        public Revocations {
+            Objects.requireNonNull(action, "action");
+            events = events.stream().map(e -> { var copy = List.copyOf(e); if (copy.isEmpty()) throw new IllegalArgumentException("a revocation callback lists partitions"); return copy; }).toList();
+        }
+    }
+
+    /** How many partitions one member must hold. */
+    public record Share(String actor, int count) {
+        public Share { if (Objects.requireNonNull(actor, "actor").isBlank() || count < 1 || count > 256) throw new IllegalArgumentException("invalid assignment share"); }
+    }
+
+    /** The ownership the group must have reached: each member holds exactly its share, and together they hold exactly these partitions, with none held twice. */
+    public record AssignmentShares(ActionRef action, List<Share> shares, List<Integer> partitions) implements Answer {
+        public AssignmentShares {
+            Objects.requireNonNull(action, "action");
+            shares = List.copyOf(shares);
+            partitions = List.copyOf(partitions);
+            if (shares.isEmpty() || shares.stream().map(Share::actor).distinct().count() != shares.size() || partitions.stream().anyMatch(p -> p < 0)
+                    || new HashSet<>(partitions).size() != partitions.size() || shares.stream().mapToInt(Share::count).sum() != partitions.size())
+                throw new IllegalArgumentException("invalid assignment ownership");
+        }
+    }
+
+    /** The values an external consumer must have read, exactly and in order (none for a producer). */
+    public record ExternalValues(ActionRef action, List<String> values) implements Answer {
+        public ExternalValues {
+            Objects.requireNonNull(action, "action");
+            values = List.copyOf(values);
+            if (values.size() > 256 || values.stream().anyMatch(v -> !v.matches("[A-Za-z0-9_.:-]{1,256}"))) throw new IllegalArgumentException("external text records are bounded single tokens");
+        }
+    }
+
+    /** The value of the record a group member must have consumed inside its transaction. */
+    public record ProcessedInput(ActionRef action, String input) implements Answer {
+        public ProcessedInput { Objects.requireNonNull(action, "action"); Objects.requireNonNull(input, "input"); }
     }
 
     /**
@@ -429,6 +597,74 @@ public record ActionAnswerOracle(List<Answer> answers) implements EvidenceAssert
             for (var p : a.partitions()) if (!reached.contains(p)) return "the acknowledged keyed records never reached partition " + p + " (reached " + new java.util.TreeSet<>(reached) + ")";
             return null;
         }
+        if (answer instanceof Polled a) {
+            var seen = evidence.workload(NativeConsumerReport.class).receipts().stream().filter(r -> r.action().equals(id) && r instanceof NativeConsumerReport.Poll)
+                    .map(NativeConsumerReport.Poll.class::cast).findFirst().orElseThrow(() -> missing(answer, "poll"));
+            return pollViolation(a, seen);
+        }
+        if (answer instanceof TopicDelivery a) {
+            var seen = evidence.workload(NativeConsumerReport.class).receipts().stream().filter(r -> r.action().equals(id) && r instanceof NativeConsumerReport.TopicPoll)
+                    .map(NativeConsumerReport.TopicPoll.class::cast).findFirst().orElseThrow(() -> missing(answer, "subscription poll"));
+            if (!a.tolerateErrors() && !seen.errors().isEmpty()) return "the poll raised " + seen.errors().size() + " error(s), where none was permitted";
+            var want = new java.util.LinkedHashMap<TopicPartition, List<NativeConsumerReport.TopicRecord>>();
+            for (var r : a.records()) want.computeIfAbsent(new TopicPartition(r.topic(), r.partition()), k -> new ArrayList<>()).add(new NativeConsumerReport.TopicRecord(r.topic(), r.partition(), r.offset(), r.value()));
+            var got = new java.util.LinkedHashMap<TopicPartition, List<NativeConsumerReport.TopicRecord>>();
+            for (var r : seen.records()) got.computeIfAbsent(new TopicPartition(r.topic(), r.partition()), k -> new ArrayList<>()).add(r);
+            if (seen.records().size() != a.records().size() || !want.equals(got)) return "the poll returned " + seen.records().size() + " record(s) that differ from the required " + a.records().size() + " (per topic and partition, in order)";
+            return null;
+        }
+        if (answer instanceof ValuesReceived a) {
+            var seen = evidence.workload(ControlLaneReport.class).receipts().stream().filter(r -> r.action().equals(id) && r instanceof ControlLaneReport.Values)
+                    .map(ControlLaneReport.Values.class::cast).findFirst().orElseThrow(() -> missing(answer, "consumed values"));
+            if (a.exact()) {
+                if (!seen.values().equals(a.values())) return "the member consumed " + seen.values() + ", not exactly the required " + a.values();
+                return seen.errors().isEmpty() ? null : "the member reported consumer error(s) " + seen.errors() + ", where none was permitted";
+            }
+            return seen.values().containsAll(a.values()) ? null : "the member consumed " + seen.values() + ", without all of the required " + a.values();
+        }
+        if (answer instanceof Revocations a) {
+            var receipts = evidence.workload(ControlLaneReport.class).receipts();
+            var seen = receipts.stream().filter(r -> r.action().equals(id) && r instanceof ControlLaneReport.Revocations)
+                    .map(ControlLaneReport.Revocations.class::cast).findFirst().orElseThrow(() -> missing(answer, "revocation callbacks"));
+            var required = new ArrayList<List<Integer>>();
+            for (var event : a.events()) {
+                var resolved = new ArrayList<Integer>();
+                for (var p : event) {
+                    if (p instanceof FixedPartition f) resolved.add(f.partition());
+                    else {
+                        var bound = receipts.stream().filter(r -> r instanceof ControlLaneReport.PartitionBinding b && b.name().equals(((BoundPartition) p).name()))
+                                .map(ControlLaneReport.PartitionBinding.class::cast).findFirst().orElseThrow(() -> missing(answer, "binding of partition " + ((BoundPartition) p).name()));
+                        resolved.add(bound.owned().get(0));
+                    }
+                }
+                required.add(resolved.stream().sorted().toList());
+            }
+            return required.equals(seen.events()) ? null : "the revocation callbacks were " + seen.events() + ", not the required " + required;
+        }
+        if (answer instanceof AssignmentShares a) {
+            var seen = evidence.workload(ControlLaneReport.class).receipts().stream().filter(r -> r.action().equals(id) && r instanceof ControlLaneReport.Assignment)
+                    .map(ControlLaneReport.Assignment.class::cast).findFirst().orElseThrow(() -> missing(answer, "assignment"));
+            var expected = new java.util.HashMap<String, Integer>();
+            for (var share : a.shares()) expected.put(share.actor(), share.count());
+            var held = new HashSet<Integer>();
+            for (var member : seen.members()) {
+                var count = expected.remove(member.actor());
+                if (count == null) return "member " + member.actor() + " held partitions, but the definition states no share for it";
+                if (count != member.partitions().size()) return "member " + member.actor() + " held " + member.partitions().size() + " partition(s), not the required " + count;
+                for (var p : member.partitions()) if (!held.add(p)) return "partition " + p + " was held by more than one member";
+            }
+            if (!expected.isEmpty()) return "no assignment was reported for member(s) " + new java.util.TreeSet<>(expected.keySet());
+            return held.equals(new HashSet<>(a.partitions())) ? null : "the members held partitions " + new java.util.TreeSet<>(held) + ", not exactly the required " + new java.util.TreeSet<>(a.partitions());
+        }
+        if (answer instanceof ExternalValues a) {
+            var seen = evidence.workload(ExternalNativeReport.class).receipts().stream().filter(r -> r.action().equals(id)).findFirst().orElseThrow(() -> missing(answer, "external readback"));
+            return seen.values().equals(a.values()) ? null : "the external client read " + seen.values() + ", not exactly the required " + a.values();
+        }
+        if (answer instanceof ProcessedInput a) {
+            var seen = evidence.workload(ControlLaneReport.class).receipts().stream().filter(r -> r.action().equals(id) && r instanceof ControlLaneReport.Processed)
+                    .map(ControlLaneReport.Processed.class::cast).findFirst().orElseThrow(() -> missing(answer, "processed record"));
+            return seen.input().equals(a.input()) ? null : "the member consumed " + seen.input() + ", not the required " + a.input();
+        }
         var a = (BatchProduce) answer;
         var seen = evidence.workload(BatchProduceReport.class).receipts().stream().filter(r -> r.action().equals(id)).findFirst().orElseThrow(() -> missing(answer, "batched Produce answer"));
         if (seen.errors().size() != a.entities().size()) return "the answer carried " + seen.errors().size() + " entity error(s), not the required " + a.entities().size();
@@ -436,6 +672,59 @@ public record ActionAnswerOracle(List<Answer> answers) implements EvidenceAssert
             var got = seen.errors().get(entity.entity());
             if (got == null) return "the answer carried no error for " + entity.entity();
             if (!entity.errors().contains(got)) return "entity " + entity.entity() + " was answered error " + got + ", not one of the required " + new java.util.TreeSet<>(entity.errors());
+        }
+        return null;
+    }
+
+    /** Whether the errors a poll raised are within the policy: none, only the client's data-loss notice (code -2), or any native error. */
+    public static boolean allowedErrors(PollErrors policy, List<String> errors, List<Integer> codes) {
+        return errors.size() <= 4096 && errors.size() == codes.size() && errors.stream().noneMatch(String::isBlank) && switch (policy) {
+            case STRICT -> errors.isEmpty();
+            case DATA_LOSS_ONLY -> codes.stream().allMatch(c -> c == -2);
+            case ANY -> codes.stream().allMatch(c -> c == -2 || c == -1 || c > 0 && c <= Short.MAX_VALUE);
+        };
+    }
+
+    private static java.util.Map<Integer, List<NativeConsumerReport.Record>> byPartition(List<NativeConsumerReport.Record> records) {
+        var grouped = new java.util.TreeMap<Integer, List<NativeConsumerReport.Record>>();
+        for (var r : records) grouped.computeIfAbsent(r.partition(), k -> new ArrayList<>()).add(r);
+        return grouped;
+    }
+
+    private static List<NativeConsumerReport.Record> asRecords(List<DeliveredRecord> records) {
+        return records.stream().map(r -> new NativeConsumerReport.Record(r.partition(), r.offset(), r.value())).toList();
+    }
+
+    /** The violation of a poll statement by the poll receipt, or null. */
+    private static String pollViolation(Polled a, NativeConsumerReport.Poll seen) {
+        var delivery = a.delivery();
+        if (delivery instanceof ErrorOnly e) {
+            boolean held = seen.records().isEmpty() && !seen.errors().isEmpty() && seen.kafkaCodes().size() == seen.errors().size() && seen.kafkaCodes().stream().allMatch(c -> c == e.error());
+            return held ? null : "the poll was required to end in Kafka error " + e.error() + " with no records, and observed errors " + seen.errors() + " with codes " + seen.kafkaCodes() + " and " + seen.records().size() + " record(s)";
+        }
+        if (!allowedErrors(a.errors(), seen.errors(), seen.kafkaCodes())) return "the poll raised errors " + seen.errors() + " (codes " + seen.kafkaCodes() + "), which the required policy " + a.errors() + " does not permit";
+        if (delivery instanceof Unrestricted) return null;
+        if (delivery instanceof Empty) return seen.records().isEmpty() ? null : "the poll returned " + seen.records().size() + " record(s), where none was required";
+        if (delivery instanceof NonEmpty) return seen.records().isEmpty() ? "the poll returned no record, where one was required" : null;
+        if (delivery instanceof Contains c) return seen.records().stream().anyMatch(r -> r.value().equals(c.value())) ? null : "the poll did not return a record with the required value " + c.value();
+        var required = delivery instanceof Exact x ? x.records() : delivery instanceof Prefix x ? x.records() : delivery instanceof Positions x ? x.records() : ((UnorderedValues) delivery).records();
+        boolean prefix = delivery instanceof Prefix;
+        if (!prefix && seen.records().size() != required.size()) return "the poll returned " + seen.records().size() + " record(s), not the required " + required.size();
+        var want = byPartition(asRecords(required));
+        var got = byPartition(seen.records());
+        if (!want.keySet().equals(got.keySet())) return "the poll returned records of partitions " + got.keySet() + ", not the required " + want.keySet();
+        for (var entry : want.entrySet()) {
+            var expected = entry.getValue();
+            var actual = got.get(entry.getKey());
+            if (delivery instanceof Positions || delivery instanceof UnorderedValues) {
+                if (actual.size() != expected.size()) return "partition " + entry.getKey() + " returned " + actual.size() + " record(s), not the required " + expected.size();
+                for (int j = 0; j < actual.size(); j++) if (actual.get(j).offset() != expected.get(j).offset()) return "partition " + entry.getKey() + " returned offset " + actual.get(j).offset() + " where " + expected.get(j).offset() + " was required";
+                if (delivery instanceof UnorderedValues && !new HashSet<>(expected.stream().map(NativeConsumerReport.Record::value).toList()).equals(new HashSet<>(actual.stream().map(NativeConsumerReport.Record::value).toList())))
+                    return "the values of partition " + entry.getKey() + " differ from the required set";
+            } else if (prefix) {
+                if (actual.size() < expected.size() || !actual.subList(0, expected.size()).equals(expected)) return "partition " + entry.getKey() + " did not begin with the required records";
+                for (int j = 1; j < actual.size(); j++) if (actual.get(j).offset() <= actual.get(j - 1).offset()) return "partition " + entry.getKey() + " returned offsets that do not increase";
+            } else if (!actual.equals(expected)) return "partition " + entry.getKey() + " returned " + actual + ", not the required " + expected + " (records and per-partition order)";
         }
         return null;
     }

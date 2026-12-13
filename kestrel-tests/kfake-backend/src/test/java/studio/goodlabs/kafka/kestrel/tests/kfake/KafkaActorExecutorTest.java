@@ -5,6 +5,7 @@
 
 package studio.goodlabs.kafka.kestrel.tests.kfake;
 
+import studio.goodlabs.kafka.kestrel.domain.scenario.OperationRequest;
 import studio.goodlabs.kafka.kestrel.domain.identity.ActionId;
 import java.time.Duration;
 import java.util.List;
@@ -126,7 +127,7 @@ class KafkaActorExecutorTest {
         return new studio.goodlabs.kafka.kestrel.api.OperationBinding() {
             @Override public Capabilities capabilities() { return real.capabilities(); }
             @Override public studio.goodlabs.kafka.kestrel.domain.compatibility.ClientProfile clientProfile() { return real.clientProfile(); }
-            @Override public java.util.Optional<String> unsupported(studio.goodlabs.kafka.kestrel.domain.scenario.PortableScenario d, ExecutionTarget t) { return real.unsupported(d, t); }
+            @Override public java.util.Optional<String> unsupported(OperationRequest d, ExecutionTarget t) { return real.unsupported(d, t); }
             @Override public Session open(studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload plan, studio.goodlabs.kafka.kestrel.domain.cluster.BootstrapEndpoints endpoints, BindingContext context) throws Exception {
                 var session = real.open(plan, endpoints, context);
                 return new Session() {
@@ -166,6 +167,6 @@ class KafkaActorExecutorTest {
 
     private static void assertAdmitted(String id) {
         var definition = Catalogue.list().stream().filter(e -> e.id().equals(id)).findFirst().orElseThrow().definition();
-        assertThat(new KafkaActorExecutor().unsupported(definition, ExecutionTarget.of("kfake"))).isEmpty();
+        assertThat(new KafkaActorExecutor().unsupported(OperationRequest.of(definition), ExecutionTarget.of("kfake"))).isEmpty();
     }
 }

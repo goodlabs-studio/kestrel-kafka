@@ -5,6 +5,7 @@
 
 package studio.goodlabs.kafka.kestrel.tests.kfake;
 
+import studio.goodlabs.kafka.kestrel.domain.scenario.OperationRequest;
 import studio.goodlabs.kafka.kestrel.domain.identity.ActionId;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -97,12 +98,12 @@ class ManagedQualificationTest {
     }
 
     /** The real executor with its reports changed and its admission replaced: how a provider can admit a plan and then not deliver. */
-    private static OperationBinding wrapping(UnaryOperator<List<WorkloadObservations>> reports, BiFunction<OperationBinding, PortableScenario, Optional<String>> admission) {
+    private static OperationBinding wrapping(UnaryOperator<List<WorkloadObservations>> reports, BiFunction<OperationBinding, OperationRequest, Optional<String>> admission) {
         var real = new KafkaActorExecutor();
         return new OperationBinding() {
             @Override public ClientProfile clientProfile() { return real.clientProfile(); }
             @Override public Capabilities capabilities() { return real.capabilities(); }
-            @Override public Optional<String> unsupported(PortableScenario d, ExecutionTarget t) { return admission.apply(real, d); }
+            @Override public Optional<String> unsupported(OperationRequest d, ExecutionTarget t) { return admission.apply(real, d); }
             @Override public Session open(ActorWorkload plan, BootstrapEndpoints endpoints, BindingContext context) throws Exception {
                 var session = real.open(plan, endpoints, context);
                 return new Session() {
