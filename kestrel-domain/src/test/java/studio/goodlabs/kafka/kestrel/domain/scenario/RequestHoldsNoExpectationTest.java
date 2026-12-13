@@ -24,21 +24,15 @@ import org.junit.jupiter.api.Test;
 class RequestHoldsNoExpectationTest {
     static final Pattern STATES_AN_ANSWER = Pattern.compile("expected.*|errors?|outcome|requiredToken|requireRecords|requireNewIdentity|requiredReplicas|requiredOfflineReplicas|absentBrokers");
 
-    /**
-     * The components of the data reads that state the records, values or offsets the read must have returned: a read is a request (which isolation, which topic and
-     * partition, how much to read before it stops) and the records it returned are the receipt, so what they must be is the definition's read assertion.
-     */
-    private static final Set<String> STATES_THE_RECORDS_READ = Set.of("Readback.records", "TopicRead.records", "ReadTopics.topics", "ReadValuesWindow.values", "ReadValuesWindow.optionalValues");
-
     /** Records of {@link ActorWorkload} that still state what their answer must be in the request: slated for the remaining S21 families. */
-    private static final Set<String> NOT_YET_SEPARATED = Set.of("PollRecords", "Readback", "TopicRead", "ReadTopics", "ReadValuesWindow");
+    private static final Set<String> NOT_YET_SEPARATED = Set.of("PollRecords");
 
     private static Set<String> carriers() {
         var found = new TreeSet<String>();
         for (var type : ActorWorkload.class.getDeclaredClasses()) {
             if (!type.isRecord()) continue;
             for (RecordComponent component : type.getRecordComponents()) {
-                if (STATES_AN_ANSWER.matcher(component.getName()).matches() || STATES_THE_RECORDS_READ.contains(type.getSimpleName() + "." + component.getName())) found.add(type.getSimpleName());
+                if (STATES_AN_ANSWER.matcher(component.getName()).matches()) found.add(type.getSimpleName());
             }
         }
         return found;

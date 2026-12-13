@@ -1495,20 +1495,20 @@ public final class KafkaActorSession implements OperationBinding.Session {
      * is the engine's judgment of that report, not this session's, so a wrong or missing record is a failed read and not an executor fault.
      */
     private void readback(ActionId ordinal, Readback a) throws Exception {
-        var seen = readPrefix(Map.of(plan.topic(), a.records()), a.isolation(), new Deadline(30_000));
+        var seen = readPrefix(Map.of(plan.topic(), a.extent()), a.isolation(), new Deadline(30_000));
         actorReads.add(new ActorReadReport.Read(ordinal, ActorReadReport.Kind.READBACK, a.isolation(), 0, seen));
     }
     /** A fresh native subscriber reads the declared per-partition prefix of every declared topic, in the declared isolation. */
     private void readTopics(ActionId ordinal, ReadTopics a) throws Exception {
         var deadline = new Deadline(a.timeoutMillis()); // one budget for the action, however many topics it reads
         var seen = new ArrayList<ActorReadReport.ObservedRecord>();
-        for (var topic : a.topics()) seen.addAll(readPrefix(Map.of(topic.topic(), topic.records()), a.isolation(), deadline));
+        for (var topic : a.topics()) seen.addAll(readPrefix(Map.of(topic.topic(), topic.extent()), a.isolation(), deadline));
         actorReads.add(new ActorReadReport.Read(ordinal, ActorReadReport.Kind.READ_TOPICS, a.isolation(), 0, seen));
     }
-    private List<ActorReadReport.ObservedRecord> readPrefix(Map<String,List<studio.goodlabs.kafka.kestrel.domain.scenario.Catalogue.ExpectedRecord>> declared,
+    private List<ActorReadReport.ObservedRecord> readPrefix(Map<String,List<ReadExtent>> declared,
             ReadIsolation isolation, Deadline deadline) throws Exception {
         var wanted = new LinkedHashMap<TopicPartition,Integer>();
-        for (var topic : declared.entrySet()) for (var record : topic.getValue()) wanted.merge(tp(topic.getKey(),record.partition()),1,Integer::sum);
+        for (var topic : declared.entrySet()) for (var extent : topic.getValue()) wanted.merge(tp(topic.getKey(),extent.partition()),extent.records(),Integer::sum);
         var got = new LinkedHashMap<TopicPartition,Integer>();
         var seen = new ArrayList<ActorReadReport.ObservedRecord>();
         var client = consumer("readback",isolation,ResetPolicy.EARLIEST,0,0);
@@ -1553,7 +1553,7 @@ public final class KafkaActorSession implements OperationBinding.Session {
     private void window(ReadValuesWindow a) throws Exception {
         String topic = a.topic().isEmpty() ? plan.topic() : a.topic();
         var entity = tp(topic,a.partition());
-        var got = new ArrayList<String>(); var seen = new HashSet<String>();
+        var got = new ArrayList<String>(); var seen = new HashSet<String>(); long started = System.nanoTime();
         var client = consumer("read-window",a.isolation(),ResetPolicy.EARLIEST,0,0);
         try {
             client.assign(List.of(entity)); client.seek(entity,0);
@@ -1563,17 +1563,13 @@ public final class KafkaActorSession implements OperationBinding.Session {
                 long remaining = deadline.left(); if (remaining == 0) break;
                 for (var record : client.poll(Duration.ofNanos(remaining))) {
                     require(topic.equals(record.topic()) && a.partition() == record.partition(), "foreign read-window entity");
-                    var value = text(record.value());
-                    require(seen.add(value) && got.size() < MAX_RECORDS, "duplicate or excessive window record");
-                    got.add(value);
+                    require(got.size() < MAX_RECORDS, "excessive window records");
+                    got.add(text(record.value()));
                 }
-                var required = got.stream().filter(v -> !a.optionalValues().contains(v)).toList();
-                require(required.size() <= a.values().size() && required.equals(a.values().subList(0,required.size())), "unexpected window values");
             }
             interrupted();
-            require(got.stream().filter(v -> !a.optionalValues().contains(v)).toList().equals(a.values()), "missing required window values");
             if (!a.logWitness().isEmpty()) reads.add(new NamedLogReadReport.Read(a.logWitness(),
-                    new studio.goodlabs.kafka.kestrel.domain.kafka.TopicPartition(topic,a.partition()),a.isolation(),got));
+                    new studio.goodlabs.kafka.kestrel.domain.kafka.TopicPartition(topic,a.partition()),a.isolation(),TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started),got));
         } finally { closeConsumer(client,CLOSE); }
     }
     @Override public void execute(ActionId ordinal, Action action) throws Exception {

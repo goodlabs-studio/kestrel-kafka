@@ -21,6 +21,7 @@ final class OutstandingRequestCatalogue {
     private static final Fragment.Parameter TOPIC=Fragment.Parameter.string("topic","[A-Za-z][A-Za-z0-9_-]{0,63}",Optional.of("orders"));
     private final String topic,group;private final TopicPartition partition;
     private final WireExpectations wire=new WireExpectations();private final ActionAnswers answers=new ActionAnswers();private final List<Actor> actors=new ArrayList<>();private final List<Action> actions=new ArrayList<>();private final List<Step> steps=new ArrayList<>();private final List<Assertion> assertions=new ArrayList<>();
+    private final ReadExpectations reads=new ReadExpectations();
     private OutstandingRequestCatalogue(String topic){this.topic=topic;group=topic+"-group";partition=new TopicPartition(topic,0);}
     static Catalogue.Entry instantiate(String id,Map<String,String> args){var c=new OutstandingRequestCatalogue(Fragment.binding(List.of(TOPIC),args).apply("${topic}"));return id.equals(RAW)?c.raw():c.member(id);}
     private Catalogue.Entry member(String id){
@@ -61,7 +62,7 @@ final class OutstandingRequestCatalogue {
         actions.add(new StartRawProduce("writer",0,"A",2000,5000));int ordinal=actions.size();at("disconnect",true,new Step.AwaitFaultApplied(rule,Duration.ofSeconds(30)));
         actions.add(new AwaitRawProduce("writer",ActionRef.legacy(ordinal),7,10000));at("completed",false,offset("completed"));
         actions.add(new Produce("writer",List.of(record("B")),20000));actions.add(new CheckRawConnection("writer",ActionRef.legacy(ordinal)));actions.add(new Close("writer"));at("recovered",false,offset("after"));
-        actions.add(new ReadValuesWindow(0,ReadIsolation.READ_UNCOMMITTED,List.of("prime","B"),20000,Set.of("A"),"final-log"));at("log",false,new Step.Witness("final-log",StateRequest.unordered(new StateQuery.LogRead(partition,8,ReadIsolation.READ_UNCOMMITTED)),Step.WitnessTiming.WHEN_REACHED));steps.add(new Step.AwaitWorkload());
+        actions.add(new ReadValuesWindow(0,ReadIsolation.READ_UNCOMMITTED,20000,"final-log"));at("log",false,new Step.Witness("final-log",StateRequest.unordered(new StateQuery.LogRead(partition,8,ReadIsolation.READ_UNCOMMITTED)),Step.WitnessTiming.WHEN_REACHED));steps.add(new Step.AwaitWorkload());
         assertions.add(new RawDisconnectOracle(rule,"writer",ActionRef.legacy(ordinal),partition,"before","completed","after",7,5000));assertions.add(new LogValuesOracle("final-log",partition,List.of("prime","B"),Set.of("A")));
         return entry(RAW,"The primed native producer's outstanding raw Produce completes with REQUEST_TIMED_OUT or a corroborated peer close within five seconds of starting; a successor on a fresh backend connection succeeds, without claiming the ambiguous record's durability.",1,120);
     }
@@ -74,5 +75,6 @@ final class OutstandingRequestCatalogue {
     private Step.Witness topology(String name){return witness(name,new StateQuery.Topology(Set.of(topic),Set.of(group)));}
     private Step.Witness offset(String name){return witness(name,new StateQuery.PartitionOffsets(Set.of(partition)));}
     private Step.Witness witness(String name,StateQuery query){return new Step.Witness(name,new StateRequest(query,ConsistencyGuarantee.AT_LEAST_FRONTIER),Step.WitnessTiming.WHEN_REACHED);}
-    private Catalogue.Entry entry(String id,String description,int brokers,int seconds){wire.oracle().ifPresent(assertions::add);answers.oracle().ifPresent(assertions::add);var scenario=new Scenario(id,new ClusterSpecification(brokers,List.of(new TopicSpec(topic,1)),(id.equals(RAW)?KafkaTarget.of(4,1):KafkaTarget.of(3,7))),Set.of(),steps,assertions,Duration.ofSeconds(seconds));return new Catalogue.Entry(id,"1",description,scenario,List.of(TOPIC),Map.of("topic",topic),topic,id.equals(RAW)?"":group,List.of(description),Optional.of(PlanBuilder.legacy(topic,actors,actions)));}
+    private Catalogue.Entry entry(String id,String description,int brokers,int seconds){reads.oracle(topic).ifPresent(assertions::add);
+wire.oracle().ifPresent(assertions::add);answers.oracle().ifPresent(assertions::add);var scenario=new Scenario(id,new ClusterSpecification(brokers,List.of(new TopicSpec(topic,1)),(id.equals(RAW)?KafkaTarget.of(4,1):KafkaTarget.of(3,7))),Set.of(),steps,assertions,Duration.ofSeconds(seconds));return new Catalogue.Entry(id,"1",description,scenario,List.of(TOPIC),Map.of("topic",topic),topic,id.equals(RAW)?"":group,List.of(description),Optional.of(PlanBuilder.legacy(topic,actors,actions)));}
 }

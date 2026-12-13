@@ -223,9 +223,11 @@ final class ExternalRunCases {
         var spec=new ClusterSpecification(1,List.of(new TopicSpec("plain",2)),KafkaTarget.of(4,1));
         var steps=List.<Step>of(new Step.StartWorkload(),new Step.AwaitWorkload());
         var plan=PlanBuilder.legacy("plain",List.of(Actor.wire("wire")),List.of(new Open("wire"),
-                new Readback(studio.goodlabs.kafka.kestrel.domain.state.ReadIsolation.READ_COMMITTED,List.of(new Catalogue.ExpectedRecord(0,0,null,"a"),new Catalogue.ExpectedRecord(1,0,"",""))),
+                new Readback(studio.goodlabs.kafka.kestrel.domain.state.ReadIsolation.READ_COMMITTED,List.of(new ActorWorkload.ReadExtent(0,1),new ActorWorkload.ReadExtent(1,1))),
                 new NoCommittedRecords(1,50),new Close("wire")));
-        var scenario=new Scenario("external-reads",spec,Set.of(),steps,List.of(ActorReadAdmission.oracle(plan).orElseThrow()),Duration.ofSeconds(20));
+        var scenario=new Scenario("external-reads",spec,Set.of(),steps,List.of(new studio.goodlabs.kafka.kestrel.domain.scenario.ReadExpectations()
+                .readback(ActionRef.legacy(2),studio.goodlabs.kafka.kestrel.domain.state.ReadIsolation.READ_COMMITTED,List.of(new Catalogue.ExpectedRecord(0,0,null,"a"),new Catalogue.ExpectedRecord(1,0,"","")))
+                .nothingCommitted(ActionRef.legacy(3),studio.goodlabs.kafka.kestrel.domain.identity.TopicRef.primary(),1).oracle("plain").orElseThrow()),Duration.ofSeconds(20));
         return new PortableScenario(scenario, new WorkloadContract.ActorPlan(plan));
     }
     private static ExternalRun.Actors reads(ActorReadReport.Read... reads){

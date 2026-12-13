@@ -27,6 +27,7 @@ final class MetadataContinuationCatalogue {
     private final List<Step> steps=new ArrayList<>();
     private final List<Assertion> assertions=new ArrayList<>();
     private final ActionAnswers answers=new ActionAnswers();
+    private final ReadExpectations reads=new ReadExpectations();
     private MetadataContinuationCatalogue(String topic){this.topic=topic;p=new TopicPartition(topic,0);}
     static Catalogue.Entry instantiate(String id,Map<String,String> args){return new MetadataContinuationCatalogue(Fragment.binding(List.of(TOPIC),args).apply("${topic}")).build(id);}
     /** A directory patch changes answers, not the backend's independently witnessed topology. */
@@ -41,11 +42,12 @@ final class MetadataContinuationCatalogue {
         steps.add(new Step.AwaitFaultApplied(md,Duration.ofSeconds(10)));directoryWrite(topic,"a-during");
         boundary("restore",false,directoryTopology("topology-during",other),directoryOffsets("during",q),new Step.DisarmFault(md));
         actions.add(new WireMetadata("wire",other,12,15000));answers.metadata(ActionRef.legacy(actions.size()),0,List.of(new ActionAnswerOracle.MetadataPartition(0,0,OptionalInt.of(1),List.of(),List.of())),List.of());directoryWrite(other,"b-after");actions.add(new Close("writer"));actions.add(new Close("wire"));
-        actions.add(new ReadValuesWindow(0,ReadIsolation.READ_UNCOMMITTED,List.of("a-before","a-during"),20000,Set.of(),"healthy-log",topic));actions.add(new ReadValuesWindow(0,ReadIsolation.READ_UNCOMMITTED,List.of("b-before","b-after"),20000,Set.of(),"omitted-log",other));
+        actions.add(new ReadValuesWindow(0,ReadIsolation.READ_UNCOMMITTED,20000,"healthy-log",topic));actions.add(new ReadValuesWindow(0,ReadIsolation.READ_UNCOMMITTED,20000,"omitted-log",other));
         boundary("done",false,directoryTopology("topology-after",other),directoryOffsets("after",q),new Step.Witness("healthy-log",StateRequest.unordered(new StateQuery.LogRead(p,8,ReadIsolation.READ_UNCOMMITTED)),Step.WitnessTiming.WHEN_REACHED),new Step.Witness("omitted-log",StateRequest.unordered(new StateQuery.LogRead(q,8,ReadIsolation.READ_UNCOMMITTED)),Step.WitnessTiming.WHEN_REACHED));steps.add(new Step.AwaitWorkload());
         var inv=new ArrayList<StateInvariant>();for(String w:List.of("topology-before","topology-during","topology-after")){inv.add(new StateInvariant.LeaderIs(w,p,0));inv.add(new StateInvariant.LeaderIs(w,q,1));}inv.add(new StateInvariant.TopicIdentityUnchanged("topology-before","topology-after",topic));inv.add(new StateInvariant.TopicIdentityUnchanged("topology-before","topology-after",other));inv.add(new StateInvariant.EndOffset("during",p,Comparison.EXACTLY,2));inv.add(new StateInvariant.EndOffset("during",q,Comparison.EXACTLY,1));inv.add(new StateInvariant.EndOffset("after",q,Comparison.EXACTLY,2));
         assertions.add(new StateInvariantOracle("directory omission leaves actual topology and healthy writes intact",inv));assertions.add(new PartitionTrafficOracle(KafkaApiKey.of(0),p,"before","during",1,Integer.MAX_VALUE,OptionalInt.of(0),true,Set.of(0)));assertions.add(new PartitionTrafficOracle(KafkaApiKey.of(0),q,"during","after",1,Integer.MAX_VALUE,OptionalInt.of(1),true,Set.of(0)));assertions.add(new LogValuesOracle("healthy-log",p,List.of("a-before","a-during"),Set.of()));assertions.add(new LogValuesOracle("omitted-log",q,List.of("b-before","b-after"),Set.of()));
         String description="Three exact Metadata v12 responses omit a broker and advertise its partition without a leader. The same plain native producer writes to the healthy topic while the persistent response patch is armed, then writes to the omitted broker's topic after withdrawal. Independent unchanged leaders and exact logs distinguish directory omission from actual broker retirement.";
+        reads.oracle(topic).ifPresent(assertions::add);
         answers.oracle().ifPresent(assertions::add);
         var scenario=new Scenario(DIRECTORY,new ClusterSpecification(2,List.of(new TopicSpec(topic,1),new TopicSpec(other,1)),KafkaTarget.of(3,7)),Set.of(),steps,assertions,Duration.ofMinutes(7));return new Catalogue.Entry(DIRECTORY,"1",description,scenario,List.of(TOPIC),Map.of("topic",topic),topic,"",List.of(description),Optional.of(PlanBuilder.legacy(topic,actors,actions)));
     }
@@ -121,7 +123,7 @@ final class MetadataContinuationCatalogue {
             actions.add(new AwaitAcks("writer",60000));
             boundary("retried",false,offsets("retried"));
             write("fresh","after-release",20000);actions.add(new Close("fresh"));
-            actions.add(new Readback(List.of(new Catalogue.ExpectedRecord(0,0,null,"warm"),new Catalogue.ExpectedRecord(0,1,null,"learn-new-leader"),new Catalogue.ExpectedRecord(0,2,null,"stale-victim"),new Catalogue.ExpectedRecord(0,3,null,"after-release"))));
+            actions.add(new Readback(studio.goodlabs.kafka.kestrel.domain.state.ReadIsolation.READ_UNCOMMITTED,ActorWorkload.ReadExtent.of(List.of(new Catalogue.ExpectedRecord(0,0,null,"warm"),new Catalogue.ExpectedRecord(0,1,null,"learn-new-leader"),new Catalogue.ExpectedRecord(0,2,null,"stale-victim"),new Catalogue.ExpectedRecord(0,3,null,"after-release")))));reads.readback(ActionRef.legacy(actions.size()),studio.goodlabs.kafka.kestrel.domain.state.ReadIsolation.READ_UNCOMMITTED,List.of(new Catalogue.ExpectedRecord(0,0,null,"warm"),new Catalogue.ExpectedRecord(0,1,null,"learn-new-leader"),new Catalogue.ExpectedRecord(0,2,null,"stale-victim"),new Catalogue.ExpectedRecord(0,3,null,"after-release")));
             boundary("done",false,offsets("done"),topology("final-leader"));
             assertions.add(new FaultAppliedAssertion(hold,1));
             assertions.add(new StateInvariantOracle("victim is unapplied until the stale answer is released",List.of(new StateInvariant.EndOffset("held",p,Comparison.EXACTLY,1),new StateInvariant.EndOffset("learned",p,Comparison.EXACTLY,2),new StateInvariant.LeaderIs("final-leader",p,1))));
@@ -149,6 +151,7 @@ final class MetadataContinuationCatalogue {
         steps.add(new Step.Witness("durable",new StateRequest(new StateQuery.LogRead(p,16,ReadIsolation.READ_UNCOMMITTED),ConsistencyGuarantee.UNORDERED),Step.WitnessTiming.AFTER_WORKLOAD));
         List<String> values=id.equals(ELECTION)?List.of("prime","after-election"):id.equals(OFFLINE)?List.of("before","during-0","during-1","during-2"):id.equals(STALE)?List.of("warm","learn-new-leader","stale-victim","after-release"):id.equals(OFFSET)?List.of("old0","old1","old2","new"):List.of("r0","r1");
         assertions.add(new LogValuesOracle("durable",p,values,Set.of()));
+        reads.oracle(topic).ifPresent(assertions::add);
         answers.oracle().ifPresent(assertions::add);
         var scenario=new Scenario(id,new ClusterSpecification(2,List.of(new TopicSpec(topic,1)),KafkaTarget.of(3,7)),Set.of(),steps,assertions,Duration.ofMinutes(5));
         return new Catalogue.Entry(id,"1",description,scenario,List.of(TOPIC),Map.of("topic",topic),topic,"",List.of(description),Optional.of(PlanBuilder.legacy(topic,actors,actions)));

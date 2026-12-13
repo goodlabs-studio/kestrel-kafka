@@ -25,13 +25,14 @@ final class TransactionExpiryCatalogue {
         var actions=List.<Action>of(new Open("expired"),new BeginTransaction("expired"),new Produce("expired",List.of(new ActorWorkload.Record(new Fixed(0),"late")),45000),
                 new Checkpoint("open-transaction"),new CommitAttempt("expired",60000),new NoCommittedRecords(0,4000),new Checkpoint("invisible"),
                 new Open("replacement"),new BeginTransaction("replacement"),new Produce("replacement",List.of(new ActorWorkload.Record(new Fixed(0),"after")),45000),
-                new EndTransaction("replacement",true,60000,0),new ReadValuesWindow(0,READ_COMMITTED,List.of("after"),4000),new Close("replacement"),new AbandonTransaction("expired",false,20000));
+                new EndTransaction("replacement",true,60000,0),new ReadValuesWindow(0,READ_COMMITTED,4000),new Close("replacement"),new AbandonTransaction("expired",false,20000));
         var query=StateRequest.unordered(new StateQuery.TransactionState(txn));
         var steps=List.<Step>of(new Step.StartWorkload(),new Step.AwaitWorkloadCheckpoint("open-transaction"),new Step.Witness("ongoing",query,Step.WitnessTiming.WHEN_REACHED),
                 new Step.AwaitTransactionExpiry("expired","ongoing",txn,2000,Duration.ofSeconds(60)),new Step.ResumeWorkload("open-transaction"),
                 new Step.AwaitWorkloadCheckpoint("invisible"),log("aborted-log",p,Step.WitnessTiming.WHEN_REACHED),new Step.ResumeWorkload("invisible"),new Step.AwaitWorkload(),log("recovered-log",p,Step.WitnessTiming.AFTER_WORKLOAD));
         List<Assertion> assertions=List.of(new LogValuesOracle("aborted-log",p,List.of(),Set.of()),new LogValuesOracle("recovered-log",p,List.of("after"),Set.of()),
-                new ActionAnswers().commitRefused(ActionRef.legacy(5)).oracle().orElseThrow());
+                new ActionAnswers().commitRefused(ActionRef.legacy(5)).oracle().orElseThrow(),
+                new ReadExpectations().nothingCommitted(ActionRef.legacy(6),studio.goodlabs.kafka.kestrel.domain.identity.TopicRef.primary(),0).window(ActionRef.legacy(12),READ_COMMITTED,"",0,List.of("after")).oracle(topic).orElseThrow());
         var scenario=new Scenario(id,new ClusterSpecification(2,List.of(new TopicSpec(topic,1)),KafkaTarget.of(3,7)),Set.of(),steps,assertions,Duration.ofMinutes(6));
         String description="An independently witnessed open two-second transaction expires on the broker before the original producer's commit is refused. No timed-out record is visible; a replacement with the same transactional ID commits successfully.";
         return new Catalogue.Entry(id,"1",description,scenario,List.of(TOPIC),Map.of("topic",topic),topic,"",List.of(description),Optional.of(PlanBuilder.legacy(topic,List.of(Actor.timedTransactionalProducer("expired",txn,2000),Actor.transactionalProducer("replacement",txn)),actions)));

@@ -49,15 +49,15 @@ class OperationBindingWorkflowTest {
 
     /** The experiments the order publisher can perform with the operations it declares, and passes. */
     private static final List<Catalogue.Reference> PASSING = List.of(
-            new Catalogue.Reference("produce.before-apply-disconnect-idempotent", "3"),
-            new Catalogue.Reference("produce.held-head-pipeline", "3"),
+            new Catalogue.Reference("produce.before-apply-disconnect-idempotent", "4"),
+            new Catalogue.Reference("produce.held-head-pipeline", "4"),
             new Catalogue.Reference("produce.unknown-producer-recovery", "2"),
-            new Catalogue.Reference("produce.existing-client-leader-move", "3"));
+            new Catalogue.Reference("produce.existing-client-leader-move", "4"));
 
     /** The same publisher, performing experiments that demand something it does not do: it is idempotent, and does not compress. */
     private static final List<Catalogue.Reference> DEMANDING = List.of(
-            new Catalogue.Reference("produce.before-apply-disconnect-plain", "3"),
-            new Catalogue.Reference("produce.compressed-leader-roll-gzip", "3"));
+            new Catalogue.Reference("produce.before-apply-disconnect-plain", "4"),
+            new Catalogue.Reference("produce.compressed-leader-roll-gzip", "4"));
 
     /** Wraps a binding to say what KESTREL handed it. It adds nothing and decides nothing. */
     private static final class Observed implements OperationBinding {
@@ -94,9 +94,9 @@ class OperationBindingWorkflowTest {
                 var result = kestrel.scenarios().run(request, BOUND);
                 assertThat(result.scenario().outcome()).as("%s", reference.id()).isInstanceOf(ScenarioOutcome.Passed.class);
                 assertThat(result.judgedEvidence()).as("%s rests on independently witnessed evidence", reference.id()).isPresent();
-                // Inputs only: a binding is told to read and never what the experiment expects to find.
+                // Inputs only: a binding is told how much to read and never what the experiment expects to find (a read holds no record).
                 assertThat(binding.handed).filteredOn(ActorWorkload.Readback.class::isInstance).allSatisfy(read ->
-                        assertThat(((ActorWorkload.Readback) read).records()).as("%s: expectation handed to the binding", reference.id()).isEmpty());
+                        assertThat(((ActorWorkload.Readback) read).extent()).as("%s: what the binding was asked to read", reference.id()).isNotEmpty());
                 judged.add(reference.id());
             }
             // Distinct experiments, one binding: what was sequenced came from the engine's plan, not from the binding.
@@ -124,7 +124,7 @@ class OperationBindingWorkflowTest {
                 var registry = BackendRegistry.of(List.of(new KfakeBackendProvider()));
                 var kestrel = Kestrel.builder().sharedRegistry(registry).build()) {
             // A transaction experiment: the publisher declares no transaction operation, so the plan is refused before a cluster exists.
-            var entry = kestrel.catalogue().instantiate(new Catalogue.Reference("transaction.end-commit-response-loss", "4"), Arguments.of());
+            var entry = kestrel.catalogue().instantiate(new Catalogue.Reference("transaction.end-commit-response-loss", "5"), Arguments.of());
             var request = ExecutionRequest.of(entry).on(target(sidecar)).operations(new OrderPublisherBinding(true));
             var preflight = kestrel.scenarios().preflight(request, Preflight.Depth.STRUCTURAL);
             var refusal = (ScenarioOutcome.Unsupported) preflight.refusal().orElseThrow();

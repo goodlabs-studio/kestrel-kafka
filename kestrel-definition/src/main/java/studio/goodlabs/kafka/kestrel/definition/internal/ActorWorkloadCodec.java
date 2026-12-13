@@ -147,7 +147,7 @@ public final class ActorWorkloadCodec {
                 w.setCommitAttempt(RemoteProto.ActorCommitAttempt.newBuilder().setActor(a.actor()).setTimeoutMillis(a.timeoutMillis()));
             }
             else if(action instanceof AbandonTransaction a) w.setAbandonTransaction(RemoteProto.ActorAbandonTransaction.newBuilder().setActor(a.actor()).setAttemptAbort(a.attemptAbort()).setTimeoutMillis(a.timeoutMillis()));
-            else if(action instanceof ReadValuesWindow a) w.setReadValuesWindow(RemoteProto.ActorReadValuesWindow.newBuilder().setPartition(a.partition()).setIsolation(RemoteProto.ReadIsolation.valueOf("READ_ISOLATION_"+a.isolation().name())).addAllValues(a.values()).setDurationMillis(a.durationMillis()).addAllOptionalValues(a.optionalValues().stream().sorted().toList()).setLogWitness(a.logWitness()).setTopic(a.topic()));
+            else if(action instanceof ReadValuesWindow a) w.setReadValuesWindow(RemoteProto.ActorReadValuesWindow.newBuilder().setPartition(a.partition()).setIsolation(RemoteProto.ReadIsolation.valueOf("READ_ISOLATION_"+a.isolation().name())).setDurationMillis(a.durationMillis()).setLogWitness(a.logWitness()).setTopic(a.topic()));
             else if(action instanceof StageTransactionalOffset a) w.setStageTransactionalOffset(RemoteProto.ActorStageTransactionalOffset.newBuilder().setTransactionActor(a.transactionActor()).setGroupActor(a.groupActor()).setOffset(a.offset()).setTimeoutMillis(a.timeoutMillis()));
             else if(action instanceof StableOffsetFetch a) {var f=RemoteProto.ActorStableOffsetFetch.newBuilder().setActor(a.actor()).setPartitionError(a.partitionError()).setTimeoutMillis(a.timeoutMillis()).setRetryUnstable(a.retryUnstable());a.offset().ifPresent(f::setOffset);w.setStableOffsetFetch(f);}
             else if(action instanceof ProtocolProbePair a) w.setProtocolProbePair(ProtocolProbeCodec.encode(a));
@@ -172,20 +172,14 @@ public final class ActorWorkloadCodec {
                 var read=RemoteProto.ActorReadTopics.newBuilder().setIsolation(RemoteProto.ReadIsolation.valueOf("READ_ISOLATION_"+a.isolation().name())).setTimeoutMillis(a.timeoutMillis());
                 for(var topic:a.topics()) {
                     var out=RemoteProto.ActorReadTopics.TopicRead.newBuilder().setTopic(topic.topic());
-                    for(var record:topic.records()) {
-                        var r=RemoteProto.CatalogueExpectedRecord.newBuilder().setPartition(record.partition()).setOffset(record.offset()).setValue(record.value());
-                        if(record.key()!=null)r.setKey(record.key());out.addRecords(r);
-                    }
+                    for(var extent:topic.extent()) out.addExtent(RemoteProto.ReadExtent.newBuilder().setPartition(extent.partition()).setRecords(extent.records()));
                     read.addTopics(out);
                 }
                 w.setReadTopics(read);
             }
             else if(action instanceof Readback a) {
                 var read=RemoteProto.CatalogueReadback.newBuilder().setIsolation(RemoteProto.ReadIsolation.valueOf("READ_ISOLATION_"+a.isolation().name()));
-                for(var record:a.records()) {
-                    var r=RemoteProto.CatalogueExpectedRecord.newBuilder().setPartition(record.partition()).setOffset(record.offset()).setValue(record.value());
-                    if(record.key()!=null) r.setKey(record.key()); read.addRecords(r);
-                }
+                for(var extent:a.extent()) read.addExtent(RemoteProto.ReadExtent.newBuilder().setPartition(extent.partition()).setRecords(extent.records()));
                 w.setReadback(read);
             } else throw new IllegalArgumentException("unknown actor action");
             return w.build();
@@ -335,7 +329,7 @@ public final class ActorWorkloadCodec {
             }
             case READ_VALUES_WINDOW -> {
                 var a=w.getReadValuesWindow(); var isolation=switch(a.getIsolation()) { case READ_ISOLATION_READ_UNCOMMITTED -> studio.goodlabs.kafka.kestrel.domain.state.ReadIsolation.READ_UNCOMMITTED; case READ_ISOLATION_READ_COMMITTED -> studio.goodlabs.kafka.kestrel.domain.state.ReadIsolation.READ_COMMITTED; default -> throw new IllegalArgumentException("missing read isolation"); };
-                yield new ReadValuesWindow(a.getPartition(),isolation,a.getValuesList(),a.getDurationMillis(),java.util.Set.copyOf(a.getOptionalValuesList()),a.getLogWitness(),a.getTopic());
+                yield new ReadValuesWindow(a.getPartition(),isolation,a.getDurationMillis(),a.getLogWitness(),a.getTopic());
             }
             case STAGE_TRANSACTIONAL_OFFSET -> {var a=w.getStageTransactionalOffset();if(!a.hasOffset())throw new IllegalArgumentException("missing staged offset");yield new StageTransactionalOffset(a.getTransactionActor(),a.getGroupActor(),a.getOffset(),a.getTimeoutMillis());}
             case STABLE_OFFSET_FETCH -> {var a=w.getStableOffsetFetch();if(!a.hasPartitionError())throw new IllegalArgumentException("missing stable offset error");yield new StableOffsetFetch(a.getActor(),a.getPartitionError(),a.hasOffset()?java.util.OptionalLong.of(a.getOffset()):java.util.OptionalLong.empty(),a.getTimeoutMillis(),a.getRetryUnstable());}
@@ -374,7 +368,7 @@ public final class ActorWorkloadCodec {
                     case READ_ISOLATION_READ_COMMITTED -> studio.goodlabs.kafka.kestrel.domain.state.ReadIsolation.READ_COMMITTED;
                     default -> throw new IllegalArgumentException("missing read isolation");
                 };
-                yield new ReadTopics(isolation,r.getTopicsList().stream().map(t->new TopicRead(t.getTopic(),t.getRecordsList().stream().map(x->new Catalogue.ExpectedRecord(x.getPartition(),x.getOffset(),x.hasKey()?x.getKey():null,x.getValue())).toList())).toList(),r.getTimeoutMillis());
+                yield new ReadTopics(isolation,r.getTopicsList().stream().map(t->new TopicRead(t.getTopic(),t.getExtentList().stream().map(x->new ReadExtent(x.getPartition(),x.getRecords())).toList())).toList(),r.getTimeoutMillis());
             }
             case READBACK -> {
                 var r=w.getReadback();
@@ -383,7 +377,7 @@ public final class ActorWorkloadCodec {
                     case READ_ISOLATION_READ_COMMITTED -> studio.goodlabs.kafka.kestrel.domain.state.ReadIsolation.READ_COMMITTED;
                     default -> throw new IllegalArgumentException("missing read isolation");
                 };
-                yield new Readback(isolation,r.getRecordsList().stream().map(x->new Catalogue.ExpectedRecord(x.getPartition(),x.getOffset(),x.hasKey()?x.getKey():null,x.getValue())).toList());
+                yield new Readback(isolation,r.getExtentList().stream().map(x->new ReadExtent(x.getPartition(),x.getRecords())).toList());
             }
             default -> throw new IllegalArgumentException("unknown actor action");
         };

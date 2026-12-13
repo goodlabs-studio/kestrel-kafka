@@ -46,7 +46,7 @@ class CatalogueTest {
     }
 
     @Test void bindingChangesTheActualClusterWitnessAndWorkloadNotJustMetadata() {
-        var recipe = Catalogue.instantiate(Catalogue.PRODUCE, "10", Map.of("topic", "orders", "prefix", "x-"));
+        var recipe = Catalogue.instantiate(Catalogue.PRODUCE, "11", Map.of("topic", "orders", "prefix", "x-"));
         assertEquals("orders", recipe.scenario().cluster().topics().get(0).name());
         var exact = exactLog(recipe, "records");
         assertEquals("orders", exact.partition().topic());
@@ -58,7 +58,7 @@ class CatalogueTest {
     }
 
     @Test void topologyRecipesUseTwoBrokersAndQuiescentMutations() {
-        var leader = Catalogue.instantiate(Catalogue.LEADER, "4", Map.of("topic", "orders", "prefix", "move-"));
+        var leader = Catalogue.instantiate(Catalogue.LEADER, "5", Map.of("topic", "orders", "prefix", "move-"));
         assertEquals(2, leader.scenario().cluster().brokers());
         assertEquals(List.of("ready", "baseline", "recovered"), Steps.workloadCheckpoints(leader.scenario().steps()));
         var moves = leader.scenario().steps().stream().filter(Step.Mutate.class::isInstance).map(Step.Mutate.class::cast).toList();
@@ -72,8 +72,8 @@ class CatalogueTest {
                 && e.error().value() == 6));
         assertArrayEquals("move-moved".getBytes(java.nio.charset.StandardCharsets.UTF_8), exactLog(leader, "records").records().get(1).value());
 
-        var old = Catalogue.instantiate(Catalogue.OFFSET, "7", Map.of());
-        var moved = Catalogue.instantiate(Catalogue.OFFSET, "8", Map.of("group", "moving-group", "offset", "3"));
+        var old = Catalogue.instantiate(Catalogue.OFFSET, "9", Map.of());
+        var moved = Catalogue.instantiate(Catalogue.OFFSET, "10", Map.of("group", "moving-group", "offset", "3"));
         assertEquals(1, old.scenario().cluster().brokers());
         assertEquals(2, moved.scenario().cluster().brokers());
         assertFalse(old.scenario().steps().stream().anyMatch(Step.Mutate.class::isInstance));
@@ -91,7 +91,7 @@ class CatalogueTest {
     }
 
     @Test void theLostAcknowledgementChecksNullKeyUncommittedRecordsBeforeContinuation() {
-        var recipe = Catalogue.instantiate(Catalogue.PRODUCE, "10", Map.of("topic", "orders", "prefix", "x-"));
+        var recipe = Catalogue.instantiate(Catalogue.PRODUCE, "11", Map.of("topic", "orders", "prefix", "x-"));
         assertEquals(2, recipe.scenario().cluster().brokers());
         assertEquals(7, recipe.scenario().assertions().size()); // the send outcomes are judged beside the six that existed
         var steps = recipe.scenario().steps();
@@ -107,41 +107,44 @@ class CatalogueTest {
             assertEquals(check.witness().name().equals("retry-records") ? 2 : 3, check.expectedEnd());
             assertTrue(check.records().stream().allMatch(r -> r.key() == null));
         }
-        var readbacks = actions(recipe).stream().filter(ActorWorkload.Readback.class::isInstance).map(a -> (ActorWorkload.Readback) a).toList();
+        // the readbacks ask for an extent; what they must return is the definition's read assertion
+        var readbacks = recipe.scenario().assertions().stream().filter(ActorReadOracle.class::isInstance).map(ActorReadOracle.class::cast).findFirst().orElseThrow().reads().stream()
+                .filter(ActorReadOracle.Prefix.class::isInstance).map(r -> (ActorReadOracle.Prefix) r).toList();
         assertEquals(2, readbacks.size());
         for (int n = 0; n < readbacks.size(); n++) {
             var readback = readbacks.get(n);
+            var records = readback.topics().get(0).records();
             assertEquals(ReadIsolation.READ_UNCOMMITTED, readback.isolation());
-            assertEquals(n + 2, readback.records().size());
-            assertTrue(readback.records().stream().allMatch(r -> r.key() == null));
-            assertEquals(n + 1, readback.records().get(n + 1).offset());
+            assertEquals(n + 2, records.size());
+            assertTrue(records.stream().allMatch(r -> r.key() == null));
+            assertEquals(n + 1, records.get(n + 1).offset());
         }
     }
 
     @Test void readbackUsesDeclaredOffsetsAndIsolationRatherThanInferringKafkaVisibility() {
-        var tx = Catalogue.instantiate(Catalogue.TRANSACTION, "7", Map.of());
-        var check = actions(tx).stream().filter(ActorWorkload.Readback.class::isInstance).map(a -> (ActorWorkload.Readback) a).findFirst().orElseThrow();
+        var tx = Catalogue.instantiate(Catalogue.TRANSACTION, "8", Map.of());
+        var check = tx.scenario().assertions().stream().filter(ActorReadOracle.class::isInstance).map(ActorReadOracle.class::cast).findFirst().orElseThrow().reads().stream()
+                .filter(ActorReadOracle.Prefix.class::isInstance).map(r -> (ActorReadOracle.Prefix) r).findFirst().orElseThrow();
         assertEquals(ReadIsolation.READ_COMMITTED, check.isolation());
-        assertEquals(2, check.records().size());
-        assertTrue(check.records().stream().allMatch(r -> r.offset() == 0 && r.value().equals("committed")));
-        var a = new Catalogue.ExpectedRecord(0, 0, null, "first");
-        var b = new Catalogue.ExpectedRecord(0, 2, "", "after-marker");
-        var isolation = ReadIsolation.READ_UNCOMMITTED;
-        assertEquals(List.of(a, b), new ActorWorkload.Readback(isolation, List.of(a, b)).records());
-        assertThrows(IllegalArgumentException.class, () -> new ActorWorkload.Readback(isolation, List.of(a, a)));
-        assertThrows(IllegalArgumentException.class, () -> new ActorWorkload.Readback(isolation, List.of(b, a)));
+        assertEquals(2, check.topics().get(0).records().size());
+        assertTrue(check.topics().get(0).records().stream().allMatch(r -> r.offset() == 0 && r.value().equals("committed")));
+        var a = new ActorReadOracle.ExpectedRecord(0, 0, null, "first");
+        var b = new ActorReadOracle.ExpectedRecord(0, 2, "", "after-marker");
+        assertEquals(List.of(a, b), new ActorReadOracle.TopicPrefix("orders", List.of(a, b)).records());
+        assertThrows(IllegalArgumentException.class, () -> new ActorReadOracle.TopicPrefix("orders", List.of(a, a)));
+        assertThrows(IllegalArgumentException.class, () -> new ActorReadOracle.TopicPrefix("orders", List.of(b, a)));
     }
 
     @Test void invalidAndUnknownArgumentsAreRefused() {
-        assertThrows(IllegalArgumentException.class, () -> Catalogue.instantiate(Catalogue.PRODUCE, "10", Map.of("topic", "bad topic")));
-        assertThrows(IllegalArgumentException.class, () -> Catalogue.instantiate(Catalogue.PRODUCE, "10", Map.of("unknown", "x")));
-        assertThrows(IllegalArgumentException.class, () -> Catalogue.instantiate(Catalogue.OFFSET, "7", Map.of("offset", "0")));
-        assertThrows(IllegalArgumentException.class, () -> Catalogue.instantiate(Catalogue.OFFSET, "7", Map.of("offset", "abc")));
-        assertEquals("2", Catalogue.instantiate(Catalogue.OFFSET, "7", Map.of("offset", "02")).arguments().get("offset"));
+        assertThrows(IllegalArgumentException.class, () -> Catalogue.instantiate(Catalogue.PRODUCE, "11", Map.of("topic", "bad topic")));
+        assertThrows(IllegalArgumentException.class, () -> Catalogue.instantiate(Catalogue.PRODUCE, "11", Map.of("unknown", "x")));
+        assertThrows(IllegalArgumentException.class, () -> Catalogue.instantiate(Catalogue.OFFSET, "9", Map.of("offset", "0")));
+        assertThrows(IllegalArgumentException.class, () -> Catalogue.instantiate(Catalogue.OFFSET, "9", Map.of("offset", "abc")));
+        assertEquals("2", Catalogue.instantiate(Catalogue.OFFSET, "9", Map.of("offset", "02")).arguments().get("offset"));
     }
 
     @Test void portableBaselinesPreserveDistinctFaultAndClientContracts() {
-        var roundtrip = Catalogue.instantiate(Catalogue.ROUNDTRIP, "4", Map.of("topic", "roundtrip"));
+        var roundtrip = Catalogue.instantiate(Catalogue.ROUNDTRIP, "5", Map.of("topic", "roundtrip"));
         assertTrue(roundtrip.actorWorkload().orElseThrow().actors().stream().anyMatch(a -> a.role() == ActorWorkload.Role.PRODUCER));
         assertTrue(actions(roundtrip).stream().anyMatch(ActorWorkload.Readback.class::isInstance));
         assertThrows(IllegalArgumentException.class, () -> Catalogue.instantiate(Catalogue.METADATA_ISOLATION, "2", Map.of("topic", "same", "late", "same")));
@@ -151,7 +154,7 @@ class CatalogueTest {
         var partial = Catalogue.instantiate(Catalogue.PARTIAL_COMMIT, "4", Map.of());
         assertEquals(2, partial.scenario().cluster().topics().get(0).partitions());
         assertTrue(actions(partial).stream().anyMatch(a -> a instanceof ActorWorkload.PartitionedOffsetCommit c && c.offsets().size() == 2));
-        var timeout = Catalogue.instantiate(Catalogue.APPLIED_TIMEOUT, "4", Map.of());
+        var timeout = Catalogue.instantiate(Catalogue.APPLIED_TIMEOUT, "5", Map.of());
         var retry = timeout.scenario().assertions().stream().filter(studio.goodlabs.kafka.kestrel.domain.assertion.RetryIdentityOracle.class::isInstance)
                 .map(studio.goodlabs.kafka.kestrel.domain.assertion.RetryIdentityOracle.class::cast).findFirst().orElseThrow();
         assertEquals(7, retry.appliedErrorCode().orElseThrow());

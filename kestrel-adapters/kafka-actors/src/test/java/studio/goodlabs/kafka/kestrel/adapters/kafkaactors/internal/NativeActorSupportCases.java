@@ -29,7 +29,7 @@ final class NativeActorSupportCases {
     }
     /** #455: a plan whose read needs a receipt the executor cannot report is refused before provisioning, never run to a completion claim. */
     static void readReceiptsTheExecutorCannotProduceAreRefused() {
-        var plan = Catalogue.instantiate("transaction.end-abort-response-loss", "4", java.util.Map.of()).actorWorkload().orElseThrow();
+        var plan = Catalogue.instantiate("transaction.end-abort-response-loss", "5", java.util.Map.of()).actorWorkload().orElseThrow();
         if (!NativeActorSupport.unproducibleReads(plan, java.util.EnumSet.allOf(studio.goodlabs.kafka.kestrel.domain.assertion.ActorReadReport.Kind.class)).isEmpty())
             throw new AssertionError("every declared read kind is reported by the executor");
         var refused = NativeActorSupport.unproducibleReads(plan, java.util.EnumSet.of(studio.goodlabs.kafka.kestrel.domain.assertion.ActorReadReport.Kind.READBACK));
@@ -40,7 +40,7 @@ final class NativeActorSupportCases {
     }
     /** #455: a plan whose exact-wire response needs a receipt the executor cannot report is refused before provisioning. */
     static void wireResponsesTheExecutorCannotProduceAreRefused() {
-        var plan = Catalogue.instantiate("transaction.wire-repeated-abort", "4", java.util.Map.of()).actorWorkload().orElseThrow();
+        var plan = Catalogue.instantiate("transaction.wire-repeated-abort", "5", java.util.Map.of()).actorWorkload().orElseThrow();
         var kinds = studio.goodlabs.kafka.kestrel.domain.assertion.ActorWireReport.Kind.class;
         if (!NativeActorSupport.unproducibleResponses(plan, java.util.EnumSet.allOf(kinds)).isEmpty())
             throw new AssertionError("every declared response kind is reported by the executor");

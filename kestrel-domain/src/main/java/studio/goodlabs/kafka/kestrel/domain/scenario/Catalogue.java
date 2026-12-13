@@ -109,7 +109,6 @@ public final class Catalogue {
         private static Scenario statingJudged(Scenario scenario, Optional<ActorWorkload> plan) {
             if (plan.isEmpty()) return scenario;
             var assertions = new ArrayList<>(scenario.assertions());
-            if (assertions.stream().noneMatch(ActorReadOracle.class::isInstance)) ActorReadAdmission.oracle(plan.get()).ifPresent(assertions::add);
             if (assertions.stream().noneMatch(ClientOperationOracle.class::isInstance)) ClientOperationAdmission.oracle(plan.get()).ifPresent(assertions::add);
             if (assertions.size() == scenario.assertions().size()) return scenario;
             return new Scenario(scenario.name(), scenario.cluster(), scenario.requirements(), scenario.steps(), assertions, scenario.deadline(),
@@ -298,6 +297,32 @@ public final class Catalogue {
             "transaction.invalid-state-end", "transaction.invalid-state-enrol", "transaction.producer-fenced-end",
             "transaction.producer-fenced-enrol", "transaction.rejected-end-reuse");
     /**
+     * The entries whose plans hold data reads and are registered through the generic revision shift (#525, S21, third tranche: the read input model; the typed recipes of
+     * {@link RecipeCatalogue} move their own revision). A read asks for a topic, a partition, an isolation, an extent and a
+     * duration and no longer holds the records, values or visibility it expects: the definition's read assertion states them. Such an entry is registered only as the
+     * revision whose reads are inputs, one revision after the revision whose requests held their expectations; the earlier revision is retired.
+     */
+    private static final Set<String> READ_INPUT_IDS = Set.of("transaction.rejected-end-reuse",  "fetch.fenced-epoch-relay", "fetch.future-epoch-relay",
+            "metadata.absent-leader-recovery", "metadata.broker-directory-omission",
+            "produce.acknowledgment-modes", "produce.after-append-replica-shortfall", "produce.before-apply-disconnect-idempotent", "produce.before-apply-disconnect-plain",
+            "produce.compressed-leader-roll-gzip", "produce.compressed-leader-roll-lz4", "produce.compressed-leader-roll-snappy",
+            "produce.compressed-leader-roll-zstd", "produce.delivery-timeout-outage", "produce.existing-client-leader-move",
+            "produce.held-head-pipeline", "produce.inflight-backend-disconnect", "produce.invalid-epoch-recovery", "produce.leader-recovery-intervention", "produce.oversized-terminal",
+            "produce.replica-shortfall-before-apply", "produce.sequence-error-route-stability", "produce.spurious-unknown-topic",
+            "produce.stale-leader-answer", "produce.topic-authorization-isolation", "produce.two-topic-leader-move",
+            "transaction.abortable-end-recovery", "transaction.abortable-produce-recovery", "transaction.acknowledged-abort-finality",
+            "transaction.broker-timeout-recovery", "transaction.classic-coordinator-move", "transaction.classic-offset-atomicity",
+            "transaction.classic-protocol-order", "transaction.competing-producer-fencing",
+            "transaction.concurrent-transactions-retry", "transaction.coordinator-restart-abort", "transaction.coordinator-restart-atomicity",
+            "transaction.end-abort-response-loss", "transaction.end-commit-response-loss", "transaction.enrol-response-loss",
+            "transaction.group-coordinator-move-atomicity", "transaction.implicit-offset-atomicity", "transaction.implicit-protocol-order",
+            "transaction.init-response-loss", "transaction.invalid-epoch-end", "transaction.invalid-epoch-enrol",
+            "transaction.invalid-state-end", "transaction.invalid-state-enrol", "transaction.leader-crash-atomicity",
+            "transaction.multi-partition-leader-move", "transaction.native-produce-identity", "transaction.overlapping-init-fencing",
+            "transaction.producer-fenced-end", "transaction.producer-fenced-enrol", "transaction.unknown-producer-recovery",
+            "transaction.wire-commit-abort-continuity", "transaction.wire-competing-sockets", "transaction.wire-fenced-end-relay",
+            "transaction.wire-repeated-abort", "transaction.wire-unknown-producer-reinit", "transaction.wire-wrong-epoch-recovery");
+    /**
      * The entries that declared an operation whose observation no assertion judged (#525, S21, the mandatory-judgment contract of {@link OperationJudgment}: the
      * group coordinator bindings of the group-capacity recipe, which no assertion stated anything of) and now state it explicitly, as observed only, are registered
      * only as the revision that does, one revision after the revision that left the operation unjudged; the earlier revision is retired.
@@ -305,7 +330,7 @@ public final class Catalogue {
     private static final Set<String> MANDATORY_JUDGMENT_IDS = Set.of("consumer.group-capacity-retained");
     private static int enforcements(String id) {
         return (ACTOR_READ_IDS.contains(id) ? 1 : 0) + (ACTOR_WIRE_IDS.contains(id) ? 1 : 0) + (ACTOR_SEND_IDS.contains(id) ? 1 : 0) + (ACTOR_TRANSACTION_IDS.contains(id) ? 1 : 0)
-                + (STATE_FACT_IDS.contains(id) ? 1 : 0) + (EXPECTATION_IDS.contains(id) ? 1 : 0) + (ACTION_ANSWER_IDS.contains(id) ? 1 : 0) + (MANDATORY_JUDGMENT_IDS.contains(id) ? 1 : 0);
+                + (STATE_FACT_IDS.contains(id) ? 1 : 0) + (EXPECTATION_IDS.contains(id) ? 1 : 0) + (ACTION_ANSWER_IDS.contains(id) ? 1 : 0) + (MANDATORY_JUDGMENT_IDS.contains(id) ? 1 : 0) + (READ_INPUT_IDS.contains(id) ? 1 : 0);
     }
     private static String enforcedRevision(String id, String recipeRevision) {
         return Integer.toString(Integer.parseInt(recipeRevision) + enforcements(id));
@@ -468,7 +493,6 @@ public final class Catalogue {
         var assertions = new ArrayList<>(built.scenario().assertions());
         var instructions = new ArrayList<>(built.instructions());
         if (ACTOR_READ_IDS.contains(id)) {
-            if (assertions.stream().noneMatch(ActorReadOracle.class::isInstance)) assertions.add(ActorReadAdmission.oracle(plan).orElseThrow());
             instructions.add(READ_INSTRUCTION);
         }
         if (ACTOR_WIRE_IDS.contains(id)) {

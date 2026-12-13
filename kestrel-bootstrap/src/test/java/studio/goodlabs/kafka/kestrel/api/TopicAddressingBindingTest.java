@@ -55,11 +55,11 @@ class TopicAddressingBindingTest {
                 new ActorWorkload.Open("writer"),
                 new ActorWorkload.Produce("writer", List.of(new ActorWorkload.Record(new ActorWorkload.Fixed(0), "v")), 0, TopicRef.primary()),
                 new ActorWorkload.Produce("writer", List.of(new ActorWorkload.Record(new ActorWorkload.Fixed(1), "a")), 0, TopicRef.named("audit")),
-                new ActorWorkload.Readback(ReadIsolation.READ_UNCOMMITTED, List.of(new Catalogue.ExpectedRecord(0, 0, null, "v"))),
+                new ActorWorkload.Readback(ReadIsolation.READ_UNCOMMITTED, List.of(new ActorWorkload.ReadExtent(0, 1))),
                 new ActorWorkload.Close("writer")));
         var steps = List.<Step>of(new Step.StartWorkload(), new Step.AwaitWorkload());
         var scenario = new Scenario("multi-topic-binding", spec, Set.of(), steps,
-                List.of(ActorReadAdmission.oracle(plan).orElseThrow(), ClientOperationAdmission.oracle(plan).orElseThrow()), Duration.ofSeconds(20));
+                List.of(new studio.goodlabs.kafka.kestrel.domain.scenario.ReadExpectations().readback(studio.goodlabs.kafka.kestrel.domain.identity.ActionRef.legacy(4), ReadIsolation.READ_UNCOMMITTED, List.of(new Catalogue.ExpectedRecord(0, 0, null, "v"))).oracle("plain").orElseThrow(), ClientOperationAdmission.oracle(plan).orElseThrow()), Duration.ofSeconds(20));
         return new PortableScenario(scenario, new WorkloadContract.ActorPlan(plan));
     }
 

@@ -17,7 +17,7 @@ final class NamedLogReadReports {
         var expected=NamedLogReadAdmission.expected(actions);var reads=new ArrayList<NamedLogReadReport.Read>();
         for(var r:report.getLogsList()){
             var w=expected.get(r.getWitness());if(w==null)throw new IllegalArgumentException("foreign named read witness");
-            reads.add(new NamedLogReadReport.Read(r.getWitness(),NamedLogReadAdmission.partition(plan.getTopic(),w),w.isolation(),r.getValuesList()));
+            reads.add(new NamedLogReadReport.Read(r.getWitness(),NamedLogReadAdmission.partition(plan.getTopic(),w),w.isolation(),r.getElapsedMillis(),r.getValuesList()));
         }
         NamedLogReadAdmission.validate(plan.getTopic(),actions,reads);
         return reads.isEmpty()?Optional.empty():Optional.of(new NamedLogReadReport(reads));

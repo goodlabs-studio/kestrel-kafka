@@ -26,7 +26,7 @@ final class AbortableTransactionCatalogue {
         boolean produce=id.equals(PRODUCE);
         if(!produce && !id.equals(END)) throw new IllegalArgumentException("unknown abortable transaction recipe");
         var p=new TopicPartition(topic,0); var rule=new RuleId("abortable"); var api=KafkaApiKey.of(produce?0:26);
-        var actions=new ArrayList<Action>(); var steps=new ArrayList<Step>(); var assertions=new ArrayList<Assertion>(); var answers=new ActionAnswers();
+        var actions=new ArrayList<Action>(); var steps=new ArrayList<Step>(); var assertions=new ArrayList<Assertion>(); var answers=new ActionAnswers(); var reads=new ReadExpectations();
         steps.add(new Step.Mutate(new ClusterMutation.MoveLeader(p,new BrokerId(0))));
         steps.add(new Step.StartWorkload());
         actions.add(new FinalizedFeature("transaction.version",2,20000));
@@ -43,10 +43,10 @@ final class AbortableTransactionCatalogue {
         at(actions,steps,"refused",offset("refused",p));
         actions.add(new EndTransaction("writer",false,60000,0));
         at(actions,steps,"aborted",log("aborted-log",p));
-        actions.add(new ReadValuesWindow(0,READ_COMMITTED,List.of("warm"),4000));
+        actions.add(new ReadValuesWindow(0,READ_COMMITTED,4000));reads.window(ActionRef.legacy(actions.size()),READ_COMMITTED,"",0,List.of("warm"));
         actions.add(new BeginTransaction("writer")); actions.add(write("next")); actions.add(new EndTransaction("writer",true,60000,0));
         at(actions,steps,"routing-after",offset("recovered",p),topology("leader-after",topic),log("committed-log",p));
-        actions.add(new ReadValuesWindow(0,READ_COMMITTED,List.of("warm","next"),20000));
+        actions.add(new ReadValuesWindow(0,READ_COMMITTED,20000));reads.window(ActionRef.legacy(actions.size()),READ_COMMITTED,"",0,List.of("warm","next"));
         actions.add(new Close("writer")); steps.add(new Step.AwaitWorkload());
         assertions.add(new FaultAppliedAssertion(rule,1));
         assertions.add(new TransactionRequestOracle(api,txn,produce?Optional.empty():Optional.of(true),"before",1,Integer.MAX_VALUE,Optional.of(rule),1,"refused",OptionalInt.of(120)));
@@ -59,6 +59,7 @@ final class AbortableTransactionCatalogue {
         assertions.add(new LogValuesOracle("aborted-log",p,List.of("warm"),Set.of()));
         assertions.add(new LogValuesOracle("committed-log",p,List.of("warm","next"),Set.of()));
         String description="KIP-890 "+(produce?"Produce":"EndTxn")+" returns TRANSACTION_ABORTABLE before apply. The same native producer explicitly aborts, commits its next transaction and retains its leader and coordinator routes; independent read_committed logs and optional product counter overlays establish the verdict.";
+        reads.oracle(topic).ifPresent(assertions::add);
         answers.oracle().ifPresent(assertions::add);
         var scenario=new Scenario(id,new ClusterSpecification(2,List.of(new TopicSpec(topic,1)),KafkaTarget.of(4,1)),Set.of(),steps,assertions,Duration.ofMinutes(2));
         return new Catalogue.Entry(id,"1",description,scenario,List.of(TOPIC),Map.of("topic",topic),topic,"",List.of(description),Optional.of(PlanBuilder.legacy(topic,List.of(Actor.transactionalProducer("writer",txn)),actions,List.of("routing-before","routing-after"))));

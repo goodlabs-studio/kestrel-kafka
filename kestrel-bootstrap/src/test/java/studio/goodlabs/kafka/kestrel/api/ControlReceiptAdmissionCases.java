@@ -61,16 +61,19 @@ final class ControlReceiptAdmissionCases {
     }
     static void namedReads(){
         var p=new TopicPartition("topic",0);var iso=ReadIsolation.READ_COMMITTED;
-        var a=actions(new ReadValuesWindow(0,iso,List.of("a"),1000,Set.of("b"),"log"));
-        var read=new NamedLogReadReport.Read("log",p,iso,List.of("a","b"));var report=new NamedLogReadReport(List.of(read));
+        var a=actions(new ReadValuesWindow(0,iso,1000,"log"));
+        var read=new NamedLogReadReport.Read("log",p,iso,1000,List.of("a","b"));var report=new NamedLogReadReport(List.of(read));
         pass(()->NamedLogReadAdmission.validate("topic",a,List.of(read)));
         reject(()->NamedLogReadAdmission.validate("topic",a,List.of()));
-        reject(()->NamedLogReadAdmission.validate("topic",a,List.of(new NamedLogReadReport.Read("log",p,iso,List.of("b")))));
-        reject(()->NamedLogReadAdmission.validate("topic",a,List.of(new NamedLogReadReport.Read("log",new TopicPartition("other",0),iso,List.of("a")))));
+        // a named window carries the same temporal evidence as an unnamed one: a snapshot returned at once is not a window read for its duration
+        reject(()->NamedLogReadAdmission.validate("topic",a,List.of(new NamedLogReadReport.Read("log",p,iso,999,List.of("a","b")))));
+        // which values the window shows is not the request's: the report is compared with the independent log witness, so admission checks only its scope
+        pass(()->NamedLogReadAdmission.validate("topic",a,List.of(new NamedLogReadReport.Read("log",p,iso,1000,List.of("b")))));
+        reject(()->NamedLogReadAdmission.validate("topic",a,List.of(new NamedLogReadReport.Read("log",new TopicPartition("other",0),iso,1000,List.of("a")))));
         var q=new StateQuery.LogRead(p,10,iso);var records=List.of(new StateValue.LogRecord(0,null,"a".getBytes(StandardCharsets.UTF_8)),new StateValue.LogRecord(1,null,"b".getBytes(StandardCharsets.UTF_8)));
         var complete=StateSnapshot.unordered(q,new StateValue.LogValue(0,2,records,true),"test");var incomplete=StateSnapshot.unordered(q,new StateValue.LogValue(0,2,records,false),"test");
         pass(()->{if(!report.compare(new Evidence(List.of(),Map.of("log",complete),Optional.of(report))).get(0).passed())throw new AssertionError("matching witness failed");});
-        pass(()->{var r=new NamedLogReadReport(List.of(new NamedLogReadReport.Read("log",p,iso,List.of("a"))));if(r.compare(new Evidence(List.of(),Map.of("log",complete),Optional.of(r))).get(0).passed())throw new AssertionError("mismatch passed");});
+        pass(()->{var r=new NamedLogReadReport(List.of(new NamedLogReadReport.Read("log",p,iso,1000,List.of("a"))));if(r.compare(new Evidence(List.of(),Map.of("log",complete),Optional.of(r))).get(0).passed())throw new AssertionError("mismatch passed");});
         reject(()->report.compare(new Evidence(List.of(),Map.of(),Optional.of(report))));
         reject(()->report.compare(new Evidence(List.of(),Map.of("log",incomplete),Optional.of(report))));
     }

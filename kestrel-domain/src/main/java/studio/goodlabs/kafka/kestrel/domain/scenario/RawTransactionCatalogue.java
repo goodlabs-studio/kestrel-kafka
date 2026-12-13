@@ -31,6 +31,7 @@ final class RawTransactionCatalogue {
     private final List<Step> steps=new ArrayList<>();
     private final List<Assertion> assertions=new ArrayList<>();
     private final WireExpectations wire=new WireExpectations();
+    private final ReadExpectations reads=new ReadExpectations();
     private RawTransactionCatalogue(String topic) { this.topic=topic; txn="txn-"+topic; partition=new TopicPartition(topic,0); }
     static Catalogue.Entry instantiate(String id,Map<String,String> args) { return new RawTransactionCatalogue(Fragment.binding(List.of(TOPIC),args).apply("${topic}")).build(id); }
     private Catalogue.Entry build(String id) {
@@ -78,6 +79,7 @@ final class RawTransactionCatalogue {
             }
         }
         actions.add(new Close("first")); steps.add(new Step.AwaitWorkload());
+        reads.oracle(topic).ifPresent(assertions::add);
         wire.oracle().ifPresent(assertions::add);
         var scenario=new Scenario(id,new ClusterSpecification(2,List.of(new TopicSpec(topic,1)),KafkaTarget.of(3,7)),Set.of(),steps,assertions,Duration.ofMinutes(4));
         return new Catalogue.Entry(id,"1",description,scenario,List.of(TOPIC),Map.of("topic",topic),topic,"",List.of(description),Optional.of(PlanBuilder.legacy(topic,actors,actions)));
@@ -97,7 +99,7 @@ final class RawTransactionCatalogue {
     private void at(String name,Step... extra) { actions.add(new Checkpoint(name)); steps.add(new Step.AwaitWorkloadCheckpoint(name)); steps.add(new Step.Witness(name,new StateRequest(new StateQuery.PartitionOffsets(Set.of(partition)),ConsistencyGuarantee.AT_LEAST_FRONTIER),Step.WitnessTiming.WHEN_REACHED)); steps.addAll(List.of(extra));steps.add(new Step.ResumeWorkload(name)); }
     private void count(int api,Boolean commit,String from,String to,int min,int max) { assertions.add(new TransactionRequestOracle(KafkaApiKey.of(api),txn,Optional.ofNullable(commit),from,min,max,Optional.empty(),0,to)); }
     private void visible(String... values) {
-        actions.add(new ReadValuesWindow(0,READ_COMMITTED,List.of(values),4000));
+        actions.add(new ReadValuesWindow(0,READ_COMMITTED,4000));reads.window(ActionRef.legacy(actions.size()),READ_COMMITTED,"",0,List.of(values));
         actions.add(new Checkpoint("visible"));steps.add(new Step.AwaitWorkloadCheckpoint("visible"));
         steps.add(new Step.Witness("visible-log",new StateRequest(new StateQuery.LogRead(partition,32,READ_COMMITTED),ConsistencyGuarantee.UNORDERED),Step.WitnessTiming.WHEN_REACHED));steps.add(new Step.ResumeWorkload("visible"));
         assertions.add(new LogValuesOracle("visible-log",partition,List.of(values),Set.of()));

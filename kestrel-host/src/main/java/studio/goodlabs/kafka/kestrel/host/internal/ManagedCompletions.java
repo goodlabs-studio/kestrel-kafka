@@ -264,7 +264,7 @@ final class ManagedCompletions {
                     actor(actors, receipt.actor()).addBatchProduces(wire);
                 }
             } else if (claim instanceof NamedLogReadReport reads) {
-                for (var read : reads.reads()) report.addLogs(ActorLogObservation.newBuilder().setWitness(read.witness()).addAllValues(read.values()));
+                for (var read : reads.reads()) report.addLogs(ActorLogObservation.newBuilder().setWitness(read.witness()).setElapsedMillis(read.elapsedMillis()).addAllValues(read.values()));
             } else if (claim instanceof studio.goodlabs.kafka.kestrel.domain.assertion.ActorReadReport reads) {
                 for (var read : reads.reads()) report.addReads(ActorReadReports.encode(read, form));
             } else if (claim instanceof studio.goodlabs.kafka.kestrel.domain.assertion.ClientOperationReport operations) {

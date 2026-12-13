@@ -77,11 +77,12 @@ class OperationBindingTest {
         actions.addAll(between);
         actions.addAll(List.of(
                 new ActorWorkload.Checkpoint("cut"),
-                new ActorWorkload.Readback(ReadIsolation.READ_UNCOMMITTED, List.of(new Catalogue.ExpectedRecord(0, 0, null, "v"))),
+                new ActorWorkload.Readback(ReadIsolation.READ_UNCOMMITTED, List.of(new ActorWorkload.ReadExtent(0, 1))),
                 new ActorWorkload.Close("writer")));
         var plan = PlanBuilder.legacy("plain", List.of(ActorWorkload.Actor.producer("writer", 1)), actions, interventions);
         var steps = List.<Step>of(new Step.StartWorkload(), new Step.AwaitWorkloadCheckpoint("cut"), new Step.ResumeWorkload("cut"), new Step.AwaitWorkload());
-        var scenario = new Scenario("operation-binding", spec, Set.of(), steps, List.of(ActorReadAdmission.oracle(plan).orElseThrow(),
+        var scenario = new Scenario("operation-binding", spec, Set.of(), steps, List.of(new studio.goodlabs.kafka.kestrel.domain.scenario.ReadExpectations()
+                        .readback(studio.goodlabs.kafka.kestrel.domain.identity.ActionRef.legacy(4 + between.size()), ReadIsolation.READ_UNCOMMITTED, List.of(new Catalogue.ExpectedRecord(0, 0, null, "v"))).oracle("plain").orElseThrow(),
                 new studio.goodlabs.kafka.kestrel.domain.assertion.ClientOperationOracle(List.of(new studio.goodlabs.kafka.kestrel.domain.assertion.ClientOperationOracle.Expected(
                         studio.goodlabs.kafka.kestrel.domain.identity.ActionRef.legacy(2), sendOutcome)))), deadline);
         return new PortableScenario(scenario, new WorkloadContract.ActorPlan(plan));
@@ -176,7 +177,7 @@ class OperationBindingTest {
             // The binding is told to read, never what the engine expects to find.
             var readback = (ActorWorkload.Readback) binding.handed.get(2);
             assertEquals(ReadIsolation.READ_UNCOMMITTED, readback.isolation());
-            assertTrue(readback.records().isEmpty(), "the binding was handed an expectation");
+            assertEquals(List.of(new ActorWorkload.ReadExtent(0, 1)), readback.extent(), "the binding was told how much to read and never what the records must be");
             assertEquals(ActionInputs.of(definition().actorPlan().orElseThrow().actions().get(3).action()), readback);
             assertEquals(1, binding.opened.get());
             assertEquals(1, binding.closed.get());

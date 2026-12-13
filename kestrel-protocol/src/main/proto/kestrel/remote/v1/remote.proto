@@ -2197,9 +2197,16 @@ message CatalogueExpectedRecord {
 }
 // Expected prefix through the SUT, with explicit physical offsets and isolation.
 // This is a workload obligation, not proof of absence after the prefix.
+// How much of one partition a prefix read asks for: the request (#525, S21). The records it must return are the definition's ActorReadAssertion.
+message ReadExtent {
+  uint32 partition = 1;
+  uint32 records = 2;
+}
 message CatalogueReadback {
   ReadIsolation isolation = 1;
-  repeated CatalogueExpectedRecord records = 2;
+  // The expected records are the definition's ActorReadAssertion, never the request (#525, S21): the read asks for an extent.
+  reserved 2; reserved "records";
+  repeated ReadExtent extent = 4;
   reserved 3; // use_workload_client: a phase-recipe hint, retired with the phase recipes (#525, S7c)
   reserved "use_workload_client";
 }
@@ -2873,7 +2880,7 @@ message ActorProduceAttempt {
   string topic = 7; // empty means workload topic
 }
 message ActorAbandonTransaction { string actor = 1; optional bool attempt_abort = 2; uint32 timeout_millis = 3; }
-message ActorReadValuesWindow { uint32 partition = 1; ReadIsolation isolation = 2; repeated string values = 3; uint32 duration_millis = 4; repeated string optional_values = 5; string log_witness = 6; string topic = 7; }
+message ActorReadValuesWindow { uint32 partition = 1; ReadIsolation isolation = 2; reserved 3; reserved "values"; /* the values the window must show are the definition's ActorReadAssertion, or its log witness assertion (#525, S21) */ uint32 duration_millis = 4; reserved 5; reserved "optional_values"; string log_witness = 6; string topic = 7; }
 enum ClassicTransactionOperation {
   CLASSIC_TRANSACTION_OPERATION_UNSPECIFIED = 0;
   CLASSIC_TRANSACTION_OPERATION_DISCOVER = 1;
@@ -3021,7 +3028,8 @@ message ActorWireMetadata {
 message ActorReadTopics {
   message TopicRead {
     string topic = 1;
-    repeated CatalogueExpectedRecord records = 2;
+    reserved 2; reserved "records";  // what the read must return is the definition's ActorReadAssertion (#525, S21)
+    repeated ReadExtent extent = 3;
   }
   ReadIsolation isolation = 1;
   repeated TopicRead topics = 2;
@@ -4948,7 +4956,7 @@ message ActorObservation {
   repeated ActorProduceAttemptObservation produce_attempts = 12; // scenario.native-producer.v1
 }
 message ActorCoordinatorObservation { string witness = 1; string group = 2; int32 node = 3; }
-message ActorLogObservation { string witness = 1; repeated string values = 2; }
+message ActorLogObservation { string witness = 1; repeated string values = 2; uint64 elapsed_millis = 3; /* how long the window was read: refused when less than its declared duration, like an unnamed window (#525, S21) */ }
 message ActorControlAck { optional int32 partition = 1; optional int64 offset = 2; optional string value = 3; string error = 4; }
 message ActorQueuedCallbacks { string actor = 1; repeated ActorControlAck callbacks = 2; }
 message ActorQuietCallbacks { string actor = 1; optional uint64 elapsed_nanos = 2; optional uint32 completions = 3; }

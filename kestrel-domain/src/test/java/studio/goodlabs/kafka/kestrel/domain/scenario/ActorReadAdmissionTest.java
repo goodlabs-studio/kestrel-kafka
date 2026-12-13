@@ -18,18 +18,18 @@ import studio.goodlabs.kafka.kestrel.domain.assertion.ActorReadReport.Kind;
 import studio.goodlabs.kafka.kestrel.domain.state.ReadIsolation;
 import static studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload.*;
 
-/** #455: the reads a typed plan declares are derived from the plan itself, and a receipt is admitted only for exactly its action. */
+/** #455, #525 S21: a read is a request and the definition states what it returns; a statement agrees with its request, and a receipt is admitted only for exactly its action. */
 class ActorReadAdmissionTest {
     private static final ReadIsolation U = ReadIsolation.READ_UNCOMMITTED;
     private static final ReadIsolation C = ReadIsolation.READ_COMMITTED;
     private static final List<Action> ACTIONS = List.of(
             new Open("w"),                                                                                  // 1
-            new Readback(C, List.of(new Catalogue.ExpectedRecord(0, 0, null, "a"))),                         // 2
-            new ReadTopics(U, List.of(new TopicRead("x", List.of(new Catalogue.ExpectedRecord(0, 0, "k", "x0"))),
-                    new TopicRead("y", List.of(new Catalogue.ExpectedRecord(1, 0, null, "y0")))), 5000),     // 3
-            new ReadValuesWindow(1, C, List.of("p"), 2000),                                                  // 4
+            new Readback(C, List.of(new ReadExtent(0, 1))),                                                 // 2
+            new ReadTopics(U, List.of(new TopicRead("x", List.of(new ReadExtent(0, 1))),
+                    new TopicRead("y", List.of(new ReadExtent(1, 1)))), 5000),                               // 3
+            new ReadValuesWindow(1, C, 2000),                                                              // 4
             new NoCommittedRecords(0, 3000),                                                                 // 5
-            new ReadValuesWindow(0, U, List.of("v"), 1000, Set.of(), "named"),                               // 6
+            new ReadValuesWindow(0, U, 1000, "named"),                                                   // 6
             new Close("w"));
 
     private static Map<ActionId, Action> indexed() {
@@ -57,25 +57,64 @@ class ActorReadAdmissionTest {
         throw new AssertionError("a misattributed or malformed read receipt was admitted");
     }
 
-    @Test void theDeclaredReadsAreDerivedFromThePlanItself() {
-        var oracle = ActorReadAdmission.oracle("t", indexed()).orElseThrow();
-        var expected = oracle.reads();
+    private static ReadExpectations authored() {
+        return new ReadExpectations()
+                .readback(ActionRef.legacy(2), C, List.of(new Catalogue.ExpectedRecord(0, 0, null, "a")))
+                .topics(ActionRef.legacy(3), U, List.of(
+                        new ActorReadOracle.TopicPrefix("x", List.of(new ActorReadOracle.ExpectedRecord(0, 0, "k", "x0"))),
+                        new ActorReadOracle.TopicPrefix("y", List.of(new ActorReadOracle.ExpectedRecord(1, 0, null, "y0")))))
+                .window(ActionRef.legacy(4), C, "", 1, List.of("p"))
+                .nothingCommitted(ActionRef.legacy(5), studio.goodlabs.kafka.kestrel.domain.identity.TopicRef.primary(), 0);
+    }
+
+    private static void shapeOf(ActorReadOracle.Expected stated) {
+        var id = stated.action().id();
+        ActorReadAdmission.shape("t", id, indexed().get(id), stated);
+    }
+
+    @Test void theDefinitionStatesWhatEachReadMustReturnAndTheRequestStatesNone() {
+        var expected = authored().oracle("t").orElseThrow().reads();
         if (expected.size() != 4) throw new AssertionError(expected.toString());
+        for (var stated : expected) shapeOf(stated);
         var readback = (ActorReadOracle.Prefix) expected.get(0);
         if (!readback.action().equals(ActionRef.legacy(2)) || readback.kind() != Kind.READBACK || readback.isolation() != C
                 || !readback.topics().get(0).topic().equals("t")) throw new AssertionError(readback.toString());
-        var topics = (ActorReadOracle.Prefix) expected.get(1);
-        if (!topics.action().equals(ActionRef.legacy(3)) || topics.topics().size() != 2 || topics.kind() != Kind.READ_TOPICS) throw new AssertionError(topics.toString());
         var window = (ActorReadOracle.Window) expected.get(2);
         if (!window.action().equals(ActionRef.legacy(4)) || window.partition() != 1 || !window.values().equals(List.of("p"))) throw new AssertionError(window.toString());
         var none = (ActorReadOracle.Window) expected.get(3);
         if (!none.action().equals(ActionRef.legacy(5)) || none.isolation() != C || !none.values().isEmpty()) throw new AssertionError(none.toString());
         // the named window is judged through its log witness, not here
-        if (expected.stream().anyMatch(e -> e.action().equals(ActionRef.legacy(6)))) throw new AssertionError("the named read witness is not an actor read");
+        if (ActorReadAdmission.kind(ACTIONS.get(5)) != null) throw new AssertionError("the named read witness is not an actor read");
+        // the request asks for a read to be performed, and nothing in it says what it must return
+        if (ACTIONS.stream().anyMatch(a -> a instanceof Readback r && r.extent().isEmpty())) throw new AssertionError();
+    }
+
+    @Test void aStatementThatDisagreesWithItsRequestIsRefused() {
+        var good = authored().oracle("t").orElseThrow().reads();
+        // another kind, another isolation, another topic, other records per partition, another partition: each is refused before any run
+        var asWindow = new ActorReadOracle.Window(ActionRef.legacy(2), Kind.READ_WINDOW, C, "t", 0, List.of("a"));
+        var otherIsolation = new ActorReadOracle.Prefix(ActionRef.legacy(2), Kind.READBACK, U, ((ActorReadOracle.Prefix) good.get(0)).topics());
+        var otherTopic = new ActorReadOracle.Prefix(ActionRef.legacy(2), Kind.READBACK, C, List.of(new ActorReadOracle.TopicPrefix("other", ((ActorReadOracle.Prefix) good.get(0)).topics().get(0).records())));
+        var tooMany = new ActorReadOracle.Prefix(ActionRef.legacy(2), Kind.READBACK, C, List.of(new ActorReadOracle.TopicPrefix("t",
+                List.of(new ActorReadOracle.ExpectedRecord(0, 0, null, "a"), new ActorReadOracle.ExpectedRecord(0, 1, null, "b")))));
+        var otherPartition = new ActorReadOracle.Window(ActionRef.legacy(4), Kind.READ_WINDOW, C, "t", 0, List.of("p"));
+        for (var wrong : List.<ActorReadOracle.Expected>of(asWindow, otherIsolation, otherTopic, tooMany, otherPartition)) {
+            try { shapeOf(wrong); } catch (IllegalArgumentException expected) { continue; }
+            throw new AssertionError("a read statement that disagrees with its request was admitted: " + wrong);
+        }
+    }
+
+    @Test void aPrefixReadReportingARecordOfAPartitionItDidNotAddressIsForeign() {
+        // the readback asks for partition 0 of "t" and the topics read asks for x-0 and y-1: a record of another partition is not what was asked for
+        rejected(replacing(2, new ActorReadReport.Read(ActionId.legacy(2), Kind.READBACK, C, 0, List.of(seen("t", 0, 0, null, "a"), seen("t", 1, 0, null, "stray")))));
+        rejected(replacing(3, new ActorReadReport.Read(ActionId.legacy(3), Kind.READ_TOPICS, U, 0, List.of(seen("x", 0, 0, "k", "x0"), seen("x", 1, 0, null, "stray"), seen("y", 1, 0, null, "y0")))));
+        // further records of an addressed partition stay permitted: a prefix says nothing of what follows it
+        ActorReadAdmission.validate("t", indexed(), replacing(2, new ActorReadReport.Read(ActionId.legacy(2), Kind.READBACK, C, 0,
+                List.of(seen("t", 0, 0, null, "a"), seen("t", 0, 1, null, "more")))));
     }
 
     @Test void aPlanWithoutReadsDeclaresNoObligation() {
-        if (ActorReadAdmission.oracle("t", Map.of(ActionId.legacy(1), new Open("w"), ActionId.legacy(2), new Close("w"))).isPresent()) throw new AssertionError();
+        if (authored().isEmpty() || new ReadExpectations().oracle("t").isPresent()) throw new AssertionError();
     }
 
     @Test void exactlyTheDeclaredReceiptsAreAdmitted() {

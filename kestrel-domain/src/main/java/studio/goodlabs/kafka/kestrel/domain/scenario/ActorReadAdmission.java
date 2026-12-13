@@ -5,7 +5,6 @@
 
 package studio.goodlabs.kafka.kestrel.domain.scenario;
 import studio.goodlabs.kafka.kestrel.domain.identity.ActionId;
-import studio.goodlabs.kafka.kestrel.domain.identity.ActionRef;
 
 import java.util.*;
 import studio.goodlabs.kafka.kestrel.domain.assertion.ActorReadOracle;
@@ -13,12 +12,13 @@ import studio.goodlabs.kafka.kestrel.domain.assertion.ActorReadReport;
 import static studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload.*;
 
 /**
- * The data reads a typed plan declares (Readback, ReadTopics, ReadValuesWindow, NoCommittedRecords) and the receipts that
- * answer them (#455). The obligation is derived from the plan, never restated by an author; admission checks that a receipt
- * is for exactly such an action, of its kind, in its topics and partition and (for a window) read for its duration. Whether
- * the records are the declared ones is judged by {@link ActorReadOracle}, and a receipt that is absent is not an admission
- * failure: the oracle finds the evidence missing and the run is invalid. A ReadValuesWindow that names a log witness is
- * answered by {@link NamedLogReadAdmission} instead and is not an actor read.
+ * The data reads a typed plan declares (Readback, ReadTopics, ReadValuesWindow, NoCommittedRecords) and the receipts that answer them (#455). A read is a
+ * request (#525, S21): it names the topics and partitions, the isolation, how much to read and for how long, and holds no record it expects. What the
+ * records must be is the definition's {@link ActorReadOracle}, stated once for every read ({@link OperationJudgment}); admission checks that a receipt is
+ * for exactly such an action, of its kind, in its topics and partition and (for a window) read for its duration, and that a statement agrees with the
+ * request it judges ({@link #shape}). Whether the records are the stated ones is judged by {@link ActorReadOracle}, and a receipt that is absent is not an
+ * admission failure: the oracle finds the evidence missing and the run is invalid. A ReadValuesWindow that names a log witness is answered by
+ * {@link NamedLogReadAdmission} instead and is not an actor read.
  */
 public final class ActorReadAdmission {
     private ActorReadAdmission() {}
@@ -37,40 +37,54 @@ public final class ActorReadAdmission {
         return null;
     }
 
-    private static ActorReadOracle.ExpectedRecord record(Catalogue.ExpectedRecord r) {
-        return new ActorReadOracle.ExpectedRecord(r.partition(), r.offset(), r.key(), r.value());
-    }
-
-    private static ActorReadOracle.Expected expected(String topic, ActionId id, Action a) {
-        if (a instanceof Readback r) {
-            return new ActorReadOracle.Prefix(new ActionRef(id), ActorReadReport.Kind.READBACK, r.isolation(),
-                    List.of(new ActorReadOracle.TopicPrefix(topic, r.records().stream().map(ActorReadAdmission::record).toList())));
-        }
-        if (a instanceof ReadTopics r) {
-            return new ActorReadOracle.Prefix(new ActionRef(id), ActorReadReport.Kind.READ_TOPICS, r.isolation(), r.topics().stream()
-                    .map(t -> new ActorReadOracle.TopicPrefix(t.topic(), t.records().stream().map(ActorReadAdmission::record).toList())).toList());
-        }
-        if (a instanceof NoCommittedRecords r) {
-            return new ActorReadOracle.Window(new ActionRef(id), ActorReadReport.Kind.NO_COMMITTED_RECORDS,
-                    studio.goodlabs.kafka.kestrel.domain.state.ReadIsolation.READ_COMMITTED, r.topic().resolve(topic), r.partition(), List.of());
-        }
+    /** The topics a read addresses, in order. */
+    static List<String> topics(String topic, Action a) {
+        if (a instanceof Readback) return List.of(topic);
+        if (a instanceof ReadTopics r) return r.topics().stream().map(TopicRead::topic).toList();
+        if (a instanceof NoCommittedRecords r) return List.of(r.topic().resolve(topic));
         var w = (ReadValuesWindow) a;
-        return new ActorReadOracle.Window(new ActionRef(id), ActorReadReport.Kind.READ_WINDOW, w.isolation(), w.topic().isEmpty() ? topic : w.topic(), w.partition(), w.values());
+        return List.of(w.topic().isEmpty() ? topic : w.topic());
     }
 
-    /** The obligation every data read of the plan states, by action ordinal; empty when the plan reads nothing. */
-    public static Optional<ActorReadOracle> oracle(String topic, Map<ActionId, Action> actions) {
-        var reads = new ArrayList<ActorReadOracle.Expected>();
-        for (var entry : new LinkedHashMap<>(actions).entrySet()) {
-            if (kind(entry.getValue()) != null) reads.add(expected(topic, entry.getKey(), entry.getValue()));
+    /** The isolation a read is performed at. */
+    static studio.goodlabs.kafka.kestrel.domain.state.ReadIsolation isolation(Action a) {
+        if (a instanceof Readback r) return r.isolation();
+        if (a instanceof ReadTopics r) return r.isolation();
+        if (a instanceof NoCommittedRecords) return studio.goodlabs.kafka.kestrel.domain.state.ReadIsolation.READ_COMMITTED;
+        return ((ReadValuesWindow) a).isolation();
+    }
+
+    private static Map<Integer, Integer> counts(List<ReadExtent> extent) {
+        var out = new LinkedHashMap<Integer, Integer>();
+        for (var e : extent) out.put(e.partition(), e.records());
+        return out;
+    }
+
+    private static Map<Integer, Integer> counts(ActorReadOracle.TopicPrefix prefix) {
+        var out = new LinkedHashMap<Integer, Integer>();
+        for (var r : prefix.records()) out.merge(r.partition(), 1, Integer::sum);
+        return out;
+    }
+
+    /**
+     * Whether the statement the definition makes of one read agrees with the request it judges: its kind, its isolation, the topics and partitions it
+     * names, and for a prefix read as many records per partition as the request asks to read (a statement of fewer would leave records unjudged and of more
+     * could never hold). The records themselves are the oracle's verdict.
+     */
+    static void shape(String topic, ActionId id, Action action, ActorReadOracle.Expected stated) {
+        require(stated.kind() == kind(action), "the read statement for action '" + id + "' is a " + stated.kind() + " statement, but the action is a " + kind(action) + " read");
+        require(stated.isolation() == isolation(action), "the read statement for action '" + id + "' states isolation " + stated.isolation() + ", but the read is performed at " + isolation(action));
+        if (stated instanceof ActorReadOracle.Prefix prefix) {
+            var topics = prefix.topics().stream().map(ActorReadOracle.TopicPrefix::topic).toList();
+            require(topics.equals(topics(topic, action)), "the read statement for action '" + id + "' names topics " + topics + ", not the topics " + topics(topic, action) + " the read addresses");
+            if (action instanceof Readback r) require(counts(prefix.topics().get(0)).equals(counts(r.extent())), "the read statement for action '" + id + "' states other records per partition than the read asks for");
+            else for (int i = 0; i < prefix.topics().size(); i++)
+                require(counts(prefix.topics().get(i)).equals(counts(((ReadTopics) action).topics().get(i).extent())), "the read statement for action '" + id + "' states other records per partition than the read of topic " + prefix.topics().get(i).topic() + " asks for");
+        } else {
+            var window = (ActorReadOracle.Window) stated;
+            int partition = action instanceof NoCommittedRecords n ? n.partition() : ((ReadValuesWindow) action).partition();
+            require(window.topic().equals(topics(topic, action).get(0)) && window.partition() == partition, "the read statement for action '" + id + "' judges another topic or partition than the window reads");
         }
-        return reads.isEmpty() ? Optional.empty() : Optional.of(new ActorReadOracle(reads));
-    }
-
-    public static Optional<ActorReadOracle> oracle(ActorWorkload plan) {
-        var indexed = new LinkedHashMap<ActionId, Action>();
-        for (var planned : plan.actions()) indexed.put(planned.id(), planned.action());
-        return oracle(plan.topic(), indexed);
     }
 
     /** Admit exactly the receipts the plan's reads can have. A missing receipt is left to the oracle. */
@@ -79,16 +93,20 @@ public final class ActorReadAdmission {
         for (var read : reads) {
             var action = actions.get(read.action());
             require(action != null && read.kind() == kind(action) && seen.add(read.action()), "foreign or misattributed read receipt " + read.action());
-            var declared = expected(topic, read.action(), action);
-            if (declared instanceof ActorReadOracle.Prefix prefix) {
-                var topics = new HashSet<String>();
-                prefix.topics().forEach(t -> topics.add(t.topic()));
+            var topics = new HashSet<>(topics(topic, action));
+            if (action instanceof Readback || action instanceof ReadTopics) {
                 require(read.elapsedMillis() == 0 && read.records().stream().allMatch(r -> topics.contains(r.topic())), "read of an undeclared topic");
-            } else if (declared instanceof ActorReadOracle.Window window) {
+                // a prefix read addresses the partitions its extents name: a record of another partition is foreign, whereas further records of an addressed partition
+                // are permitted (a prefix says nothing of what follows it)
+                var addressed = new HashSet<String>();
+                if (action instanceof Readback r) for (var e : r.extent()) addressed.add(topic + "#" + e.partition());
+                else for (var t : ((ReadTopics) action).topics()) for (var e : t.extent()) addressed.add(t.topic() + "#" + e.partition());
+                require(read.records().stream().allMatch(r -> addressed.contains(r.topic() + "#" + r.partition())), "read of a partition the request did not address");
+            } else {
+                int partition = action instanceof NoCommittedRecords n ? n.partition() : ((ReadValuesWindow) action).partition();
                 int duration = action instanceof NoCommittedRecords n ? n.durationMillis() : ((ReadValuesWindow) action).durationMillis();
                 require(read.elapsedMillis() >= duration, "window read for less than its declared duration");
-                require(read.records().stream().allMatch(r -> r.topic().equals(window.topic()) && r.partition() == window.partition()),
-                        "read outside the declared window");
+                require(read.records().stream().allMatch(r -> topics.contains(r.topic()) && r.partition() == partition), "read outside the declared window");
             }
         }
     }

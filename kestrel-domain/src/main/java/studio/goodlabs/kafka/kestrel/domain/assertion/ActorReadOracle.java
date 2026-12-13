@@ -47,6 +47,12 @@ public record ActorReadOracle(List<Expected> reads) implements EvidenceAssertion
             if (topic.isEmpty() || records.isEmpty()) {
                 throw new IllegalArgumentException("a topic readback needs a topic and records");
             }
+            // a prefix is positional per partition: its offsets strictly increase within each partition
+            var last = new java.util.HashMap<Integer, Long>();
+            for (ExpectedRecord record : records) {
+                if (record.offset() <= last.getOrDefault(record.partition(), -1L)) throw new IllegalArgumentException("readback offsets must increase within a partition");
+                last.put(record.partition(), record.offset());
+            }
         }
     }
 

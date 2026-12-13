@@ -17,14 +17,12 @@ import studio.goodlabs.kafka.kestrel.domain.state.ReadIsolation;
 
 /** What a consumer-supplied binding is handed carries no expectation (C3), and the engine's own action keeps it. */
 class ActionInputsTest {
-    private static final List<Catalogue.ExpectedRecord> EXPECTED = List.of(new Catalogue.ExpectedRecord(0, 0, null, "a"));
-
-    @Test void aReadbackLosesItsExpectedRecordsAndKeepsItsIsolation() {
-        var readback = new ActorWorkload.Readback(ReadIsolation.READ_COMMITTED, EXPECTED);
+    @Test void aReadbackAsksForAnExtentAndHoldsNoRecordItExpects() {
+        var readback = new ActorWorkload.Readback(ReadIsolation.READ_COMMITTED, List.of(new ActorWorkload.ReadExtent(0, 3)));
         var inputs = (ActorWorkload.Readback) ActionInputs.of(readback);
+        assertEquals(readback, inputs, "a read is handed over as it is: it holds no expectation to clear");
         assertEquals(ReadIsolation.READ_COMMITTED, inputs.isolation());
-        assertTrue(inputs.records().isEmpty(), "the performer is not told what the engine expects to read");
-        assertEquals(EXPECTED, readback.records(), "the engine keeps its original action, expectation included");
+        assertEquals(List.of(new ActorWorkload.ReadExtent(0, 3)), inputs.extent(), "the performer is told how much to read, never what the records must be");
     }
 
     @Test void anActionWithNoExpectationIsHandedOverUnchanged() {
@@ -53,10 +51,10 @@ class ActionInputsTest {
         assertFalse(ActionInputs.projectable(new ActorWorkload.Checkpoint("c")), "a checkpoint is the engine's, never handed to a performer");
     }
 
-    @Test void aPlanStillStatesTheReadbackItExpects() {
-        var empty = new ActorWorkload.Readback(ReadIsolation.READ_UNCOMMITTED, List.of());
-        var actors = List.of(ActorWorkload.Actor.idempotentProducer("writer"));
-        assertThrows(IllegalArgumentException.class, () -> PlanBuilder.legacy("t", actors,
-                List.of(new ActorWorkload.Open("writer"), empty, new ActorWorkload.Close("writer")), List.of()));
+    @Test void aReadThatAsksForNothingIsRefused() {
+        // the request says how much to read; a read of no partition (or of one partition twice) is no request
+        assertThrows(IllegalArgumentException.class, () -> new ActorWorkload.Readback(ReadIsolation.READ_UNCOMMITTED, List.of()));
+        assertThrows(IllegalArgumentException.class, () -> new ActorWorkload.Readback(ReadIsolation.READ_UNCOMMITTED, List.of(new ActorWorkload.ReadExtent(0, 1), new ActorWorkload.ReadExtent(0, 2))));
+        assertThrows(IllegalArgumentException.class, () -> new ActorWorkload.ReadExtent(0, 0));
     }
 }

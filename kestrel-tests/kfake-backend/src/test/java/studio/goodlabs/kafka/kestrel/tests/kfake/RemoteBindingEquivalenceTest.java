@@ -63,20 +63,20 @@ class RemoteBindingEquivalenceTest {
     private static java.util.function.Supplier<studio.goodlabs.kafka.kestrel.api.OperationBinding> impatientPublisher() { return () -> new OrderPublisherBinding(true, true); }
 
     private static final List<Case> CASES = List.of(
-            new Case("idempotent-produce", new Catalogue.Reference("produce.before-apply-disconnect-idempotent", "3"), publisher(true)),
-            new Case("held-head-pipeline", new Catalogue.Reference("produce.held-head-pipeline", "3"), publisher(true)),
+            new Case("idempotent-produce", new Catalogue.Reference("produce.before-apply-disconnect-idempotent", "4"), publisher(true)),
+            new Case("held-head-pipeline", new Catalogue.Reference("produce.held-head-pipeline", "4"), publisher(true)),
             // Elapsed time is the engine's (S16): the quiet interval of this experiment is measured around the invocation, so the same experiment bound to a publisher
             // that returns at once is Invalid, however much time its own receipt says went by.
-            new Case("held-head-pipeline-impatient", new Catalogue.Reference("produce.held-head-pipeline", "3"), impatientPublisher()),
+            new Case("held-head-pipeline-impatient", new Catalogue.Reference("produce.held-head-pipeline", "4"), impatientPublisher()),
             new Case("unknown-producer-recovery", new Catalogue.Reference("produce.unknown-producer-recovery", "2"), publisher(true)),
-            new Case("existing-client-leader-move", new Catalogue.Reference("produce.existing-client-leader-move", "3"), publisher(true)),
-            new Case("idempotent-produce-defective", new Catalogue.Reference("produce.before-apply-disconnect-idempotent", "3"), publisher(false)),
-            new Case("lost-acknowledgement-retry", new Catalogue.Reference("produce.after-apply-response-loss-retry", "10"), publisher(true)),
-            new Case("lost-acknowledgement-retry-defective", new Catalogue.Reference("produce.after-apply-response-loss-retry", "10"), publisher(false)),
+            new Case("existing-client-leader-move", new Catalogue.Reference("produce.existing-client-leader-move", "4"), publisher(true)),
+            new Case("idempotent-produce-defective", new Catalogue.Reference("produce.before-apply-disconnect-idempotent", "4"), publisher(false)),
+            new Case("lost-acknowledgement-retry", new Catalogue.Reference("produce.after-apply-response-loss-retry", "11"), publisher(true)),
+            new Case("lost-acknowledgement-retry-defective", new Catalogue.Reference("produce.after-apply-response-loss-retry", "11"), publisher(false)),
             // The same defective publisher against a definition that says the lost acknowledgement of the second send is the point (it expects it to fail): the
             // send is then judged as expected and only the retry identity still fails; against the catalogue's definition both fail (the case above).
-            new Case("lost-acknowledgement-retry-defective-failure-expected", new Catalogue.Reference("produce.after-apply-response-loss-retry", "10"), publisher(false), "produce-2"),
-            new Case("leader-move-retry", new Catalogue.Reference("produce.leader-move-retry", "4"), publisher(true)),
+            new Case("lost-acknowledgement-retry-defective-failure-expected", new Catalogue.Reference("produce.after-apply-response-loss-retry", "11"), publisher(false), "produce-2"),
+            new Case("leader-move-retry", new Catalogue.Reference("produce.leader-move-retry", "5"), publisher(true)),
             // The exact Metadata request, handed to a consumer's own client (S13): the answer it reports is judged against what the engine kept; one it
             // does not report is a request KESTREL cannot tell from a skipped one.
             new Case("metadata-isolation", new Catalogue.Reference(Catalogue.METADATA_ISOLATION, "3"), () -> new MetadataProbeBinding(false)),

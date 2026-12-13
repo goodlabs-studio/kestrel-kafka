@@ -85,15 +85,15 @@ class InputsOnlyInvocationTest {
         assertThat(sent.getVersion()).isEqualTo(12);
     }
 
-    @Test void theOneHandedKindThatHoldsAnExpectationHasItClearedBeforeItIsSent() {
-        var expected = List.of(new Catalogue.ExpectedRecord(0, 0, null, "a"), new Catalogue.ExpectedRecord(0, 1, "k", "b"));
-        var readback = new ActorWorkload.Readback(ReadIsolation.READ_COMMITTED, expected);
+    @Test void aReadbackIsHandedOverAsItIsBecauseItHoldsNoExpectation() {
+        var readback = new ActorWorkload.Readback(ReadIsolation.READ_COMMITTED, List.of(new ActorWorkload.ReadExtent(0, 2)));
         var id = new ActionId("readback");
-        var plan = new PlannedAction(id, readback);
         var form = ActionRefs.Form.ID;
-        assertThat(ActorWorkloadCodec.action(plan, form).getReadback().getRecordsCount()).as("what the engine holds").isEqualTo(2);
+        var held = ActorWorkloadCodec.action(new PlannedAction(id, readback), form);
         var sent = ActorWorkloadCodec.action(new PlannedAction(id, ActionInputs.of(readback)), form);
-        assertThat(sent.getReadback().getRecordsCount()).as("what the consumer is told").isZero();
+        assertThat(sent).as("the projection of an action that holds no expectation is the action").isEqualTo(held);
+        assertThat(sent.getReadback().getExtentCount()).as("how much the consumer is told to read").isEqualTo(1);
+        assertThat(sent.getReadback().getExtent(0).getRecords()).isEqualTo(2);
         assertThat(sent.getReadback().getIsolation()).isEqualTo(RemoteProto.ReadIsolation.READ_ISOLATION_READ_COMMITTED);
     }
 }

@@ -83,9 +83,8 @@ class OperationJudgmentTest {
         var pending = new TreeSet<String>();
         inventory().forEach((k, v) -> { if (v.equals("PENDING_SEPARATION")) pending.add(k); });
         var carriers = new TreeSet<>(OperationVocabularyClassificationTest.EXPECTATION_CARRIERS);
-        // the read requests and the keyed and wire-acknowledgment requests are judged by their own families already; the rest wait for their separation
-        carriers.removeAll(Set.of("OffsetValue", "TopicOffsetValue", "Assignment", "TopicRead", "Readback", "ReadValuesWindow", "NoCommittedRecords", "ProduceKeyed", "WireAcksProduce",
-                "AwaitTransactionInit", "ResolveTransaction", "MetadataPipeline"));
+        // the keyed and wire-acknowledgment requests and the overlapping init are judged by their own families already; the rest wait for their separation
+        carriers.removeAll(Set.of("OffsetValue", "TopicOffsetValue", "Assignment", "ProduceKeyed", "WireAcksProduce", "AwaitTransactionInit", "ResolveTransaction", "MetadataPipeline"));
         assertEquals(carriers, pending);
     }
 
@@ -176,5 +175,40 @@ class OperationJudgmentTest {
         plainWire.add(new ActionAnswerOracle(List.of(new ActionAnswerOracle.Observed(wire.action()))));
         var e = assertThrows(IllegalArgumentException.class, () -> build(with(entry.scenario(), plainWire), plan));
         assertTrue(e.getMessage().contains("explicit unrestricted form") || e.getMessage().contains("states no judgment"), e.getMessage());
+    }
+
+    /**
+     * Observation only waives the verdict and never the receipt: for every family that admits it, the admission of the completion refuses a plan whose operation
+     * reported nothing, whatever the definition declares (the declaration is the Observed statement, which no admission reads).
+     */
+    @Test void observingOnlyNeverWaivesTheReceiptOfAnOperation() {
+        var actor = "w";
+        var actions = new java.util.LinkedHashMap<studio.goodlabs.kafka.kestrel.domain.identity.ActionId, ActorWorkload.Action>();
+        var lookup = new ActorWorkload.LookupCoordinator(actor, studio.goodlabs.kafka.kestrel.domain.kafka.CoordinatorKind.GROUP, 3, List.of("g"), false, 1000);
+        actions.put(studio.goodlabs.kafka.kestrel.domain.identity.ActionId.legacy(1), lookup);
+        assertThrows(IllegalArgumentException.class, () -> ActorReceiptFamilies.coordinator(actions, List.of(), List.of()), "a coordinator lookup with no receipt");
+        var offsets = new java.util.LinkedHashMap<studio.goodlabs.kafka.kestrel.domain.identity.ActionId, ActorWorkload.Action>();
+        offsets.put(studio.goodlabs.kafka.kestrel.domain.identity.ActionId.legacy(1), new ActorWorkload.PartitionedOffsetFetch(actor, List.of(0), 1000));
+        assertThrows(IllegalArgumentException.class, () -> ActorReceiptFamilies.partitionedOffsets(offsets, List.of()), "a partitioned offset request with no receipt");
+        var batch = new java.util.LinkedHashMap<studio.goodlabs.kafka.kestrel.domain.identity.ActionId, ActorWorkload.Action>();
+        batch.put(studio.goodlabs.kafka.kestrel.domain.identity.ActionId.legacy(1), new ActorWorkload.BatchOffsetFetch(actor, 0, List.of("g"), 1000));
+        assertThrows(IllegalArgumentException.class, () -> ActorReceiptFamilies.batchOffsets(batch, List.of()), "a batched offset fetch with no receipt");
+        var sends = new java.util.LinkedHashMap<studio.goodlabs.kafka.kestrel.domain.identity.ActionId, ActorWorkload.Action>();
+        sends.put(studio.goodlabs.kafka.kestrel.domain.identity.ActionId.legacy(1), new ActorWorkload.Produce(actor, List.of(new ActorWorkload.Record(new ActorWorkload.Fixed(0), "v"))));
+        assertThrows(IllegalArgumentException.class, () -> ClientOperationAdmission.validate("t", sends, List.of(), List.of()), "a send with no receipt");
+        var protocol = new java.util.LinkedHashMap<studio.goodlabs.kafka.kestrel.domain.identity.ActionId, ActorWorkload.Action>();
+        protocol.put(studio.goodlabs.kafka.kestrel.domain.identity.ActionId.legacy(1), new ActorWorkload.WireMetadata(actor, "t", 12, 1000));
+        assertThrows(IllegalArgumentException.class, () -> ProtocolExchangeAdmission.validate(protocol, Optional.empty()), "an exact Metadata request with no receipt");
+        var attempt = new java.util.LinkedHashMap<studio.goodlabs.kafka.kestrel.domain.identity.ActionId, ActorWorkload.Action>();
+        attempt.put(studio.goodlabs.kafka.kestrel.domain.identity.ActionId.legacy(1), new ActorWorkload.ProduceAttempt(actor, new ActorWorkload.Record(new ActorWorkload.Fixed(0), "v"), 1000, 0));
+        assertThrows(IllegalArgumentException.class, () -> ProducerOutcomeAdmission.validate("t", attempt, Optional.empty(), List.of()), "a Produce attempt with no receipt");
+    }
+
+    @Test void everyFamilyStatesExplicitlyWhetherItMayBeObservedOnly() {
+        // observedAllowed has no default: the families that bespoke oracles judge cannot be waived, and the receipt-enforced ones can
+        var allowed = new TreeSet<String>();
+        for (var family : OperationJudgment.families()) if (family.observedAllowed()) allowed.add(family.label());
+        assertEquals(new TreeSet<>(Set.of("operation with an answer", "client operation (a send or a transaction transition)", "partitioned offset request", "coordinator lookup",
+                "coordinator InitProducerID", "group coordinator binding", "batched offset fetch")), allowed);
     }
 }

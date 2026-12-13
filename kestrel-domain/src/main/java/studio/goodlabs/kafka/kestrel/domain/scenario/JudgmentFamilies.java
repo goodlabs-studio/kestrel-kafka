@@ -15,6 +15,7 @@ import java.util.function.Predicate;
 import java.util.stream.Collectors;
 import studio.goodlabs.kafka.kestrel.domain.assertion.ActionAnswerOracle;
 import studio.goodlabs.kafka.kestrel.domain.assertion.ActionAnswerOracle.Answer;
+import studio.goodlabs.kafka.kestrel.domain.assertion.ActorReadOracle;
 import studio.goodlabs.kafka.kestrel.domain.assertion.ActorWireOracle;
 import studio.goodlabs.kafka.kestrel.domain.assertion.Assertion;
 import studio.goodlabs.kafka.kestrel.domain.assertion.BatchOffsetFetchOracle;
@@ -50,7 +51,15 @@ final class JudgmentFamilies {
     private static void require(boolean ok, String why) { if (!ok) throw new IllegalArgumentException(why); }
 
     /** A family whose statements are the {@code action()} of one kind of assertion. */
-    private record Single<A extends Assertion>(String label, Predicate<Action> declares, Class<A> kind, Function<A, List<ActionRef>> judged, ShapeCheck<A> check) implements Family {
+    private record Single<A extends Assertion>(String label, Predicate<Action> declares, Class<A> kind, Function<A, List<ActionRef>> judged, ShapeCheck<A> check, boolean observedAllowed) implements Family {
+        /** A family whose receipt the completion's admission requires for every operation, so that observing only waives nothing but the verdict. */
+        static <A extends Assertion> Single<A> observable(String label, Predicate<Action> declares, Class<A> kind, Function<A, List<ActionRef>> judged, ShapeCheck<A> check) {
+            return new Single<>(label, declares, kind, judged, check, true);
+        }
+        /** A family whose bespoke oracle is the operation's own independent-evidence contract: it cannot be waived. */
+        static <A extends Assertion> Single<A> independent(String label, Predicate<Action> declares, Class<A> kind, Function<A, List<ActionRef>> judged, ShapeCheck<A> check) {
+            return new Single<>(label, declares, kind, judged, check, false);
+        }
         interface ShapeCheck<A> { void check(Context plan, PlannedAction operation, A oracle, List<? extends Assertion> all); }
         @Override public boolean declares(Action action) { return declares.test(action); }
         @Override public List<Statement> statements(List<? extends Assertion> assertions) {
@@ -106,6 +115,8 @@ final class JudgmentFamilies {
     // ---- operations with an answer: ActionAnswerOracle ----------------------------------------------------------------------------------------------------
 
     private static final Family ANSWERS = new Family() {
+        /** Every receipt these operations answer with is required by the completion's admission (a missing one is refused), so observing only waives nothing but the verdict. */
+        @Override public boolean observedAllowed() { return true; }
         @Override public String label() { return "operation with an answer"; }
         @Override public boolean declares(Action action) { return ActionAnswerAdmission.kind(action) != null; }
         @Override public List<Statement> statements(List<? extends Assertion> assertions) {
@@ -124,6 +135,8 @@ final class JudgmentFamilies {
     // ---- sends and transaction transitions: ClientOperationOracle -----------------------------------------------------------------------------------------
 
     private static final Family CLIENT_OPERATION = new Family() {
+        /** Every receipt these operations answer with is required by the completion's admission (a missing one is refused), so observing only waives nothing but the verdict. */
+        @Override public boolean observedAllowed() { return true; }
         @Override public String label() { return "client operation (a send or a transaction transition)"; }
         @Override public boolean declares(Action action) { return ClientOperationAdmission.supports(action); }
         @Override public List<Statement> statements(List<? extends Assertion> assertions) {
@@ -141,7 +154,7 @@ final class JudgmentFamilies {
 
     // ---- multi-partition offset requests: PartitionedOffsetOracle -----------------------------------------------------------------------------------------
 
-    private static final Family PARTITIONED_OFFSET = new Single<>("partitioned offset request",
+    private static final Family PARTITIONED_OFFSET = Single.observable("partitioned offset request",
             a -> a instanceof PartitionedOffsetCommit || a instanceof PartitionedOffsetFetch, PartitionedOffsetOracle.class, a -> List.of(a.action()),
             (plan, planned, oracle, all) -> {
                 var action = planned.action();
@@ -156,7 +169,7 @@ final class JudgmentFamilies {
 
     // ---- coordinator discovery, binding and the batched offset fetch --------------------------------------------------------------------------------------
 
-    private static final Family COORDINATOR_LOOKUP = new Single<>("coordinator lookup", a -> a instanceof LookupCoordinator,
+    private static final Family COORDINATOR_LOOKUP = Single.observable("coordinator lookup", a -> a instanceof LookupCoordinator,
             CoordinatorLookupOracle.class, a -> List.of(a.action()), (plan, planned, oracle, all) -> {
                 var a = (LookupCoordinator) planned.action();
                 require(oracle.actor().equals(a.actor()) && oracle.kind() == a.kind() && oracle.version() == a.version()
@@ -164,14 +177,14 @@ final class JudgmentFamilies {
                         "the assertion judging coordinator lookup '" + planned.id() + "' states answers for another actor, kind, version or keys than the request names");
             });
 
-    private static final Family COORDINATOR_INIT = new Single<>("coordinator InitProducerID", a -> a instanceof InitAtCoordinator,
+    private static final Family COORDINATOR_INIT = Single.observable("coordinator InitProducerID", a -> a instanceof InitAtCoordinator,
             CoordinatorInitOracle.class, a -> List.of(a.action()), (plan, planned, oracle, all) -> {
                 var a = (InitAtCoordinator) planned.action();
                 require(oracle.actor().equals(a.actor()) && oracle.lookup().equals(a.lookup()) && oracle.key().equals(a.key()) && oracle.route() == a.route(),
                         "the assertion judging coordinator InitProducerID '" + planned.id() + "' states another actor, lookup, key or route than the request names");
             });
 
-    private static final Family GROUP_BINDING = new Single<>("group coordinator binding", a -> a instanceof BindGroupCoordinator,
+    private static final Family GROUP_BINDING = Single.observable("group coordinator binding", a -> a instanceof BindGroupCoordinator,
             GroupBindingOracle.class, a -> List.of(a.action()), (plan, planned, oracle, all) -> {
                 var a = (BindGroupCoordinator) planned.action();
                 var actor = plan.actors().stream().filter(x -> x.id().equals(a.actor())).findFirst().orElse(null);
@@ -179,7 +192,7 @@ final class JudgmentFamilies {
                         "the assertion judging group coordinator binding '" + planned.id() + "' states another actor, lookup or group than the request names");
             });
 
-    private static final Family BATCH_OFFSET = new Single<>("batched offset fetch", a -> a instanceof BatchOffsetFetch,
+    private static final Family BATCH_OFFSET = Single.observable("batched offset fetch", a -> a instanceof BatchOffsetFetch,
             BatchOffsetFetchOracle.class, a -> List.of(a.action()), (plan, planned, oracle, all) -> {
                 var a = (BatchOffsetFetch) planned.action();
                 require(oracle.actor().equals(a.actor()) && oracle.partition().partition() == a.partition() && (plan.topic().isEmpty() || oracle.partition().topic().equals(plan.topic()))
@@ -190,7 +203,7 @@ final class JudgmentFamilies {
     // ---- operations whose only judgment is a bespoke oracle over the client's report and the backend's evidence ---------------------------------------------
 
     private static <A extends Assertion> Family bespoke(String label, Predicate<Action> declares, Class<A> kind, Function<A, List<ActionRef>> judged) {
-        return new Single<>(label, declares, kind, judged, (plan, planned, oracle, all) -> {});
+        return Single.independent(label, declares, kind, judged, (plan, planned, oracle, all) -> {});
     }
 
     private static final Family PROTOCOL_PROBE = bespoke("paired protocol probe", a -> a instanceof ProtocolProbePair, ProtocolProbeOracle.class, a -> List.of(a.action()));
@@ -206,6 +219,24 @@ final class JudgmentFamilies {
     private static final Family OVERLAPPING_INIT = bespoke("overlapping InitProducerID", a -> a instanceof AwaitTransactionInit || a instanceof ProbeSupersededTransaction, OverlappingInitOracle.class,
             a -> List.of(a.oldInit(), a.newInit(), a.probe()));
 
-    static final List<Family> ALL = List.of(WIRE, ANSWERS, CLIENT_OPERATION, PARTITIONED_OFFSET, COORDINATOR_LOOKUP, COORDINATOR_INIT, GROUP_BINDING, BATCH_OFFSET,
+    // ---- data reads: ActorReadOracle ----------------------------------------------------------------------------------------------------------------------
+
+    private static final Family READS = new Family() {
+        @Override public String label() { return "data read"; }
+        @Override public boolean declares(Action action) { return ActorReadAdmission.kind(action) != null; }
+        /** A read states the records it must have returned; a read that restricts nothing is not a read the experiment needs. */
+        @Override public boolean observedAllowed() { return false; }
+        @Override public List<Statement> statements(List<? extends Assertion> assertions) {
+            var out = new ArrayList<Statement>();
+            for (var assertion : assertions) if (assertion instanceof ActorReadOracle o) for (var e : o.reads()) out.add(new Statement(e.action(), o, e));
+            return out;
+        }
+        @Override public void shape(Context plan, PlannedAction planned, Statement statement, List<? extends Assertion> all) {
+            if (plan.topic().isEmpty()) return;
+            ActorReadAdmission.shape(plan.topic(), planned.id(), planned.action(), (ActorReadOracle.Expected) statement.body());
+        }
+    };
+
+    static final List<Family> ALL = List.of(WIRE, ANSWERS, READS, CLIENT_OPERATION, PARTITIONED_OFFSET, COORDINATOR_LOOKUP, COORDINATOR_INIT, GROUP_BINDING, BATCH_OFFSET,
             PROTOCOL_PROBE, SCOPED_TOPIC, SHARE_COORDINATOR, TOPIC_ID_FETCH, PRODUCER_IDENTITY, ACKS_PRODUCE, CONTROLLER_CREATE, KEYED_PRODUCE, RAW_PRODUCE, OVERLAPPING_INIT);
 }

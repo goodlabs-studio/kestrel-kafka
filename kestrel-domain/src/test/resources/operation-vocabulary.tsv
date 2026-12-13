@@ -174,7 +174,6 @@ NativeTimedProduce.value	INPUT
 NoAcks#outcome	EXPECTATION	admission requires no completion in the interval: absence
 NoAcks.actor	INPUT	
 NoAcks.durationMillis	BOUND	observation duration
-NoCommittedRecords#outcome	EXPECTATION	the action and its derived read oracle state that nothing is visible: absence
 NoCommittedRecords.durationMillis	BOUND	observation duration
 NoCommittedRecords.partition	INPUT	
 NoCommittedRecords.topic	INPUT	
@@ -286,18 +285,18 @@ ProtocolProbePair.timeoutMillis	BOUND
 ProtocolProbePair.version	INPUT	
 QueueProduce.actor	INPUT	
 QueueProduce.records	INPUT	
+ReadExtent.partition	INPUT	
+ReadExtent.records	INPUT	
 ReadTopics.isolation	INPUT	
 ReadTopics.timeoutMillis	BOUND	
 ReadTopics.topics	INPUT	
 ReadValuesWindow.durationMillis	BOUND	observation duration
 ReadValuesWindow.isolation	INPUT	
 ReadValuesWindow.logWitness	COORDINATION	names the independent log witness read beside it
-ReadValuesWindow.optionalValues	EXPECTATION	the values that may or may not be visible
 ReadValuesWindow.partition	INPUT	
 ReadValuesWindow.topic	INPUT	
-ReadValuesWindow.values	EXPECTATION	the values the window must read, in order
+Readback.extent	INPUT	
 Readback.isolation	INPUT	
-Readback.records	EXPECTATION	the records the read must return (offsets, keys, values)
 Record.key	INPUT	
 Record.partition	INPUT	
 Record.value	INPUT	
@@ -372,7 +371,7 @@ TopicOffsetValue.offset	EXPECTATION	a record the poll must return
 TopicOffsetValue.partition	EXPECTATION	a record the poll must return
 TopicOffsetValue.topic	EXPECTATION	a record the poll must return
 TopicOffsetValue.value	EXPECTATION	a record the poll must return
-TopicRead.records	EXPECTATION	the records the read must return
+TopicRead.extent	INPUT	
 TopicRead.topic	INPUT	
 TransactionExchange.actor	INPUT	
 TransactionExchange.commit	INPUT	

@@ -33,7 +33,7 @@ class ActorReportAdmitTest {
                 new ActorWorkload.Open("w"),
                 new ActorWorkload.QueueProduce("w", List.of(new ActorWorkload.Record(new ActorWorkload.Fixed(0), "a"))),
                 new ActorWorkload.AwaitAcks("w", 5000),
-                new ActorWorkload.Readback(ReadIsolation.READ_UNCOMMITTED, List.of(new Catalogue.ExpectedRecord(0, 0, null, "a"))),
+                new ActorWorkload.Readback(ReadIsolation.READ_UNCOMMITTED, List.of(new ActorWorkload.ReadExtent(0, 1))),
                 new ActorWorkload.Produce("w", List.of(new ActorWorkload.Record(new ActorWorkload.Fixed(0), "b"))),
                 new ActorWorkload.Close("w")));
     }
@@ -83,7 +83,7 @@ class ActorReportAdmitTest {
 
     @Test void aPlanIsAdmittedOnlyForTheActionsWhoseReceiptsTheContractCanEnforceOneAtATime() {
         assertTrue(ActorReportContract.admitsIncrementally(new ActorWorkload.Open("w")));
-        assertTrue(ActorReportContract.admitsIncrementally(new ActorWorkload.Readback(ReadIsolation.READ_COMMITTED, List.of())));
+        assertTrue(ActorReportContract.admitsIncrementally(new ActorWorkload.Readback(ReadIsolation.READ_COMMITTED, List.of(new ActorWorkload.ReadExtent(0, 1)))));
         assertTrue(ActorReportContract.admitsIncrementally(new ActorWorkload.WireProduce("wire", 0, 7, "v", 1000)), "an exact-wire request holds no expectation, so its response is admitted as it is reported");
         assertFalse(ActorReportContract.admitsIncrementally(new ActorWorkload.PollRecords("reader", java.util.List.of(new ActorWorkload.OffsetValue(0, 0, "v")), 0, 1000)));
         assertFalse(ActorReportContract.admitsIncrementally(new ActorWorkload.Checkpoint("c")), "a checkpoint is the engine's, never reported");

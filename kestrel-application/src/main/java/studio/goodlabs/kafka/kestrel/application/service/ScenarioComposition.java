@@ -10,14 +10,13 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
-import studio.goodlabs.kafka.kestrel.domain.assertion.ActorReadOracle;
 import studio.goodlabs.kafka.kestrel.domain.assertion.ClientOperationOracle;
+import studio.goodlabs.kafka.kestrel.domain.assertion.ActorReadOracle;
 import studio.goodlabs.kafka.kestrel.domain.assertion.Assertion;
 import studio.goodlabs.kafka.kestrel.domain.identity.ActionId;
 import studio.goodlabs.kafka.kestrel.domain.identity.ActionRef;
 import studio.goodlabs.kafka.kestrel.domain.outcome.ScenarioOutcome;
 import studio.goodlabs.kafka.kestrel.domain.scenario.ActionEffects;
-import studio.goodlabs.kafka.kestrel.domain.scenario.ActorReadAdmission;
 import studio.goodlabs.kafka.kestrel.domain.scenario.ClientOperationAdmission;
 import studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload;
 import studio.goodlabs.kafka.kestrel.domain.scenario.Derivation;
@@ -134,6 +133,17 @@ public final class ScenarioComposition {
             for (var step : checkpoint.beforeResume()) forbidden(step, checkpoint.name());
         }
         List<Assertion> assertions = new ArrayList<>(additive ? scenario.assertions() : carried);
+        // What the reads the definition states and the reads an extension inserts must return is one statement, in the position of the first: the definition keeps
+        // its one required-reads assertion, and an inserted read is judged exactly as the plan's own reads are (the extension states it, the composition never derives it).
+        var statedReads = appended.stream().filter(ActorReadOracle.class::isInstance).map(ActorReadOracle.class::cast).toList();
+        if (!statedReads.isEmpty()) {
+            var merged = new ArrayList<ActorReadOracle.Expected>();
+            int first = -1;
+            for (int i = 0; i < assertions.size(); i++) if (assertions.get(i) instanceof ActorReadOracle existing) { if (first < 0) first = i; merged.addAll(existing.reads()); }
+            statedReads.forEach(s -> merged.addAll(s.reads()));
+            if (first >= 0) assertions.set(first, new ActorReadOracle(merged)); else assertions.add(new ActorReadOracle(merged));
+            appended = appended.stream().filter(a -> !(a instanceof ActorReadOracle)).toList();
+        }
         var assertionNames = new HashSet<String>();
         assertions.forEach(a -> assertionNames.add(a.name()));
         for (var assertion : appended) {
@@ -153,11 +163,10 @@ public final class ScenarioComposition {
             interventions.add(checkpoint.name());
             actors = Optional.of(new ActorWorkload(typed.topic(), typed.actors(), typed.actions(), interventions, typed.initiallyAbsentPartitions()));
         }
-        // What the plan reads and what it asks of the wire is judged by an assertion derived from the plan itself (#455), never
-        // restated by an author. An inserted read or wire exchange therefore re-derives it: the original expectations stay, in plan
-        // order, and the new ones are added, so the obligation only ever grows.
+        // What an inserted send must have done is derived from the plan (the common case: it is acknowledged); what an inserted read or exchange must return is
+        // stated by the extension, never derived, so the obligation only ever grows by what its author states.
         if (actors.isPresent() && base.actorPlan().isPresent()) {
-            rederive(assertions, base.actorPlan().get(), actors.get());
+            rederive(assertions, actors.get());
         }
         Scenario composed;
         if (scenario.hasVariants()) {
@@ -187,14 +196,7 @@ public final class ScenarioComposition {
         return output;
     }
 
-    private static void rederive(List<Assertion> assertions, ActorWorkload before, ActorWorkload after) {
-        var read = ActorReadAdmission.oracle(after);
-        var priorRead = ActorReadAdmission.oracle(before);
-        for (int i = 0; i < assertions.size(); i++) {
-            var a = assertions.get(i);
-            if (a instanceof ActorReadOracle && read.isPresent() && priorRead.map(a::equals).orElse(false)) assertions.set(i, read.get());
-        }
-        if (read.isPresent() && assertions.stream().noneMatch(ActorReadOracle.class::isInstance)) assertions.add(read.get());
+    private static void rederive(List<Assertion> assertions, ActorWorkload after) {
         // An inserted send must be judged too: the outcomes the definition already states stay as they are, in their order, and each new send is
         // required to be acknowledged (the common case), so the obligation only ever grows.
         var sends = ClientOperationAdmission.oracle(after);

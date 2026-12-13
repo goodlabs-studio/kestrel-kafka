@@ -160,11 +160,6 @@ public record PortableScenario(Scenario scenario, WorkloadContract workload, Lis
         }
         actorWorkload.validateTopics(scenario.cluster().topics());
         actorWorkload.validateAgainst(scenario.steps(), actorWorkload.partitionCount(scenario.cluster().topics()));
-        for(var assertion:assertions) if(assertion instanceof ActorReadOracle r &&!ActorReadAdmission.oracle(actorWorkload).equals(java.util.Optional.of(r)))throw new IllegalArgumentException("actor read assertion differs from the reads the plan declares");
-        // The correspondence between what the plan declares and what is judged is part of the contract, not of catalogue construction (#455):
-        // a declared exact-wire response or data read whose assertion is omitted would let the run pass without the observation.
-        if (ActorReadAdmission.oracle(actorWorkload).isPresent() && assertions.stream().noneMatch(ActorReadOracle.class::isInstance))
-            throw new IllegalArgumentException("the plan declares data reads but the definition has no actor read assertion judging them");
         // Every verdict-bearing operation is judged by exactly one statement of what its observation must show, or is explicitly observed only (#455, S21):
         // the one contract of every family, so that an omitted assertion can never let the run pass without the observation.
         OperationJudgment.require(actorWorkload, assertions);

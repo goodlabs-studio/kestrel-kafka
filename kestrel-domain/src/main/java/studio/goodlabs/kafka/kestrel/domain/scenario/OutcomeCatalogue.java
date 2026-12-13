@@ -36,6 +36,7 @@ final class OutcomeCatalogue {
     private final List<Step> steps=new ArrayList<>();
     private final List<Assertion> assertions=new ArrayList<>();
     private final ActionAnswers answers=new ActionAnswers();
+    private final ReadExpectations reads=new ReadExpectations();
     private OutcomeCatalogue(String topic) { this.topic=topic;txn="txn-"+topic; p0=new TopicPartition(topic,0);p1=new TopicPartition(topic,1); }
     static Catalogue.Entry instantiate(String id,Map<String,String> arguments) {
         var topic=Fragment.binding(List.of(TOPIC),arguments).apply("${topic}"); return new OutcomeCatalogue(topic).build(id);
@@ -46,10 +47,10 @@ final class OutcomeCatalogue {
             actors.add(Actor.transactionalProducer("writer",txn));
             steps.add(new Step.Mutate(new ClusterMutation.MoveLeader(p0,new BrokerId(0)))); steps.add(new Step.Mutate(new ClusterMutation.MoveLeader(p1,new BrokerId(1)))); steps.add(new Step.StartWorkload());
             begin("writer"); write("writer",0,"p0a"); write("writer",1,"p1a");
-            actions.add(new NoCommittedRecords(0,4000)); actions.add(new NoCommittedRecords(1,4000));
+            actions.add(new NoCommittedRecords(0, 4000));reads.nothingCommitted(ActionRef.legacy(actions.size()),studio.goodlabs.kafka.kestrel.domain.identity.TopicRef.primary(),0); actions.add(new NoCommittedRecords(1, 4000));reads.nothingCommitted(ActionRef.legacy(actions.size()),studio.goodlabs.kafka.kestrel.domain.identity.TopicRef.primary(),1);
             at("move",log("before-p0",p0,READ_COMMITTED),log("before-p1",p1,READ_COMMITTED),new Step.Mutate(new ClusterMutation.MoveLeader(p1,new BrokerId(0))));
             write("writer",0,"p0b");write("writer",1,"p1b"); actions.add(new EndTransaction("writer",true,60000,0)); actions.add(new Close("writer"));
-            actions.add(new ReadValuesWindow(0,READ_COMMITTED,List.of("p0a","p0b"),4000));actions.add(new ReadValuesWindow(1,READ_COMMITTED,List.of("p1a","p1b"),4000));
+            actions.add(new ReadValuesWindow(0,READ_COMMITTED,4000));reads.window(ActionRef.legacy(actions.size()),READ_COMMITTED,"",0,List.of("p0a","p0b"));actions.add(new ReadValuesWindow(1,READ_COMMITTED,4000));reads.window(ActionRef.legacy(actions.size()),READ_COMMITTED,"",1,List.of("p1a","p1b"));
             at("final",log("final-p0",p0,READ_COMMITTED),log("final-p1",p1,READ_COMMITTED));
             contents("before-p0",p0);contents("before-p1",p1);contents("final-p0",p0,"p0a","p0b");contents("final-p1",p1,"p1a","p1b");
             description="Two partitions with different leaders are enrolled in one transaction; neither is visible before a leader move and successful commit, both complete afterwards.";
@@ -60,7 +61,7 @@ final class OutcomeCatalogue {
             attempt("first",0,"fenced-next",ERROR_CODES,Set.of(47,90),30000,0); actions.add(new CommitAttempt("first",60000));answers.commitRefused(ActionRef.legacy(actions.size()));
             at("rejected",offsets("rejected",p0)); actions.add(new AbandonTransaction("first",false,20000));
             actions.add(new EndTransaction("second",true,60000,0)); actions.add(new Close("second"));
-            actions.add(new ReadValuesWindow(0,READ_COMMITTED,List.of("survivor"),4000));at("final",log("visible",p0,READ_COMMITTED));
+            actions.add(new ReadValuesWindow(0,READ_COMMITTED,4000));reads.window(ActionRef.legacy(actions.size()),READ_COMMITTED,"",0,List.of("survivor"));at("final",log("visible",p0,READ_COMMITTED));
             assertions.add(new PartitionRequestWindowOracle(KafkaApiKey.of(0),p0,"taken-over","rejected",0,3)); contents("visible",p0,"survivor");
             description="A second producer takes over the same transactional ID; the older producer is fenced, cannot commit, does not loop, and only the new producer is visible.";
         } else if(id.equals(PLAIN_EPOCH)) {
@@ -69,7 +70,7 @@ final class OutcomeCatalogue {
             attempt("writer",0,"hit-by-fault",EITHER,Set.of(),45000,0);at("rejected",offsets("rejected",p0));
             attempt("writer",0,"after",SUCCESS,Set.of(),15000,60000); actions.add(new Close("writer"));
             at("final",log("visible",p0,READ_UNCOMMITTED));
-            actions.add(new ReadValuesWindow(0,READ_UNCOMMITTED,List.of("before","after"),10000,Set.of("hit-by-fault"),"visible"));
+            actions.add(new ReadValuesWindow(0,READ_UNCOMMITTED,10000,"visible"));
             assertions.add(new FaultAppliedAssertion(rule,1));assertions.add(new PartitionRequestWindowOracle(KafkaApiKey.of(0),p0,"before","rejected",1,4));
             assertions.add(new LogValuesOracle("visible",p0,List.of("before","after"),Set.of("hit-by-fault")));
             description="An idempotent producer hits INVALID_PRODUCER_EPOCH; the original operation may succeed or fail, but attempts are bounded, later writes succeed and no stored record is duplicated.";
@@ -83,14 +84,15 @@ final class OutcomeCatalogue {
             at("rejected",offsets("rejected",p0));
             assertions.add(new TransactionRequestOracle(KafkaApiKey.of(api),txn,end?Optional.of(true):Optional.empty(),"before",1,end?4:Integer.MAX_VALUE,Optional.of(rule),1,"rejected"));
             actions.add(new AbandonTransaction("writer",true,60000));
-            actions.add(new NoCommittedRecords(0,4000));actions.add(new NoCommittedRecords(1,4000));
+            actions.add(new NoCommittedRecords(0, 4000));reads.nothingCommitted(ActionRef.legacy(actions.size()),studio.goodlabs.kafka.kestrel.domain.identity.TopicRef.primary(),0);actions.add(new NoCommittedRecords(1, 4000));reads.nothingCommitted(ActionRef.legacy(actions.size()),studio.goodlabs.kafka.kestrel.domain.identity.TopicRef.primary(),1);
             at("not-visible",log("empty-p0",p0,READ_COMMITTED),log("empty-p1",p1,READ_COMMITTED));contents("empty-p0",p0);contents("empty-p1",p1);
             begin("replacement");attempt("replacement",0,"recovered",SUCCESS,Set.of(),15000,60000); actions.add(new EndTransaction("replacement",true,60000,0));actions.add(new Close("replacement"));
-            actions.add(new ReadValuesWindow(0,READ_COMMITTED,List.of("recovered"),4000));actions.add(new NoCommittedRecords(1,4000));
+            actions.add(new ReadValuesWindow(0,READ_COMMITTED,4000));reads.window(ActionRef.legacy(actions.size()),READ_COMMITTED,"",0,List.of("recovered"));actions.add(new NoCommittedRecords(1, 4000));reads.nothingCommitted(ActionRef.legacy(actions.size()),studio.goodlabs.kafka.kestrel.domain.identity.TopicRef.primary(),1);
             at("final",log("recovered-p0",p0,READ_COMMITTED),log("recovered-p1",p1,READ_COMMITTED));contents("recovered-p0",p0,"recovered");contents("recovered-p1",p1);
             description="Coordinator returns "+error+" on "+(end?"EndTxn: commit fails within a bounded request count":"AddPartitionsToTxn for a new partition: outcome observed without assuming client internals")+". Failed transaction is never visible; the same transactional ID is reusable.";
         }
         steps.add(new Step.AwaitWorkload());
+        reads.oracle(topic).ifPresent(assertions::add);
         answers.oracle().ifPresent(assertions::add);
         var scenario=new Scenario(id,new ClusterSpecification(2,List.of(new TopicSpec(topic,partitions)),KafkaTarget.of(3,7)),Set.of(),steps,assertions,Duration.ofMinutes(5));
         return new Catalogue.Entry(id,"1",description,scenario,List.of(TOPIC),Map.of("topic",topic),topic,"",List.of(description),Optional.of(PlanBuilder.legacy(topic,actors,actions)));

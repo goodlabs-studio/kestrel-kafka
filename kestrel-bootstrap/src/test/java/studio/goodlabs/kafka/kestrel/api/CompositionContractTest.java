@@ -52,7 +52,7 @@ class CompositionContractTest {
     }
 
     private static Catalogue.Entry entry() {
-        return Catalogue.instantiate("produce.before-apply-disconnect-idempotent", "3", Map.of("topic", "orders"));
+        return Catalogue.instantiate("produce.before-apply-disconnect-idempotent", "4", Map.of("topic", "orders"));
     }
 
     private static PortableScenario base() { return entry().definition(); }

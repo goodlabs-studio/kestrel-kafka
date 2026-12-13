@@ -28,7 +28,7 @@ func TestC222_aSubmittedDefinitionThatDeclaresReadsOrWireResponsesWithoutTheAsse
 		Actions: []*remotev1.ActorAction{
 			{Kind: &remotev1.ActorAction_Open{Open: writer}},
 			{Kind: &remotev1.ActorAction_Readback{Readback: &remotev1.CatalogueReadback{Isolation: uncommitted,
-				Records: []*remotev1.CatalogueExpectedRecord{{Partition: 0, Offset: 0, Value: hello}}}}},
+				Extent: []*remotev1.ReadExtent{{Partition: 0, Records: 1}}}}},
 			{Kind: &remotev1.ActorAction_Close{Close: writer}},
 		}})
 	readAssertion := &remotev1.ScenarioAssertion{Kind: &remotev1.ScenarioAssertion_ActorRead{ActorRead: &remotev1.ActorReadAssertion{Reads: []*remotev1.ActorReadExpectation{

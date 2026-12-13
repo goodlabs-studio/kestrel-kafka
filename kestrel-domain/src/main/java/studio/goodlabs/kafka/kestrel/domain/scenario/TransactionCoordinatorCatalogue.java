@@ -22,7 +22,7 @@ final class TransactionCoordinatorCatalogue {
     static Catalogue.Entry instantiate(String id,Map<String,String> args){
         String topic=Fragment.binding(List.of(TOPIC),args).apply("${topic}"),other=topic+"-second",txn="txn-"+topic;
         var p=new TopicPartition(topic,0);var q=new TopicPartition(other,0);var rule=new RuleId("move-transaction-coordinator");
-        var answers=new ActionAnswers();var actions=new ArrayList<Action>();var steps=new ArrayList<Step>();
+        var answers=new ActionAnswers();var reads=new ReadExpectations();var actions=new ArrayList<Action>();var steps=new ArrayList<Step>();
         steps.add(new Step.StartWorkload());actions.add(new Open("writer"));actions.add(new Metadata("writer"));actions.add(new BeginTransaction("writer"));
         at(actions,steps,"before",topology("before",txn),new Step.Inject(new FaultRule(rule,new RequestSelector(KafkaApiKey.of(24),Optional.empty(),Optional.empty(),new Occurrence(1,OccurrenceScope.CLUSTER)),RequestPhase.BEFORE_APPLY,new RuleAction.ApplyMutation(ClusterMutation.MoveTransactionCoordinator.of(txn)))));
         actions.add(new Produce("writer",List.of(new ActorWorkload.Record(new Fixed(0),"before-move")),90000));
@@ -31,10 +31,10 @@ final class TransactionCoordinatorCatalogue {
         actions.add(new ProduceAttempt("writer",new ActorWorkload.Record(new Fixed(0),"after-move"),90000,0,other));answers.outcome(ActionRef.legacy(actions.size()),ActionAnswerOracle.AttemptOutcome.SUCCESS,Set.of());
         actions.add(new EndTransaction("writer",true,60000,0));
         at(actions,steps,"done",topology("after",txn),log("first-log",p),log("second-log",q));
-        actions.add(new ReadTopics(READ_COMMITTED,List.of(new TopicRead(topic,List.of(new Catalogue.ExpectedRecord(0,0,null,"before-move"))),new TopicRead(other,List.of(new Catalogue.ExpectedRecord(0,0,null,"after-move")))),45000));
+        actions.add(new ReadTopics(READ_COMMITTED,List.of(new TopicRead(topic,List.of(new ActorWorkload.ReadExtent(0,1))),new TopicRead(other,List.of(new ActorWorkload.ReadExtent(0,1)))),45000));reads.topics(ActionRef.legacy(actions.size()),READ_COMMITTED,List.of(new studio.goodlabs.kafka.kestrel.domain.assertion.ActorReadOracle.TopicPrefix(topic,ReadExpectations.records(List.of(new Catalogue.ExpectedRecord(0,0,null,"before-move")))),new studio.goodlabs.kafka.kestrel.domain.assertion.ActorReadOracle.TopicPrefix(other,ReadExpectations.records(List.of(new Catalogue.ExpectedRecord(0,0,null,"after-move"))))));
         actions.add(new Close("writer"));steps.add(new Step.AwaitWorkload());
         List<Assertion> assertions=List.of(new FaultAppliedAssertion(rule,1),new TransactionCoordinatorRecoveryOracle(txn,"before","moved","after",rule),new LogValuesOracle("first-log",p,List.of("before-move"),Set.of()),new LogValuesOracle("second-log",q,List.of("after-move"),Set.of()));
-        var judged=new ArrayList<>(assertions);answers.oracle().ifPresent(judged::add);
+        var judged=new ArrayList<>(assertions);answers.oracle().ifPresent(judged::add);reads.oracle(topic).ifPresent(judged::add);
         var scenario=new Scenario(id,new ClusterSpecification(2,List.of(new TopicSpec(topic,1),new TopicSpec(other,1)),KafkaTarget.of(3,7)),Set.of(),steps,judged,Duration.ofMinutes(5));
         String description="The first classic AddPartitionsToTxn triggers an actual transaction coordinator move. The same native producer enrols a second topic and commits through the successor. Correlated old NOT_COORDINATOR, successful successor enrollment and commit, independent exact logs and one native read-committed subscriber establish recovery.";
         return new Catalogue.Entry(id,"1",description,scenario,List.of(TOPIC),Map.of("topic",topic),topic,"",List.of(description),Optional.of(PlanBuilder.legacy(topic,List.of(Actor.transactionalProducer("writer",txn)),actions)));

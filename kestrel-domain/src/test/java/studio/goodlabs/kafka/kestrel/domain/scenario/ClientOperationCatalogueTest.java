@@ -46,13 +46,13 @@ class ClientOperationCatalogueTest {
     @Test void theRevisionsThatDidNotJudgeTheirSendsAreRetired() {
         // an entry with reads, wire responses and sends is three revisions on from its recipe
         assertFalse(Catalogue.contains("fetch.fenced-epoch-relay", "4"));
-        assertTrue(Catalogue.contains("fetch.fenced-epoch-relay", "5"));
+        assertTrue(Catalogue.contains("fetch.fenced-epoch-relay", "6"));
         // a recipe revision is retired and replaced under the lifecycle
         for (var retired : List.of(List.of("produce.after-apply-response-loss-retry", "9"), List.of("produce.leader-move-retry", "3"), List.of("produce.acknowledged-durability", "2"))) {
             assertFalse(Catalogue.contains(retired.get(0), retired.get(1)), retired.toString());
             assertThrows(IllegalArgumentException.class, () -> Catalogue.instantiate(retired.get(0), retired.get(1), Map.of()), retired.toString());
         }
-        assertTrue(Catalogue.contains("produce.after-apply-response-loss-retry", "10"));
+        assertTrue(Catalogue.contains("produce.after-apply-response-loss-retry", "11"));
         // an entry that sends nothing keeps its revision
         assertTrue(Catalogue.contains("metadata.late-topic-isolation", "3"));
     }
@@ -77,13 +77,13 @@ class ClientOperationCatalogueTest {
 
     @Test void theRevisionsThatLeftATransactionToTheIndependentEvidenceAloneAreRetired() {
         assertFalse(Catalogue.contains("transaction.commit-abort-record-visibility", "6"));
-        assertTrue(Catalogue.contains("transaction.commit-abort-record-visibility", "7"));
+        assertTrue(Catalogue.contains("transaction.commit-abort-record-visibility", "8"));
         assertFalse(Catalogue.contains("transaction.init-response-loss", "2"), "the entry that sends nothing but moves a transaction");
-        assertTrue(Catalogue.contains("transaction.init-response-loss", "3"));
+        assertTrue(Catalogue.contains("transaction.init-response-loss", "4"));
     }
 
     @Test void aRunCompletedWithoutItsSendReceiptsIsNeverAPassOnBackendEvidenceAlone() {
-        var entry = Catalogue.instantiate("produce.leader-move-retry", "4", Map.of());
+        var entry = Catalogue.instantiate("produce.leader-move-retry", "5", Map.of());
         Catalogue.verify(entry);
         var oracle = entry.scenario().assertions().stream().filter(ClientOperationOracle.class::isInstance).map(ClientOperationOracle.class::cast).findFirst().orElseThrow();
         assertThrows(AssertionEvidenceException.class, () -> oracle.evaluate(new Evidence(List.of(), Map.of(), Optional.empty())));

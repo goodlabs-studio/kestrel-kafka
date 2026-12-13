@@ -50,7 +50,7 @@ class ScenarioCompositionTest {
     private static final String REFUSED = "cannot be established as experiment-neutral for this definition; use a derived definition";
 
     private static PortableScenario catalogue() {
-        return Catalogue.instantiate("produce.before-apply-disconnect-idempotent", "3", Map.of("topic", "orders")).definition();
+        return Catalogue.instantiate("produce.before-apply-disconnect-idempotent", "4", Map.of("topic", "orders")).definition();
     }
 
     private static final Footprint READER = Footprint.requests(1, 2, 3).onTopics("orders").openingConnection();
@@ -69,12 +69,25 @@ class ScenarioCompositionTest {
     /** A reusable, parameterised fragment: an independent read of what must be visible, named by its prefix. */
     private static ScenarioExtension.ActionInsertion visibleCheck(String prefix, ActionRef anchor, ScenarioExtension.Position position,
             List<Catalogue.ExpectedRecord> expected) {
-        return new ScenarioExtension.ActionInsertion(anchor, position,
-                List.of(new PlannedAction(ActionId.named(prefix + "-read"), new ActorWorkload.Readback(expected))));
+        var insertion = new ScenarioExtension.ActionInsertion(anchor, position,
+                List.of(new PlannedAction(ActionId.named(prefix + "-read"), new ActorWorkload.Readback(ActorWorkload.ReadExtent.of(expected)))));
+        STATEMENTS.put(insertion, stating(prefix, expected));
+        return insertion;
     }
 
+    private static final java.util.Map<ScenarioExtension.ActionInsertion, studio.goodlabs.kafka.kestrel.domain.assertion.Assertion> STATEMENTS = new java.util.IdentityHashMap<>();
+
+    /** What an inserted read must return is stated by the extension's assertions, like any read: the request holds none of it (#525, S21). */
+    private static studio.goodlabs.kafka.kestrel.domain.assertion.Assertion stating(String prefix, List<Catalogue.ExpectedRecord> expected) {
+        return new studio.goodlabs.kafka.kestrel.domain.scenario.ReadExpectations()
+                .readback(ActionRef.of(prefix + "-read"), studio.goodlabs.kafka.kestrel.domain.state.ReadIsolation.READ_UNCOMMITTED, expected).oracle("orders").orElseThrow();
+    }
+
+
     private static ScenarioExtension insert(ScenarioExtension.ActionInsertion... insertions) {
-        return new ScenarioExtension("with-visible-check", List.of(), List.of(insertions), List.of());
+        var statements = new ArrayList<studio.goodlabs.kafka.kestrel.domain.assertion.Assertion>();
+        for (var insertion : insertions) if (STATEMENTS.containsKey(insertion)) statements.add(STATEMENTS.get(insertion));
+        return new ScenarioExtension("with-visible-check", List.of(), List.of(insertions), statements);
     }
 
     private static Step.Witness witness(String name) {
@@ -128,10 +141,12 @@ class ScenarioCompositionTest {
             var is = out.scenario().assertions().get(i);
             if (was instanceof ActorReadOracle before) {
                 var after = assertInstanceOf(ActorReadOracle.class, is);
-                assertTrue(after.reads().containsAll(before.reads()), "the plan-derived read obligation only grows: " + after.reads());
-                assertEquals(before.reads().size() + 1, after.reads().size(), "and it now judges the inserted read too");
+                assertTrue(after.reads().containsAll(before.reads()), "what the base states its reads return stays: " + after.reads());
+                assertEquals(before.reads().size() + 1, after.reads().size(), "and the extension's statement of the inserted read joins it");
             } else assertEquals(was, is, was.name());
         }
+        var statement = out.scenario().assertions().stream().filter(ActorReadOracle.class::isInstance).map(ActorReadOracle.class::cast).findFirst().orElseThrow();
+        assertTrue(statement.references().contains(ActionRef.of("visible-read")), "the inserted read is judged by what the extension states, in the base's one required-reads assertion");
         assertEquals(base.scenario().steps(), out.scenario().steps());
         assertEquals(base.slots(), out.slots(), "the slot is the base's declared contract and stays");
         assertEquals(Optional.of(Lineage.extending(DIGEST)), out.lineage());
@@ -148,10 +163,10 @@ class ScenarioCompositionTest {
 
         var plan = out.actorPlan().orElseThrow();
         assertEquals(List.of("#1", "#2", "#3", "#4", "early-read", "#5", "#6", "late-read", "#7"), plan.ids().stream().map(ActionId::value).toList());
-        var reads = out.scenario().assertions().stream().filter(ActorReadOracle.class::isInstance).map(ActorReadOracle.class::cast).findFirst().orElseThrow();
-        var judged = reads.references().stream().map(ActionRef::toString).toList();
+        var reads = out.scenario().assertions().stream().filter(ActorReadOracle.class::isInstance).map(ActorReadOracle.class::cast).toList();
+        var judged = reads.stream().flatMap(r -> r.references().stream()).map(ActionRef::toString).toList();
         assertTrue(judged.containsAll(List.of("#6", "early-read", "late-read")), "each use has its own evidence reference: " + judged);
-        assertEquals(3, reads.reads().size());
+        assertEquals(3, reads.stream().mapToInt(r -> r.reads().size()).sum());
         // The same fragment twice under one prefix is two actions with one name: refused, so no verdict can be ambiguous.
         var again = visibleCheck("early", ActionRef.legacy(7), ScenarioExtension.Position.BEFORE, List.of(record(0, "before")));
         assertTrue(refusal(() -> ScenarioComposition.extend(slots, insert(early, again), DIGEST)).contains("already an action of the plan"));
@@ -160,7 +175,7 @@ class ScenarioCompositionTest {
     // ---- 3. noninterference: READ_ONLY is not enough, and each kind of interference has a negative control ---------------------------
 
     @Test void aReadInsertionWithoutASlotIsRefusedEvenThoughItIsReadOnly() {
-        var read = new ActorWorkload.Readback(List.of(record(0, "before")));
+        var read = new ActorWorkload.Readback(List.of(new ActorWorkload.ReadExtent(0, 1)));
         assertEquals(Effect.READ_ONLY, ActionEffects.classify(read, "orders").effect(), "the effect filter alone would let it through");
         var message = refusal(() -> ScenarioComposition.extend(catalogue(),
                 insert(visibleCheck("visible", ActionRef.legacy(7), ScenarioExtension.Position.BEFORE, List.of(record(0, "before")))), DIGEST));
@@ -291,10 +306,10 @@ class ScenarioCompositionTest {
         var missing = visibleCheck("visible", ActionRef.of("nowhere"), ScenarioExtension.Position.BEFORE, List.of(record(0, "before")));
         assertTrue(refusal(() -> ScenarioComposition.extend(base, insert(missing), DIGEST)).contains("not an action of the plan"));
         var legacyId = new ScenarioExtension.ActionInsertion(ActionRef.legacy(7), ScenarioExtension.Position.BEFORE,
-                List.of(new PlannedAction(ActionId.legacy(9), new ActorWorkload.Readback(List.of(record(0, "before"))))));
+                List.of(new PlannedAction(ActionId.legacy(9), new ActorWorkload.Readback(List.of(new ActorWorkload.ReadExtent(0, 1))))));
         assertTrue(refusal(() -> ScenarioComposition.extend(base, insert(legacyId), DIGEST)).contains("reserved legacy form"));
         var clash = new ScenarioExtension.ActionInsertion(ActionRef.legacy(7), ScenarioExtension.Position.BEFORE,
-                List.of(new PlannedAction(ActionId.legacy(3), new ActorWorkload.Readback(List.of(record(0, "before"))))));
+                List.of(new PlannedAction(ActionId.legacy(3), new ActorWorkload.Readback(List.of(new ActorWorkload.ReadExtent(0, 1))))));
         assertTrue(refusal(() -> ScenarioComposition.extend(base, insert(clash), DIGEST)).contains("legacy"));
         var checkpoint = new ScenarioExtension.ActionInsertion(ActionRef.legacy(7), ScenarioExtension.Position.BEFORE,
                 List.of(new PlannedAction(ActionId.named("pause"), new ActorWorkload.Checkpoint("extra"))));
@@ -324,7 +339,9 @@ class ScenarioCompositionTest {
         var restated = base.scenario().assertions().stream().filter(a -> a.name().startsWith("idempotent retry identity")).findFirst().orElseThrow();
         var dropped = base.scenario().assertions().stream().filter(a -> a.name().equals("one append per acknowledged operation")).findFirst().orElseThrow();
         var derivation = Derivation.from(base).renamed("lost-response-with-extra-write")
-                .insertActions(ActionRef.legacy(7), ScenarioExtension.Position.BEFORE, extra).assertThat(mine).restate(restated.name()).build();
+                .insertActions(ActionRef.legacy(7), ScenarioExtension.Position.BEFORE, extra).assertThat(mine).restate(restated.name())
+                // the derived plan still reads what the base reads, so the derivation states what the read must return: it is never derived
+                .restate("required actor reads").build();
         var out = ScenarioComposition.derive(derivation, DIGEST);
 
         assertEquals(Optional.of(Lineage.derivedFrom(DIGEST)), out.lineage(), "lineage records the base and that nothing is inherited");
@@ -346,7 +363,7 @@ class ScenarioCompositionTest {
                 .map(studio.goodlabs.kafka.kestrel.domain.assertion.ClientOperationOracle.class::cast).findFirst().orElseThrow();
         var mine = new StateInvariantOracle("two records or more", List.of(new StateInvariant.EndOffset("retry", PARTITION, Comparison.EXACTLY, 2)));
         var derivation = Derivation.from(base).renamed("with-extra-write").insertActions(ActionRef.legacy(7), ScenarioExtension.Position.BEFORE, extra)
-                .assertThat(mine).restate(judged.name()).build();
+                .assertThat(mine).restate(judged.name()).restate("required actor reads").build();
         var out = ScenarioComposition.derive(derivation, DIGEST);
         var composed = out.scenario().assertions().stream().filter(studio.goodlabs.kafka.kestrel.domain.assertion.ClientOperationOracle.class::isInstance)
                 .map(studio.goodlabs.kafka.kestrel.domain.assertion.ClientOperationOracle.class::cast).toList();

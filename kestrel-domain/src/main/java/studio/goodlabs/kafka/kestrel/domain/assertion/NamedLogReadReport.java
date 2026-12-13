@@ -12,8 +12,9 @@ import studio.goodlabs.kafka.kestrel.domain.state.*;
 
 /** Client window observations bound to a specific independent log witness, never a substitute for that witness. */
 public record NamedLogReadReport(List<Read> reads) implements WorkloadObservations {
-    public record Read(String witness,TopicPartition partition,ReadIsolation isolation,List<String> values) {
-        public Read {if(witness.isBlank())throw new IllegalArgumentException("blank read witness");Objects.requireNonNull(partition);Objects.requireNonNull(isolation);values=List.copyOf(values);}
+    /** {@code elapsedMillis} is how long the window was read: it is the same temporal evidence an unnamed window reports, and the admission refuses a window read for less than its declared duration. */
+    public record Read(String witness,TopicPartition partition,ReadIsolation isolation,long elapsedMillis,List<String> values) {
+        public Read {if(witness.isBlank() || elapsedMillis<0)throw new IllegalArgumentException("blank read witness or negative elapsed time");Objects.requireNonNull(partition);Objects.requireNonNull(isolation);values=List.copyOf(values);}
     }
     public NamedLogReadReport {
         reads=List.copyOf(reads);

@@ -146,7 +146,7 @@ func (f *fixture) runAgainstOwnClient(t *testing.T, key string, definition *remo
 		}
 		if readback := action.GetReadback(); readback != nil {
 			reads = append(reads, &remotev1.ActorReadObservation{Action: ref, Kind: remotev1.ActorReadKind_ACTOR_READ_KIND_READBACK, Isolation: readback.GetIsolation(),
-				Records: readPartition(t, published.GetBootstrapServers()[0], "orders", 0, len(readback.GetRecords()))})
+				Records: readPartition(t, published.GetBootstrapServers()[0], "orders", 0, int(readback.GetExtent()[0].GetRecords()))})
 		}
 	}
 	if _, err := f.signal(actorSignal(id, &remotev1.ActorCompletionReport{Completed: completed, Actors: []*remotev1.ActorObservation{{Actor: "writer"}},

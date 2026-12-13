@@ -27,8 +27,9 @@ final class NativeIdentityCatalogue {
         for(var value:List.of("a","b","c"))actions.add(new Produce("writer",List.of(new ActorWorkload.Record(new Fixed(0),value)),45000));
         actions.add(new EndTransaction("writer",true,60000,0));actions.add(new ObserveProducerIdentity("writer",20000));int ordinal=actions.size();
         at(actions,steps,"after",offset("after",p),new Step.Witness("committed-log",new StateRequest(new StateQuery.LogRead(p,32,READ_COMMITTED),ConsistencyGuarantee.UNORDERED),Step.WitnessTiming.WHEN_REACHED));
-        actions.add(new Close("writer"));actions.add(new ReadValuesWindow(0,READ_COMMITTED,List.of("a","b","c"),4000));steps.add(new Step.AwaitWorkload());
-        List<Assertion> assertions=List.of(new NativeProducerIdentityOracle(p,txn,"writer",ActionRef.legacy(ordinal),"before","after",3),new LogValuesOracle("committed-log",p,List.of("a","b","c"),Set.of()));
+            var reads=new ReadExpectations();
+        actions.add(new Close("writer"));actions.add(new ReadValuesWindow(0,READ_COMMITTED,4000));reads.window(ActionRef.legacy(actions.size()),READ_COMMITTED,"",0,List.of("a","b","c"));steps.add(new Step.AwaitWorkload());
+        List<Assertion> assertions=new ArrayList<>(List.of(new NativeProducerIdentityOracle(p,txn,"writer",ActionRef.legacy(ordinal),"before","after",3),new LogValuesOracle("committed-log",p,List.of("a","b","c"),Set.of())));reads.oracle(topic).ifPresent(assertions::add);
         var scenario=new Scenario(id,new ClusterSpecification(2,List.of(new TopicSpec(topic,1)),KafkaTarget.of(3,7)),Set.of(),steps,assertions,Duration.ofMinutes(5));
         String description="Three synchronous transactional batches carry the native client's exact producer ID, epoch and sequences zero through two, with independently witnessed committed data.";
         return new Catalogue.Entry(id,"1",description,scenario,List.of(TOPIC),Map.of("topic",topic),topic,"",List.of(description),Optional.of(PlanBuilder.legacy(topic,List.of(writer),actions)));

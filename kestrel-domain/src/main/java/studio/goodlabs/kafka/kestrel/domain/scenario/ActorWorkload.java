@@ -412,28 +412,36 @@ public record ActorWorkload(String topic, List<Actor> actors, List<PlannedAction
     public record CheckRevocations(String actor, List<List<Partition>> events) implements Action {
         public CheckRevocations { events=events.stream().map(ActorWorkload::nonempty).toList(); }
     }
-    /** A readback prefix is positional per partition: its offsets strictly increase within each partition. */
-    private static void ascending(List<Catalogue.ExpectedRecord> records) {
-        Map<Integer,Long> last=new HashMap<>();
-        for(var record:records) {
-            if(record.offset()<=last.getOrDefault(record.partition(),-1L)) throw new IllegalArgumentException("readback offsets must increase within a partition");
-            last.put(record.partition(),record.offset());
+    /**
+     * How much of one partition a prefix read asks for: the request. The consumer reads this many records from the start of the partition and reports what it
+     * read; what those records must be (their offsets, keys and values) is the definition's {@code ActorReadOracle}, never the request.
+     */
+    public record ReadExtent(int partition,int records) {
+        public ReadExtent { if(partition<0 || records<1 || records>4096) throw new IllegalArgumentException("invalid read extent"); }
+        /** The extent a statement of {@code expected} records covers: one partition per first appearance, with as many records as are stated for it. */
+        public static List<ReadExtent> of(List<Catalogue.ExpectedRecord> expected) {
+            var counts=new LinkedHashMap<Integer,Integer>();
+            for(var r:expected) counts.merge(r.partition(),1,Integer::sum);
+            return counts.entrySet().stream().map(e->new ReadExtent(e.getKey(),e.getValue())).toList();
         }
     }
-    /** Fresh consumer's expected visible prefix at the declared isolation level. */
-    public record Readback(studio.goodlabs.kafka.kestrel.domain.state.ReadIsolation isolation, List<Catalogue.ExpectedRecord> records) implements Action {
-        /** A plan's readback states its expected prefix ({@link ActorWorkload} refuses one that does not); only {@link ActionInputs} makes one with no expectation, the inputs a performer is given. */
-        public Readback { Objects.requireNonNull(isolation,"isolation"); records=List.copyOf(records); if(!records.isEmpty()) ascending(records); }
-        public Readback(List<Catalogue.ExpectedRecord> records) { this(studio.goodlabs.kafka.kestrel.domain.state.ReadIsolation.READ_UNCOMMITTED,records); }
+    private static List<ReadExtent> distinctExtent(List<ReadExtent> extent) {
+        extent=List.copyOf(extent);
+        if(extent.isEmpty() || extent.stream().map(ReadExtent::partition).distinct().count()!=extent.size()) throw new IllegalArgumentException("a prefix read names each partition it reads once");
+        return extent;
     }
-    public record TopicRead(String topic,List<Catalogue.ExpectedRecord> records) {
+    /** A fresh consumer reads a bounded prefix of the named partitions at the declared isolation level. The request names how much to read; the records it must return are the definition's statement. */
+    public record Readback(studio.goodlabs.kafka.kestrel.domain.state.ReadIsolation isolation, List<ReadExtent> extent) implements Action {
+        public Readback { Objects.requireNonNull(isolation,"isolation"); extent=distinctExtent(extent); }
+        public Readback(List<ReadExtent> extent) { this(studio.goodlabs.kafka.kestrel.domain.state.ReadIsolation.READ_UNCOMMITTED,extent); }
+    }
+    public record TopicRead(String topic,List<ReadExtent> extent) {
         public TopicRead {
             if(topic.isBlank())throw new IllegalArgumentException("blank readback topic");
-            records=nonempty(records);
-            ascending(records);
+            extent=distinctExtent(extent);
         }
     }
-    /** One native subscriber reads an exact per-partition prefix from every declared topic. */
+    /** One native subscriber reads a bounded per-partition prefix from every declared topic. */
     public record ReadTopics(studio.goodlabs.kafka.kestrel.domain.state.ReadIsolation isolation,List<TopicRead> topics,int timeoutMillis) implements Action {
         public ReadTopics {
             Objects.requireNonNull(isolation);topics=nonempty(topics);timeout(timeoutMillis);
@@ -560,11 +568,15 @@ public record ActorWorkload(String topic, List<Actor> actors, List<PlannedAction
     }
     /** Dispose of a failed or fenced producer. Optional abort is an attempt, not proof that the transaction ended. */
     public record AbandonTransaction(String actor,boolean attemptAbort,int timeoutMillis) implements Action { public AbandonTransaction { name(actor); timeout(timeoutMillis); } }
-    /** Read for the whole declared interval, not merely until an expected prefix is seen. */
-    public record ReadValuesWindow(int partition,studio.goodlabs.kafka.kestrel.domain.state.ReadIsolation isolation,List<String> values,int durationMillis,Set<String> optionalValues,String logWitness,String topic) implements Action {
-        public ReadValuesWindow(int partition,studio.goodlabs.kafka.kestrel.domain.state.ReadIsolation isolation,List<String> values,int durationMillis,Set<String> optionalValues,String logWitness) { this(partition,isolation,values,durationMillis,optionalValues,logWitness,""); }
-        public ReadValuesWindow(int partition,studio.goodlabs.kafka.kestrel.domain.state.ReadIsolation isolation,List<String> values,int durationMillis) { this(partition,isolation,values,durationMillis,Set.of(),""); }
-        public ReadValuesWindow { Objects.requireNonNull(topic); if(!topic.isEmpty() && topic.isBlank()) throw new IllegalArgumentException("blank topic"); if(partition<0) throw new IllegalArgumentException("invalid partition"); Objects.requireNonNull(isolation); values=List.copyOf(values); optionalValues=Set.copyOf(optionalValues); Objects.requireNonNull(logWitness); if(!Collections.disjoint(values,optionalValues)||!optionalValues.isEmpty() && logWitness.isBlank()) throw new IllegalArgumentException("ambiguous read values"); timeout(durationMillis); }
+    /**
+     * Read one partition for the whole declared interval, not merely until something is seen, and report every record read. The request names the partition,
+     * the isolation and how long to observe; which values the window must have shown (or, for a window that names a log witness, that the independent log
+     * shows) is never the request's: it is the definition's read assertion or its log witness assertion.
+     */
+    public record ReadValuesWindow(int partition,studio.goodlabs.kafka.kestrel.domain.state.ReadIsolation isolation,int durationMillis,String logWitness,String topic) implements Action {
+        public ReadValuesWindow(int partition,studio.goodlabs.kafka.kestrel.domain.state.ReadIsolation isolation,int durationMillis,String logWitness) { this(partition,isolation,durationMillis,logWitness,""); }
+        public ReadValuesWindow(int partition,studio.goodlabs.kafka.kestrel.domain.state.ReadIsolation isolation,int durationMillis) { this(partition,isolation,durationMillis,""); }
+        public ReadValuesWindow { Objects.requireNonNull(topic); if(!topic.isEmpty() && topic.isBlank()) throw new IllegalArgumentException("blank topic"); if(partition<0) throw new IllegalArgumentException("invalid partition"); Objects.requireNonNull(isolation); Objects.requireNonNull(logWitness); timeout(durationMillis); }
     }
     /** Classic exact-wire transaction operations. Negative probes may intentionally use stale identities.
      * DISCOVER opens the advertised coordinator and leader connections; INIT adopts only a successful response.
@@ -1013,8 +1025,7 @@ public record ActorWorkload(String topic, List<Actor> actors, List<PlannedAction
             } else if(action instanceof NoCommittedRecords) {
                 // bounded observation by an independent reader
             } else if(action instanceof Readback || action instanceof ReadTopics) {
-                if(action instanceof Readback r && r.records().isEmpty()) throw new IllegalArgumentException("a readback in a plan states the prefix it expects");
-                // independent bounded client read, no mutation to the named actor lifetimes
+                                // independent bounded client read, no mutation to the named actor lifetimes
             } else if(action instanceof WaitInterval) {
                 // A bounded control-lane interval changes no actor lifecycle.
             } else if(action instanceof Checkpoint a) {
@@ -1099,7 +1110,7 @@ public record ActorWorkload(String topic, List<Actor> actors, List<PlannedAction
             if(action instanceof WirePartitionRead a && a.topic().isPrimary() && a.partition()>=partitionCount) throw new IllegalArgumentException("wire read partition outside topic");
             if(action instanceof WireProduce a && a.topic().isPrimary() && a.partition()>=partitionCount) throw new IllegalArgumentException("wire Produce partition outside topic");
             if(action instanceof NoCommittedRecords a && a.topic().isPrimary() && a.partition()>=partitionCount) throw new IllegalArgumentException("negative read partition outside topic");
-            if(action instanceof Readback a && a.records().stream().anyMatch(r->r.partition()>=partitionCount)) throw new IllegalArgumentException("readback partition outside topic");
+            if(action instanceof Readback a && a.extent().stream().anyMatch(r->r.partition()>=partitionCount)) throw new IllegalArgumentException("readback partition outside topic");
         }
         boolean running=false, quiescent=false, live=false;
         for(Step step:steps) {
@@ -1158,7 +1169,7 @@ public record ActorWorkload(String topic, List<Actor> actors, List<PlannedAction
             if(a instanceof WireListOffset w && !w.topic().isPrimary()) { named(counts,w.topic()); if(w.partition()>=counts.get(w.topic().name())) throw new IllegalArgumentException("ListOffsets partition outside declared topic "+w.topic().name()); }
             if(a instanceof WirePartitionRead w && !w.topic().isPrimary()) { named(counts,w.topic()); if(w.partition()>=counts.get(w.topic().name())) throw new IllegalArgumentException("wire read partition outside declared topic "+w.topic().name()); }
             if(a instanceof NoCommittedRecords n && !n.topic().isPrimary()) { named(counts,n.topic()); if(n.partition()>=counts.get(n.topic().name())) throw new IllegalArgumentException("negative read partition outside declared topic "+n.topic().name()); }
-            if(a instanceof ReadTopics r) for(var t:r.topics()) if(t.records().stream().anyMatch(rec->rec.partition()>=counts.getOrDefault(t.topic(),0)))throw new IllegalArgumentException("readback partition outside declared topic");
+            if(a instanceof ReadTopics r) for(var t:r.topics()) if(t.extent().stream().anyMatch(rec->rec.partition()>=counts.getOrDefault(t.topic(),0)))throw new IllegalArgumentException("readback partition outside declared topic");
         }
     }
     /** A named reference must be a declared topic other than the primary one, which has the single spelling {@code TopicRef.primary()}. */

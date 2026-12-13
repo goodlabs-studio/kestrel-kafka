@@ -56,8 +56,12 @@ public final class OperationJudgment {
         /** The statements the definition makes in this family's own vocabulary, one per judged operation. */
         List<Statement> statements(List<? extends Assertion> assertions);
 
-        /** Whether an operation of this family may be stated as observed only; a family with its own explicit unrestricted form says no. */
-        default boolean observedAllowed() { return true; }
+        /**
+         * Whether an operation of this family may be stated as observed only. There is no default: a family says yes only when the completion's admission refuses a
+         * missing receipt for every operation of it (so that nothing but the receipt's existence is waived), and no when it has its own unrestricted form or an
+         * independent-evidence requirement that is intrinsic to the operation's contract.
+         */
+        boolean observedAllowed();
 
         /** The checks beyond presence and uniqueness: the kind of the statement and its agreement with the request it judges. */
         default void shape(Context plan, PlannedAction operation, Statement statement, List<? extends Assertion> assertions) {}

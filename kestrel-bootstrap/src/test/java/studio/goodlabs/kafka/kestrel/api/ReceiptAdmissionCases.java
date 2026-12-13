@@ -108,7 +108,7 @@ final class ReceiptAdmissionCases {
         reject(()->ActorReceiptFamilies.outstanding(plan,List.of(new OutstandingRequestReport.Member("member",ActionId.legacy(1),"id",OptionalInt.empty(),25,"",OptionalInt.empty())),List.of(raw)));
     }
     static void transaction(){
-        var plan=actions(new ResolveTransaction("writer",Optional.empty(),0,0,BOUND,false,BOUND,true),new SettleTransaction("writer",ActionRef.legacy(1)),new RecoverTransaction("next","writer",ActionRef.legacy(1),Optional.of(new ActorWorkload.Record(new Fixed(0),"v")),"","",BOUND),new ReadValuesWindow(0,ReadIsolation.READ_COMMITTED,List.of("v"),BOUND,Set.of(),"read"));
+        var plan=actions(new ResolveTransaction("writer",Optional.empty(),0,0,BOUND,false,BOUND,true),new SettleTransaction("writer",ActionRef.legacy(1)),new RecoverTransaction("next","writer",ActionRef.legacy(1),Optional.of(new ActorWorkload.Record(new Fixed(0),"v")),"","",BOUND),new ReadValuesWindow(0,ReadIsolation.READ_COMMITTED,BOUND,"read"));
         var committed=new TransactionResolutionReport.Resolution("writer",ActionId.legacy(1),false,"",true,true,"",false,"",Optional.of(ActionId.legacy(2)));
         var failed=new TransactionResolutionReport.Resolution("writer",ActionId.legacy(1),false,"",true,false,"error",true,"",Optional.of(ActionId.legacy(2)));
         var skipped=new TransactionResolutionReport.Recovery("next",ActionId.legacy(3),ActionId.legacy(1),true,false);var recovered=new TransactionResolutionReport.Recovery("next",ActionId.legacy(3),ActionId.legacy(1),false,true);

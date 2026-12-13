@@ -30,7 +30,7 @@ class ElapsedIntervalsTest {
         assertEquals(5000, ElapsedIntervals.requestedMillis(new ActorWorkload.WaitInterval(5000)).getAsInt());
         assertEquals(2000, ElapsedIntervals.requestedMillis(new ActorWorkload.NoAcks("writer", 2000)).getAsInt());
         assertEquals(3000, ElapsedIntervals.requestedMillis(new ActorWorkload.NoCommittedRecords(0, 3000)).getAsInt());
-        assertEquals(4000, ElapsedIntervals.requestedMillis(new ActorWorkload.ReadValuesWindow(0, ReadIsolation.READ_COMMITTED, List.of(), 4000)).getAsInt());
+        assertEquals(4000, ElapsedIntervals.requestedMillis(new ActorWorkload.ReadValuesWindow(0, ReadIsolation.READ_COMMITTED, 4000)).getAsInt());
         assertTrue(ElapsedIntervals.requestedMillis(new ActorWorkload.Open("writer")).isEmpty());
         assertTrue(ElapsedIntervals.requestedMillis(new ActorWorkload.Checkpoint("cut")).isEmpty());
     }
@@ -58,7 +58,7 @@ class ElapsedIntervalsTest {
         assertTrue(ElapsedIntervals.enginePerformed(new ActorWorkload.WaitInterval(1)));
         assertFalse(ElapsedIntervals.enginePerformed(new ActorWorkload.NoAcks("writer", 1)));
         assertFalse(ElapsedIntervals.enginePerformed(new ActorWorkload.NoCommittedRecords(0, 1)));
-        assertFalse(ElapsedIntervals.enginePerformed(new ActorWorkload.ReadValuesWindow(0, ReadIsolation.READ_COMMITTED, List.of(), 1)));
+        assertFalse(ElapsedIntervals.enginePerformed(new ActorWorkload.ReadValuesWindow(0, ReadIsolation.READ_COMMITTED, 1)));
     }
 
     @Test void theFloorOfACompletionIsTheSumOfTheIntervalsOfThePlanWhichRunOneAfterAnother() {

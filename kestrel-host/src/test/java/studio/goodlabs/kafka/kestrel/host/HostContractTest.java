@@ -4753,7 +4753,7 @@ class HostContractTest {
 
     @Test
     void transactionActorDefinitionsRequireExplicitFeatureNegotiation() {
-        var request=RemoteProto.InstantiateScenarioRequest.newBuilder().addRequiredFeatures("scenario.workload-contract.v1").setId("transaction.end-abort-response-loss").setRevision("4")
+        var request=RemoteProto.InstantiateScenarioRequest.newBuilder().addRequiredFeatures("scenario.workload-contract.v1").setId("transaction.end-abort-response-loss").setRevision("5")
                 .addRequiredFeatures("scenario.actor-workload.v1").addRequiredFeatures("scenario.action-ids.v1").addRequiredFeatures(ACTOR_REPORT_FEATURE).addRequiredFeatures("scenario.client-operation-receipts.v1").addRequiredFeatures("scenario.transaction-receipts.v1").addRequiredFeatures("scenario.actor-read.v1");
         assertThat(refusedWith(()->principal.catalogue.instantiateScenario(request.build())))
                 .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED);
@@ -4785,7 +4785,7 @@ class HostContractTest {
 
     @Test
     void nativeProducerDefinitionsRequireExplicitFeatureNegotiation() {
-        var request=RemoteProto.InstantiateScenarioRequest.newBuilder().addRequiredFeatures("scenario.workload-contract.v1").setId("produce.delivery-timeout-outage").setRevision("2")
+        var request=RemoteProto.InstantiateScenarioRequest.newBuilder().addRequiredFeatures("scenario.workload-contract.v1").setId("produce.delivery-timeout-outage").setRevision("3")
                 .addRequiredFeatures("scenario.actor-workload.v1").addRequiredFeatures("scenario.action-ids.v1").addRequiredFeatures(ACTOR_REPORT_FEATURE).addRequiredFeatures("scenario.producer-outcomes.v1").addRequiredFeatures("scenario.action-answers.v1");
         assertThat(refusedWith(()->principal.catalogue.instantiateScenario(request.build()))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED);
         var entry=principal.catalogue.instantiateScenario(request.addRequiredFeatures("scenario.native-producer.v1").build());
@@ -4911,7 +4911,7 @@ class HostContractTest {
     @Test
     void catalogueInstantiationBindsTopologyAndWorkloadAndRejectsBadArguments() {
         var request = RemoteProto.InstantiateScenarioRequest.newBuilder().addRequiredFeatures("scenario.workload-contract.v1")
-                .setId("produce.after-apply-response-loss-retry").setRevision("10")
+                .setId("produce.after-apply-response-loss-retry").setRevision("11")
                 .addAllRequiredFeatures(principal.host.getCapabilities(RemoteProto.GetCapabilitiesRequest.getDefaultInstance()).getSupportedFeaturesList()).addRequiredFeatures("scenario.catalogue.instantiate.v1").putArguments("topic", "orders").putArguments("prefix", "x-");
         var entry = principal.catalogue.instantiateScenario(request.build());
         assertThat(entry.getDefinition().getWorkload().getActorPlan().getTopic()).isEqualTo("orders");
@@ -4930,8 +4930,8 @@ class HostContractTest {
 
     @Test
     void topologyCatalogueMapsMutationsAndTheScopedOracleWithoutProvisioning() {
-        for (var spec : List.of(Map.entry("produce.leader-move-retry", "4"),
-                Map.entry("consumer.offset-commit-after-apply-timeout", "8"))) {
+        for (var spec : List.of(Map.entry("produce.leader-move-retry", "5"),
+                Map.entry("consumer.offset-commit-after-apply-timeout", "10"))) {
             var request = RemoteProto.InstantiateScenarioRequest.newBuilder().addRequiredFeatures("scenario.workload-contract.v1").setId(spec.getKey()).setRevision(spec.getValue())
                     .addAllRequiredFeatures(principal.host.getCapabilities(RemoteProto.GetCapabilitiesRequest.getDefaultInstance()).getSupportedFeaturesList()).addRequiredFeatures("scenario.assert.topology-recovery.v1").putArguments("topic", "moving-topic");
             var entry = principal.catalogue.instantiateScenario(request.build());
@@ -4957,7 +4957,7 @@ class HostContractTest {
     @Test
     void aCatalogueTypedPlanDeclaresPhysicalReadbackAndNullKeyPresence() {
         var request = RemoteProto.InstantiateScenarioRequest.newBuilder().addRequiredFeatures("scenario.workload-contract.v1")
-                .setId("produce.after-apply-response-loss-retry").setRevision("10")
+                .setId("produce.after-apply-response-loss-retry").setRevision("11")
                 .addAllRequiredFeatures(principal.host.getCapabilities(RemoteProto.GetCapabilitiesRequest.getDefaultInstance()).getSupportedFeaturesList()).putArguments("topic", "migration-topic");
         var entry = principal.catalogue.instantiateScenario(request.build());
         assertThat(entry.getDefinition().getCluster().getBrokers()).isEqualTo(2);
@@ -4966,10 +4966,10 @@ class HostContractTest {
         assertThat(produce.getRecords(0).hasKey()).isFalse();
         var readback = actions.stream().filter(a -> a.hasReadback()).toList().get(0).getReadback();
         assertThat(readback.getIsolation()).isEqualTo(RemoteProto.ReadIsolation.READ_ISOLATION_READ_UNCOMMITTED);
-        assertThat(readback.getRecordsCount()).isEqualTo(2);
-        assertThat(readback.getRecords(1).getOffset()).isEqualTo(1L);
-        assertThat(readback.getRecords(1).hasKey()).isFalse();
-        assertThat(readback.getRecords(1).getValue()).isEqualTo("ambiguous");
+        // the readback asks for two records of partition 0 and holds none of what they must be (the definition's read assertion states it)
+        assertThat(readback.getExtentCount()).isEqualTo(1);
+        assertThat(readback.getExtent(0).getPartition()).isZero();
+        assertThat(readback.getExtent(0).getRecords()).isEqualTo(2);
         var features = principal.host.getCapabilities(RemoteProto.GetCapabilitiesRequest.getDefaultInstance()).getSupportedFeaturesList();
         var validated = principal.scenarios.validateScenario(RemoteProto.ValidateScenarioRequest.newBuilder()
                 .setDefinition(entry.getDefinition()).addAllRequiredFeatures(features).build());
@@ -6698,7 +6698,7 @@ class HostContractTest {
                 .addActors(RemoteProto.WorkloadActor.newBuilder().setId("writer").setRole(RemoteProto.WorkloadActorRole.WORKLOAD_ACTOR_ROLE_PRODUCER).setMaxInflight(1))
                 .addActions(RemoteProto.ActorAction.newBuilder().setOpen(writer))
                 .addActions(RemoteProto.ActorAction.newBuilder().setReadback(RemoteProto.CatalogueReadback.newBuilder().setIsolation(uncommitted)
-                        .addRecords(RemoteProto.CatalogueExpectedRecord.newBuilder().setPartition(0).setOffset(0).setValue("a"))))
+                        .addExtent(RemoteProto.ReadExtent.newBuilder().setPartition(0).setRecords(1))))
                 .addActions(RemoteProto.ActorAction.newBuilder().setClose(writer)).build();
         var wire = RemoteProto.ActorWorkload.newBuilder().setTopic("t")
                 .addActors(RemoteProto.WorkloadActor.newBuilder().setId("wire").setRole(RemoteProto.WorkloadActorRole.WORKLOAD_ACTOR_ROLE_WIRE))
@@ -7008,8 +7008,7 @@ class HostContractTest {
                 .addActors(RemoteProto.WorkloadActor.newBuilder().setId("writer").setRole(RemoteProto.WorkloadActorRole.WORKLOAD_ACTOR_ROLE_PRODUCER).setMaxInflight(1))
                 .addActions(RemoteProto.ActorAction.newBuilder().setOpen(RemoteProto.ActorRef.newBuilder().setActor("writer")))
                 .addActions(RemoteProto.ActorAction.newBuilder().setReadback(RemoteProto.CatalogueReadback.newBuilder().setIsolation(uncommitted)
-                        .addRecords(RemoteProto.CatalogueExpectedRecord.newBuilder().setPartition(0).setOffset(0).setValue("a"))
-                        .addRecords(RemoteProto.CatalogueExpectedRecord.newBuilder().setPartition(0).setOffset(2).setKey("").setValue("b"))))
+                        .addExtent(RemoteProto.ReadExtent.newBuilder().setPartition(0).setRecords(2))))
                 .addActions(RemoteProto.ActorAction.newBuilder().setNoCommittedRecords(RemoteProto.ActorNoCommittedRecords.newBuilder().setPartition(0).setDurationMillis(50)))
                 .addActions(RemoteProto.ActorAction.newBuilder().setClose(RemoteProto.ActorRef.newBuilder().setActor("writer")));
         var declared = RemoteProto.ActorReadAssertion.newBuilder()
@@ -9762,7 +9761,7 @@ class HostContractTest {
             }
         }
         var features = principal.host.getCapabilities(RemoteProto.GetCapabilitiesRequest.getDefaultInstance()).getSupportedFeaturesList();
-        for (var recipe : List.of(java.util.Map.entry("produce.held-head-pipeline", "3"), java.util.Map.entry("transaction.end-commit-response-loss", "4"),
+        for (var recipe : List.of(java.util.Map.entry("produce.held-head-pipeline", "4"), java.util.Map.entry("transaction.end-commit-response-loss", "5"),
                 java.util.Map.entry("consumer.cooperative-member-churn", "2"))) {
             var entry = principal.catalogue.instantiateScenario(RemoteProto.InstantiateScenarioRequest.newBuilder().addRequiredFeatures("scenario.workload-contract.v1")
                     .setId(recipe.getKey()).setRevision(recipe.getValue()).addAllRequiredFeatures(features).build());
@@ -9819,7 +9818,7 @@ class HostContractTest {
     private static RemoteProto.ActorAction.Builder readback() {
         return RemoteProto.ActorAction.newBuilder().setReadback(RemoteProto.CatalogueReadback.newBuilder()
                 .setIsolation(RemoteProto.ReadIsolation.READ_ISOLATION_READ_UNCOMMITTED)
-                .addRecords(RemoteProto.CatalogueExpectedRecord.newBuilder().setPartition(0).setOffset(0).setValue("a")));
+                .addExtent(RemoteProto.ReadExtent.newBuilder().setPartition(0).setRecords(1)));
     }
 
     /** Every feature the host supports: a composition lists what its base needs, and these tests are not about that. */
@@ -9969,7 +9968,7 @@ class HostContractTest {
             d.addSteps(checkpointStep("cut")).addSteps(resumeStep("cut"));
         }
         plan.addActions(boundAction("readback").setReadback(RemoteProto.CatalogueReadback.newBuilder().setIsolation(RemoteProto.ReadIsolation.READ_ISOLATION_READ_UNCOMMITTED)
-                        .addRecords(RemoteProto.CatalogueExpectedRecord.newBuilder().setPartition(0).setOffset(0).setValue("a"))))
+                        .addExtent(RemoteProto.ReadExtent.newBuilder().setPartition(0).setRecords(1))))
                 .addActions(boundAction("close-writer").setClose(writer()));
         var judged = RemoteProto.ActorReadAssertion.newBuilder().addReads(RemoteProto.ActorReadExpectation.newBuilder().setAction(idRef("readback"))
                 .setKind(RemoteProto.ActorReadKind.ACTOR_READ_KIND_READBACK).setIsolation(RemoteProto.ReadIsolation.READ_ISOLATION_READ_UNCOMMITTED)
@@ -10217,7 +10216,7 @@ class HostContractTest {
         assertThat(handed).extracting(RemoteProto.BindingInvoke::getDelivery).containsOnly(1);
         // inputs only: the readback was asked for with its isolation and never told what is expected to be found
         assertThat(handed.get(2).getRequest().getReadback().getIsolation()).isEqualTo(RemoteProto.ReadIsolation.READ_ISOLATION_READ_UNCOMMITTED);
-        assertThat(handed.get(2).getRequest().getReadback().getRecordsList()).isEmpty();
+        assertThat(handed.get(2).getRequest().getReadback().getExtentList()).as("how much to read, and never what the records must be").hasSize(1);
         assertThat(handed.get(1).getRequest().getProduce().getRecords(0).getValue()).isEqualTo("a");
         assertThat(product.values()).as("every operation performed once").containsOnly(1);
         // the product action was invoked once, at the pause, and the pause was the engine's: the consumer never saw it as an action

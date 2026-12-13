@@ -25,13 +25,13 @@ class LegacyPhaseRetirementTest {
     }
 
     private static final List<Retirement> RETIRED = List.of(
-            retire(Catalogue.PRODUCE, "5", "10"), retire(Catalogue.PRODUCE, "6", "10"), retire(Catalogue.PRODUCE, "7", "10"), retire(Catalogue.PRODUCE, "8", "10"),
-            retire(Catalogue.TRANSACTION, "3", "7"), retire(Catalogue.TRANSACTION, "4", "7"),
-            retire(Catalogue.OFFSET, "1", "7"), retire(Catalogue.OFFSET, "2", "8"), retire(Catalogue.LEADER, "2", "4"),
-            retire(Catalogue.DURABILITY, "1", "3"), retire(Catalogue.ROUNDTRIP, "2", "4"), retire(Catalogue.DISCOVERY, "1", "3"),
+            retire(Catalogue.PRODUCE, "5", "11"), retire(Catalogue.PRODUCE, "6", "11"), retire(Catalogue.PRODUCE, "7", "11"), retire(Catalogue.PRODUCE, "8", "11"), retire(Catalogue.PRODUCE, "10", "11"),
+            retire(Catalogue.TRANSACTION, "3", "8"), retire(Catalogue.TRANSACTION, "4", "8"), retire(Catalogue.TRANSACTION, "7", "8"),
+            retire(Catalogue.OFFSET, "1", "9"), retire(Catalogue.OFFSET, "2", "10"), retire(Catalogue.LEADER, "2", "5"), retire(Catalogue.LEADER, "4", "5"),
+            retire(Catalogue.DURABILITY, "1", "3"), retire(Catalogue.ROUNDTRIP, "2", "5"), retire(Catalogue.ROUNDTRIP, "4", "5"), retire(Catalogue.DISCOVERY, "1", "3"),
             retire(Catalogue.METADATA_ISOLATION, "1", "3"), retire(Catalogue.METADATA_ISOLATION, "2", "3"), retire(Catalogue.TRIGGERED_LEADER, "1", "3"), retire(Catalogue.PARTIAL_COMMIT, "1", "4"), retire(Catalogue.PARTIAL_COMMIT, "3", "4"),
-            retire(Catalogue.APPLIED_TIMEOUT, "2", "4"),
-            retire(Catalogue.TRANSACTION, "6", "7"));
+            retire(Catalogue.APPLIED_TIMEOUT, "2", "5"), retire(Catalogue.APPLIED_TIMEOUT, "4", "5"),
+            retire(Catalogue.TRANSACTION, "6", "8"));
 
     @Test void noRegisteredRecipeIsAListOfPhasesAndEveryOneIsATypedPlan() {
         assertFalse(Catalogue.descriptors().isEmpty());
@@ -71,8 +71,8 @@ class LegacyPhaseRetirementTest {
             var plan = Catalogue.instantiate(r.successor().id(), r.successor().revision(), Map.of()).actorWorkload().orElseThrow();
             if (plan.operations().stream().allMatch(a -> a instanceof ActorWorkload.Checkpoint || ActionInputs.projectable(a))) bindable.add(r.successor().id() + "@" + r.successor().revision());
         }
-        assertEquals(java.util.List.of(Catalogue.APPLIED_TIMEOUT + "@4", Catalogue.DURABILITY + "@3", Catalogue.LEADER + "@4", Catalogue.PRODUCE + "@10",
-                Catalogue.TRIGGERED_LEADER + "@3", Catalogue.ROUNDTRIP + "@4", Catalogue.METADATA_ISOLATION + "@3", Catalogue.TRANSACTION + "@7",
-                Catalogue.OFFSET + "@7", Catalogue.OFFSET + "@8", Catalogue.PARTIAL_COMMIT + "@4", Catalogue.DISCOVERY + "@3").stream().sorted().toList(), List.copyOf(bindable));
+        assertEquals(java.util.List.of(Catalogue.APPLIED_TIMEOUT + "@5", Catalogue.DURABILITY + "@3", Catalogue.LEADER + "@5", Catalogue.PRODUCE + "@11",
+                Catalogue.TRIGGERED_LEADER + "@3", Catalogue.ROUNDTRIP + "@5", Catalogue.METADATA_ISOLATION + "@3", Catalogue.TRANSACTION + "@8",
+                Catalogue.OFFSET + "@9", Catalogue.OFFSET + "@10", Catalogue.PARTIAL_COMMIT + "@4", Catalogue.DISCOVERY + "@3").stream().sorted().toList(), List.copyOf(bindable));
     }
 }

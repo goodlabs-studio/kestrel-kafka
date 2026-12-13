@@ -15,7 +15,7 @@ import (
 // The consumer-bound qualification of the transaction recipe over the remote API (#525, S14): a small ledger on an unmodified Kafka client registers
 // the transaction operations it can perform, the host selects and sequences the recipe, and the ledger reports the transitions it really made.
 
-var transactionRecipe = reference{"transaction.commit-abort-record-visibility", "7"}
+var transactionRecipe = reference{"transaction.commit-abort-record-visibility", "8"}
 
 func TestWorkflowBind_ALedgerPerformsTheTransactionRecipeAndReportsTheTransitionsItMade(t *testing.T) {
 	s := connect(t)

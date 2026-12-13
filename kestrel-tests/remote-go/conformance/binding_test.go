@@ -42,7 +42,7 @@ func boundDefinition(name string, intervene bool) *remotev1.ScenarioDefinition {
 	produce.Kind = &remotev1.ActorAction_Produce{Produce: &remotev1.ActorProduce{Actor: "writer", TimeoutMillis: 5000,
 		Records: []*remotev1.ActorRecordInput{{Partition: &remotev1.WorkloadPartition{Selector: &remotev1.WorkloadPartition_Fixed{Fixed: 0}}, Value: "a"}}}}
 	readback.Kind = &remotev1.ActorAction_Readback{Readback: &remotev1.CatalogueReadback{Isolation: remotev1.ReadIsolation_READ_ISOLATION_READ_UNCOMMITTED,
-		Records: []*remotev1.CatalogueExpectedRecord{{Partition: 0, Offset: 0, Value: "a"}}}}
+		Extent: []*remotev1.ReadExtent{{Partition: 0, Records: 1}}}}
 	closeAction.Kind = &remotev1.ActorAction_Close{Close: writer}
 	plan := &remotev1.ActorWorkload{Topic: "t", Actors: []*remotev1.WorkloadActor{{Id: "writer", Role: remotev1.WorkloadActorRole_WORKLOAD_ACTOR_ROLE_PRODUCER, MaxInflight: 1}},
 		Actions: []*remotev1.ActorAction{open, produce}}
@@ -634,7 +634,7 @@ func TestC246_theHostDrivesTheConsumersOperationsOneAtATimeInThePlansOrderWithTh
 		t.Fatalf("the plan's operations, one at a time, in its order: got %v want %v", ids, want)
 	}
 	// inputs only: the readback was asked for with its isolation and never told what is expected to be found
-	if readback := handed[2].GetRequest().GetReadback(); readback.GetIsolation() != remotev1.ReadIsolation_READ_ISOLATION_READ_UNCOMMITTED || len(readback.GetRecords()) != 0 {
+	if readback := handed[2].GetRequest().GetReadback(); readback.GetIsolation() != remotev1.ReadIsolation_READ_ISOLATION_READ_UNCOMMITTED || len(readback.GetExtent()) != 1 {
 		t.Fatalf("the readback carries its inputs and no expectation: %v", readback)
 	}
 	for invocation, count := range product {

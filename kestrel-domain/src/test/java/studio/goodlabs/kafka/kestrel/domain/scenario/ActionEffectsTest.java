@@ -36,7 +36,7 @@ class ActionEffectsTest {
     }
 
     @Test void aReadIsReadOnlyYetItsFootprintIsNeverEmpty() {
-        var read = ActionEffects.classify(new ActorWorkload.Readback(List.of(new Catalogue.ExpectedRecord(0, 0, null, "a"))), "orders");
+        var read = ActionEffects.classify(new ActorWorkload.Readback(List.of(new ActorWorkload.ReadExtent(0, 1))), "orders");
         assertEquals(Effect.READ_ONLY, read.effect());
         assertFalse(read.footprint().isEmpty(), "READ_ONLY is not experiment-neutral: a read sends requests from a new connection");
         assertEquals(Set.of(1, 2, 3), read.footprint().apiKeys());

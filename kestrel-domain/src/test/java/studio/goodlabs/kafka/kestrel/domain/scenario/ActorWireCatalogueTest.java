@@ -37,7 +37,8 @@ class ActorWireCatalogueTest {
             assertFalse(Catalogue.contains(id, "2"), id);
             assertFalse(Catalogue.contains(id, "3"), id + ": the revision that judged the reads and the responses but not the sends is retired too");
             assertFalse(Catalogue.contains(id, "4"), id + ": the revision whose request still held the expectation of its response is retired too (#525, S21)");
-            assertTrue(Catalogue.contains(id, "5"), id);
+            assertFalse(Catalogue.contains(id, "5"), id + ": the revision whose reads' expectations were in its requests is retired too (#525, S21)");
+            assertTrue(Catalogue.contains(id, "6"), id);
             assertThrows(IllegalArgumentException.class, () -> Catalogue.instantiate(id, "2", Map.of()), id);
         }
         // an entry with no data read follows its recipe revision by one
@@ -48,7 +49,7 @@ class ActorWireCatalogueTest {
         }
         // an entry with no exact-wire request keeps its revision, and one that only reads keeps the read revision
         assertTrue(Catalogue.contains("fetch.compaction-offset-gaps", "3"));
-        assertTrue(Catalogue.contains("produce.held-head-pipeline", "3"));
+        assertTrue(Catalogue.contains("produce.held-head-pipeline", "4"));
         assertFalse(Catalogue.contains("produce.held-head-pipeline", "2"));
     }
 
@@ -61,9 +62,9 @@ class ActorWireCatalogueTest {
     }
 
     @Test void theEnforcedRevisionKeepsTheRecipeOfTheRetiredOne() {
-        var entry = Catalogue.instantiate("fetch.fenced-epoch-relay", "5", Map.of());
+        var entry = Catalogue.instantiate("fetch.fenced-epoch-relay", "6", Map.of());
         var plan = entry.actorWorkload().orElseThrow();
-        assertTrue(ActorReadAdmission.oracle(plan).isPresent(), "the read obligation of the earlier revision stays");
+        assertTrue(plan.operations().stream().anyMatch(a -> ActorReadAdmission.kind(a) != null), "the read obligation of the earlier revision stays");
         assertTrue(plan.operations().stream().anyMatch(ActorWireAdmission::supports));
         assertEquals(1, entry.scenario().assertions().stream().filter(studio.goodlabs.kafka.kestrel.domain.assertion.ActorReadOracle.class::isInstance).count());
     }

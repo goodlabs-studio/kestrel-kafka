@@ -5,7 +5,6 @@
 
 package studio.goodlabs.kafka.kestrel.domain.scenario;
 
-import java.util.List;
 import studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload.Action;
 
 /**
@@ -40,14 +39,12 @@ public final class ActionInputs {
     }
 
     /**
-     * The inputs of {@code action}: the same action with its expectation cleared. A readback keeps its isolation and loses the expected
-     * records, so the performer reads what the log holds and reports it.
+     * The inputs of {@code action}: the action itself, which holds no expectation of what its performer observes.
      *
      * @throws IllegalArgumentException for an action that is not {@link #projectable}
      */
     public static Action of(Action action) {
         if (!projectable(action)) throw new IllegalArgumentException(action.getClass().getSimpleName() + " has no inputs-only form");
-        if (action instanceof ActorWorkload.Readback readback) return new ActorWorkload.Readback(readback.isolation(), List.of());
         return action;
     }
 }

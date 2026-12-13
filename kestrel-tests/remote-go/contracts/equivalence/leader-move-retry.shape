@@ -1,5 +1,5 @@
-experiment produce.leader-move-retry 4
-digest sha-256:deecc0459c67b53de8464329650726f15e8d86e4a9050460b02758830c4d0f0b
+experiment produce.leader-move-retry 5
+digest sha-256:0d4ed5b29c441fdec79f207bb1a013f34c5c4050e2c463b12c3b700e215a6467
 outcome PASSED
 assertion exact-log:records true
 assertion fault-applied:leader-retry=1 true

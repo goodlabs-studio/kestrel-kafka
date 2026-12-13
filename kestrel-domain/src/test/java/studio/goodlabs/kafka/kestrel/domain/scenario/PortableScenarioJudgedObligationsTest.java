@@ -44,7 +44,7 @@ class PortableScenarioJudgedObligationsTest {
         int checked = 0;
         for (var entry : Catalogue.list()) {
             var plan = entry.actorWorkload();
-            if (plan.isEmpty() || ActorReadAdmission.oracle(plan.get()).isEmpty()) continue;
+            if (plan.isEmpty() || plan.get().operations().stream().noneMatch(a -> ActorReadAdmission.kind(a) != null)) continue;
             var stripped = without(entry.scenario(), ActorReadOracle.class, other(entry));
             var e = assertThrows(IllegalArgumentException.class, () -> new PortableScenario(stripped, new WorkloadContract.ActorPlan(plan.get())), entry.id());
             assertTrue(e.getMessage().contains("read"), e.getMessage());
@@ -67,15 +67,15 @@ class PortableScenarioJudgedObligationsTest {
     }
 
     @Test void aDefinitionThatStatesTheObligationsExplicitlyIsAcceptedAndKeepsItsIdentity() {
-        var entry = Catalogue.instantiate("fetch.fenced-epoch-relay", "5", Map.of());
+        var entry = Catalogue.instantiate("fetch.fenced-epoch-relay", "6", Map.of());
         var plan = entry.actorWorkload().orElseThrow();
-        assertTrue(ActorReadAdmission.oracle(plan).isPresent() && plan.operations().stream().anyMatch(ActorWireAdmission::supports));
+        assertTrue(plan.operations().stream().anyMatch(a -> ActorReadAdmission.kind(a) != null) && plan.operations().stream().anyMatch(ActorWireAdmission::supports));
         var again = new PortableScenario(entry.scenario(), new WorkloadContract.ActorPlan(plan));
         assertEquals(entry.definition(), again);
     }
 
     @Test void anUnreportedObservationOfAnExplicitOracleIsInvalidNotPassed() {
-        var entry = Catalogue.instantiate("fetch.fenced-epoch-relay", "5", Map.of());
+        var entry = Catalogue.instantiate("fetch.fenced-epoch-relay", "6", Map.of());
         for (var a : entry.scenario().assertions()) {
             if (a instanceof ActorReadOracle || a instanceof ActorWireOracle)
                 assertThrows(AssertionEvidenceException.class, () -> ((studio.goodlabs.kafka.kestrel.domain.assertion.EvidenceAssertion) a).evaluate(new Evidence(List.of(), Map.of(), Optional.empty())));
@@ -100,7 +100,7 @@ class PortableScenarioJudgedObligationsTest {
     }
 
     @Test void anOutcomeObligationThatLeavesASendUnjudgedOrJudgesSomethingElseIsRefused() {
-        var entry = Catalogue.instantiate("produce.leader-move-retry", "4", Map.of());
+        var entry = Catalogue.instantiate("produce.leader-move-retry", "5", Map.of());
         var plan = entry.actorWorkload().orElseThrow();
         var full = ClientOperationAdmission.oracle(plan).orElseThrow();
         assertTrue(full.operations().size() >= 2, "the recipe sends more than once");
@@ -121,7 +121,7 @@ class PortableScenarioJudgedObligationsTest {
     }
 
     @Test void aDefinitionMayExpectASendToFailAndIsThenAnotherDefinition() {
-        var entry = Catalogue.instantiate("produce.leader-move-retry", "4", Map.of());
+        var entry = Catalogue.instantiate("produce.leader-move-retry", "5", Map.of());
         var plan = entry.actorWorkload().orElseThrow();
         var full = ClientOperationAdmission.oracle(plan).orElseThrow();
         var expectFailure = new ArrayList<ClientOperationOracle.Expected>(full.operations());
