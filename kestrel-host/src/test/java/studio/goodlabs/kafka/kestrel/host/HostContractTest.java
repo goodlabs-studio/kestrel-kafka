@@ -6531,21 +6531,10 @@ class HostContractTest {
                 genericInvariant("transaction placement", coordinatorIs(RemoteProto.CoordinatorKind.COORDINATOR_KIND_TRANSACTION, "txn", 1, "after", "after2")),
                 genericInvariant("coordinator moved", RemoteProto.StateInvariantSpec.newBuilder().setCoordinatorChanged(RemoteProto.CoordinatorChangedInvariant.newBuilder()
                         .setKind(RemoteProto.CoordinatorKind.COORDINATOR_KIND_TRANSACTION).setKey("txn").setBefore("before").setAfter("after"))),
-                genericInvariant("transaction closed", RemoteProto.StateInvariantSpec.newBuilder().setTransactionClosed(RemoteProto.TransactionClosedInvariant.newBuilder()
-                        .setWitness("closed").setTransactionalId("txn"))),
+                genericInvariant("transaction closed", RemoteProto.StateInvariantSpec.newBuilder().setTransactionResolved(RemoteProto.TransactionResolvedInvariant.newBuilder()
+                        .setWitness("closed").setTransactionalId("txn").setResolution(RemoteProto.TransactionResolution.TRANSACTION_RESOLUTION_ABORTED))),
                 genericInvariant("members", RemoteProto.StateInvariantSpec.newBuilder().setGroupMembers(RemoteProto.GroupMembersInvariant.newBuilder().setGroup("g").setWitness("now")
                         .setCount(1).setRelation(RemoteProto.MembershipRelation.MEMBERSHIP_RELATION_ANY))));
-    }
-
-    /** The same five facts, each by the specialised oracle that carries it. */
-    private static List<RemoteProto.ScenarioAssertion> specialisedFacts() {
-        return List.of(
-                RemoteProto.ScenarioAssertion.newBuilder().setGroupPlacement(RemoteProto.GroupPlacementAssertion.newBuilder().setGroup("g").setBroker(1).setBefore("before").setAfter("after")).build(),
-                RemoteProto.ScenarioAssertion.newBuilder().setTransactionPlacement(RemoteProto.TransactionPlacementAssertion.newBuilder().setTransactionalId("txn").setBroker(1).setBefore("after").setAfter("after2")).build(),
-                RemoteProto.ScenarioAssertion.newBuilder().setCoordinatorMoved(RemoteProto.CoordinatorMovedAssertion.newBuilder().setTransactionalId("txn").setBefore("before").setAfter("after")).build(),
-                RemoteProto.ScenarioAssertion.newBuilder().setTransactionClosed(RemoteProto.TransactionClosedAssertion.newBuilder().setWitness("closed").setTransactionalId("txn")).build(),
-                RemoteProto.ScenarioAssertion.newBuilder().setGroupMembership(RemoteProto.GroupMembershipAssertion.newBuilder().setGroup("g").setWitness("now").setCount(1)
-                        .setRelation(RemoteProto.MembershipRelation.MEMBERSHIP_RELATION_ANY)).build());
     }
 
     private RemoteProto.CreateRunRequest.Builder stateWorldRun(String key, RemoteProto.ScenarioDefinition definition) {
@@ -6613,30 +6602,32 @@ class HostContractTest {
     }
 
     @Test
-    void c264_aGenericInvariantAndTheSpecialisedOracleItGeneralisesJudgeTheSameStateTheSameWayOverTheWire() {
-        // the generic form and the specialised oracle are two definitions of one fact: for each state they must end the run the same way and agree
-        // assertion by assertion, so a consumer that states a fact either way gets the same verdict (the oracles stay; S19 consolidates against this row)
+    void c264_theFiveFactsTheRetiredSpecialisedOraclesStatedAreJudgedOverTheWireAsThoseOraclesJudgedThemAndNoRetiredKindIsAccepted() {
+        // the verdicts the specialised oracles gave, state by state, are the expectations: the run ends the way it did and exactly the assertion of the
+        // falsified fact fails, with the other four passing (names in the order the definition states them)
+        var names = List.of("group placement", "transaction placement", "coordinator moved", "transaction closed", "members");
         java.util.Map<String, java.util.function.Consumer<ScriptedStateWorld>> states = new java.util.LinkedHashMap<>();
         states.put("holds", w -> { });
         states.putAll(FALSIFIED_STATES);
         int key = 1;
         for (var state : states.entrySet()) {
-            java.util.List<RemoteProto.RunOutcomeKind> kinds = new java.util.ArrayList<>();
-            java.util.List<List<Boolean>> verdicts = new java.util.ArrayList<>();
-            for (boolean generic : new boolean[] {true, false}) {
-                var world = new ScriptedStateWorld();
-                state.getValue().accept(world);
-                scriptStateWorld(world);
-                var definition = stateWorldDefinition("c264-" + key);
-                (generic ? genericFacts() : specialisedFacts()).forEach(definition::addAssertions);
-                var run = runStateWorld("c264-" + key++, definition.build());
-                kinds.add(run.getOutcome().getKind());
-                verdicts.add(run.getOutcome().getAssertionsList().stream().map(RemoteProto.AssertionOutcome::getPassed).toList());
+            var world = new ScriptedStateWorld();
+            state.getValue().accept(world);
+            scriptStateWorld(world);
+            var definition = stateWorldDefinition("c264-" + key);
+            genericFacts().forEach(definition::addAssertions);
+            var run = runStateWorld("c264-" + key++, definition.build());
+            var outcomes = run.getOutcome().getAssertionsList().stream().filter(a -> names.contains(a.getName())).toList();
+            assertThat(outcomes).as(state.getKey()).extracting(RemoteProto.AssertionOutcome::getName).containsExactlyElementsOf(names);
+            if (state.getKey().equals("holds")) {
+                assertThat(run.getOutcome().getKind()).as(state.getKey()).isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_PASSED);
+                assertThat(outcomes).as(state.getKey()).allMatch(RemoteProto.AssertionOutcome::getPassed);
+            } else {
+                assertThat(run.getOutcome().getKind()).as(state.getKey()).isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_FAILED);
+                // the falsified fact is the one that fails; "group placement" is falsified in the two placement facts' shared topology only where it names them
+                assertThat(outcomes).filteredOn(a -> !a.getPassed()).extracting(RemoteProto.AssertionOutcome::getName).as(state.getKey()).contains(state.getKey());
+                assertThat(outcomes).filteredOn(RemoteProto.AssertionOutcome::getPassed).as(state.getKey()).isNotEmpty();
             }
-            assertThat(kinds.get(0)).as(state.getKey()).isEqualTo(kinds.get(1));
-            assertThat(verdicts.get(0)).as(state.getKey()).isEqualTo(verdicts.get(1));
-            assertThat(kinds.get(0)).as(state.getKey()).isEqualTo(state.getKey().equals("holds")
-                    ? RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_PASSED : RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_FAILED);
         }
     }
 

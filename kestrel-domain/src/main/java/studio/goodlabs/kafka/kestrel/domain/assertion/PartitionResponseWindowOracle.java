@@ -31,7 +31,7 @@ public record PartitionResponseWindowOracle(KafkaApiKey api, TopicPartition part
         var target=new PartitionReference(new TopicReference.Resolved(partition.topic()),partition.partition());
         var requests=new HashMap<RequestId,ScenarioEvent.RequestObserved>();var answered=new HashSet<RequestId>();int count=0;
         for(var event:e.trace()) if(event instanceof ScenarioEvent.RequestObserved r && r.api().equals(api) && r.sequence()>lo && r.sequence()<=hi && (broker.isEmpty() || r.broker()==broker.getAsInt())) {
-            if(group.isPresent() && !GroupTrafficOracle.names(r,group.orElseThrow())) continue;
+            if(group.isPresent() && !WitnessReading.names(r,group.orElseThrow())) continue;
             if(requests.put(r.requestId(),r)!=null)throw new AssertionEvidenceException("duplicate request identity");
         }
         for(var event:e.trace())if(event instanceof ScenarioEvent.ResponseWritten r && requests.containsKey(r.requestId())){

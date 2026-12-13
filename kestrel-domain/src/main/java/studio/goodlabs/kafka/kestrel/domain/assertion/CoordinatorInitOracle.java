@@ -28,15 +28,15 @@ public record CoordinatorInitOracle(String actor,ActionRef action,String before,
     @Override public Set<CapabilityRequirement> requires(){var r=new LinkedHashSet<>(EvidenceAssertion.super.requires());r.add(new CapabilityRequirement(new CapabilityId("state.field.topology.transaction-coordinator")));for(var c:List.of(ObservationCapabilities.REQUEST_OBSERVED,ObservationCapabilities.RESPONSE_WRITTEN,ObservationCapabilities.RESPONSE_ERRORS))r.add(new CapabilityRequirement(c));return Set.copyOf(r);}
     @Override public AssertionResult evaluate(Evidence e){
         var report=e.workload(CoordinatorDiscoveryReport.class);var init=report.init(actor,action);var found=report.lookup(actor,lookup);var selected=found.key(key);
-        int a=CoordinatorLookupOracle.coordinator(e,before,CoordinatorKind.TRANSACTION,key),b=CoordinatorLookupOracle.coordinator(e,after,CoordinatorKind.TRANSACTION,key);
+        int a=WitnessReading.coordinator(e,before,CoordinatorKind.TRANSACTION,key),b=WitnessReading.coordinator(e,after,CoordinatorKind.TRANSACTION,key);
         if(found.kind()!=CoordinatorKind.TRANSACTION || selected.error()!=0 || selected.node()!=a || a!=b || !init.lookup().equals(lookup.id()) || !init.key().equals(key) || init.error()!=expectedError)return fail("InitProducerID binding or placement differs");
-        var brokers=CoordinatorLookupOracle.topology(e,before).brokers();int node=a;
-        if(!brokers.equals(CoordinatorLookupOracle.topology(e,after).brokers()))return fail("broker directory changed within Init window");
+        var brokers=WitnessReading.topology(e,before).brokers();int node=a;
+        if(!brokers.equals(WitnessReading.topology(e,after).brokers()))return fail("broker directory changed within Init window");
         if(route==CoordinatorRoute.OTHER){if(brokers.size()!=2)return fail("other route requires two brokers");node=brokers.stream().filter(n->n!=a).findFirst().orElseThrow();}
         if(init.node()!=node || route==CoordinatorRoute.ADVERTISED && !init.endpoint().equals(selected.endpoint()) || route==CoordinatorRoute.OTHER && init.endpoint().equals(selected.endpoint()))return fail("InitProducerID did not use selected route");
-        var requests=CoordinatorLookupOracle.requests(e,before,after,22);
+        var requests=WitnessReading.requests(e,before,after,22);
         if(requests.size()!=1 || requests.get(0).version()!=1 || requests.get(0).broker()!=node)return fail("expected one isolated InitProducerID v1 on selected broker");
-        return CoordinatorLookupOracle.top(CoordinatorLookupOracle.answer(e,requests.get(0)))==expectedError?AssertionResult.pass(name()):fail("backend InitProducerID verdict differs");
+        return WitnessReading.top(WitnessReading.answer(e,requests.get(0)))==expectedError?AssertionResult.pass(name()):fail("backend InitProducerID verdict differs");
     }
     private AssertionResult fail(String reason){return AssertionResult.fail(name(),reason);}
 }

@@ -37,12 +37,12 @@ final class MixedCoordinatorCatalogue {
         join(actions,steps,assertions,"member-c",c,1,first,"joined-a","joined-c",groups);
         // Check the first member again after the second has joined, as in the original test.
         steps.add(steps.size()-1,witness("both-members-a",new StateQuery.GroupState(a)));
-        assertions.add(new GroupMembershipOracle(a,"both-members-a",1,"joined-a-membership",GroupMembershipOracle.Relation.SAME,""));
+        assertions.add(StateFacts.members(a,"both-members-a",1,"joined-a-membership",StateInvariant.MembershipRelation.SAME,""));
         int retry=actions.size()+1;var retryKeys=List.of(new CoordinatorKey(b,0));actions.add(new LookupCoordinator("probe",CoordinatorKind.GROUP,4,retryKeys,false,20000));
         at(actions,steps,"recovered",topology("recovered",groups));
         assertions.add(new CoordinatorLookupOracle("probe",ActionRef.legacy(retry),"joined-c","recovered",CoordinatorKind.GROUP,4,retryKeys,Optional.empty()));
         // B was deliberately failed and must later name broker 1; use an explicit placement verdict on the successful retry.
-        assertions.add(new CoordinatorPlacementOracle(b,1,"before","recovered"));
+        assertions.add(StateFacts.groupPlacement(b,1,"before","recovered"));
         actions.add(new Close("member-a"));actions.add(new Close("member-c"));actions.add(new Close("probe"));steps.add(new Step.AwaitWorkload());
         var scenario=new Scenario(id,new ClusterSpecification(2,List.of(new TopicSpec(topic,1)),KafkaTarget.of(3,7)),Set.of(),steps,assertions,Duration.ofMinutes(5));
         String description="An exact FindCoordinator v4 batch spans two independently established group coordinators and one per-key failure. Both successful entries bind classic group actors directly, and exact JoinGroup/SyncGroup and membership evidence prove they work there. A later lookup for the failed group succeeds on its own coordinator.";
@@ -56,7 +56,7 @@ final class MixedCoordinatorCatalogue {
         at(a,s,after,topology(after,groups),witness(after+"-membership",new StateQuery.GroupState(group)));
         verdicts.add(new GroupBindingOracle(actor,ActionRef.legacy(ordinal),"probe",ActionRef.legacy(lookup),group,broker,before,after));
         verdicts.add(new GroupTrafficOracle(group,before,after,List.of(new GroupTrafficOracle.Expected(11,2,2,before,Set.of(0,79)),new GroupTrafficOracle.Expected(14,1,1,before,Set.of(0))),List.of(11,11,14),false));
-        verdicts.add(new GroupMembershipOracle(group,after+"-membership",1,"",GroupMembershipOracle.Relation.ANY,before));
+        verdicts.add(StateFacts.members(group,after+"-membership",1,"",StateInvariant.MembershipRelation.ANY,before));
     }
     private static void at(List<Action> a,List<Step> s,String name,Step... inside){a.add(new Checkpoint(name));s.add(new Step.AwaitWorkloadCheckpoint(name));s.addAll(List.of(inside));s.add(new Step.ResumeWorkload(name));}
     private static Step.Witness topology(String name,Set<String> groups){return witness(name,new StateQuery.Topology(Set.of(),groups));}

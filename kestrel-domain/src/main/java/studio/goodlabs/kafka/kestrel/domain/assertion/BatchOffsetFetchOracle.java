@@ -26,23 +26,23 @@ public record BatchOffsetFetchOracle(String actor,ActionRef action,TopicPartitio
     @Override public AssertionResult evaluate(Evidence e){
         var receipt=e.workload(BatchOffsetFetchReport.class).receipt(actor,action);
         if(!receipt.groups().equals(expected))return fail("client batch result differs from declaration");
-        var requests=CoordinatorLookupOracle.requests(e,before,after,9);
+        var requests=WitnessReading.requests(e,before,after,9);
         if(requests.size()!=1)return fail("expected one unsplit OffsetFetch request");
         var request=requests.get(0);
         var names=request.details().groups().orElseThrow(()->new AssertionEvidenceException("missing batch group keys")).completeGroups().orElseThrow(()->new AssertionEvidenceException("truncated batch group keys"));
         if(request.version()!=8 || request.broker()!=broker || !names.equals(expected.stream().map(GroupOffsetResult::group).toList()))return fail("batch version, route or ordered keys differ");
         var connection=request.connection().orElseThrow(()->new AssertionEvidenceException("missing batch connection identity"));
         if(previousWindow.isPresent()){
-            var previous=CoordinatorLookupOracle.requests(e,previousWindow.orElseThrow(),before,9);
+            var previous=WitnessReading.requests(e,previousWindow.orElseThrow(),before,9);
             if(previous.size()!=1 || previous.get(0).broker()!=broker || previous.get(0).connection().isEmpty() || !connection.equals(previous.get(0).connection().orElseThrow()))return fail("retry did not use the retained connection");
-            if(CoordinatorLookupOracle.answer(e,previous.get(0)).sequence()>=request.sequence())return fail("retry preceded the previous response");
+            if(WitnessReading.answer(e,previous.get(0)).sequence()>=request.sequence())return fail("retry preceded the previous response");
         }
-        var response=CoordinatorLookupOracle.answer(e,request);
+        var response=WitnessReading.answer(e,request);
         var errors=response.errors().orElseThrow(()->new AssertionEvidenceException("missing batch response codes"));
         var entities=errors.completeEntities().orElseThrow(()->new AssertionEvidenceException("truncated batch response"));
         var wanted=new ArrayList<ResponseErrors.EntityError>();
         for(var g:expected){
-            int old=CoordinatorLookupOracle.coordinator(e,before,CoordinatorKind.GROUP,g.group()),now=CoordinatorLookupOracle.coordinator(e,after,CoordinatorKind.GROUP,g.group());
+            int old=WitnessReading.coordinator(e,before,CoordinatorKind.GROUP,g.group()),now=WitnessReading.coordinator(e,after,CoordinatorKind.GROUP,g.group());
             if(old!=now || (g.error()==16?old==broker:old!=broker))return fail("group placement contradicts batch route: "+g.group());
             wanted.add(new ResponseErrors.EntityError(new ResponseErrors.Entity.Group(g.group()),KafkaErrorCode.of(g.error())));
             if(g.error()==0)wanted.add(new ResponseErrors.EntityError(new ResponseErrors.Entity.Partition(new PartitionReference(new TopicReference.Resolved(partition.topic()),partition.partition())),KafkaErrorCode.of(0),Optional.of(g.group())));

@@ -16,7 +16,6 @@ import studio.goodlabs.kafka.kestrel.definition.ScenarioFeatureRequirements;
 import studio.goodlabs.kafka.kestrel.definition.internal.ActionRefs;
 import studio.goodlabs.kafka.kestrel.definition.internal.DefinitionEncoder;
 import studio.goodlabs.kafka.kestrel.domain.assertion.Assertion;
-import studio.goodlabs.kafka.kestrel.domain.assertion.CoordinatorMovedOracle;
 import studio.goodlabs.kafka.kestrel.domain.assertion.StateInvariant;
 import studio.goodlabs.kafka.kestrel.domain.assertion.StateInvariantOracle;
 import studio.goodlabs.kafka.kestrel.domain.cluster.ClusterSpecification;
@@ -40,7 +39,9 @@ class StateInvariantWireTest {
             new StateInvariant.CoordinatorIs(CoordinatorKind.GROUP, "g", 1, List.of("before", "after")),
             new StateInvariant.CoordinatorIs(CoordinatorKind.TRANSACTION, "txn", 0, List.of("before")),
             new StateInvariant.CoordinatorChanged(CoordinatorKind.TRANSACTION, "txn", "before", "after"),
-            new StateInvariant.TransactionClosed("closed", "txn"),
+            new StateInvariant.TransactionResolved("closed", "txn", StateInvariant.TransactionResolution.CLOSED),
+            new StateInvariant.TransactionResolved("closed", "txn", StateInvariant.TransactionResolution.ABORTED),
+            new StateInvariant.TransactionResolved("closed", "txn", StateInvariant.TransactionResolution.COMMITTED),
             new StateInvariant.GroupMembers("g", "now", 1, "", StateInvariant.MembershipRelation.ANY, ""),
             new StateInvariant.GroupMembers("g", "now", 1, "earlier", StateInvariant.MembershipRelation.DISJOINT, ""),
             new StateInvariant.GroupMembers("g", "now", 1, "", StateInvariant.MembershipRelation.ANY, "start"));
@@ -64,15 +65,9 @@ class StateInvariantWireTest {
     }
 
     @Test
-    void eachKindIsPartOfTheDefinitionsIdentityAndTwoSpellingsOfTheSameFactAreTwoDefinitions() {
+    void eachKindAndEachResolutionIsPartOfTheDefinitionsIdentity() {
         var digests = KINDS.stream().map(k -> Fingerprint.ofDefinition(DefinitionEncoder.authored(definition(k)))).toList();
         assertThat(Set.copyOf(digests)).hasSameSizeAs(digests);
-        // a specialised oracle and its generic invariant are different definitions: S18 adds the mechanism and consolidates nothing
-        var specialised = new PortableScenario(new Scenario("authored.state-invariants", new ClusterSpecification(1, List.of(new TopicSpec("t", 1)), KafkaTarget.of(3, 7)), Set.of(),
-                List.<Step>of(new Step.StartWorkload(), new Step.AwaitWorkload()), List.<Assertion>of(new CoordinatorMovedOracle("txn", "before", "after")), Duration.ofMinutes(1)),
-                new WorkloadContract.Untyped());
-        var generic = definition(new StateInvariant.CoordinatorChanged(CoordinatorKind.TRANSACTION, "txn", "before", "after"));
-        assertThat(Fingerprint.ofDefinition(DefinitionEncoder.authored(specialised))).isNotEqualTo(Fingerprint.ofDefinition(DefinitionEncoder.authored(generic)));
     }
 
     @Test
@@ -93,7 +88,8 @@ class StateInvariantWireTest {
         var noCount = RemoteProto.StateInvariantSpec.newBuilder().setGroupMembers(RemoteProto.GroupMembersInvariant.newBuilder().setGroup("g").setWitness("w")
                 .setRelation(RemoteProto.MembershipRelation.MEMBERSHIP_RELATION_ANY)).build();
         var noRelation = RemoteProto.StateInvariantSpec.newBuilder().setGroupMembers(RemoteProto.GroupMembersInvariant.newBuilder().setGroup("g").setWitness("w").setCount(0)).build();
-        for (var spec : List.of(noBroker, noKind, noCount, noRelation)) {
+        var noResolution = RemoteProto.StateInvariantSpec.newBuilder().setTransactionResolved(RemoteProto.TransactionResolvedInvariant.newBuilder().setWitness("w").setTransactionalId("txn")).build();
+        for (var spec : List.of(noBroker, noKind, noCount, noRelation, noResolution)) {
             var wire = DefinitionEncoder.authored(definition(KINDS.get(0))).toBuilder().clearAssertions()
                     .addAssertions(RemoteProto.ScenarioAssertion.newBuilder().setStateInvariant(RemoteProto.StateInvariantAssertion.newBuilder().setName("n").addInvariants(spec))).build();
             assertThatThrownBy(() -> RemoteScenarios.toPlan(wire, true)).as(spec.toString())

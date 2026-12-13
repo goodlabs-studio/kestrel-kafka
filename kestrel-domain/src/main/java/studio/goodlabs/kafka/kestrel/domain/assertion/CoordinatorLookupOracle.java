@@ -5,6 +5,8 @@
 
 package studio.goodlabs.kafka.kestrel.domain.assertion;
 
+import static studio.goodlabs.kafka.kestrel.domain.assertion.WitnessReading.*;
+
 import studio.goodlabs.kafka.kestrel.domain.identity.ActionRef;
 import studio.goodlabs.kafka.kestrel.domain.kafka.CoordinatorKind;
 import studio.goodlabs.kafka.kestrel.domain.kafka.CoordinatorKey;
@@ -27,32 +29,6 @@ public record CoordinatorLookupOracle(String actor,ActionRef action,String befor
     @Override public boolean requiresWorkload(){return true;}
     @Override public List<WitnessRequirement> witnesses(){return List.of(before,after).stream().map(n->new WitnessRequirement(n,"topology",ConsistencyGuarantee.AT_LEAST_FRONTIER)).toList();}
     @Override public Set<CapabilityRequirement> requires(){var r=new LinkedHashSet<>(EvidenceAssertion.super.requires());for(var c:List.of(ObservationCapabilities.REQUEST_OBSERVED,ObservationCapabilities.COORDINATOR_KEYS,ObservationCapabilities.RESPONSE_WRITTEN,ObservationCapabilities.RESPONSE_ERRORS))r.add(new CapabilityRequirement(c));if(fault.isPresent())r.add(new CapabilityRequirement(ObservationCapabilities.FAULT_APPLIED));if(kind==CoordinatorKind.TRANSACTION)r.add(new CapabilityRequirement(new CapabilityId("state.field.topology.transaction-coordinator")));return Set.copyOf(r);}
-    static List<ScenarioEvent.RequestObserved> requests(Evidence e,String before,String after,int api) {
-        long lo=GroupTrafficOracle.frontier(e,before),hi=GroupTrafficOracle.frontier(e,after);
-        if(lo>hi || hi>e.trace().size())throw new AssertionEvidenceException("invalid coordinator evidence frontier");
-        return e.trace().stream().filter(x->x instanceof ScenarioEvent.RequestObserved r && r.api().value()==api && r.sequence()>lo && r.sequence()<=hi).map(ScenarioEvent.RequestObserved.class::cast).toList();
-    }
-    static ScenarioEvent.ResponseWritten answer(Evidence e,ScenarioEvent.RequestObserved r) {
-        var answers=e.trace().stream().filter(x->x instanceof ScenarioEvent.ResponseWritten a && a.requestId().equals(r.requestId())).map(ScenarioEvent.ResponseWritten.class::cast).toList();
-        if(r.responseAttributionUnknown() || answers.size()!=1 || answers.get(0).sequence()<=r.sequence())throw new AssertionEvidenceException("missing or ambiguous coordinator response");
-        return answers.get(0);
-    }
-    static int top(ScenarioEvent.ResponseWritten a) {
-        var errors=a.errors().orElseThrow(()->new AssertionEvidenceException("missing coordinator response errors"));
-        if(!errors.completeEntities().orElseThrow(()->new AssertionEvidenceException("truncated coordinator response")).isEmpty())throw new AssertionEvidenceException("unexpected coordinator response entities");
-        return errors.topLevel().orElseThrow(()->new AssertionEvidenceException("missing coordinator response code")).value();
-    }
-    static StateValue.TopologyValue topology(Evidence e,String name) {
-        if(!(e.witness(name).answer() instanceof StateAnswer.Present p) || !(p.value() instanceof StateValue.TopologyValue t))throw new AssertionEvidenceException("missing topology "+name);
-        return t;
-    }
-    static int coordinator(Evidence e,String witness,CoordinatorKind kind,String key){
-        if(kind==CoordinatorKind.TRANSACTION)return CoordinatorRouteOracle.transactionCoordinator(e,witness,key);
-        if(!(e.witness(witness).query() instanceof StateQuery.Topology q) || !q.groups().contains(key))throw new AssertionEvidenceException("wrong group topology witness");
-        int node=GroupTrafficOracle.coordinator(e,witness,key);
-        if(!topology(e,witness).brokers().contains(node))throw new AssertionEvidenceException("coordinator outside broker directory");
-        return node;
-    }
     @Override public AssertionResult evaluate(Evidence e){
         var claim=e.workload(CoordinatorDiscoveryReport.class).lookup(actor,action);
         if(claim.kind()!=kind || claim.version()!=version || !claim.keys().stream().map(k->new CoordinatorKey(k.key(),k.error())).toList().equals(expected))return fail("client lookup differs from declared expectation");
