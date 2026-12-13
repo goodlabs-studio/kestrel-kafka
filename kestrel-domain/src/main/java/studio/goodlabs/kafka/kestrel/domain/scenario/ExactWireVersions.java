@@ -50,5 +50,28 @@ public final class ExactWireVersions {
         } else if (action instanceof WireMetadata a) add(into, KnownKafkaIds.METADATA, a.version());
         else if (action instanceof WireInitProducerId a) add(into, KnownKafkaIds.INIT_PRODUCER_ID, a.version());
         else if (action instanceof LookupCoordinator a) add(into, KnownKafkaIds.FIND_COORDINATOR, a.version());
+        // The exchanges whose version is fixed by the shape of their request (the constructor ties the version to its fields) still send that version, and the target is
+        // asked about it like any other: an action that pins a version is not an action that may skip the question.
+        else if (action instanceof WireThrottleProbe a) {
+            add(into, switch (a.api()) { case PRODUCE -> KnownKafkaIds.PRODUCE; case FETCH -> KnownKafkaIds.FETCH; case METADATA -> KnownKafkaIds.METADATA; }, a.version());
+        } else if (action instanceof TopicAdmin a && a.version().isPresent()) {
+            // only the exact route sends a stated version; the native route is the client library's own
+            add(into, switch (a.kind()) {
+                case CREATE -> KnownKafkaIds.CREATE_TOPICS;
+                case DELETE -> KnownKafkaIds.DELETE_TOPICS;
+                case EXPAND -> KnownKafkaIds.CREATE_PARTITIONS;
+                case SET_CONFIG -> KnownKafkaIds.INCREMENTAL_ALTER_CONFIGS;
+                case DESCRIBE_CONFIG -> KnownKafkaIds.DESCRIBE_CONFIGS;
+            }, a.version().getAsInt());
+        } else if (action instanceof TransactionExchange a) {
+            switch (a.operation()) {
+                case DISCOVER -> add(into, KnownKafkaIds.FIND_COORDINATOR, 3);
+                case INIT -> add(into, KnownKafkaIds.INIT_PRODUCER_ID, a.version().orElse(3));
+                case ENROL -> add(into, KnownKafkaIds.ADD_PARTITIONS_TO_TXN, 3);
+                case PRODUCE -> add(into, KnownKafkaIds.PRODUCE, 7);
+                case END -> add(into, KnownKafkaIds.END_TXN, a.version().orElse(3));
+            }
+        }
+        // ProtocolProbePair is deliberately not derived: it probes a version the target may not support, and its rejection is the behaviour under test.
     }
 }
