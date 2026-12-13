@@ -60,7 +60,8 @@ class ActorWorkloadTest {
         var raw=Actor.wire("raw"); var send=new WireProduce("raw",0,7,"x",20,1000);
         assertThrows(IllegalArgumentException.class,()->PlanBuilder.legacy("t",List.of(raw),List.of(new Open("raw"),send,new Close("raw"))));
         assertThrows(IllegalArgumentException.class,()->PlanBuilder.legacy("t",List.of(raw),List.of(new Open("raw"),new WireConnect("raw",1,1000),send,new Close("raw"))));
-        assertThrows(IllegalArgumentException.class,()->new WireProduce("raw",0,9,"x",20,1000));
+        // which Produce versions exist is the target's to state at preflight (ExactWireVersions), not a constructor's
+        assertDoesNotThrow(()->new WireProduce("raw",0,9,"x",20,1000));
         assertDoesNotThrow(()->PlanBuilder.legacy("t",List.of(raw),List.of(new Open("raw"),new WireConnect("raw",0,1000),send,new Close("raw"))));
     }
     @Test void transactionalActorLifecycleIsChecked() {
@@ -105,7 +106,6 @@ class ActorWorkloadTest {
         var raw=Actor.wire("raw");
         var read=new WirePartitionRead("raw",0,PartitionReadOperation.FETCH,12,7,74,1000);
         assertThrows(IllegalArgumentException.class,()->new WirePartitionRead("raw",0,PartitionReadOperation.FETCH,13,7,74,1000));
-        assertThrows(IllegalArgumentException.class,()->new WirePartitionRead("raw",0,PartitionReadOperation.LIST_OFFSETS,8,7,75,1000));
         assertThrows(IllegalArgumentException.class,()->PlanBuilder.legacy("t",List.of(raw),List.of(new Open("raw"),read,new Close("raw"))));
         assertDoesNotThrow(()->PlanBuilder.legacy("t",List.of(raw),List.of(new Open("raw"),new WireConnect("raw",0,1000),read,new Close("raw"))));
         assertThrows(IllegalArgumentException.class,()->new Actor("w",Role.WIRE,"",false,0,"","",1));
@@ -135,7 +135,6 @@ class ActorWorkloadTest {
         assertThrows(IllegalArgumentException.class,()->new PollRecords("reader",List.of(),0,1000));
         assertThrows(IllegalArgumentException.class,()->new PollRecords("reader",List.of(new OffsetValue(0,0,"v")),1,1000));
         assertThrows(IllegalArgumentException.class,()->new PollRecords("reader",List.of(new OffsetValue(0,2,"a"),new OffsetValue(0,2,"b")),0,1000));
-        assertThrows(IllegalArgumentException.class,()->new WireListOffset("wire",0,8,-2,0,1000));
     }
     @Test void nativePollWorkersRequireExclusiveOwnershipAndJoinBeforeClose() {
         var reader=Actor.subscribedConsumer("reader");

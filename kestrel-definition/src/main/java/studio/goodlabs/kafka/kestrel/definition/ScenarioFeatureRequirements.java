@@ -51,6 +51,13 @@ public final class ScenarioFeatureRequirements {
     public static final String STATE_INVARIANTS = "scenario.state-invariants.v1";
     /** The definition names a topic other than its primary one in an action that addresses data (#525, S17): a host without it would send to the wrong topic. */
     public static final String TOPIC_ADDRESSING = "scenario.topic-addressing.v1";
+    /**
+     * The plan exchanges an API version on the wire (#525, S20): the host judges that the target supports each such version at preflight
+     * (the run ends inapplicable before anything is provisioned where the target states its versions, unsupported when the started session
+     * states it does not support one), and never exchanges another version in its place. A host without it would hold the action to the
+     * version range of its own codec instead.
+     */
+    public static final String EXACT_WIRE_VERSIONS = "scenario.exact-wire-versions.v1";
     /** The exact-wire responses a typed plan declares. */
     public static final String ACTOR_WIRE_RESPONSE = "scenario.actor-wire-response.v1";
 
@@ -89,6 +96,7 @@ public final class ScenarioFeatureRequirements {
         features.add(WORKLOAD_CONTRACT);
         if (actorWorkload.isPresent()) { features.add("scenario.actor-workload.v1"); features.add(ACTION_IDS); }
         if (!scenario.requirements().isEmpty()) features.add(STATED_REQUIREMENTS);
+        if (actorWorkload.map(w -> !studio.goodlabs.kafka.kestrel.domain.scenario.ExactWireVersions.of(w).isEmpty()).orElse(false)) features.add(EXACT_WIRE_VERSIONS);
         if (actorWorkload.map(w -> w.operations().stream().anyMatch(x -> studio.goodlabs.kafka.kestrel.domain.scenario.ActorReadAdmission.kind(x) != null)).orElse(false)) features.add(ACTOR_READ);
         if (actorWorkload.map(w -> w.operations().stream().anyMatch(x -> studio.goodlabs.kafka.kestrel.domain.scenario.ActorWireAdmission.kind(x) != null)).orElse(false)) features.add(ACTOR_WIRE_RESPONSE);
         if (actorWorkload.map(w -> w.operations().stream().anyMatch(x -> x instanceof ActorWorkload.Produce || x instanceof ActorWorkload.SeedRecord)).orElse(false)

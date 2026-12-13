@@ -46,6 +46,8 @@ public record PortableScenario(Scenario scenario, WorkloadContract workload, Lis
     public PortableScenario {
         Objects.requireNonNull(scenario, "scenario");
         Objects.requireNonNull(workload, "workload");
+        // The protocol versions the plan exchanges are the plan's, whatever the scenario it was composed from carried (#525, S20).
+        scenario = scenario.withExactWire(workload.actorPlan().map(ExactWireVersions::of).orElse(List.of()));
         slots = List.copyOf(slots);
         Objects.requireNonNull(lineage, "lineage");
         var actorWorkload = workload.actorPlan();

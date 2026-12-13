@@ -114,13 +114,19 @@ final class CompatibilityGate {
 
     Negotiation negotiate(ClusterBackend backend, Scenario scenario) {
         if (!scenario.hasVariants() && scenario.compatibility().isEmpty()) {
-            return Negotiation.proceed(scenario, null, null, null);
+            return scenario.compatibility().exactWire().isEmpty()
+                    ? Negotiation.proceed(scenario, null, null, null)
+                    : negotiateExactWire(backend, scenario);
         }
         boolean variants = scenario.hasVariants();
         List<ScenarioVariant> candidates = variants ? scenario.variants() : List.of(IMPLICIT);
         int brokers = scenario.cluster().brokers();
         ClusterCompatibility declared =
                 ClusterCompatibility.uniform(brokers, registry.declaredProfile(scenario.cluster().target()));
+        Optional<ScenarioOutcome> unsupportedVersion = exactWireRefusal(scenario, declared);
+        if (unsupportedVersion.isPresent()) {
+            return Negotiation.stop(unsupportedVersion.get());
+        }
 
         // Stage 1: static evaluation of every variant. The variant's verdict is over all of its requirements.
         List<Evaluated> statics = new ArrayList<>();
@@ -181,6 +187,11 @@ final class CompatibilityGate {
                     "backend promised a cluster other than the requested Kafka target: " + mismatches));
         }
 
+        Optional<ScenarioOutcome> versionRefusedByPromise = exactWireRefusal(scenario, promised);
+        if (versionRefusedByPromise.isPresent()) {
+            return Negotiation.stop(versionRefusedByPromise.get());
+        }
+
         // Stage 3: settle again with the promise, then select exactly one. A statically settled fact stays
         // settled; an unresolved one takes the backend's promise; a promise that contradicts a requirement
         // leaves that variant unsatisfied.
@@ -216,6 +227,60 @@ final class CompatibilityGate {
         Evaluated chosenOne = settled.stream().filter(e -> e.variant().equals(variant)).findFirst().orElseThrow();
         return Negotiation.proceed(
                 scenario.resolve(variant), promised, variant, new VariantSelection(variant.name(), chosenOne.verdicts()));
+    }
+
+    /**
+     * A plan that authors no requirement but exchanges exact-wire versions (#525, S20): each version is judged against the profile the
+     * registry declares and then the one the backend promises, wherever the target states the API. Nothing authored is at stake, so a
+     * target that states no range, or a backend that cannot present the target, does not refuse the plan on a guess; the started
+     * session's effective profile decides then ({@link #verifyExactWire}). It is never a promise the run is held to afterwards.
+     */
+    private Negotiation negotiateExactWire(ClusterBackend backend, Scenario scenario) {
+        ClusterCompatibility declared = ClusterCompatibility.uniform(
+                scenario.cluster().brokers(), registry.declaredProfile(scenario.cluster().target()));
+        Optional<ScenarioOutcome> refused = exactWireRefusal(scenario, declared);
+        if (refused.isEmpty()) {
+            CompatibilityResolution resolution = backend.resolveCompatibility(
+                    scenario.cluster(), Set.copyOf(scenario.compatibility().exactWire()));
+            if (resolution instanceof CompatibilityResolution.Presents presents) {
+                refused = exactWireRefusal(scenario, presents.promised());
+            }
+        }
+        return refused.isPresent() ? Negotiation.stop(refused.get()) : Negotiation.proceed(scenario, null, null, null);
+    }
+
+    /** {@code Inapplicable} when the profile states that it does not support a version the plan exchanges; what it does not state is left to the session. */
+    private static Optional<ScenarioOutcome> exactWireRefusal(Scenario scenario, ClusterCompatibility profile) {
+        List<RequirementVerdict> unmet = new ArrayList<>();
+        for (CompatibilityRequirement.ApiVersions version : scenario.compatibility().exactWire()) {
+            RequirementVerdict verdict = CompatibilityEvaluator.evaluate(version, profile, scenario.compatibility().client());
+            if (verdict.verdict() == Verdict.UNSATISFIED) {
+                unmet.add(verdict);
+            }
+        }
+        if (unmet.isEmpty()) {
+            return Optional.empty();
+        }
+        return Optional.of(new ScenarioOutcome.Inapplicable(
+                "this Kafka target does not support the protocol versions the plan exchanges, and no other version is substituted: " + unmet, unmet));
+    }
+
+    /**
+     * After start, for what the target did not state before it ran: a version the plan exchanges that the session's effective profile
+     * states it does not support is {@code Unsupported} at {@code RUNTIME}, before the workload runs. A session that states no profile,
+     * or no range for the API, leaves the version to the exchange itself, which fails explicitly if the broker refuses it.
+     */
+    Optional<ScenarioOutcome> verifyExactWire(Scenario scenario, ClusterSession session) {
+        if (scenario.compatibility().exactWire().isEmpty()) {
+            return Optional.empty();
+        }
+        Optional<ClusterCompatibility> effective = session.effectiveCompatibility();
+        if (effective.isEmpty()) {
+            return Optional.empty();
+        }
+        Optional<ScenarioOutcome> refused = exactWireRefusal(scenario, effective.get());
+        return refused.map(outcome -> new ScenarioOutcome.Unsupported(
+                Set.of(), UnsupportedStage.RUNTIME, ((ScenarioOutcome.Inapplicable) outcome).detail()));
     }
 
     private static List<VariantSelector.Candidate> candidatesOf(List<Evaluated> evaluated) {

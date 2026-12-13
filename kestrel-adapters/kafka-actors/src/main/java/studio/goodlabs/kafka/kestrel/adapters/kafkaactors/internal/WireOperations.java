@@ -236,8 +236,21 @@ final class WireOperations {
         return errors;
     }
 
+    /**
+     * A leader epoch the plan states is sent or the exchange is refused: the Kafka serializer drops an ignorable field that a version does
+     * not have, which would send a different request from the one the plan states. The version itself is never judged here (the target
+     * decides which versions exist, at preflight); this is only the field's own first version.
+     */
+    private static void requireEpochField(String request, int version, int firstVersionWithEpoch, boolean epochStated) {
+        if (epochStated && version < firstVersionWithEpoch) {
+            throw new IllegalStateException(request + " version " + version + " has no leader epoch (it starts at version " + firstVersionWithEpoch
+                    + "): the epoch the plan states would be dropped from the request, so the exchange is refused instead");
+        }
+    }
+
     /** One exact ListOffsets request; returns the partition error and offset. */
     static long[] listOffset(WireConnection wire, String topic, int partition, int version, long timestamp, int epoch, int timeoutMillis) throws IOException {
+        requireEpochField("ListOffsets", version, 4, epoch >= 0);
         var builder = ListOffsetsRequest.Builder.forConsumer(true, IsolationLevel.READ_UNCOMMITTED)
                 .setTargetTimes(List.of(new ListOffsetsTopic().setName(topic).setPartitions(List.of(
                         new ListOffsetsPartition().setPartitionIndex(partition).setTimestamp(timestamp).setCurrentLeaderEpoch(epoch)))));
@@ -250,6 +263,7 @@ final class WireOperations {
 
     /** One exact Fetch (name-addressed, versions up to 12) from offset zero; returns the partition error. */
     static int fetch(WireConnection wire, String topic, WirePartitionRead a) throws IOException {
+        requireEpochField("Fetch", a.version(), 9, a.currentEpoch() >= 0);
         var part = new FetchRequest.PartitionData(Uuid.ZERO_UUID, 0L, -1L, 1024 * 1024,
                 a.currentEpoch() < 0 ? Optional.empty() : Optional.of(a.currentEpoch()));
         var builder = FetchRequest.Builder.forConsumer((short) a.version(), 500, 1, Map.of(new TopicPartition(topic, a.partition()), part));

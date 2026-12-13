@@ -244,12 +244,18 @@ final class ScriptedBackend implements ClusterBackend, BackendProvider {
         if (!compatibilityPresented) {
             return ClusterBackend.super.resolveCompatibility(spec, brokerRequirements);
         }
-        return new studio.goodlabs.kafka.kestrel.application.port.out.CompatibilityResolution.Presents(presented(spec));
+        return new studio.goodlabs.kafka.kestrel.application.port.out.CompatibilityResolution.Presents(presented(spec, promisedApis));
     }
 
-    private static studio.goodlabs.kafka.kestrel.domain.compatibility.ClusterCompatibility presented(ClusterSpecification spec) {
+    /** The API version ranges the backend promises before it starts (none: the release alone, as a real broker does until it runs). */
+    volatile Map<studio.goodlabs.kafka.kestrel.domain.kafka.KafkaApiKey, studio.goodlabs.kafka.kestrel.domain.compatibility.ApiVersionRange> promisedApis = Map.of();
+    /** The API version ranges the started session reports as its effective profile. */
+    volatile Map<studio.goodlabs.kafka.kestrel.domain.kafka.KafkaApiKey, studio.goodlabs.kafka.kestrel.domain.compatibility.ApiVersionRange> effectiveApis = Map.of();
+
+    private static studio.goodlabs.kafka.kestrel.domain.compatibility.ClusterCompatibility presented(ClusterSpecification spec,
+            Map<studio.goodlabs.kafka.kestrel.domain.kafka.KafkaApiKey, studio.goodlabs.kafka.kestrel.domain.compatibility.ApiVersionRange> apis) {
         return studio.goodlabs.kafka.kestrel.domain.compatibility.ClusterCompatibility.uniform(spec.brokers(),
-                studio.goodlabs.kafka.kestrel.domain.compatibility.CompatibilityProfile.ofRelease(spec.target().release()));
+                new studio.goodlabs.kafka.kestrel.domain.compatibility.CompatibilityProfile(spec.target().release(), apis, Map.of()));
     }
 
     private final String name;
@@ -359,7 +365,7 @@ final class ScriptedBackend implements ClusterBackend, BackendProvider {
         specifications.add(spec);
         Session session = new Session("scripted-" + (sessions.size() + 1));
         if (compatibilityPresented) {
-            session.compatibility = Optional.of(presented(spec));
+            session.compatibility = Optional.of(presented(spec, effectiveApis));
         }
         sessions.add(session);
         return session;
