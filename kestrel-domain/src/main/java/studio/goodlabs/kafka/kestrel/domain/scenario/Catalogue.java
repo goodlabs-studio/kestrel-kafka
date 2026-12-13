@@ -428,9 +428,25 @@ public final class Catalogue {
             "transaction.classic-offset-atomicity",
             "transaction.group-coordinator-move-atomicity",
             "transaction.implicit-offset-atomicity");
+    /**
+     * The entries that count the requests of an API that name a partition between two witnessed frontiers (#525, S19b) state it with the generic
+     * count scoped to the partition and bounded by a range, and are registered only as the revision that does, one revision after the one that used
+     * the specialised partition request window oracle, which no longer exists. The recipes build the count themselves, so this adds no obligation: the
+     * revision records that the definition, and with it its digest, changed. The earlier revision is retired. A test holds this set equal to the entries
+     * that state such a count.
+     */
+    private static final Set<String> PARTITION_COUNT_IDS = Set.of(
+            "fetch.abandoned-native-poll",
+            "produce.after-append-replica-shortfall",
+            "produce.duplicate-sequence-relay",
+            "produce.held-head-pipeline",
+            "produce.invalid-epoch-recovery",
+            "produce.leader-outage-bootstrap-up",
+            "produce.mixed-topic-outcomes",
+            "transaction.competing-producer-fencing");
     private static int enforcements(String id) {
         return (ACTOR_READ_IDS.contains(id) ? 1 : 0) + (ACTOR_WIRE_IDS.contains(id) ? 1 : 0) + (ACTOR_SEND_IDS.contains(id) ? 1 : 0) + (ACTOR_TRANSACTION_IDS.contains(id) ? 1 : 0)
-                + (STATE_FACT_IDS.contains(id) ? 1 : 0) + (EXPECTATION_IDS.contains(id) ? 1 : 0) + (ACTION_ANSWER_IDS.contains(id) ? 1 : 0) + (MANDATORY_JUDGMENT_IDS.contains(id) ? 1 : 0) + (READ_INPUT_IDS.contains(id) ? 1 : 0) + (OUTCOME_ANSWER_IDS.contains(id) ? 1 : 0) + (SEPARATED_OUTCOME_IDS.contains(id) ? 1 : 0) + (OBSERVATION_IDS.contains(id) ? 1 : 0);
+                + (STATE_FACT_IDS.contains(id) ? 1 : 0) + (EXPECTATION_IDS.contains(id) ? 1 : 0) + (ACTION_ANSWER_IDS.contains(id) ? 1 : 0) + (MANDATORY_JUDGMENT_IDS.contains(id) ? 1 : 0) + (READ_INPUT_IDS.contains(id) ? 1 : 0) + (OUTCOME_ANSWER_IDS.contains(id) ? 1 : 0) + (SEPARATED_OUTCOME_IDS.contains(id) ? 1 : 0) + (OBSERVATION_IDS.contains(id) ? 1 : 0) + (PARTITION_COUNT_IDS.contains(id) ? 1 : 0);
     }
     private static String enforcedRevision(String id, String recipeRevision) {
         return Integer.toString(Integer.parseInt(recipeRevision) + enforcements(id));

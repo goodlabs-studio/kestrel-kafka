@@ -99,7 +99,7 @@ class ActorEvidenceOraclesTest {
         return new Evidence(trace,Map.of("before",witness(query,value,0),"after",witness(query,value,trace.size())),Optional.empty());
     }
     @Test void windowCountDoesNotAcceptTruncatedAttributionOrExtraRetry() {
-        var oracle=new PartitionRequestWindowOracle(KafkaApiKey.of(0),T0,"before","after",1,1);
+        var oracle=new CountOracle(KafkaApiKey.of(0),CountOracle.Target.REQUESTS,Comparison.EXACTLY,1,"before","after").onPartition(T0);
         var produce=request(1,0,0,List.of(P0),false,RequestDetails.NONE);
         assertTrue(oracle.evaluate(partitionEvidence(List.of(produce))).passed());
         assertFalse(oracle.evaluate(partitionEvidence(List.of(produce,request(2,0,0,List.of(P0),false,RequestDetails.NONE)))).passed());

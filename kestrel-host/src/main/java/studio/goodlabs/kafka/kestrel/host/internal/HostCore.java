@@ -345,7 +345,9 @@ public final class HostCore {
             all.add("scenario.producer-outcomes.v1");
             all.add("scenario.await-hold.v1");
             all.add("scenario.assert.group-churn.v1");
-            all.add("scenario.assert.partition-window.v1");
+            all.add("scenario.assert.partition-count.v1");
+            all.add("scenario.assert.count-range.v1");
+            all.add("scenario.assert.response-error-count.v1");
             all.add("scenario.catalogue.instantiate.v1");
             all.add(FEATURE_CATALOGUE_DESCRIPTORS);
             all.add(FEATURE_COMPOSE);

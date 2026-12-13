@@ -6320,15 +6320,17 @@ class HostContractTest {
         return RemoteProto.ScenarioAssertion.newBuilder().setCount(b).build();
     }
 
+    /** Absence (#525, S19b): a count of exactly zero, of the requests of the API or, with an error code, of the responses that report it. */
     private static RemoteProto.ScenarioAssertion neverObserved(Integer api, Integer error) {
-        RemoteProto.NeverObservedAssertion.Builder b = RemoteProto.NeverObservedAssertion.newBuilder();
+        RemoteProto.CountAssertion.Builder b = RemoteProto.CountAssertion.newBuilder().setComparison(RemoteProto.CountComparison.COUNT_COMPARISON_EXACTLY).setExpected(0)
+                .setTarget(error == null ? RemoteProto.CountTarget.COUNT_TARGET_REQUESTS : RemoteProto.CountTarget.COUNT_TARGET_RESPONSES);
         if (api != null) {
             b.setApiKey(api);
         }
         if (error != null) {
             b.setErrorCode(error);
         }
-        return RemoteProto.ScenarioAssertion.newBuilder().setNeverObserved(b).build();
+        return RemoteProto.ScenarioAssertion.newBuilder().setCount(b).build();
     }
 
     private static RemoteProto.ScenarioAssertion observedOrder(int... apis) {
@@ -9800,7 +9802,7 @@ class HostContractTest {
             }
         }
         var features = principal.host.getCapabilities(RemoteProto.GetCapabilitiesRequest.getDefaultInstance()).getSupportedFeaturesList();
-        for (var recipe : List.of(java.util.Map.entry("produce.held-head-pipeline", "5"), java.util.Map.entry("transaction.end-commit-response-loss", "5"),
+        for (var recipe : List.of(java.util.Map.entry("produce.held-head-pipeline", "6"), java.util.Map.entry("transaction.end-commit-response-loss", "5"),
                 java.util.Map.entry("consumer.cooperative-member-churn", "3"))) {
             var entry = principal.catalogue.instantiateScenario(RemoteProto.InstantiateScenarioRequest.newBuilder().addRequiredFeatures("scenario.workload-contract.v1")
                     .setId(recipe.getKey()).setRevision(recipe.getValue()).addAllRequiredFeatures(features).build());

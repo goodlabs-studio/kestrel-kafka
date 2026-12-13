@@ -51,7 +51,7 @@ import studio.goodlabs.kafka.kestrel.domain.scenario.PortableScenario;
 class ManagedQualificationTest {
     private static SidecarProcess sidecar;
     private static final Duration RUN = Duration.ofMinutes(5);
-    private static final Catalogue.Reference ONE = new Catalogue.Reference("produce.held-head-pipeline", "5");
+    private static final Catalogue.Reference ONE = new Catalogue.Reference("produce.held-head-pipeline", "6");
 
     @BeforeAll static void startSidecar() { sidecar = new SidecarProcess(0); }
     @AfterAll static void stopSidecar() { if (sidecar != null) sidecar.close(); }

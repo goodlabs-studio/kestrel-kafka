@@ -78,9 +78,6 @@ public final class DefinitionDigests {
                 case COUNT:
                     assertions.add("count:" + framed(LegacyDigestText.text(assertion.getCount(),legacy)));
                     break;
-                case NEVER_OBSERVED:
-                    assertions.add("never-observed:" + framed(LegacyDigestText.text(assertion.getNeverObserved(),legacy)));
-                    break;
                 case OBSERVED_ORDER:
                     assertions.add("observed-order:" + framed(LegacyDigestText.text(assertion.getObservedOrder(),legacy)));
                     break;
@@ -219,9 +216,6 @@ public final class DefinitionDigests {
                     break;
                 case PRODUCER_REINITIALIZATION:
                     assertions.add("producer-reinitialization:" + framed(LegacyDigestText.text(assertion.getProducerReinitialization(),legacy)));
-                    break;
-                case PARTITION_REQUEST_WINDOW:
-                    assertions.add("partition-request-window:" + framed(LegacyDigestText.text(assertion.getPartitionRequestWindow(),legacy)));
                     break;
                 case GROUP_RECOVERY:
                     assertions.add("group-recovery:" + framed(LegacyDigestText.text(assertion.getGroupRecovery(),legacy)));
