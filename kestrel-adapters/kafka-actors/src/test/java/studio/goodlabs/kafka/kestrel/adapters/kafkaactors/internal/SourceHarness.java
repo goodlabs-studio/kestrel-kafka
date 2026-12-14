@@ -41,6 +41,45 @@ final class SourceHarness implements AutoCloseable {
         session = new KafkaActorSession(plan, new BootstrapEndpoints(List.of(broker.address())));
     }
 
+    static final long PRODUCER_ID = 1000L;
+
+    private int brokerPort() { return Integer.parseInt(broker.address().substring(broker.address().indexOf(':') + 1)); }
+
+    /** The answers a transactional producer needs from its coordinator, all successful; {@link #endTxn} may replace the EndTxn answer to stage a refusal. */
+    SourceHarness transactional() {
+        broker.on(ApiKeys.FIND_COORDINATOR, received -> {
+            var request = (org.apache.kafka.common.message.FindCoordinatorRequestData) received.body();
+            var data = new org.apache.kafka.common.message.FindCoordinatorResponseData();
+            if (received.version() >= 4) {
+                for (var key : request.coordinatorKeys())
+                    data.coordinators().add(new org.apache.kafka.common.message.FindCoordinatorResponseData.Coordinator().setKey(key).setNodeId(0)
+                            .setHost("127.0.0.1").setPort(brokerPort()));
+            } else {
+                data.setNodeId(0).setHost("127.0.0.1").setPort(brokerPort());
+            }
+            return data;
+        });
+        broker.on(ApiKeys.INIT_PRODUCER_ID, received -> new org.apache.kafka.common.message.InitProducerIdResponseData().setProducerId(PRODUCER_ID).setProducerEpoch((short) 0));
+        broker.on(ApiKeys.ADD_PARTITIONS_TO_TXN, received -> {
+            var request = (org.apache.kafka.common.message.AddPartitionsToTxnRequestData) received.body();
+            var data = new org.apache.kafka.common.message.AddPartitionsToTxnResponseData();
+            for (var topic : request.v3AndBelowTopics()) {
+                var result = new org.apache.kafka.common.message.AddPartitionsToTxnResponseData.AddPartitionsToTxnTopicResult().setName(topic.name());
+                for (int partition : topic.partitions())
+                    result.resultsByPartition().add(new org.apache.kafka.common.message.AddPartitionsToTxnResponseData.AddPartitionsToTxnPartitionResult().setPartitionIndex(partition).setPartitionErrorCode((short) 0));
+                data.resultsByTopicV3AndBelow().add(result);
+            }
+            return data;
+        });
+        return endTxn(org.apache.kafka.common.protocol.Errors.NONE);
+    }
+
+    /** What the coordinator answers an EndTxn with. */
+    SourceHarness endTxn(org.apache.kafka.common.protocol.Errors answer) {
+        broker.on(ApiKeys.END_TXN, received -> new org.apache.kafka.common.message.EndTxnResponseData().setErrorCode(answer.code()));
+        return this;
+    }
+
     /** Runs one action through the executor under the next generated action id. */
     ActionId run(Action action) throws Exception {
         var id = ActionId.generated(++ordinal);
