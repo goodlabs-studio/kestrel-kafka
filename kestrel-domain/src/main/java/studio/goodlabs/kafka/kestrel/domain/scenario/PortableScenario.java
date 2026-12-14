@@ -92,7 +92,9 @@ public record PortableScenario(Scenario scenario, WorkloadContract workload, Lis
         boolean window = plan.isPresent() && plan.get().operations().stream().anyMatch(a -> a instanceof ActorWorkload.NoAcks
                 || a instanceof ActorWorkload.NoCommittedRecords || a instanceof ActorWorkload.ReadValuesWindow
                 || a instanceof ActorWorkload.StartPollWindow || a instanceof ActorWorkload.JoinPollWindow);
+        var ids = new java.util.HashSet<String>();
         for (var slot : slots) {
+            if (!ids.add(slot.id())) throw new IllegalArgumentException("insertion slot id '" + slot.id() + "' is declared twice, so an insertion could not say which place it means");
             if (!anchors.add(slot.anchor())) throw new IllegalArgumentException("insertion slot " + slot.anchor() + " is declared twice");
             if (slot.anchor() instanceof InsertionSlot.ActionAnchor at) {
                 if (plan.isEmpty() || plan.get().find(at.action()).isEmpty())

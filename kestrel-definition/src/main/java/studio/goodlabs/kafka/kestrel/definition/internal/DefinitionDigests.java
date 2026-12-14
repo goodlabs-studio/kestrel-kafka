@@ -273,7 +273,7 @@ public final class DefinitionDigests {
         if (definition.getInsertionSlotsCount() > 0) {
             java.util.TreeSet<String> slots = new java.util.TreeSet<>();
             definition.getInsertionSlotsList().forEach(slot -> slots.add(canonicalSlot(slot)));
-            field(canonical, "insertion-slots/v1", framedAll(slots));
+            field(canonical, "insertion-slots/v2", framedAll(slots));
         }
         if (definition.hasLineage()) {
             field(canonical, "lineage/v1", definition.getLineage().getKind().name() + ":" + framed(definition.getLineage().getBaseDigest()));
@@ -283,6 +283,7 @@ public final class DefinitionDigests {
 
     static String canonicalSlot(RemoteProto.InsertionSlot slot) {
         StringBuilder one = new StringBuilder();
+        field(one, "id", framed(slot.getId()));
         switch (slot.getAnchorCase()) {
             case ACTION:
                 field(one, "action", framed(ActionRefs.idOf(slot.getAction().getAction()).value()) + ":" + slot.getAction().getPosition().name());

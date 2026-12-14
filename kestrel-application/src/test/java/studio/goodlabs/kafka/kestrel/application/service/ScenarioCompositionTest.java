@@ -49,8 +49,20 @@ class ScenarioCompositionTest {
     private static final TopicPartition PARTITION = new TopicPartition("orders", 0);
     private static final String REFUSED = "cannot be established as experiment-neutral for this definition; use a derived definition";
 
+    private static PortableScenario registered() {
+        return Catalogue.instantiate("produce.before-apply-disconnect-idempotent", "5", Map.of("topic", "orders")).definition();
+    }
+
+    /** The registered recipe with the slots its revision declares removed, so the cases below declare exactly the slot they exercise. */
     private static PortableScenario catalogue() {
-        return Catalogue.instantiate("produce.before-apply-disconnect-idempotent", "4", Map.of("topic", "orders")).definition();
+        var registered = registered();
+        return new PortableScenario(registered.scenario(), registered.workload(), List.of(), Optional.empty());
+    }
+
+    /** The id the cases below give a slot declared before or after a generated action of the plan. */
+    private static String slotId(ActionRef anchor, ScenarioExtension.Position position) {
+        var value = anchor.id().value();
+        return position.name().toLowerCase(java.util.Locale.ROOT) + "-slot-" + (value.startsWith("#") ? value.substring(1) : value);
     }
 
     private static final Footprint READER = Footprint.requests(1, 2, 3).onTopics("orders").openingConnection();
@@ -61,21 +73,21 @@ class ScenarioCompositionTest {
     }
 
     private static PortableScenario slotted() {
-        return withSlots(catalogue(), InsertionSlot.before(ActionRef.generated(7), READER, "neutrality/lost-response-reader"));
+        return withSlots(catalogue(), InsertionSlot.before("before-slot-7", ActionRef.generated(7), READER, "neutrality/lost-response-reader"));
     }
 
     private static Catalogue.ExpectedRecord record(long offset, String value) { return new Catalogue.ExpectedRecord(0, offset, null, value); }
 
     /** A reusable, parameterised fragment: an independent read of what must be visible, named by its prefix. */
-    private static ScenarioExtension.ActionInsertion visibleCheck(String prefix, ActionRef anchor, ScenarioExtension.Position position,
+    private static ScenarioExtension.SlotInsertion visibleCheck(String prefix, ActionRef anchor, ScenarioExtension.Position position,
             List<Catalogue.ExpectedRecord> expected) {
-        var insertion = new ScenarioExtension.ActionInsertion(anchor, position,
+        var insertion = new ScenarioExtension.SlotInsertion(slotId(anchor, position),
                 List.of(new PlannedAction(ActionId.named(prefix + "-read"), new ActorWorkload.Readback(ActorWorkload.ReadExtent.of(expected)))));
         STATEMENTS.put(insertion, stating(prefix, expected));
         return insertion;
     }
 
-    private static final java.util.Map<ScenarioExtension.ActionInsertion, studio.goodlabs.kafka.kestrel.domain.assertion.Assertion> STATEMENTS = new java.util.IdentityHashMap<>();
+    private static final java.util.Map<ScenarioExtension.SlotInsertion, studio.goodlabs.kafka.kestrel.domain.assertion.Assertion> STATEMENTS = new java.util.IdentityHashMap<>();
 
     /** What an inserted read must return is stated by the extension's assertions, like any read: the request holds none of it (#525, S21). */
     private static studio.goodlabs.kafka.kestrel.domain.assertion.Assertion stating(String prefix, List<Catalogue.ExpectedRecord> expected) {
@@ -84,7 +96,7 @@ class ScenarioCompositionTest {
     }
 
 
-    private static ScenarioExtension insert(ScenarioExtension.ActionInsertion... insertions) {
+    private static ScenarioExtension insert(ScenarioExtension.SlotInsertion... insertions) {
         var statements = new ArrayList<studio.goodlabs.kafka.kestrel.domain.assertion.Assertion>();
         for (var insertion : insertions) if (STATEMENTS.containsKey(insertion)) statements.add(STATEMENTS.get(insertion));
         return new ScenarioExtension("with-visible-check", List.of(), List.of(insertions), statements);
@@ -106,7 +118,74 @@ class ScenarioCompositionTest {
         assertEquals(List.of("#1", "#2", "#3", "#4", "#5", "#6", "#7"), plan.ids().stream().map(ActionId::value).toList());
         assertInstanceOf(ActorWorkload.Readback.class, plan.resolve(ActionRef.generated(6)));
         assertInstanceOf(ActorWorkload.Close.class, plan.resolve(ActionRef.generated(7)));
-        assertEquals(List.of(), catalogue().slots(), "no catalogue revision declares a slot today");
+    }
+
+    // ---- named catalogue extension points (owner holistic API review, 2026-12-14, decision 1) -----------------------------------------
+
+    @Test void theRegisteredRevisionDeclaresDescriptivelyNamedSlotsAndTheDescriptorListsThem() {
+        var entry = Catalogue.instantiate("produce.before-apply-disconnect-idempotent", "5", Map.of("topic", "orders"));
+        assertEquals(List.of("after-retry", "before-close"), entry.slots().stream().map(InsertionSlot::id).toList());
+        var descriptor = Catalogue.describe(new Catalogue.Reference("produce.before-apply-disconnect-idempotent", "5"));
+        assertEquals(List.of("after-retry", "before-close"), descriptor.slots().stream().map(Catalogue.SlotDescriptor::id).toList());
+        assertTrue(descriptor.slots().stream().allMatch(s -> s.fixture().startsWith("neutrality/")), "each slot names the fixture that exercises it");
+        assertTrue(Catalogue.descriptors().stream().filter(d -> d.reference().id().equals("produce.held-head-pipeline")).allMatch(d -> d.slots().isEmpty()),
+                "a revision that declares none lists none");
+    }
+
+    @Test void aConsumerInsertsAtANamedSlotWithoutNamingAnyActionIdentityOfTheRecipe() {
+        var entry = Catalogue.instantiate("produce.before-apply-disconnect-idempotent", "5", Map.of("topic", "orders"));
+        var expected = List.of(record(0, "before"), record(1, "retried"));
+        var read = new PlannedAction(ActionId.named("diagnostic-read"), new ActorWorkload.Readback(ActorWorkload.ReadExtent.of(expected)));
+        var statement = stating("diagnostic", expected);
+        var extension = ScenarioExtension.named("lost-response-with-diagnostic").at("after-retry", read).assertThat(statement).build();
+        var out = ScenarioComposition.extend(entry.definition(), extension, DIGEST);
+        assertEquals(List.of("#1", "#2", "#3", "#4", "diagnostic-read", "#5", "#6", "#7"), out.actorPlan().orElseThrow().ids().stream().map(ActionId::value).toList(),
+                "the read sits where the slot says and nothing of the recipe is renumbered");
+        assertEquals(entry.slots(), out.slots(), "the slots stay the base's declared contract");
+    }
+
+    @Test void anUnknownSlotIsRefusedNamingTheOnesTheDefinitionDeclares() {
+        var entry = Catalogue.instantiate("produce.before-apply-disconnect-idempotent", "5", Map.of("topic", "orders"));
+        var read = new PlannedAction(ActionId.named("diagnostic-read"), new ActorWorkload.Readback(ActorWorkload.ReadExtent.of(List.of(record(0, "before")))));
+        var message = refusal(() -> ScenarioComposition.extend(entry.definition(), ScenarioExtension.named("x").at("before-retry", read).build(), DIGEST));
+        assertTrue(message.contains("slot 'before-retry' " + REFUSED) && message.contains("after-retry") && message.contains("before-close"), message);
+    }
+
+    @Test void aSlotCoversOnlyWhatItsFootprintStatesSoAnInterferingInsertionAtANamedSlotIsRefused() {
+        var entry = Catalogue.instantiate("produce.before-apply-disconnect-idempotent", "5", Map.of("topic", "orders"));
+        var extraWrite = new PlannedAction(ActionId.named("extra-write"), new ActorWorkload.Produce("writer",
+                List.of(new ActorWorkload.Record(new ActorWorkload.Fixed(0), "extra")), 1000));
+        var message = refusal(() -> ScenarioComposition.extend(entry.definition(), ScenarioExtension.named("x").at("after-retry", extraWrite).build(), DIGEST));
+        assertTrue(message.contains(REFUSED) && message.contains("WRITES_LOG"), message);
+        var waits = new PlannedAction(ActionId.named("settle"), new ActorWorkload.WaitInterval(200));
+        assertTrue(refusal(() -> ScenarioComposition.extend(entry.definition(), ScenarioExtension.named("x").at("before-close", waits).build(), DIGEST)).contains(REFUSED),
+                "time is not covered by a reader slot");
+    }
+
+    @Test void aSlotIdIsDescriptiveAndUniqueWithinADefinition() {
+        for (var bad : List.of("", "Before-Retry", "before_retry", "-lead", "trail-", "double--hyphen", "#7", "7th"))
+            assertThrows(IllegalArgumentException.class, () -> InsertionSlot.before(bad, ActionRef.generated(7), READER, "neutrality/x"), "'" + bad + "'");
+        var one = InsertionSlot.before("before-close", ActionRef.generated(7), READER, "neutrality/x");
+        var other = InsertionSlot.before("before-close", ActionRef.generated(6), READER, "neutrality/x");
+        assertTrue(refusal(() -> withSlots(catalogue(), one, other)).contains("declared twice"));
+    }
+
+    // ---- 2. a derivation may declare additional cluster topics (decision 12) --------------------------------------------------------------
+
+    @Test void aDerivationAddsTopicsToTheClusterAndNeverRedefinesOne() {
+        var base = catalogue();
+        var derivation = Derivation.from(base).renamed("lost-response-with-audit-topic").restateAll()
+                .withTopic(new studio.goodlabs.kafka.kestrel.domain.cluster.TopicSpec("audit", 3)).build();
+        var out = ScenarioComposition.derive(derivation, DIGEST);
+        assertEquals(List.of("orders", "audit"), out.scenario().cluster().topics().stream().map(t -> t.name()).toList(), "the base's topics first, then the declared ones");
+        assertEquals(3, out.scenario().cluster().topics().get(1).partitions());
+        assertEquals(base.scenario().cluster().topics().size(), 1, "the base was never edited");
+        assertEquals(Optional.of(Lineage.derivedFrom(DIGEST)), out.lineage());
+        assertTrue(refusal(() -> ScenarioComposition.derive(Derivation.from(base).renamed("again").restateAll()
+                .withTopic(new studio.goodlabs.kafka.kestrel.domain.cluster.TopicSpec("orders", 2)).build(), DIGEST)).contains("never redefines"));
+        assertTrue(refusal(() -> ScenarioComposition.derive(Derivation.from(base).renamed("twice").restateAll()
+                .withTopic(new studio.goodlabs.kafka.kestrel.domain.cluster.TopicSpec("audit", 1))
+                .withTopic(new studio.goodlabs.kafka.kestrel.domain.cluster.TopicSpec("audit", 2)).build(), DIGEST)).contains("declared twice"));
     }
 
     // ---- 1. additive extension: the original obligations and execution contract stay intact -----------------------------------------
@@ -155,8 +234,8 @@ class ScenarioCompositionTest {
 
     @Test void aReusableFragmentIsReusedWithDifferentParametersAndKeepsValidIdentitiesAndEvidenceReferences() {
         var slots = withSlots(catalogue(),
-                InsertionSlot.before(ActionRef.generated(5), READER, "neutrality/lost-response-reader"),
-                InsertionSlot.before(ActionRef.generated(7), READER, "neutrality/lost-response-reader"));
+                InsertionSlot.before("before-slot-5", ActionRef.generated(5), READER, "neutrality/lost-response-reader"),
+                InsertionSlot.before("before-slot-7", ActionRef.generated(7), READER, "neutrality/lost-response-reader"));
         var early = visibleCheck("early", ActionRef.generated(5), ScenarioExtension.Position.BEFORE, List.of(record(0, "before"), record(1, "retried")));
         var late = visibleCheck("late", ActionRef.generated(7), ScenarioExtension.Position.BEFORE, List.of(record(0, "before")));
         var out = ScenarioComposition.extend(slots, insert(early, late), DIGEST);
@@ -179,21 +258,21 @@ class ScenarioCompositionTest {
         assertEquals(Effect.READ_ONLY, ActionEffects.classify(read, "orders").effect(), "the effect filter alone would let it through");
         var message = refusal(() -> ScenarioComposition.extend(catalogue(),
                 insert(visibleCheck("visible", ActionRef.generated(7), ScenarioExtension.Position.BEFORE, List.of(record(0, "before")))), DIGEST));
-        assertTrue(message.contains("action 'visible-read' " + REFUSED), message);
+        assertTrue(message.contains("slot 'before-slot-7' " + REFUSED), message);
     }
 
     @Test void anEffectfulInsertionIsRefusedEvenUnderACoveringSlot() {
-        var produce = new ScenarioExtension.ActionInsertion(ActionRef.generated(7), ScenarioExtension.Position.BEFORE,
+        var produce = new ScenarioExtension.SlotInsertion("before-slot-7",
                 List.of(new PlannedAction(ActionId.named("extra-write"), new ActorWorkload.Produce("writer",
                         List.of(new ActorWorkload.Record(new ActorWorkload.Fixed(0), "extra")), 1000))));
         var message = refusal(() -> ScenarioComposition.extend(slotted(), insert(produce), DIGEST));
         assertTrue(message.contains(REFUSED) && message.contains("WRITES_LOG"), message);
-        var open = new ScenarioExtension.ActionInsertion(ActionRef.generated(7), ScenarioExtension.Position.BEFORE,
+        var open = new ScenarioExtension.SlotInsertion("before-slot-7",
                 List.of(new PlannedAction(ActionId.named("another-client"), new ActorWorkload.Open("writer"))));
         assertTrue(refusal(() -> ScenarioComposition.extend(slotted(), insert(open), DIGEST)).contains("CONNECTION"));
     }
 
-    private void refusedUnder(InsertionSlot slot, ScenarioExtension.ActionInsertion insertion, String why) {
+    private void refusedUnder(InsertionSlot slot, ScenarioExtension.SlotInsertion insertion, String why) {
         var message = refusal(() -> ScenarioComposition.extend(withSlots(catalogue(), slot), insert(insertion), DIGEST));
         assertTrue(message.contains(REFUSED), why + ": " + message);
     }
@@ -202,24 +281,24 @@ class ScenarioCompositionTest {
         var read = visibleCheck("visible", ActionRef.generated(7), ScenarioExtension.Position.BEFORE, List.of(record(0, "before")));
         String fixture = "neutrality/lost-response-reader";
         // consuming a one-shot fault or changing request counts: a request kind the slot does not state
-        refusedUnder(InsertionSlot.before(ActionRef.generated(7), Footprint.requests(1, 3).onTopics("orders").openingConnection(), fixture), read, "an API key the slot lacks");
+        refusedUnder(InsertionSlot.before("before-slot-7", ActionRef.generated(7), Footprint.requests(1, 3).onTopics("orders").openingConnection(), fixture), read, "an API key the slot lacks");
         // the slot states another topic
-        refusedUnder(InsertionSlot.before(ActionRef.generated(7), Footprint.requests(1, 2, 3).onTopics("payments").openingConnection(), fixture), read, "a topic the slot lacks");
+        refusedUnder(InsertionSlot.before("before-slot-7", ActionRef.generated(7), Footprint.requests(1, 2, 3).onTopics("payments").openingConnection(), fixture), read, "a topic the slot lacks");
         // connection attribution: the read opens a connection the slot does not state
-        refusedUnder(InsertionSlot.before(ActionRef.generated(7), Footprint.requests(1, 2, 3).onTopics("orders"), fixture), read, "a connection the slot lacks");
+        refusedUnder(InsertionSlot.before("before-slot-7", ActionRef.generated(7), Footprint.requests(1, 2, 3).onTopics("orders"), fixture), read, "a connection the slot lacks");
         // advancing client state: an action that uses an existing actor's client, under a slot that does not state it
-        var usesClient = new ScenarioExtension.ActionInsertion(ActionRef.generated(7), ScenarioExtension.Position.BEFORE,
+        var usesClient = new ScenarioExtension.SlotInsertion("before-slot-7",
                 List.of(new PlannedAction(ActionId.named("probe"), new ActorWorkload.ProbeApiVersions("writer", List.of(18), 1000))));
-        refusedUnder(InsertionSlot.before(ActionRef.generated(7), Footprint.requests(18), fixture), usesClient, "an existing client the slot lacks");
+        refusedUnder(InsertionSlot.before("before-slot-7", ActionRef.generated(7), Footprint.requests(18), fixture), usesClient, "an existing client the slot lacks");
         // recovery and absence windows: time the slot does not state (WaitInterval is NONE yet changes timing)
-        var waits = new ScenarioExtension.ActionInsertion(ActionRef.generated(7), ScenarioExtension.Position.BEFORE,
+        var waits = new ScenarioExtension.SlotInsertion("before-slot-7",
                 List.of(new PlannedAction(ActionId.named("settle"), new ActorWorkload.WaitInterval(200))));
-        refusedUnder(InsertionSlot.before(ActionRef.generated(7), READER, fixture), waits, "time the slot lacks");
+        refusedUnder(InsertionSlot.before("before-slot-7", ActionRef.generated(7), READER, fixture), waits, "time the slot lacks");
         // the slot is declared elsewhere: another anchor, or the other side of the same anchor
-        refusedUnder(InsertionSlot.before(ActionRef.generated(6), READER, fixture), read, "another anchor");
-        refusedUnder(InsertionSlot.after(ActionRef.generated(7), READER, fixture), read, "the other side of the anchor");
+        refusedUnder(InsertionSlot.before("before-slot-6", ActionRef.generated(6), READER, fixture), read, "another anchor");
+        refusedUnder(InsertionSlot.after("after-slot-7", ActionRef.generated(7), READER, fixture), read, "the other side of the anchor");
         // an unclassified action fails closed
-        var metadata = new ScenarioExtension.ActionInsertion(ActionRef.generated(7), ScenarioExtension.Position.BEFORE,
+        var metadata = new ScenarioExtension.SlotInsertion("before-slot-7",
                 List.of(new PlannedAction(ActionId.named("refresh"), new ActorWorkload.Metadata("writer"))));
         assertTrue(refusal(() -> ScenarioComposition.extend(slotted(), insert(metadata), DIGEST)).contains(REFUSED));
     }
@@ -229,7 +308,7 @@ class ScenarioCompositionTest {
         var plan = pipeline.actorPlan().orElseThrow();
         assertTrue(plan.operations().stream().anyMatch(ActorWorkload.NoAcks.class::isInstance), "the plan has an absence window");
         var anchor = new ActionRef(plan.ids().get(0));
-        var time = InsertionSlot.before(anchor, Footprint.EMPTY.consumingTime(), "neutrality/none");
+        var time = InsertionSlot.before("before-first", anchor, Footprint.EMPTY.consumingTime(), "neutrality/none");
         assertTrue(refusal(() -> withSlots(pipeline, time)).contains("bounded window"));
     }
 
@@ -244,19 +323,19 @@ class ScenarioCompositionTest {
         assertTrue(message.contains("step Witness at checkpoint 'baseline' " + REFUSED), message);
 
         var covering = Footprint.requests(1, 2, 3).onTopics("orders").openingConnection();
-        var slot = InsertionSlot.atCheckpoint(CheckpointRef.of("baseline"), covering, "neutrality/lost-response-witness");
+        var slot = InsertionSlot.atCheckpoint("at-baseline", CheckpointRef.of("baseline"), covering, "neutrality/lost-response-witness");
         var out = ScenarioComposition.extend(withSlots(catalogue(), slot), at("baseline", false, witness("consumer-check")), DIGEST);
         assertEquals("consumer-check", ((Step.Witness) out.scenario().steps().get(out.scenario().steps().indexOf(new Step.ResumeWorkload("baseline")) - 1)).name());
         // the same slot at another checkpoint does not cover this one
-        var elsewhere = InsertionSlot.atCheckpoint(CheckpointRef.of("retried"), covering, "neutrality/lost-response-witness");
+        var elsewhere = InsertionSlot.atCheckpoint("at-retried", CheckpointRef.of("retried"), covering, "neutrality/lost-response-witness");
         assertTrue(refusal(() -> ScenarioComposition.extend(withSlots(catalogue(), elsewhere), at("baseline", false, witness("x")), DIGEST)).contains(REFUSED));
         // a witness of another topic than the slot states is not covered
-        var narrow = InsertionSlot.atCheckpoint(CheckpointRef.of("baseline"), Footprint.requests(1, 2, 3).onTopics("payments").openingConnection(), "neutrality/x");
+        var narrow = InsertionSlot.atCheckpoint("at-baseline", CheckpointRef.of("baseline"), Footprint.requests(1, 2, 3).onTopics("payments").openingConnection(), "neutrality/x");
         assertTrue(refusal(() -> ScenarioComposition.extend(withSlots(catalogue(), narrow), at("baseline", false, witness("x")), DIGEST)).contains(REFUSED));
     }
 
     @Test void aFaultAMutationAndAProductInterventionAreNeverInsertedByAnExtension() {
-        var slot = InsertionSlot.atCheckpoint(CheckpointRef.of("baseline"), Footprint.requests(1, 2, 3).onTopics("orders").openingConnection().consumingTime(), "neutrality/x");
+        var slot = InsertionSlot.atCheckpoint("at-baseline", CheckpointRef.of("baseline"), Footprint.requests(1, 2, 3).onTopics("orders").openingConnection().consumingTime(), "neutrality/x");
         var base = withSlots(catalogue(), slot);
         var disarm = new Step.DisarmFault(new RuleId("retry-fault"));
         assertTrue(refusal(() -> ScenarioComposition.extend(base, at("baseline", false, disarm), DIGEST)).contains("OTHER"));
@@ -274,29 +353,29 @@ class ScenarioCompositionTest {
                 List.of(new studio.goodlabs.kafka.kestrel.domain.assertion.RequestObservedAssertion(Optional.empty(), 1)), java.time.Duration.ofSeconds(30));
         var untyped = new studio.goodlabs.kafka.kestrel.domain.scenario.WorkloadContract.Untyped();
         var wait = new Step.Repeat("settle", 2, List.of(witness("again")), Optional.empty());
-        var withoutTime = new PortableScenario(scenario, untyped, List.of(InsertionSlot.atCheckpoint(CheckpointRef.of("pause"), READER, "neutrality/x")), Optional.empty());
+        var withoutTime = new PortableScenario(scenario, untyped, List.of(InsertionSlot.atCheckpoint("at-pause", CheckpointRef.of("pause"), READER, "neutrality/x")), Optional.empty());
         assertTrue(refusal(() -> ScenarioComposition.extend(withoutTime, at("pause", false, wait), DIGEST)).contains(REFUSED));
-        var withTime = new PortableScenario(scenario, untyped, List.of(InsertionSlot.atCheckpoint(CheckpointRef.of("pause"), READER.consumingTime(), "neutrality/x")), Optional.empty());
+        var withTime = new PortableScenario(scenario, untyped, List.of(InsertionSlot.atCheckpoint("at-pause", CheckpointRef.of("pause"), READER.consumingTime(), "neutrality/x")), Optional.empty());
         assertEquals(Optional.of(Lineage.extending(DIGEST)), ScenarioComposition.extend(withTime, at("pause", false, wait), DIGEST).lineage());
     }
 
     // ---- the slot is a declaration that must not contradict the definition -------------------------------------------------------------
 
     @Test void aSlotThatCoversWhatAFaultSelectorMatchesIsRefusedWhenItIsDeclared() {
-        var overProduce = InsertionSlot.before(ActionRef.generated(7), Footprint.requests(0, 1).onTopics("orders").openingConnection(), "neutrality/x");
+        var overProduce = InsertionSlot.before("before-slot-7", ActionRef.generated(7), Footprint.requests(0, 1).onTopics("orders").openingConnection(), "neutrality/x");
         assertTrue(refusal(() -> withSlots(catalogue(), overProduce)).contains("fault selector"));
-        var anyTopic = InsertionSlot.before(ActionRef.generated(7), Footprint.requests(0).onTopics(Footprint.ANY_TOPIC), "neutrality/x");
+        var anyTopic = InsertionSlot.before("before-slot-7", ActionRef.generated(7), Footprint.requests(0).onTopics(Footprint.ANY_TOPIC), "neutrality/x");
         assertTrue(refusal(() -> withSlots(catalogue(), anyTopic)).contains("fault selector"));
         // a slot over another API key, or another topic, is fine
-        withSlots(catalogue(), InsertionSlot.before(ActionRef.generated(7), Footprint.requests(0).onTopics("payments"), "neutrality/x"));
+        withSlots(catalogue(), InsertionSlot.before("before-slot-7", ActionRef.generated(7), Footprint.requests(0).onTopics("payments"), "neutrality/x"));
     }
 
     @Test void aSlotNeedsAnAnchorThatExistsAndIsDeclaredOnce() {
-        assertTrue(refusal(() -> withSlots(catalogue(), InsertionSlot.before(ActionRef.of("nowhere"), READER, "neutrality/x"))).contains("not an action"));
-        assertTrue(refusal(() -> withSlots(catalogue(), InsertionSlot.atCheckpoint(CheckpointRef.of("no-such-pause"), READER, "neutrality/x"))).contains("not a pause"));
-        var one = InsertionSlot.before(ActionRef.generated(7), READER, "neutrality/x");
-        assertTrue(refusal(() -> withSlots(catalogue(), one, InsertionSlot.before(ActionRef.generated(7), Footprint.requests(1).onTopics("orders"), "neutrality/y"))).contains("twice"));
-        assertThrows(IllegalArgumentException.class, () -> InsertionSlot.before(ActionRef.generated(7), READER, " "), "a slot names the fixture that supports it");
+        assertTrue(refusal(() -> withSlots(catalogue(), InsertionSlot.before("before-nowhere", ActionRef.of("nowhere"), READER, "neutrality/x"))).contains("not an action"));
+        assertTrue(refusal(() -> withSlots(catalogue(), InsertionSlot.atCheckpoint("at-no-such-pause", CheckpointRef.of("no-such-pause"), READER, "neutrality/x"))).contains("not a pause"));
+        var one = InsertionSlot.before("before-slot-7", ActionRef.generated(7), READER, "neutrality/x");
+        assertTrue(refusal(() -> withSlots(catalogue(), one, InsertionSlot.before("before-slot-7", ActionRef.generated(7), Footprint.requests(1).onTopics("orders"), "neutrality/y"))).contains("twice"));
+        assertThrows(IllegalArgumentException.class, () -> InsertionSlot.before("before-slot-7", ActionRef.generated(7), READER, " "), "a slot names the fixture that supports it");
     }
 
     // ---- structural rules ----------------------------------------------------------------------------------------------------------------
@@ -304,14 +383,14 @@ class ScenarioCompositionTest {
     @Test void anInsertionNeedsAnExistingAnchorANamedUniqueIdAndNeverAddsACheckpoint() {
         var base = slotted();
         var missing = visibleCheck("visible", ActionRef.of("nowhere"), ScenarioExtension.Position.BEFORE, List.of(record(0, "before")));
-        assertTrue(refusal(() -> ScenarioComposition.extend(base, insert(missing), DIGEST)).contains("not an action of the plan"));
-        var generatedId = new ScenarioExtension.ActionInsertion(ActionRef.generated(7), ScenarioExtension.Position.BEFORE,
+        assertTrue(refusal(() -> ScenarioComposition.extend(base, insert(missing), DIGEST)).contains("slot 'before-slot-nowhere' " + REFUSED), "a slot the definition does not declare");
+        var generatedId = new ScenarioExtension.SlotInsertion("before-slot-7",
                 List.of(new PlannedAction(ActionId.generated(9), new ActorWorkload.Readback(List.of(new ActorWorkload.ReadExtent(0, 1))))));
         assertTrue(refusal(() -> ScenarioComposition.extend(base, insert(generatedId), DIGEST)).contains("generated id"));
-        var clash = new ScenarioExtension.ActionInsertion(ActionRef.generated(7), ScenarioExtension.Position.BEFORE,
+        var clash = new ScenarioExtension.SlotInsertion("before-slot-7",
                 List.of(new PlannedAction(ActionId.generated(3), new ActorWorkload.Readback(List.of(new ActorWorkload.ReadExtent(0, 1))))));
         assertTrue(refusal(() -> ScenarioComposition.extend(base, insert(clash), DIGEST)).contains("generated id"));
-        var checkpoint = new ScenarioExtension.ActionInsertion(ActionRef.generated(7), ScenarioExtension.Position.BEFORE,
+        var checkpoint = new ScenarioExtension.SlotInsertion("before-slot-7",
                 List.of(new PlannedAction(ActionId.named("pause"), new ActorWorkload.Checkpoint("extra"))));
         assertTrue(refusal(() -> ScenarioComposition.extend(base, insert(checkpoint), DIGEST)).contains("synchronization"));
         var twice = visibleCheck("visible", ActionRef.generated(7), ScenarioExtension.Position.BEFORE, List.of(record(0, "before")));
@@ -391,7 +470,7 @@ class ScenarioCompositionTest {
 
     @Test void aDerivationMayDeclareItsOwnSlotAndAProductInterventionAndAFault() {
         var base = catalogue();
-        var slot = InsertionSlot.before(ActionRef.generated(7), READER, "neutrality/lost-response-reader");
+        var slot = InsertionSlot.before("before-slot-7", ActionRef.generated(7), READER, "neutrality/lost-response-reader");
         var out = ScenarioComposition.derive(Derivation.from(base).renamed("lost-response-with-slot").restateAll().declareSlot(slot)
                 .atCheckpoint("baseline", true, new Step.DisarmFault(new RuleId("retry-fault"))).build(), DIGEST);
         assertEquals(List.of(slot), out.slots());
