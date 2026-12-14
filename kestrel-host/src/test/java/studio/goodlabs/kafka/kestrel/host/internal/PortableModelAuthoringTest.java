@@ -198,7 +198,7 @@ class PortableModelAuthoringTest {
         // a checkpoint reference that no pause of the definition has, and identities that are not names at all
         var unknownPause = new ScenarioExtension("extended", List.of(new ScenarioExtension.Checkpoint(CheckpointRef.of("no-such-pause"), List.of(), false)), List.of(), List.of());
         assertThatThrownBy(() -> studio.goodlabs.kafka.kestrel.application.service.ScenarioComposition.extend(plain.definition(), unknownPause, "sha-256:" + "a".repeat(64))).isInstanceOf(IllegalArgumentException.class);
-        assertThatThrownBy(() -> ActionRef.of("#3")).hasMessageContaining("reserved");
+        assertThatThrownBy(() -> ActionRef.of("#3")).hasMessageContaining("generated id");
         assertThatThrownBy(() -> ActionRef.of("Write A")).isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> ActorRef.of("1actor")).isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> CheckpointRef.of("")).isInstanceOf(IllegalArgumentException.class);
