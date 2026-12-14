@@ -122,3 +122,72 @@ func TestC285_aRecoveryThatReprocessesTheInputIsJudgedByTheRecordItConsumedAndAn
 	hasOutcome(t, run("c285-no-observation", true, nil), remotev1.RunOutcomeKind_RUN_OUTCOME_KIND_INVALID)
 	hasOutcome(t, run("c285-unreported", false, nil), remotev1.RunOutcomeKind_RUN_OUTCOME_KIND_INVALID)
 }
+
+// S24b: a transactional group client reports the resolution of its transaction at the resolve_transaction invocation itself (no settlement follows it) and the recovery at the
+// recover_transaction invocation, and each receipt is admitted as it is reported: a receipt that contradicts the request it answers (a final record that was never asked for, an
+// abort that was never asked for) or the branch the recovery takes (a recovery that acts after the original committed, one that is skipped after it did not) is INVALID, never a
+// pass, and a recovery that is skipped because the original committed consumed none and holds.
+func TestC304_theResolutionAndRecoveryOfAGroupTransactionAreAdmittedAsTheClientReportsThemAndAReceiptThatContradictsTheRequestOrTheBranchIsInvalid(t *testing.T) {
+	f := newFixture(t)
+	d := scenarioDefinition("c304")
+	d.Cluster.Topics = append(d.Cluster.Topics, &remotev1.TopicSpec{Name: "in", Partitions: 1})
+	d.Workload = actorPlan(&remotev1.ActorWorkload{Topic: "t",
+		Actors: []*remotev1.WorkloadActor{
+			{Id: "writer", Role: remotev1.WorkloadActorRole_WORKLOAD_ACTOR_ROLE_GROUP_TRANSACTION, Group: "g", TransactionalId: "txn", InputTopic: "in"},
+			{Id: "next", Role: remotev1.WorkloadActorRole_WORKLOAD_ACTOR_ROLE_GROUP_TRANSACTION, Group: "g", TransactionalId: "txn", InputTopic: "in"}},
+		Actions: []*remotev1.ActorAction{
+			{Kind: &remotev1.ActorAction_Open{Open: &remotev1.ActorRef{Actor: "writer"}}},
+			{Kind: &remotev1.ActorAction_BeginTransaction{BeginTransaction: &remotev1.ActorRef{Actor: "writer"}}},
+			{Kind: &remotev1.ActorAction_ResolveTransaction{ResolveTransaction: &remotev1.ActorResolveTransaction{Actor: "writer", CommitMillis: 30000, RetryCommit: proto.Bool(false)}}},
+			{Kind: &remotev1.ActorAction_Close{Close: &remotev1.ActorRef{Actor: "writer"}}},
+			{Kind: &remotev1.ActorAction_RecoverTransaction{RecoverTransaction: &remotev1.ActorRecoverTransaction{Actor: "next", PriorActor: "writer", Prior: ord(3), Output: "processed", TimeoutMillis: 30000}}},
+		}})
+	observed := func(action uint32) *remotev1.ActionAnswer {
+		return &remotev1.ActionAnswer{Action: ord(action), Answer: &remotev1.ActionAnswer_ObservedOnly{ObservedOnly: &remotev1.ObservedOnlyAnswer{}}}
+	}
+	d.Assertions = []*remotev1.ScenarioAssertion{{Kind: &remotev1.ScenarioAssertion_ActionAnswer{ActionAnswer: &remotev1.ActionAnswerAssertion{Answers: []*remotev1.ActionAnswer{
+		observed(2), observed(3), {Action: ord(5), Answer: &remotev1.ActionAnswer_ProcessedInput{ProcessedInput: &remotev1.ProcessedInputAnswer{Input: "to-process"}}}}}}}}
+	declaration := &remotev1.BindingDeclaration{Operations: []string{"open", "begin_transaction", "resolve_transaction", "recover_transaction", "close"}, ImplementationName: "group-transaction", ImplementationVersion: "1.0.0"}
+	// what the client reports: the resolution (whether it committed, and what it claims besides) and the recovery (whether it was skipped)
+	type report struct{ committed, produced, abortAttempted, skipped bool }
+	run := func(key string, r report) *remotev1.Run {
+		id := f.createBound(t, key, d, declaration)
+		consumer := f.attachBound(t, id, 1, "process-1")
+		consumer.openAndServe(t, true)
+		consumer.serve(t, map[string]int{}, func(i *remotev1.BindingInvoke) *remotev1.ActorCompletionReport {
+			if i.GetRequest().GetBeginTransaction() != nil {
+				return &remotev1.ActorCompletionReport{OperationReceipts: []*remotev1.ActorClientOperationReceipt{beganReceipt(i.GetAction(), "writer", heldIdentity(7, 0), "")}}
+			}
+			if i.GetRequest().GetResolveTransaction() != nil {
+				resolution := &remotev1.ActorTransactionResolutionObservation{Action: i.GetAction(), Produced: proto.Bool(r.produced), CommitAttempted: proto.Bool(true), Committed: proto.Bool(r.committed),
+					AbortAttempted: proto.Bool(r.abortAttempted)}
+				if !r.committed {
+					resolution.CommitError = "refused"
+				}
+				return &remotev1.ActorCompletionReport{Actors: []*remotev1.ActorObservation{{Actor: "writer", TransactionResolutions: []*remotev1.ActorTransactionResolutionObservation{resolution}}}}
+			}
+			if i.GetRequest().GetRecoverTransaction() != nil {
+				recovery := &remotev1.ActorTransactionRecoveryObservation{Action: i.GetAction(), Prior: ord(3), Skipped: proto.Bool(r.skipped), Committed: proto.Bool(!r.skipped)}
+				if !r.skipped {
+					recovery.Consumed = proto.String("to-process")
+				}
+				return &remotev1.ActorCompletionReport{Actors: []*remotev1.ActorObservation{{Actor: "next", TransactionRecoveries: []*remotev1.ActorTransactionRecoveryObservation{recovery}}}}
+			}
+			return nil
+		})
+		return f.awaitTerminal(t, id)
+	}
+	// the original did not commit and the fresh session acts; the original committed and the recovery is skipped: both pass
+	if passed := run("c304-acts", report{}); !isRunPass(passed) {
+		t.Fatalf("a recovery that acts after an original that did not commit passes: %v", passed.GetOutcome())
+	}
+	if passed := run("c304-skipped", report{committed: true, skipped: true}); !isRunPass(passed) {
+		t.Fatalf("a recovery that is skipped after an original that committed passes: %v", passed.GetOutcome())
+	}
+	// a recovery that acts after the original committed, and one that is skipped after it did not, disagree with the resolution they answer
+	hasOutcome(t, run("c304-acts-after-commit", report{committed: true}), remotev1.RunOutcomeKind_RUN_OUTCOME_KIND_INVALID)
+	hasOutcome(t, run("c304-skipped-after-refusal", report{skipped: true}), remotev1.RunOutcomeKind_RUN_OUTCOME_KIND_INVALID)
+	// a resolution that reports a final record the request never asked for, or an abort it never asked for, contradicts its request
+	hasOutcome(t, run("c304-final-record", report{produced: true}), remotev1.RunOutcomeKind_RUN_OUTCOME_KIND_INVALID)
+	hasOutcome(t, run("c304-abort", report{abortAttempted: true}), remotev1.RunOutcomeKind_RUN_OUTCOME_KIND_INVALID)
+}

@@ -2064,12 +2064,12 @@ public final class HostCore {
                     throw invalidSignal("await_resume_millis " + awaitMillis + " is over the host's limit of " + limits.maxAwaitMillis());
                 }
             }
-            case LEGACY_COMPLETION -> {
-                var legacy = request.getLegacyCompletion();
-                report = legacy.getReport();
-                if (!legacy.hasReport() || report.getSemantics() == RemoteProto.DeliverySemantics.DELIVERY_SEMANTICS_UNSPECIFIED
+            case UNTYPED_COMPLETION -> {
+                var untyped = request.getUntypedCompletion();
+                report = untyped.getReport();
+                if (!untyped.hasReport() || report.getSemantics() == RemoteProto.DeliverySemantics.DELIVERY_SEMANTICS_UNSPECIFIED
                         && report.getRecordsCount() == 0) {
-                    throw invalidSignal("a legacy completion reports at least one record; a workload that reports nothing signals bare_completion");
+                    throw invalidSignal("an untyped completion reports at least one record; a workload that reports nothing signals bare_completion");
                 }
             }
             case ACTOR_COMPLETION -> {

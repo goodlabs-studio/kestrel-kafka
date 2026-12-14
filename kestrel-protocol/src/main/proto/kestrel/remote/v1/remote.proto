@@ -5365,7 +5365,7 @@ message SignalRunRequest {
   oneof signal {
     BarrierSignal       barrier            = 10;
     CheckpointArrival   checkpoint_arrival = 11;
-    LegacyCompletion    legacy_completion  = 12;
+    UntypedCompletion   untyped_completion = 12;
     ActorCompletion     actor_completion   = 13;
     BareCompletion      bare_completion    = 14;
   }
@@ -5388,10 +5388,13 @@ message CheckpointArrival {
   uint32 await_resume_millis = 3;
 }
 
-// The workload is done, for a definition with NO typed actor plan and an assertion that reads the workload report: what it reports
-// (records, at least one present) is a claim, recorded once. A report no assertion reads is INVALID_ARGUMENT, an
-// identical one later is REPLAYED, a different one ALREADY_EXISTS.
-message LegacyCompletion { WorkloadReport report = 1; }
+// The workload is done, for a definition with NO typed actor plan and an assertion that reads the workload report (an untyped external workload: the
+// consumer's own application runs outside any plan KESTREL holds, so there are no actions to attribute a receipt to, and the report is the one claim it can
+// make: the records it sent under an identity, how often and whether each was acknowledged, and the delivery it promised). What it reports (records, at
+// least one present) is a claim, recorded once, never independent evidence: only an assertion that also reads the backend's complete log judges it. A report
+// no assertion reads is INVALID_ARGUMENT, an identical one later is REPLAYED, a different one ALREADY_EXISTS. A workload with a typed plan reports typed
+// receipts instead (ActorCompletion), and one that reports nothing signals BareCompletion.
+message UntypedCompletion { WorkloadReport report = 1; }
 
 // The workload is done, for a definition with a typed actor plan and a bound actor binding: the typed receipts are validated against the plan.
 message ActorCompletion { ActorCompletionReport report = 1; }

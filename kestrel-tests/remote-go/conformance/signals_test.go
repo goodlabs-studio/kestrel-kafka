@@ -40,9 +40,9 @@ func arrivalSignal(id, name string, receipt *remotev1.InterventionReceipt, await
 	return req
 }
 
-func legacySignal(id string, report *remotev1.WorkloadReport, features ...string) *remotev1.SignalRunRequest {
+func untypedSignal(id string, report *remotev1.WorkloadReport, features ...string) *remotev1.SignalRunRequest {
 	req := signalOf(id, features...)
-	req.Signal = &remotev1.SignalRunRequest_LegacyCompletion{LegacyCompletion: &remotev1.LegacyCompletion{Report: report}}
+	req.Signal = &remotev1.SignalRunRequest_UntypedCompletion{UntypedCompletion: &remotev1.UntypedCompletion{Report: report}}
 	return req
 }
 
