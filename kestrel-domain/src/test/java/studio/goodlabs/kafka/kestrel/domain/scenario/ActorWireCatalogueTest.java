@@ -49,7 +49,7 @@ class ActorWireCatalogueTest {
         }
         // an entry with no exact-wire request keeps its revision, and one that only reads keeps the read revision
         assertTrue(Catalogue.contains("fetch.compaction-offset-gaps", "4"));
-        assertTrue(Catalogue.contains("produce.held-head-pipeline", "6"));
+        assertTrue(Catalogue.contains("produce.held-head-pipeline", "7"));
         assertFalse(Catalogue.contains("produce.held-head-pipeline", "2"));
     }
 

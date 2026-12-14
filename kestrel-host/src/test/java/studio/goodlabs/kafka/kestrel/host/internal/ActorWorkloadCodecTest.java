@@ -375,7 +375,7 @@ class ActorWorkloadCodecTest {
     }
 
     @Test void changedClientObservationObligationChangesDefinitionDigest() {
-        var definition=DefinitionEncoder.definition(Catalogue.instantiate("produce.held-head-pipeline","6",Map.of()));
+        var definition=DefinitionEncoder.definition(Catalogue.instantiate("produce.held-head-pipeline","7",Map.of()));
         var actor=definition.getWorkload().getActorPlan().toBuilder();
         for(int i=0;i<actor.getActionsCount();i++) if(actor.getActions(i).hasNoAcks()) {
             actor.getActionsBuilder(i).getNoAcksBuilder().setTimeoutMillis(3000);
@@ -430,7 +430,7 @@ class ActorWorkloadCodecTest {
         assertThrows(RuntimeException.class,()->RemoteScenarios.toPlan(without,true));
     }
     @Test void unknownActionAndWrongCheckpointFailClosed() {
-        var definition=DefinitionEncoder.definition(Catalogue.instantiate("produce.held-head-pipeline","6",Map.of()));
+        var definition=DefinitionEncoder.definition(Catalogue.instantiate("produce.held-head-pipeline","7",Map.of()));
         assertThrows(IllegalArgumentException.class,()->ActorWorkloadCodec.decode(definition.getWorkload().getActorPlan().toBuilder().addActions(RemoteProto.ActorAction.getDefaultInstance()).build()));
         var actor=definition.getWorkload().getActorPlan().toBuilder();
         for(int i=0;i<actor.getActionsCount();i++) if(actor.getActions(i).hasCheckpoint()) {actor.getActionsBuilder(i).getCheckpointBuilder().setName("different");break;}

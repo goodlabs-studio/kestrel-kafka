@@ -264,6 +264,7 @@ ProtocolProbePair.timeoutMillis	BOUND
 ProtocolProbePair.version	INPUT	
 QueueProduce.actor	INPUT	
 QueueProduce.records	INPUT	
+QueueProduce.topic	INPUT	
 ReadExtent.partition	INPUT	
 ReadExtent.records	INPUT	
 ReadTopics.isolation	INPUT	

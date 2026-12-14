@@ -65,4 +65,15 @@ class DeferredQueueTest {
         assertThat(all).containsExactlyInAnyOrderElementsOf(java.util.stream.IntStream.range(0, 200).boxed().toList());
         assertThat(sent).isSorted();
     }
+
+    /** An identity that could not be established ends the deferral and hands back what was never submitted, in order, so the caller can report each as refused (#525, S23). */
+    @Test void abandoningTheDeferralHandsBackWhatWasHeldInOrderAndEndsTheDeferral() {
+        var queue = new DeferredQueue<String>();
+        queue.begin();
+        assertThat(queue.offer("a")).isTrue();
+        assertThat(queue.offer("b")).isTrue();
+        assertThat(queue.abandon()).containsExactly("a", "b");
+        assertThat(queue.abandon()).as("nothing is handed back twice").isEmpty();
+        assertThat(queue.offer("c")).as("an item offered later is sent directly, there is no identity to wait for").isFalse();
+    }
 }

@@ -380,7 +380,15 @@ public record ActorWorkload(String topic, List<Actor> actors, List<PlannedAction
         public Produce(String actor,List<Record> records,int timeoutMillis) { this(actor,records,timeoutMillis,TopicRef.primary()); }
         public Produce(String actor,List<Record> records) { this(actor,records,0,TopicRef.primary()); }
     }
-    public record QueueProduce(String actor, List<Record> records) implements Action { public QueueProduce { records=nonempty(records); } }
+    /**
+     * Queues records to be sent without waiting for their acknowledgement, which the {@link AwaitAcks} that drains the actor's queue reports: the same kind of fact as a
+     * {@link Produce}, the {@code ClientOperationReport.Produced} of the await, whose acknowledgements name the topic each record went to. A topic other than the plan's
+     * primary one is named with a {@link TopicRef}, exactly as for {@code Produce}.
+     */
+    public record QueueProduce(String actor, List<Record> records, TopicRef topic) implements Action {
+        public QueueProduce { Objects.requireNonNull(topic); records=nonempty(records); }
+        public QueueProduce(String actor, List<Record> records) { this(actor,records,TopicRef.primary()); }
+    }
     public record AwaitAcks(String actor, int timeoutMillis) implements Action { public AwaitAcks { timeout(timeoutMillis); } }
     /** Observe a required negative interval while a fault is held, not a synchronization sleep. */
     public record NoAcks(String actor, int durationMillis) implements Action { public NoAcks { timeout(durationMillis); } }
@@ -1110,7 +1118,7 @@ public record ActorWorkload(String topic, List<Actor> actors, List<PlannedAction
             if(action instanceof RecoverTransaction a) a.record().ifPresent(r->checkPartition(r.partition(),partitionCount));
             if(action instanceof ReadValuesWindow a && a.topic().isEmpty() && a.partition()>=partitionCount) throw new IllegalArgumentException("read partition outside topic");
             if(action instanceof Produce a && a.topic().isPrimary()) a.records().forEach(r->checkPartition(r.partition(),partitionCount));
-            if(action instanceof QueueProduce a) a.records().forEach(r->checkPartition(r.partition(),partitionCount));
+            if(action instanceof QueueProduce a && a.topic().isPrimary()) a.records().forEach(r->checkPartition(r.partition(),partitionCount));
             if(action instanceof AwaitAssignment a && a.partitions()>partitionCount) throw new IllegalArgumentException("assignment wait covers more partitions than the topic has");
             if(action instanceof WireThrottleProbe a && a.partition()>=partitionCount || action instanceof NativeTimedProduce b && b.partition()>=partitionCount)throw new IllegalArgumentException("timed operation partition outside topic");
             if(action instanceof WireConnect a && (a.routeTopic().isEmpty() || a.routeTopic().equals(topic)) && a.partition()>=partitionCount) throw new IllegalArgumentException("wire route partition outside topic");
@@ -1170,6 +1178,7 @@ public record ActorWorkload(String topic, List<Actor> actors, List<PlannedAction
             if(a instanceof ProduceAttempt p && !p.topic().isEmpty() && ((Fixed)p.record().partition()).partition()>=counts.getOrDefault(p.topic(),0)) throw new IllegalArgumentException("Produce partition outside declared topic");
             if(a instanceof ReadValuesWindow r && !r.topic().isEmpty() && r.partition()>=counts.getOrDefault(r.topic(),0)) throw new IllegalArgumentException("read partition outside declared topic");
             if(a instanceof Produce p && !p.topic().isPrimary()) { named(counts,p.topic()); for(var r:p.records()) { if(!(r.partition() instanceof Fixed f)) throw new IllegalArgumentException("a bound partition names a partition of the primary topic, not of "+p.topic().name()); if(f.partition()>=counts.get(p.topic().name())) throw new IllegalArgumentException("Produce partition outside declared topic "+p.topic().name()); } }
+            if(a instanceof QueueProduce p && !p.topic().isPrimary()) { named(counts,p.topic()); for(var r:p.records()) { if(!(r.partition() instanceof Fixed f)) throw new IllegalArgumentException("a bound partition names a partition of the primary topic, not of "+p.topic().name()); if(f.partition()>=counts.get(p.topic().name())) throw new IllegalArgumentException("queued Produce partition outside declared topic "+p.topic().name()); } }
             if(a instanceof WireProduce w && !w.topic().isPrimary()) { named(counts,w.topic()); if(w.partition()>=counts.get(w.topic().name())) throw new IllegalArgumentException("wire Produce partition outside declared topic "+w.topic().name()); }
             if(a instanceof WireAcksProduce w && !w.topic().isPrimary()) { named(counts,w.topic()); if(w.partition()>=counts.get(w.topic().name())) throw new IllegalArgumentException("acknowledgment partition outside declared topic "+w.topic().name()); }
             if(a instanceof WireListOffset w && !w.topic().isPrimary()) { named(counts,w.topic()); if(w.partition()>=counts.get(w.topic().name())) throw new IllegalArgumentException("ListOffsets partition outside declared topic "+w.topic().name()); }
@@ -1186,7 +1195,7 @@ public record ActorWorkload(String topic, List<Actor> actors, List<PlannedAction
     }
     /** Whether any action addresses a topic other than the primary one (derives {@code scenario.topic-addressing.v1}). */
     public boolean addressesNamedTopics() {
-        return operations().stream().anyMatch(a->a instanceof Produce p1 && !p1.topic().isPrimary() || a instanceof WireProduce p2 && !p2.topic().isPrimary() || a instanceof WireAcksProduce p3 && !p3.topic().isPrimary()
+        return operations().stream().anyMatch(a->a instanceof Produce p1 && !p1.topic().isPrimary() || a instanceof QueueProduce p0 && !p0.topic().isPrimary() || a instanceof WireProduce p2 && !p2.topic().isPrimary() || a instanceof WireAcksProduce p3 && !p3.topic().isPrimary()
                 || a instanceof WireListOffset p4 && !p4.topic().isPrimary() || a instanceof WirePartitionRead p5 && !p5.topic().isPrimary() || a instanceof NoCommittedRecords p6 && !p6.topic().isPrimary());
     }
     public boolean requiresProduceRecoveryProfile() {return actors.stream().anyMatch(a->a.metadataMinAgeMillis()!=0) || operations().stream().anyMatch(a->a instanceof WireProduce w && w.version()==10);}

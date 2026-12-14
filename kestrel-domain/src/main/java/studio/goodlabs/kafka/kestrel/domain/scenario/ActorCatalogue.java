@@ -108,7 +108,7 @@ final class ActorCatalogue {
         List<ActorWorkload.Record> tail=new ArrayList<>(); for(int i=1;i<5;i++) tail.add(new ActorWorkload.Record(new Fixed(0),"b"+i));
         actions.add(new QueueProduce("writer",tail)); actions.add(new NoAcks("writer",2000));answers.noCompletion(ActionRef.generated(actions.size()));
         at(actions,steps,"queued",List.of(offsets("held",partition))); steps.add(new Step.ReleaseHold(hold));
-        actions.add(new AwaitAcks("writer",30000));answers.allAcknowledged(ActionRef.generated(actions.size()));
+        actions.add(new AwaitAcks("writer",30000));
         List<Catalogue.ExpectedRecord> readback=new ArrayList<>(); readback.add(new Catalogue.ExpectedRecord(0,0,null,"warm"));
         for(int i=0;i<5;i++) readback.add(new Catalogue.ExpectedRecord(0,i+1,null,"b"+i));
         actions.add(new Readback(studio.goodlabs.kafka.kestrel.domain.state.ReadIsolation.READ_UNCOMMITTED,ActorWorkload.ReadExtent.of(readback)));reads.readback(ActionRef.generated(actions.size()),studio.goodlabs.kafka.kestrel.domain.state.ReadIsolation.READ_UNCOMMITTED,readback);
@@ -210,7 +210,7 @@ final class ActorCatalogue {
         steps.add(topology("coordinator",txn));
         steps.add(new Step.ReleaseHold(rule,Optional.of("coordinator")));
         steps.add(new Step.ResumeWorkload("queued"));
-        actions.add(new AwaitAcks("writer",60000));answers.allAcknowledged(ActionRef.generated(actions.size())); actions.add(new EndTransaction("writer",true,60000,0)); actions.add(new Close("writer"));
+        actions.add(new AwaitAcks("writer",60000)); actions.add(new EndTransaction("writer",true,60000,0)); actions.add(new Close("writer"));
         var reads=new ReadExpectations(); var expected=List.of(expected(0,value)); actions.add(new Readback(ReadIsolation.READ_COMMITTED,ActorWorkload.ReadExtent.of(expected)));reads.readback(ActionRef.generated(actions.size()),ReadIsolation.READ_COMMITTED,expected); steps.add(new Step.AwaitWorkload());
         steps.add(txLog("visible",partition,ReadIsolation.READ_COMMITTED,Step.WitnessTiming.AFTER_WORKLOAD));
         List<Assertion> assertions=new ArrayList<>(List.of(new FaultAppliedAssertion(rule,1),new ExactLogOracle(WitnessRef.log("visible"),partition,0,2,logRecords(expected)))); reads.oracle(topic).ifPresent(assertions::add); answers.oracle().ifPresent(assertions::add);

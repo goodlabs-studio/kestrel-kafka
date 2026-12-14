@@ -19262,8 +19262,8 @@ func (x *ActorRecordInput) GetKey() string {
 }
 
 // `topic` (feature scenario.topic-addressing.v1, #525 S17): the topic the records are sent to; empty is the workload's primary topic. A named topic
-// must be declared by the definition's cluster and must not be the primary topic's own name. Only `produce` may name a topic: `queue_produce` stays
-// on the primary topic and a non-empty topic there is refused.
+// must be declared by the definition's cluster and must not be the primary topic's own name. Both `produce` and `queue_produce` may name a topic (S23: one acknowledgement
+// receipt): the acknowledgement of a queued record, reported by the await that drains it, names the topic it was sent to. `timeout_millis` is a `produce` field only.
 type ActorProduce struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Actor         string                 `protobuf:"bytes,1,opt,name=actor,proto3" json:"actor,omitempty"`
@@ -47883,126 +47883,6 @@ func (x *ActorCoordinatorObservation) GetNode() int32 {
 	return 0
 }
 
-type ActorControlAck struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Partition     *int32                 `protobuf:"varint,1,opt,name=partition,proto3,oneof" json:"partition,omitempty"`
-	Offset        *int64                 `protobuf:"varint,2,opt,name=offset,proto3,oneof" json:"offset,omitempty"`
-	Value         *string                `protobuf:"bytes,3,opt,name=value,proto3,oneof" json:"value,omitempty"`
-	Error         string                 `protobuf:"bytes,4,opt,name=error,proto3" json:"error,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *ActorControlAck) Reset() {
-	*x = ActorControlAck{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[550]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *ActorControlAck) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*ActorControlAck) ProtoMessage() {}
-
-func (x *ActorControlAck) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[550]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use ActorControlAck.ProtoReflect.Descriptor instead.
-func (*ActorControlAck) Descriptor() ([]byte, []int) {
-	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{550}
-}
-
-func (x *ActorControlAck) GetPartition() int32 {
-	if x != nil && x.Partition != nil {
-		return *x.Partition
-	}
-	return 0
-}
-
-func (x *ActorControlAck) GetOffset() int64 {
-	if x != nil && x.Offset != nil {
-		return *x.Offset
-	}
-	return 0
-}
-
-func (x *ActorControlAck) GetValue() string {
-	if x != nil && x.Value != nil {
-		return *x.Value
-	}
-	return ""
-}
-
-func (x *ActorControlAck) GetError() string {
-	if x != nil {
-		return x.Error
-	}
-	return ""
-}
-
-type ActorQueuedCallbacks struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Actor         string                 `protobuf:"bytes,1,opt,name=actor,proto3" json:"actor,omitempty"`
-	Callbacks     []*ActorControlAck     `protobuf:"bytes,2,rep,name=callbacks,proto3" json:"callbacks,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *ActorQueuedCallbacks) Reset() {
-	*x = ActorQueuedCallbacks{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[551]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *ActorQueuedCallbacks) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*ActorQueuedCallbacks) ProtoMessage() {}
-
-func (x *ActorQueuedCallbacks) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[551]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use ActorQueuedCallbacks.ProtoReflect.Descriptor instead.
-func (*ActorQueuedCallbacks) Descriptor() ([]byte, []int) {
-	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{551}
-}
-
-func (x *ActorQueuedCallbacks) GetActor() string {
-	if x != nil {
-		return x.Actor
-	}
-	return ""
-}
-
-func (x *ActorQueuedCallbacks) GetCallbacks() []*ActorControlAck {
-	if x != nil {
-		return x.Callbacks
-	}
-	return nil
-}
-
 type ActorQuietCallbacks struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Actor         string                 `protobuf:"bytes,1,opt,name=actor,proto3" json:"actor,omitempty"`
@@ -48014,7 +47894,7 @@ type ActorQuietCallbacks struct {
 
 func (x *ActorQuietCallbacks) Reset() {
 	*x = ActorQuietCallbacks{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[552]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[550]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -48026,7 +47906,7 @@ func (x *ActorQuietCallbacks) String() string {
 func (*ActorQuietCallbacks) ProtoMessage() {}
 
 func (x *ActorQuietCallbacks) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[552]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[550]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -48039,7 +47919,7 @@ func (x *ActorQuietCallbacks) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ActorQuietCallbacks.ProtoReflect.Descriptor instead.
 func (*ActorQuietCallbacks) Descriptor() ([]byte, []int) {
-	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{552}
+	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{550}
 }
 
 func (x *ActorQuietCallbacks) GetActor() string {
@@ -48073,7 +47953,7 @@ type ActorAssignedMember struct {
 
 func (x *ActorAssignedMember) Reset() {
 	*x = ActorAssignedMember{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[553]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[551]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -48085,7 +47965,7 @@ func (x *ActorAssignedMember) String() string {
 func (*ActorAssignedMember) ProtoMessage() {}
 
 func (x *ActorAssignedMember) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[553]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[551]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -48098,7 +47978,7 @@ func (x *ActorAssignedMember) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ActorAssignedMember.ProtoReflect.Descriptor instead.
 func (*ActorAssignedMember) Descriptor() ([]byte, []int) {
-	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{553}
+	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{551}
 }
 
 func (x *ActorAssignedMember) GetActor() string {
@@ -48124,7 +48004,7 @@ type ActorAssignmentSnapshot struct {
 
 func (x *ActorAssignmentSnapshot) Reset() {
 	*x = ActorAssignmentSnapshot{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[554]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[552]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -48136,7 +48016,7 @@ func (x *ActorAssignmentSnapshot) String() string {
 func (*ActorAssignmentSnapshot) ProtoMessage() {}
 
 func (x *ActorAssignmentSnapshot) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[554]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[552]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -48149,7 +48029,7 @@ func (x *ActorAssignmentSnapshot) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ActorAssignmentSnapshot.ProtoReflect.Descriptor instead.
 func (*ActorAssignmentSnapshot) Descriptor() ([]byte, []int) {
-	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{554}
+	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{552}
 }
 
 func (x *ActorAssignmentSnapshot) GetMembers() []*ActorAssignedMember {
@@ -48170,7 +48050,7 @@ type ActorPartitionBindingSnapshot struct {
 
 func (x *ActorPartitionBindingSnapshot) Reset() {
 	*x = ActorPartitionBindingSnapshot{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[555]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[553]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -48182,7 +48062,7 @@ func (x *ActorPartitionBindingSnapshot) String() string {
 func (*ActorPartitionBindingSnapshot) ProtoMessage() {}
 
 func (x *ActorPartitionBindingSnapshot) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[555]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[553]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -48195,7 +48075,7 @@ func (x *ActorPartitionBindingSnapshot) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ActorPartitionBindingSnapshot.ProtoReflect.Descriptor instead.
 func (*ActorPartitionBindingSnapshot) Descriptor() ([]byte, []int) {
-	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{555}
+	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{553}
 }
 
 func (x *ActorPartitionBindingSnapshot) GetActor() string {
@@ -48230,7 +48110,7 @@ type ActorValuesSnapshot struct {
 
 func (x *ActorValuesSnapshot) Reset() {
 	*x = ActorValuesSnapshot{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[556]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[554]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -48242,7 +48122,7 @@ func (x *ActorValuesSnapshot) String() string {
 func (*ActorValuesSnapshot) ProtoMessage() {}
 
 func (x *ActorValuesSnapshot) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[556]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[554]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -48255,7 +48135,7 @@ func (x *ActorValuesSnapshot) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ActorValuesSnapshot.ProtoReflect.Descriptor instead.
 func (*ActorValuesSnapshot) Descriptor() ([]byte, []int) {
-	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{556}
+	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{554}
 }
 
 func (x *ActorValuesSnapshot) GetActor() string {
@@ -48289,7 +48169,7 @@ type ActorRevocationSnapshot struct {
 
 func (x *ActorRevocationSnapshot) Reset() {
 	*x = ActorRevocationSnapshot{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[557]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[555]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -48301,7 +48181,7 @@ func (x *ActorRevocationSnapshot) String() string {
 func (*ActorRevocationSnapshot) ProtoMessage() {}
 
 func (x *ActorRevocationSnapshot) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[557]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[555]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -48314,7 +48194,7 @@ func (x *ActorRevocationSnapshot) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ActorRevocationSnapshot.ProtoReflect.Descriptor instead.
 func (*ActorRevocationSnapshot) Descriptor() ([]byte, []int) {
-	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{557}
+	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{555}
 }
 
 func (x *ActorRevocationSnapshot) GetActor() string {
@@ -48341,7 +48221,7 @@ type ActorFinalizedFeatureObservation struct {
 
 func (x *ActorFinalizedFeatureObservation) Reset() {
 	*x = ActorFinalizedFeatureObservation{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[558]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[556]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -48353,7 +48233,7 @@ func (x *ActorFinalizedFeatureObservation) String() string {
 func (*ActorFinalizedFeatureObservation) ProtoMessage() {}
 
 func (x *ActorFinalizedFeatureObservation) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[558]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[556]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -48366,7 +48246,7 @@ func (x *ActorFinalizedFeatureObservation) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ActorFinalizedFeatureObservation.ProtoReflect.Descriptor instead.
 func (*ActorFinalizedFeatureObservation) Descriptor() ([]byte, []int) {
-	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{558}
+	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{556}
 }
 
 func (x *ActorFinalizedFeatureObservation) GetName() string {
@@ -48394,7 +48274,7 @@ type ActorProcessedPosition struct {
 
 func (x *ActorProcessedPosition) Reset() {
 	*x = ActorProcessedPosition{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[559]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[557]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -48406,7 +48286,7 @@ func (x *ActorProcessedPosition) String() string {
 func (*ActorProcessedPosition) ProtoMessage() {}
 
 func (x *ActorProcessedPosition) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[559]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[557]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -48419,7 +48299,7 @@ func (x *ActorProcessedPosition) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ActorProcessedPosition.ProtoReflect.Descriptor instead.
 func (*ActorProcessedPosition) Descriptor() ([]byte, []int) {
-	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{559}
+	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{557}
 }
 
 func (x *ActorProcessedPosition) GetPartition() int32 {
@@ -48456,7 +48336,7 @@ type ActorProcessedRecord struct {
 
 func (x *ActorProcessedRecord) Reset() {
 	*x = ActorProcessedRecord{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[560]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[558]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -48468,7 +48348,7 @@ func (x *ActorProcessedRecord) String() string {
 func (*ActorProcessedRecord) ProtoMessage() {}
 
 func (x *ActorProcessedRecord) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[560]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[558]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -48481,7 +48361,7 @@ func (x *ActorProcessedRecord) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ActorProcessedRecord.ProtoReflect.Descriptor instead.
 func (*ActorProcessedRecord) Descriptor() ([]byte, []int) {
-	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{560}
+	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{558}
 }
 
 func (x *ActorProcessedRecord) GetActor() string {
@@ -48525,7 +48405,6 @@ type ActorControlReceipt struct {
 	Action *ActionRef             `protobuf:"bytes,101,opt,name=action,proto3" json:"action,omitempty"`
 	// Types that are valid to be assigned to Observation:
 	//
-	//	*ActorControlReceipt_Acknowledged
 	//	*ActorControlReceipt_Quiet
 	//	*ActorControlReceipt_Assignment
 	//	*ActorControlReceipt_PartitionBinding
@@ -48540,7 +48419,7 @@ type ActorControlReceipt struct {
 
 func (x *ActorControlReceipt) Reset() {
 	*x = ActorControlReceipt{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[561]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[559]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -48552,7 +48431,7 @@ func (x *ActorControlReceipt) String() string {
 func (*ActorControlReceipt) ProtoMessage() {}
 
 func (x *ActorControlReceipt) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[561]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[559]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -48565,7 +48444,7 @@ func (x *ActorControlReceipt) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ActorControlReceipt.ProtoReflect.Descriptor instead.
 func (*ActorControlReceipt) Descriptor() ([]byte, []int) {
-	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{561}
+	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{559}
 }
 
 func (x *ActorControlReceipt) GetAction() *ActionRef {
@@ -48578,15 +48457,6 @@ func (x *ActorControlReceipt) GetAction() *ActionRef {
 func (x *ActorControlReceipt) GetObservation() isActorControlReceipt_Observation {
 	if x != nil {
 		return x.Observation
-	}
-	return nil
-}
-
-func (x *ActorControlReceipt) GetAcknowledged() *ActorQueuedCallbacks {
-	if x != nil {
-		if x, ok := x.Observation.(*ActorControlReceipt_Acknowledged); ok {
-			return x.Acknowledged
-		}
 	}
 	return nil
 }
@@ -48658,10 +48528,6 @@ type isActorControlReceipt_Observation interface {
 	isActorControlReceipt_Observation()
 }
 
-type ActorControlReceipt_Acknowledged struct {
-	Acknowledged *ActorQueuedCallbacks `protobuf:"bytes,2,opt,name=acknowledged,proto3,oneof"`
-}
-
 type ActorControlReceipt_Quiet struct {
 	Quiet *ActorQuietCallbacks `protobuf:"bytes,3,opt,name=quiet,proto3,oneof"`
 }
@@ -48689,8 +48555,6 @@ type ActorControlReceipt_Feature struct {
 type ActorControlReceipt_Processed struct {
 	Processed *ActorProcessedRecord `protobuf:"bytes,9,opt,name=processed,proto3,oneof"`
 }
-
-func (*ActorControlReceipt_Acknowledged) isActorControlReceipt_Observation() {}
 
 func (*ActorControlReceipt_Quiet) isActorControlReceipt_Observation() {}
 
@@ -48730,7 +48594,7 @@ type ActorCompletionReport struct {
 
 func (x *ActorCompletionReport) Reset() {
 	*x = ActorCompletionReport{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[562]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[560]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -48742,7 +48606,7 @@ func (x *ActorCompletionReport) String() string {
 func (*ActorCompletionReport) ProtoMessage() {}
 
 func (x *ActorCompletionReport) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[562]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[560]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -48755,7 +48619,7 @@ func (x *ActorCompletionReport) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ActorCompletionReport.ProtoReflect.Descriptor instead.
 func (*ActorCompletionReport) Descriptor() ([]byte, []int) {
-	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{562}
+	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{560}
 }
 
 func (x *ActorCompletionReport) GetCompleted() []*ActionRef {
@@ -48807,8 +48671,8 @@ func (x *ActorCompletionReport) GetOperationReceipts() []*ActorClientOperationRe
 	return nil
 }
 
-// Feature scenario.client-operation-receipts.v1. The receipt of the Produce or SeedRecord action `action`. The client reports what it did, never a
-// belief that an expectation held: a Produce reports one record per record of the action, in order; a SeedRecord reports its one record.
+// Feature scenario.client-operation-receipts.v1. The receipt of the Produce, SeedRecord or AwaitAcks action `action` (an AwaitAcks drains the records QueueProduce queued for its actor: its receipt is the acknowledgement of each of them, as a Produce reports its own, S23). The client reports what it did, never a
+// belief that an expectation held: a Produce reports one record per record of the action, in order; an AwaitAcks reports one record per record queued for its actor since the last await, in the order queued, each with the topic it was sent to; a SeedRecord reports its one record.
 type ActorClientOperationReceipt struct {
 	state  protoimpl.MessageState `protogen:"open.v1"`
 	Action *ActionRef             `protobuf:"bytes,101,opt,name=action,proto3" json:"action,omitempty"`
@@ -48826,7 +48690,7 @@ type ActorClientOperationReceipt struct {
 
 func (x *ActorClientOperationReceipt) Reset() {
 	*x = ActorClientOperationReceipt{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[563]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[561]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -48838,7 +48702,7 @@ func (x *ActorClientOperationReceipt) String() string {
 func (*ActorClientOperationReceipt) ProtoMessage() {}
 
 func (x *ActorClientOperationReceipt) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[563]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[561]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -48851,7 +48715,7 @@ func (x *ActorClientOperationReceipt) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ActorClientOperationReceipt.ProtoReflect.Descriptor instead.
 func (*ActorClientOperationReceipt) Descriptor() ([]byte, []int) {
-	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{563}
+	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{561}
 }
 
 func (x *ActorClientOperationReceipt) GetAction() *ActionRef {
@@ -48957,7 +48821,7 @@ type ActorProduceReceipt struct {
 
 func (x *ActorProduceReceipt) Reset() {
 	*x = ActorProduceReceipt{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[564]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[562]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -48969,7 +48833,7 @@ func (x *ActorProduceReceipt) String() string {
 func (*ActorProduceReceipt) ProtoMessage() {}
 
 func (x *ActorProduceReceipt) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[564]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[562]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -48982,7 +48846,7 @@ func (x *ActorProduceReceipt) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ActorProduceReceipt.ProtoReflect.Descriptor instead.
 func (*ActorProduceReceipt) Descriptor() ([]byte, []int) {
-	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{564}
+	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{562}
 }
 
 func (x *ActorProduceReceipt) GetActor() string {
@@ -49008,7 +48872,7 @@ type ActorSeedReceipt struct {
 
 func (x *ActorSeedReceipt) Reset() {
 	*x = ActorSeedReceipt{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[565]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[563]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -49020,7 +48884,7 @@ func (x *ActorSeedReceipt) String() string {
 func (*ActorSeedReceipt) ProtoMessage() {}
 
 func (x *ActorSeedReceipt) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[565]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[563]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -49033,7 +48897,7 @@ func (x *ActorSeedReceipt) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ActorSeedReceipt.ProtoReflect.Descriptor instead.
 func (*ActorSeedReceipt) Descriptor() ([]byte, []int) {
-	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{565}
+	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{563}
 }
 
 func (x *ActorSeedReceipt) GetRecord() *ActorSentRecord {
@@ -49055,7 +48919,7 @@ type ActorHeldIdentity struct {
 
 func (x *ActorHeldIdentity) Reset() {
 	*x = ActorHeldIdentity{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[566]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[564]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -49067,7 +48931,7 @@ func (x *ActorHeldIdentity) String() string {
 func (*ActorHeldIdentity) ProtoMessage() {}
 
 func (x *ActorHeldIdentity) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[566]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[564]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -49080,7 +48944,7 @@ func (x *ActorHeldIdentity) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ActorHeldIdentity.ProtoReflect.Descriptor instead.
 func (*ActorHeldIdentity) Descriptor() ([]byte, []int) {
-	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{566}
+	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{564}
 }
 
 func (x *ActorHeldIdentity) GetProducerId() int64 {
@@ -49110,7 +48974,7 @@ type ActorBeginReceipt struct {
 
 func (x *ActorBeginReceipt) Reset() {
 	*x = ActorBeginReceipt{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[567]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[565]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -49122,7 +48986,7 @@ func (x *ActorBeginReceipt) String() string {
 func (*ActorBeginReceipt) ProtoMessage() {}
 
 func (x *ActorBeginReceipt) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[567]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[565]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -49135,7 +48999,7 @@ func (x *ActorBeginReceipt) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ActorBeginReceipt.ProtoReflect.Descriptor instead.
 func (*ActorBeginReceipt) Descriptor() ([]byte, []int) {
-	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{567}
+	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{565}
 }
 
 func (x *ActorBeginReceipt) GetActor() string {
@@ -49173,7 +49037,7 @@ type ActorEndReceipt struct {
 
 func (x *ActorEndReceipt) Reset() {
 	*x = ActorEndReceipt{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[568]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[566]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -49185,7 +49049,7 @@ func (x *ActorEndReceipt) String() string {
 func (*ActorEndReceipt) ProtoMessage() {}
 
 func (x *ActorEndReceipt) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[568]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[566]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -49198,7 +49062,7 @@ func (x *ActorEndReceipt) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ActorEndReceipt.ProtoReflect.Descriptor instead.
 func (*ActorEndReceipt) Descriptor() ([]byte, []int) {
-	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{568}
+	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{566}
 }
 
 func (x *ActorEndReceipt) GetActor() string {
@@ -49242,7 +49106,7 @@ type ActorAbandonReceipt struct {
 
 func (x *ActorAbandonReceipt) Reset() {
 	*x = ActorAbandonReceipt{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[569]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[567]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -49254,7 +49118,7 @@ func (x *ActorAbandonReceipt) String() string {
 func (*ActorAbandonReceipt) ProtoMessage() {}
 
 func (x *ActorAbandonReceipt) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[569]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[567]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -49267,7 +49131,7 @@ func (x *ActorAbandonReceipt) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ActorAbandonReceipt.ProtoReflect.Descriptor instead.
 func (*ActorAbandonReceipt) Descriptor() ([]byte, []int) {
-	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{569}
+	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{567}
 }
 
 func (x *ActorAbandonReceipt) GetActor() string {
@@ -49307,7 +49171,7 @@ type ActorSentRecord struct {
 
 func (x *ActorSentRecord) Reset() {
 	*x = ActorSentRecord{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[570]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[568]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -49319,7 +49183,7 @@ func (x *ActorSentRecord) String() string {
 func (*ActorSentRecord) ProtoMessage() {}
 
 func (x *ActorSentRecord) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[570]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[568]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -49332,7 +49196,7 @@ func (x *ActorSentRecord) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ActorSentRecord.ProtoReflect.Descriptor instead.
 func (*ActorSentRecord) Descriptor() ([]byte, []int) {
-	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{570}
+	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{568}
 }
 
 func (x *ActorSentRecord) GetTopic() string {
@@ -49395,7 +49259,7 @@ type ActorWireObservation struct {
 
 func (x *ActorWireObservation) Reset() {
 	*x = ActorWireObservation{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[571]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[569]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -49407,7 +49271,7 @@ func (x *ActorWireObservation) String() string {
 func (*ActorWireObservation) ProtoMessage() {}
 
 func (x *ActorWireObservation) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[571]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[569]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -49420,7 +49284,7 @@ func (x *ActorWireObservation) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ActorWireObservation.ProtoReflect.Descriptor instead.
 func (*ActorWireObservation) Descriptor() ([]byte, []int) {
-	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{571}
+	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{569}
 }
 
 func (x *ActorWireObservation) GetAction() *ActionRef {
@@ -49480,7 +49344,7 @@ type ActorWireAssertion struct {
 
 func (x *ActorWireAssertion) Reset() {
 	*x = ActorWireAssertion{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[572]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[570]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -49492,7 +49356,7 @@ func (x *ActorWireAssertion) String() string {
 func (*ActorWireAssertion) ProtoMessage() {}
 
 func (x *ActorWireAssertion) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[572]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[570]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -49505,7 +49369,7 @@ func (x *ActorWireAssertion) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ActorWireAssertion.ProtoReflect.Descriptor instead.
 func (*ActorWireAssertion) Descriptor() ([]byte, []int) {
-	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{572}
+	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{570}
 }
 
 func (x *ActorWireAssertion) GetResponses() []*ActorWireExpectation {
@@ -49534,7 +49398,7 @@ type ActorWireDistinctIdentity struct {
 
 func (x *ActorWireDistinctIdentity) Reset() {
 	*x = ActorWireDistinctIdentity{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[573]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[571]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -49546,7 +49410,7 @@ func (x *ActorWireDistinctIdentity) String() string {
 func (*ActorWireDistinctIdentity) ProtoMessage() {}
 
 func (x *ActorWireDistinctIdentity) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[573]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[571]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -49559,7 +49423,7 @@ func (x *ActorWireDistinctIdentity) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ActorWireDistinctIdentity.ProtoReflect.Descriptor instead.
 func (*ActorWireDistinctIdentity) Descriptor() ([]byte, []int) {
-	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{573}
+	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{571}
 }
 
 func (x *ActorWireDistinctIdentity) GetLater() *ActionRef {
@@ -49589,7 +49453,7 @@ type ActorWireExpectation struct {
 
 func (x *ActorWireExpectation) Reset() {
 	*x = ActorWireExpectation{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[574]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[572]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -49601,7 +49465,7 @@ func (x *ActorWireExpectation) String() string {
 func (*ActorWireExpectation) ProtoMessage() {}
 
 func (x *ActorWireExpectation) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[574]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[572]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -49614,7 +49478,7 @@ func (x *ActorWireExpectation) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ActorWireExpectation.ProtoReflect.Descriptor instead.
 func (*ActorWireExpectation) Descriptor() ([]byte, []int) {
-	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{574}
+	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{572}
 }
 
 func (x *ActorWireExpectation) GetAction() *ActionRef {
@@ -49664,7 +49528,7 @@ type ActionAnswerAssertion struct {
 
 func (x *ActionAnswerAssertion) Reset() {
 	*x = ActionAnswerAssertion{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[575]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[573]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -49676,7 +49540,7 @@ func (x *ActionAnswerAssertion) String() string {
 func (*ActionAnswerAssertion) ProtoMessage() {}
 
 func (x *ActionAnswerAssertion) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[575]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[573]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -49689,7 +49553,7 @@ func (x *ActionAnswerAssertion) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ActionAnswerAssertion.ProtoReflect.Descriptor instead.
 func (*ActionAnswerAssertion) Descriptor() ([]byte, []int) {
-	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{575}
+	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{573}
 }
 
 func (x *ActionAnswerAssertion) GetAnswers() []*ActionAnswer {
@@ -49717,7 +49581,6 @@ type ActionAnswer struct {
 	//	*ActionAnswer_ProduceAttempt
 	//	*ActionAnswer_BatchProduce
 	//	*ActionAnswer_ObservedOnly
-	//	*ActionAnswer_AllAcknowledged
 	//	*ActionAnswer_NoCompletion
 	//	*ActionAnswer_OffsetStaged
 	//	*ActionAnswer_PipelineQuiet
@@ -49740,7 +49603,7 @@ type ActionAnswer struct {
 
 func (x *ActionAnswer) Reset() {
 	*x = ActionAnswer{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[576]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[574]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -49752,7 +49615,7 @@ func (x *ActionAnswer) String() string {
 func (*ActionAnswer) ProtoMessage() {}
 
 func (x *ActionAnswer) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[576]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[574]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -49765,7 +49628,7 @@ func (x *ActionAnswer) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ActionAnswer.ProtoReflect.Descriptor instead.
 func (*ActionAnswer) Descriptor() ([]byte, []int) {
-	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{576}
+	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{574}
 }
 
 func (x *ActionAnswer) GetAction() *ActionRef {
@@ -49894,15 +49757,6 @@ func (x *ActionAnswer) GetObservedOnly() *ObservedOnlyAnswer {
 	if x != nil {
 		if x, ok := x.Answer.(*ActionAnswer_ObservedOnly); ok {
 			return x.ObservedOnly
-		}
-	}
-	return nil
-}
-
-func (x *ActionAnswer) GetAllAcknowledged() *ActionOutcomeAnswer {
-	if x != nil {
-		if x, ok := x.Answer.(*ActionAnswer_AllAcknowledged); ok {
-			return x.AllAcknowledged
 		}
 	}
 	return nil
@@ -50101,10 +49955,6 @@ type ActionAnswer_ObservedOnly struct {
 	ObservedOnly *ObservedOnlyAnswer `protobuf:"bytes,14,opt,name=observed_only,json=observedOnly,proto3,oneof"`
 }
 
-type ActionAnswer_AllAcknowledged struct {
-	AllAcknowledged *ActionOutcomeAnswer `protobuf:"bytes,15,opt,name=all_acknowledged,json=allAcknowledged,proto3,oneof"` // AwaitAcks: every drained callback was an acknowledgment without error
-}
-
 type ActionAnswer_NoCompletion struct {
 	NoCompletion *ActionOutcomeAnswer `protobuf:"bytes,16,opt,name=no_completion,json=noCompletion,proto3,oneof"` // NoAcks: no send completed during the interval
 }
@@ -50191,8 +50041,6 @@ func (*ActionAnswer_BatchProduce) isActionAnswer_Answer() {}
 
 func (*ActionAnswer_ObservedOnly) isActionAnswer_Answer() {}
 
-func (*ActionAnswer_AllAcknowledged) isActionAnswer_Answer() {}
-
 func (*ActionAnswer_NoCompletion) isActionAnswer_Answer() {}
 
 func (*ActionAnswer_OffsetStaged) isActionAnswer_Answer() {}
@@ -50245,7 +50093,7 @@ type PolledAnswer struct {
 
 func (x *PolledAnswer) Reset() {
 	*x = PolledAnswer{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[577]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[575]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -50257,7 +50105,7 @@ func (x *PolledAnswer) String() string {
 func (*PolledAnswer) ProtoMessage() {}
 
 func (x *PolledAnswer) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[577]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[575]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -50270,7 +50118,7 @@ func (x *PolledAnswer) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PolledAnswer.ProtoReflect.Descriptor instead.
 func (*PolledAnswer) Descriptor() ([]byte, []int) {
-	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{577}
+	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{575}
 }
 
 func (x *PolledAnswer) GetDelivery() isPolledAnswer_Delivery {
@@ -50435,7 +50283,7 @@ type PolledRecords struct {
 
 func (x *PolledRecords) Reset() {
 	*x = PolledRecords{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[578]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[576]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -50447,7 +50295,7 @@ func (x *PolledRecords) String() string {
 func (*PolledRecords) ProtoMessage() {}
 
 func (x *PolledRecords) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[578]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[576]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -50460,7 +50308,7 @@ func (x *PolledRecords) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PolledRecords.ProtoReflect.Descriptor instead.
 func (*PolledRecords) Descriptor() ([]byte, []int) {
-	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{578}
+	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{576}
 }
 
 func (x *PolledRecords) GetRecords() []*DirectOffsetValue {
@@ -50481,7 +50329,7 @@ type TopicDeliveryAnswer struct {
 
 func (x *TopicDeliveryAnswer) Reset() {
 	*x = TopicDeliveryAnswer{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[579]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[577]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -50493,7 +50341,7 @@ func (x *TopicDeliveryAnswer) String() string {
 func (*TopicDeliveryAnswer) ProtoMessage() {}
 
 func (x *TopicDeliveryAnswer) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[579]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[577]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -50506,7 +50354,7 @@ func (x *TopicDeliveryAnswer) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TopicDeliveryAnswer.ProtoReflect.Descriptor instead.
 func (*TopicDeliveryAnswer) Descriptor() ([]byte, []int) {
-	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{579}
+	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{577}
 }
 
 func (x *TopicDeliveryAnswer) GetRecords() []*TopicOffsetValue {
@@ -50534,7 +50382,7 @@ type ValuesReceivedAnswer struct {
 
 func (x *ValuesReceivedAnswer) Reset() {
 	*x = ValuesReceivedAnswer{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[580]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[578]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -50546,7 +50394,7 @@ func (x *ValuesReceivedAnswer) String() string {
 func (*ValuesReceivedAnswer) ProtoMessage() {}
 
 func (x *ValuesReceivedAnswer) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[580]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[578]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -50559,7 +50407,7 @@ func (x *ValuesReceivedAnswer) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ValuesReceivedAnswer.ProtoReflect.Descriptor instead.
 func (*ValuesReceivedAnswer) Descriptor() ([]byte, []int) {
-	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{580}
+	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{578}
 }
 
 func (x *ValuesReceivedAnswer) GetValues() []string {
@@ -50586,7 +50434,7 @@ type RevocationsAnswer struct {
 
 func (x *RevocationsAnswer) Reset() {
 	*x = RevocationsAnswer{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[581]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[579]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -50598,7 +50446,7 @@ func (x *RevocationsAnswer) String() string {
 func (*RevocationsAnswer) ProtoMessage() {}
 
 func (x *RevocationsAnswer) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[581]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[579]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -50611,7 +50459,7 @@ func (x *RevocationsAnswer) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RevocationsAnswer.ProtoReflect.Descriptor instead.
 func (*RevocationsAnswer) Descriptor() ([]byte, []int) {
-	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{581}
+	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{579}
 }
 
 func (x *RevocationsAnswer) GetEvents() []*ActorRevocation {
@@ -50632,7 +50480,7 @@ type AssignmentSharesAnswer struct {
 
 func (x *AssignmentSharesAnswer) Reset() {
 	*x = AssignmentSharesAnswer{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[582]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[580]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -50644,7 +50492,7 @@ func (x *AssignmentSharesAnswer) String() string {
 func (*AssignmentSharesAnswer) ProtoMessage() {}
 
 func (x *AssignmentSharesAnswer) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[582]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[580]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -50657,7 +50505,7 @@ func (x *AssignmentSharesAnswer) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AssignmentSharesAnswer.ProtoReflect.Descriptor instead.
 func (*AssignmentSharesAnswer) Descriptor() ([]byte, []int) {
-	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{582}
+	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{580}
 }
 
 func (x *AssignmentSharesAnswer) GetShares() []*ActorAssignment {
@@ -50683,7 +50531,7 @@ type ExternalValuesAnswer struct {
 
 func (x *ExternalValuesAnswer) Reset() {
 	*x = ExternalValuesAnswer{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[583]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[581]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -50695,7 +50543,7 @@ func (x *ExternalValuesAnswer) String() string {
 func (*ExternalValuesAnswer) ProtoMessage() {}
 
 func (x *ExternalValuesAnswer) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[583]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[581]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -50708,7 +50556,7 @@ func (x *ExternalValuesAnswer) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ExternalValuesAnswer.ProtoReflect.Descriptor instead.
 func (*ExternalValuesAnswer) Descriptor() ([]byte, []int) {
-	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{583}
+	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{581}
 }
 
 func (x *ExternalValuesAnswer) GetValues() []string {
@@ -50727,7 +50575,7 @@ type ProcessedInputAnswer struct {
 
 func (x *ProcessedInputAnswer) Reset() {
 	*x = ProcessedInputAnswer{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[584]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[582]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -50739,7 +50587,7 @@ func (x *ProcessedInputAnswer) String() string {
 func (*ProcessedInputAnswer) ProtoMessage() {}
 
 func (x *ProcessedInputAnswer) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[584]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[582]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -50752,7 +50600,7 @@ func (x *ProcessedInputAnswer) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ProcessedInputAnswer.ProtoReflect.Descriptor instead.
 func (*ProcessedInputAnswer) Descriptor() ([]byte, []int) {
-	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{584}
+	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{582}
 }
 
 func (x *ProcessedInputAnswer) GetInput() string {
@@ -50771,7 +50619,7 @@ type ActionOutcomeAnswer struct {
 
 func (x *ActionOutcomeAnswer) Reset() {
 	*x = ActionOutcomeAnswer{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[585]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[583]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -50783,7 +50631,7 @@ func (x *ActionOutcomeAnswer) String() string {
 func (*ActionOutcomeAnswer) ProtoMessage() {}
 
 func (x *ActionOutcomeAnswer) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[585]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[583]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -50796,7 +50644,7 @@ func (x *ActionOutcomeAnswer) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ActionOutcomeAnswer.ProtoReflect.Descriptor instead.
 func (*ActionOutcomeAnswer) Descriptor() ([]byte, []int) {
-	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{585}
+	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{583}
 }
 
 type FeatureLevelAnswer struct {
@@ -50808,7 +50656,7 @@ type FeatureLevelAnswer struct {
 
 func (x *FeatureLevelAnswer) Reset() {
 	*x = FeatureLevelAnswer{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[586]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[584]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -50820,7 +50668,7 @@ func (x *FeatureLevelAnswer) String() string {
 func (*FeatureLevelAnswer) ProtoMessage() {}
 
 func (x *FeatureLevelAnswer) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[586]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[584]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -50833,7 +50681,7 @@ func (x *FeatureLevelAnswer) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FeatureLevelAnswer.ProtoReflect.Descriptor instead.
 func (*FeatureLevelAnswer) Descriptor() ([]byte, []int) {
-	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{586}
+	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{584}
 }
 
 func (x *FeatureLevelAnswer) GetLevel() uint32 {
@@ -50853,7 +50701,7 @@ type ResolutionAbortAnswer struct {
 
 func (x *ResolutionAbortAnswer) Reset() {
 	*x = ResolutionAbortAnswer{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[587]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[585]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -50865,7 +50713,7 @@ func (x *ResolutionAbortAnswer) String() string {
 func (*ResolutionAbortAnswer) ProtoMessage() {}
 
 func (x *ResolutionAbortAnswer) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[587]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[585]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -50878,7 +50726,7 @@ func (x *ResolutionAbortAnswer) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ResolutionAbortAnswer.ProtoReflect.Descriptor instead.
 func (*ResolutionAbortAnswer) Descriptor() ([]byte, []int) {
-	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{587}
+	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{585}
 }
 
 func (x *ResolutionAbortAnswer) GetMustAbortCleanly() bool {
@@ -50898,7 +50746,7 @@ type KeyedDestinationsAnswer struct {
 
 func (x *KeyedDestinationsAnswer) Reset() {
 	*x = KeyedDestinationsAnswer{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[588]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[586]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -50910,7 +50758,7 @@ func (x *KeyedDestinationsAnswer) String() string {
 func (*KeyedDestinationsAnswer) ProtoMessage() {}
 
 func (x *KeyedDestinationsAnswer) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[588]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[586]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -50923,7 +50771,7 @@ func (x *KeyedDestinationsAnswer) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use KeyedDestinationsAnswer.ProtoReflect.Descriptor instead.
 func (*KeyedDestinationsAnswer) Descriptor() ([]byte, []int) {
-	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{588}
+	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{586}
 }
 
 func (x *KeyedDestinationsAnswer) GetPartitions() []uint32 {
@@ -50945,7 +50793,7 @@ type TimedProduceAnswer struct {
 
 func (x *TimedProduceAnswer) Reset() {
 	*x = TimedProduceAnswer{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[589]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[587]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -50957,7 +50805,7 @@ func (x *TimedProduceAnswer) String() string {
 func (*TimedProduceAnswer) ProtoMessage() {}
 
 func (x *TimedProduceAnswer) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[589]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[587]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -50970,7 +50818,7 @@ func (x *TimedProduceAnswer) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TimedProduceAnswer.ProtoReflect.Descriptor instead.
 func (*TimedProduceAnswer) Descriptor() ([]byte, []int) {
-	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{589}
+	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{587}
 }
 
 func (x *TimedProduceAnswer) GetMinimumMillis() uint32 {
@@ -51005,7 +50853,7 @@ type StableOffsetAnswer struct {
 
 func (x *StableOffsetAnswer) Reset() {
 	*x = StableOffsetAnswer{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[590]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[588]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -51017,7 +50865,7 @@ func (x *StableOffsetAnswer) String() string {
 func (*StableOffsetAnswer) ProtoMessage() {}
 
 func (x *StableOffsetAnswer) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[590]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[588]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -51030,7 +50878,7 @@ func (x *StableOffsetAnswer) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StableOffsetAnswer.ProtoReflect.Descriptor instead.
 func (*StableOffsetAnswer) Descriptor() ([]byte, []int) {
-	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{590}
+	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{588}
 }
 
 func (x *StableOffsetAnswer) GetPartitionError() int32 {
@@ -51055,7 +50903,7 @@ type ObservedOnlyAnswer struct {
 
 func (x *ObservedOnlyAnswer) Reset() {
 	*x = ObservedOnlyAnswer{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[591]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[589]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -51067,7 +50915,7 @@ func (x *ObservedOnlyAnswer) String() string {
 func (*ObservedOnlyAnswer) ProtoMessage() {}
 
 func (x *ObservedOnlyAnswer) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[591]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[589]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -51080,7 +50928,7 @@ func (x *ObservedOnlyAnswer) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ObservedOnlyAnswer.ProtoReflect.Descriptor instead.
 func (*ObservedOnlyAnswer) Descriptor() ([]byte, []int) {
-	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{591}
+	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{589}
 }
 
 type OffsetFetchAnswer struct {
@@ -51093,7 +50941,7 @@ type OffsetFetchAnswer struct {
 
 func (x *OffsetFetchAnswer) Reset() {
 	*x = OffsetFetchAnswer{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[592]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[590]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -51105,7 +50953,7 @@ func (x *OffsetFetchAnswer) String() string {
 func (*OffsetFetchAnswer) ProtoMessage() {}
 
 func (x *OffsetFetchAnswer) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[592]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[590]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -51118,7 +50966,7 @@ func (x *OffsetFetchAnswer) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use OffsetFetchAnswer.ProtoReflect.Descriptor instead.
 func (*OffsetFetchAnswer) Descriptor() ([]byte, []int) {
-	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{592}
+	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{590}
 }
 
 func (x *OffsetFetchAnswer) GetError() int32 {
@@ -51146,7 +50994,7 @@ type CommitAttemptAnswer struct {
 
 func (x *CommitAttemptAnswer) Reset() {
 	*x = CommitAttemptAnswer{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[593]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[591]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -51158,7 +51006,7 @@ func (x *CommitAttemptAnswer) String() string {
 func (*CommitAttemptAnswer) ProtoMessage() {}
 
 func (x *CommitAttemptAnswer) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[593]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[591]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -51171,7 +51019,7 @@ func (x *CommitAttemptAnswer) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CommitAttemptAnswer.ProtoReflect.Descriptor instead.
 func (*CommitAttemptAnswer) Descriptor() ([]byte, []int) {
-	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{593}
+	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{591}
 }
 
 func (x *CommitAttemptAnswer) GetResult() CommitResult {
@@ -51199,7 +51047,7 @@ type ConsumerErrorsAnswer struct {
 
 func (x *ConsumerErrorsAnswer) Reset() {
 	*x = ConsumerErrorsAnswer{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[594]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[592]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -51211,7 +51059,7 @@ func (x *ConsumerErrorsAnswer) String() string {
 func (*ConsumerErrorsAnswer) ProtoMessage() {}
 
 func (x *ConsumerErrorsAnswer) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[594]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[592]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -51224,7 +51072,7 @@ func (x *ConsumerErrorsAnswer) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ConsumerErrorsAnswer.ProtoReflect.Descriptor instead.
 func (*ConsumerErrorsAnswer) Descriptor() ([]byte, []int) {
-	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{594}
+	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{592}
 }
 
 func (x *ConsumerErrorsAnswer) GetError() int32 {
@@ -51251,7 +51099,7 @@ type ThrottleAnswer struct {
 
 func (x *ThrottleAnswer) Reset() {
 	*x = ThrottleAnswer{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[595]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[593]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -51263,7 +51111,7 @@ func (x *ThrottleAnswer) String() string {
 func (*ThrottleAnswer) ProtoMessage() {}
 
 func (x *ThrottleAnswer) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[595]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[593]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -51276,7 +51124,7 @@ func (x *ThrottleAnswer) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ThrottleAnswer.ProtoReflect.Descriptor instead.
 func (*ThrottleAnswer) Descriptor() ([]byte, []int) {
-	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{595}
+	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{593}
 }
 
 func (x *ThrottleAnswer) GetMillis() int32 {
@@ -51297,7 +51145,7 @@ type TopicVerdictAnswer struct {
 
 func (x *TopicVerdictAnswer) Reset() {
 	*x = TopicVerdictAnswer{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[596]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[594]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -51309,7 +51157,7 @@ func (x *TopicVerdictAnswer) String() string {
 func (*TopicVerdictAnswer) ProtoMessage() {}
 
 func (x *TopicVerdictAnswer) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[596]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[594]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -51322,7 +51170,7 @@ func (x *TopicVerdictAnswer) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TopicVerdictAnswer.ProtoReflect.Descriptor instead.
 func (*TopicVerdictAnswer) Descriptor() ([]byte, []int) {
-	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{596}
+	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{594}
 }
 
 func (x *TopicVerdictAnswer) GetTopic() string {
@@ -51355,7 +51203,7 @@ type TopicVerdictsAnswer struct {
 
 func (x *TopicVerdictsAnswer) Reset() {
 	*x = TopicVerdictsAnswer{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[597]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[595]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -51367,7 +51215,7 @@ func (x *TopicVerdictsAnswer) String() string {
 func (*TopicVerdictsAnswer) ProtoMessage() {}
 
 func (x *TopicVerdictsAnswer) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[597]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[595]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -51380,7 +51228,7 @@ func (x *TopicVerdictsAnswer) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TopicVerdictsAnswer.ProtoReflect.Descriptor instead.
 func (*TopicVerdictsAnswer) Descriptor() ([]byte, []int) {
-	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{597}
+	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{595}
 }
 
 func (x *TopicVerdictsAnswer) GetVerdicts() []*TopicVerdictAnswer {
@@ -51401,7 +51249,7 @@ type MetadataAnswer struct {
 
 func (x *MetadataAnswer) Reset() {
 	*x = MetadataAnswer{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[598]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[596]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -51413,7 +51261,7 @@ func (x *MetadataAnswer) String() string {
 func (*MetadataAnswer) ProtoMessage() {}
 
 func (x *MetadataAnswer) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[598]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[596]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -51426,7 +51274,7 @@ func (x *MetadataAnswer) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use MetadataAnswer.ProtoReflect.Descriptor instead.
 func (*MetadataAnswer) Descriptor() ([]byte, []int) {
-	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{598}
+	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{596}
 }
 
 func (x *MetadataAnswer) GetTopicError() int32 {
@@ -51460,7 +51308,7 @@ type ProduceAttemptAnswer struct {
 
 func (x *ProduceAttemptAnswer) Reset() {
 	*x = ProduceAttemptAnswer{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[599]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[597]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -51472,7 +51320,7 @@ func (x *ProduceAttemptAnswer) String() string {
 func (*ProduceAttemptAnswer) ProtoMessage() {}
 
 func (x *ProduceAttemptAnswer) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[599]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[597]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -51485,7 +51333,7 @@ func (x *ProduceAttemptAnswer) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ProduceAttemptAnswer.ProtoReflect.Descriptor instead.
 func (*ProduceAttemptAnswer) Descriptor() ([]byte, []int) {
-	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{599}
+	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{597}
 }
 
 func (x *ProduceAttemptAnswer) GetOutcome() ProducerAttemptOutcome {
@@ -51512,7 +51360,7 @@ type BatchProduceEntityAnswer struct {
 
 func (x *BatchProduceEntityAnswer) Reset() {
 	*x = BatchProduceEntityAnswer{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[600]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[598]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -51524,7 +51372,7 @@ func (x *BatchProduceEntityAnswer) String() string {
 func (*BatchProduceEntityAnswer) ProtoMessage() {}
 
 func (x *BatchProduceEntityAnswer) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[600]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[598]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -51537,7 +51385,7 @@ func (x *BatchProduceEntityAnswer) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BatchProduceEntityAnswer.ProtoReflect.Descriptor instead.
 func (*BatchProduceEntityAnswer) Descriptor() ([]byte, []int) {
-	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{600}
+	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{598}
 }
 
 func (x *BatchProduceEntityAnswer) GetEntity() *TopicPartitionRef {
@@ -51563,7 +51411,7 @@ type BatchProduceAnswer struct {
 
 func (x *BatchProduceAnswer) Reset() {
 	*x = BatchProduceAnswer{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[601]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[599]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -51575,7 +51423,7 @@ func (x *BatchProduceAnswer) String() string {
 func (*BatchProduceAnswer) ProtoMessage() {}
 
 func (x *BatchProduceAnswer) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[601]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[599]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -51588,7 +51436,7 @@ func (x *BatchProduceAnswer) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BatchProduceAnswer.ProtoReflect.Descriptor instead.
 func (*BatchProduceAnswer) Descriptor() ([]byte, []int) {
-	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{601}
+	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{599}
 }
 
 func (x *BatchProduceAnswer) GetEntities() []*BatchProduceEntityAnswer {
@@ -51614,7 +51462,7 @@ type ActorReadObservation struct {
 
 func (x *ActorReadObservation) Reset() {
 	*x = ActorReadObservation{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[602]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[600]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -51626,7 +51474,7 @@ func (x *ActorReadObservation) String() string {
 func (*ActorReadObservation) ProtoMessage() {}
 
 func (x *ActorReadObservation) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[602]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[600]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -51639,7 +51487,7 @@ func (x *ActorReadObservation) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ActorReadObservation.ProtoReflect.Descriptor instead.
 func (*ActorReadObservation) Descriptor() ([]byte, []int) {
-	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{602}
+	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{600}
 }
 
 func (x *ActorReadObservation) GetAction() *ActionRef {
@@ -51691,7 +51539,7 @@ type ActorObservedRecord struct {
 
 func (x *ActorObservedRecord) Reset() {
 	*x = ActorObservedRecord{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[603]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[601]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -51703,7 +51551,7 @@ func (x *ActorObservedRecord) String() string {
 func (*ActorObservedRecord) ProtoMessage() {}
 
 func (x *ActorObservedRecord) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[603]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[601]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -51716,7 +51564,7 @@ func (x *ActorObservedRecord) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ActorObservedRecord.ProtoReflect.Descriptor instead.
 func (*ActorObservedRecord) Descriptor() ([]byte, []int) {
-	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{603}
+	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{601}
 }
 
 func (x *ActorObservedRecord) GetTopic() string {
@@ -51768,7 +51616,7 @@ type ActorReadAssertion struct {
 
 func (x *ActorReadAssertion) Reset() {
 	*x = ActorReadAssertion{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[604]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[602]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -51780,7 +51628,7 @@ func (x *ActorReadAssertion) String() string {
 func (*ActorReadAssertion) ProtoMessage() {}
 
 func (x *ActorReadAssertion) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[604]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[602]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -51793,7 +51641,7 @@ func (x *ActorReadAssertion) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ActorReadAssertion.ProtoReflect.Descriptor instead.
 func (*ActorReadAssertion) Descriptor() ([]byte, []int) {
-	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{604}
+	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{602}
 }
 
 func (x *ActorReadAssertion) GetReads() []*ActorReadExpectation {
@@ -51824,7 +51672,7 @@ type ActorReadExpectation struct {
 
 func (x *ActorReadExpectation) Reset() {
 	*x = ActorReadExpectation{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[605]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[603]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -51836,7 +51684,7 @@ func (x *ActorReadExpectation) String() string {
 func (*ActorReadExpectation) ProtoMessage() {}
 
 func (x *ActorReadExpectation) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[605]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[603]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -51849,7 +51697,7 @@ func (x *ActorReadExpectation) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ActorReadExpectation.ProtoReflect.Descriptor instead.
 func (*ActorReadExpectation) Descriptor() ([]byte, []int) {
-	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{605}
+	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{603}
 }
 
 func (x *ActorReadExpectation) GetAction() *ActionRef {
@@ -51924,7 +51772,7 @@ type ClientOperationAssertion struct {
 
 func (x *ClientOperationAssertion) Reset() {
 	*x = ClientOperationAssertion{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[606]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[604]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -51936,7 +51784,7 @@ func (x *ClientOperationAssertion) String() string {
 func (*ClientOperationAssertion) ProtoMessage() {}
 
 func (x *ClientOperationAssertion) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[606]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[604]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -51949,7 +51797,7 @@ func (x *ClientOperationAssertion) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ClientOperationAssertion.ProtoReflect.Descriptor instead.
 func (*ClientOperationAssertion) Descriptor() ([]byte, []int) {
-	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{606}
+	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{604}
 }
 
 func (x *ClientOperationAssertion) GetOperations() []*ClientOperationExpectation {
@@ -51969,7 +51817,7 @@ type ClientOperationExpectation struct {
 
 func (x *ClientOperationExpectation) Reset() {
 	*x = ClientOperationExpectation{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[607]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[605]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -51981,7 +51829,7 @@ func (x *ClientOperationExpectation) String() string {
 func (*ClientOperationExpectation) ProtoMessage() {}
 
 func (x *ClientOperationExpectation) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[607]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[605]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -51994,7 +51842,7 @@ func (x *ClientOperationExpectation) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ClientOperationExpectation.ProtoReflect.Descriptor instead.
 func (*ClientOperationExpectation) Descriptor() ([]byte, []int) {
-	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{607}
+	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{605}
 }
 
 func (x *ClientOperationExpectation) GetAction() *ActionRef {
@@ -52021,7 +51869,7 @@ type ActorTopicPrefix struct {
 
 func (x *ActorTopicPrefix) Reset() {
 	*x = ActorTopicPrefix{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[608]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[606]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -52033,7 +51881,7 @@ func (x *ActorTopicPrefix) String() string {
 func (*ActorTopicPrefix) ProtoMessage() {}
 
 func (x *ActorTopicPrefix) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[608]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[606]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -52046,7 +51894,7 @@ func (x *ActorTopicPrefix) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ActorTopicPrefix.ProtoReflect.Descriptor instead.
 func (*ActorTopicPrefix) Descriptor() ([]byte, []int) {
-	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{608}
+	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{606}
 }
 
 func (x *ActorTopicPrefix) GetTopic() string {
@@ -52085,7 +51933,7 @@ type SignalRunRequest struct {
 
 func (x *SignalRunRequest) Reset() {
 	*x = SignalRunRequest{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[609]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[607]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -52097,7 +51945,7 @@ func (x *SignalRunRequest) String() string {
 func (*SignalRunRequest) ProtoMessage() {}
 
 func (x *SignalRunRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[609]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[607]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -52110,7 +51958,7 @@ func (x *SignalRunRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SignalRunRequest.ProtoReflect.Descriptor instead.
 func (*SignalRunRequest) Descriptor() ([]byte, []int) {
-	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{609}
+	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{607}
 }
 
 func (x *SignalRunRequest) GetRunId() string {
@@ -52231,7 +52079,7 @@ type BarrierSignal struct {
 
 func (x *BarrierSignal) Reset() {
 	*x = BarrierSignal{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[610]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[608]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -52243,7 +52091,7 @@ func (x *BarrierSignal) String() string {
 func (*BarrierSignal) ProtoMessage() {}
 
 func (x *BarrierSignal) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[610]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[608]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -52256,7 +52104,7 @@ func (x *BarrierSignal) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BarrierSignal.ProtoReflect.Descriptor instead.
 func (*BarrierSignal) Descriptor() ([]byte, []int) {
-	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{610}
+	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{608}
 }
 
 func (x *BarrierSignal) GetName() string {
@@ -52284,7 +52132,7 @@ type CheckpointArrival struct {
 
 func (x *CheckpointArrival) Reset() {
 	*x = CheckpointArrival{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[611]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[609]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -52296,7 +52144,7 @@ func (x *CheckpointArrival) String() string {
 func (*CheckpointArrival) ProtoMessage() {}
 
 func (x *CheckpointArrival) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[611]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[609]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -52309,7 +52157,7 @@ func (x *CheckpointArrival) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CheckpointArrival.ProtoReflect.Descriptor instead.
 func (*CheckpointArrival) Descriptor() ([]byte, []int) {
-	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{611}
+	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{609}
 }
 
 func (x *CheckpointArrival) GetName() string {
@@ -52345,7 +52193,7 @@ type LegacyCompletion struct {
 
 func (x *LegacyCompletion) Reset() {
 	*x = LegacyCompletion{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[612]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[610]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -52357,7 +52205,7 @@ func (x *LegacyCompletion) String() string {
 func (*LegacyCompletion) ProtoMessage() {}
 
 func (x *LegacyCompletion) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[612]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[610]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -52370,7 +52218,7 @@ func (x *LegacyCompletion) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use LegacyCompletion.ProtoReflect.Descriptor instead.
 func (*LegacyCompletion) Descriptor() ([]byte, []int) {
-	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{612}
+	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{610}
 }
 
 func (x *LegacyCompletion) GetReport() *WorkloadReport {
@@ -52390,7 +52238,7 @@ type ActorCompletion struct {
 
 func (x *ActorCompletion) Reset() {
 	*x = ActorCompletion{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[613]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[611]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -52402,7 +52250,7 @@ func (x *ActorCompletion) String() string {
 func (*ActorCompletion) ProtoMessage() {}
 
 func (x *ActorCompletion) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[613]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[611]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -52415,7 +52263,7 @@ func (x *ActorCompletion) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ActorCompletion.ProtoReflect.Descriptor instead.
 func (*ActorCompletion) Descriptor() ([]byte, []int) {
-	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{613}
+	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{611}
 }
 
 func (x *ActorCompletion) GetReport() *ActorCompletionReport {
@@ -52435,7 +52283,7 @@ type BareCompletion struct {
 
 func (x *BareCompletion) Reset() {
 	*x = BareCompletion{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[614]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[612]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -52447,7 +52295,7 @@ func (x *BareCompletion) String() string {
 func (*BareCompletion) ProtoMessage() {}
 
 func (x *BareCompletion) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[614]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[612]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -52460,7 +52308,7 @@ func (x *BareCompletion) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BareCompletion.ProtoReflect.Descriptor instead.
 func (*BareCompletion) Descriptor() ([]byte, []int) {
-	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{614}
+	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{612}
 }
 
 type SignalRunResponse struct {
@@ -52480,7 +52328,7 @@ type SignalRunResponse struct {
 
 func (x *SignalRunResponse) Reset() {
 	*x = SignalRunResponse{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[615]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[613]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -52492,7 +52340,7 @@ func (x *SignalRunResponse) String() string {
 func (*SignalRunResponse) ProtoMessage() {}
 
 func (x *SignalRunResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[615]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[613]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -52505,7 +52353,7 @@ func (x *SignalRunResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SignalRunResponse.ProtoReflect.Descriptor instead.
 func (*SignalRunResponse) Descriptor() ([]byte, []int) {
-	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{615}
+	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{613}
 }
 
 func (x *SignalRunResponse) GetRun() *Run {
@@ -52540,7 +52388,7 @@ type CancelRunRequest struct {
 
 func (x *CancelRunRequest) Reset() {
 	*x = CancelRunRequest{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[616]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[614]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -52552,7 +52400,7 @@ func (x *CancelRunRequest) String() string {
 func (*CancelRunRequest) ProtoMessage() {}
 
 func (x *CancelRunRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[616]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[614]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -52565,7 +52413,7 @@ func (x *CancelRunRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CancelRunRequest.ProtoReflect.Descriptor instead.
 func (*CancelRunRequest) Descriptor() ([]byte, []int) {
-	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{616}
+	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{614}
 }
 
 func (x *CancelRunRequest) GetRunId() string {
@@ -52631,7 +52479,7 @@ type Run struct {
 
 func (x *Run) Reset() {
 	*x = Run{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[617]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[615]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -52643,7 +52491,7 @@ func (x *Run) String() string {
 func (*Run) ProtoMessage() {}
 
 func (x *Run) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[617]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[615]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -52656,7 +52504,7 @@ func (x *Run) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Run.ProtoReflect.Descriptor instead.
 func (*Run) Descriptor() ([]byte, []int) {
-	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{617}
+	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{615}
 }
 
 func (x *Run) GetRunId() string {
@@ -52799,7 +52647,7 @@ type StepStatus struct {
 
 func (x *StepStatus) Reset() {
 	*x = StepStatus{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[618]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[616]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -52811,7 +52659,7 @@ func (x *StepStatus) String() string {
 func (*StepStatus) ProtoMessage() {}
 
 func (x *StepStatus) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[618]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[616]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -52824,7 +52672,7 @@ func (x *StepStatus) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StepStatus.ProtoReflect.Descriptor instead.
 func (*StepStatus) Descriptor() ([]byte, []int) {
-	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{618}
+	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{616}
 }
 
 func (x *StepStatus) GetPath() string {
@@ -52880,7 +52728,7 @@ type RunOutcome struct {
 
 func (x *RunOutcome) Reset() {
 	*x = RunOutcome{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[619]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[617]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -52892,7 +52740,7 @@ func (x *RunOutcome) String() string {
 func (*RunOutcome) ProtoMessage() {}
 
 func (x *RunOutcome) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[619]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[617]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -52905,7 +52753,7 @@ func (x *RunOutcome) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RunOutcome.ProtoReflect.Descriptor instead.
 func (*RunOutcome) Descriptor() ([]byte, []int) {
-	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{619}
+	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{617}
 }
 
 func (x *RunOutcome) GetKind() RunOutcomeKind {
@@ -52954,7 +52802,7 @@ type AssertionOutcome struct {
 
 func (x *AssertionOutcome) Reset() {
 	*x = AssertionOutcome{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[620]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[618]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -52966,7 +52814,7 @@ func (x *AssertionOutcome) String() string {
 func (*AssertionOutcome) ProtoMessage() {}
 
 func (x *AssertionOutcome) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[620]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[618]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -52979,7 +52827,7 @@ func (x *AssertionOutcome) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AssertionOutcome.ProtoReflect.Descriptor instead.
 func (*AssertionOutcome) Descriptor() ([]byte, []int) {
-	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{620}
+	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{618}
 }
 
 func (x *AssertionOutcome) GetName() string {
@@ -53033,7 +52881,7 @@ type ErrorDetail struct {
 
 func (x *ErrorDetail) Reset() {
 	*x = ErrorDetail{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[621]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[619]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -53045,7 +52893,7 @@ func (x *ErrorDetail) String() string {
 func (*ErrorDetail) ProtoMessage() {}
 
 func (x *ErrorDetail) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[621]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[619]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -53058,7 +52906,7 @@ func (x *ErrorDetail) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ErrorDetail.ProtoReflect.Descriptor instead.
 func (*ErrorDetail) Descriptor() ([]byte, []int) {
-	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{621}
+	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{619}
 }
 
 func (x *ErrorDetail) GetKind() ErrorKind {
@@ -53140,7 +52988,7 @@ type ReadRunEvidenceRequest struct {
 
 func (x *ReadRunEvidenceRequest) Reset() {
 	*x = ReadRunEvidenceRequest{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[622]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[620]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -53152,7 +53000,7 @@ func (x *ReadRunEvidenceRequest) String() string {
 func (*ReadRunEvidenceRequest) ProtoMessage() {}
 
 func (x *ReadRunEvidenceRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[622]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[620]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -53165,7 +53013,7 @@ func (x *ReadRunEvidenceRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ReadRunEvidenceRequest.ProtoReflect.Descriptor instead.
 func (*ReadRunEvidenceRequest) Descriptor() ([]byte, []int) {
-	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{622}
+	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{620}
 }
 
 func (x *ReadRunEvidenceRequest) GetRunId() string {
@@ -53213,7 +53061,7 @@ type NamedRunWitness struct {
 
 func (x *NamedRunWitness) Reset() {
 	*x = NamedRunWitness{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[623]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[621]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -53225,7 +53073,7 @@ func (x *NamedRunWitness) String() string {
 func (*NamedRunWitness) ProtoMessage() {}
 
 func (x *NamedRunWitness) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[623]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[621]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -53238,7 +53086,7 @@ func (x *NamedRunWitness) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use NamedRunWitness.ProtoReflect.Descriptor instead.
 func (*NamedRunWitness) Descriptor() ([]byte, []int) {
-	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{623}
+	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{621}
 }
 
 func (x *NamedRunWitness) GetName() string {
@@ -53270,7 +53118,7 @@ type RunEvidenceItem struct {
 
 func (x *RunEvidenceItem) Reset() {
 	*x = RunEvidenceItem{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[624]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[622]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -53282,7 +53130,7 @@ func (x *RunEvidenceItem) String() string {
 func (*RunEvidenceItem) ProtoMessage() {}
 
 func (x *RunEvidenceItem) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[624]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[622]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -53295,7 +53143,7 @@ func (x *RunEvidenceItem) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RunEvidenceItem.ProtoReflect.Descriptor instead.
 func (*RunEvidenceItem) Descriptor() ([]byte, []int) {
-	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{624}
+	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{622}
 }
 
 func (x *RunEvidenceItem) GetIndex() uint32 {
@@ -53389,7 +53237,7 @@ type RunEvidencePage struct {
 
 func (x *RunEvidencePage) Reset() {
 	*x = RunEvidencePage{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[625]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[623]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -53401,7 +53249,7 @@ func (x *RunEvidencePage) String() string {
 func (*RunEvidencePage) ProtoMessage() {}
 
 func (x *RunEvidencePage) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[625]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[623]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -53414,7 +53262,7 @@ func (x *RunEvidencePage) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RunEvidencePage.ProtoReflect.Descriptor instead.
 func (*RunEvidencePage) Descriptor() ([]byte, []int) {
-	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{625}
+	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{623}
 }
 
 func (x *RunEvidencePage) GetStatus() RunEvidenceStatus {
@@ -53504,7 +53352,7 @@ type ObservedEvent_ControllerMoved struct {
 
 func (x *ObservedEvent_ControllerMoved) Reset() {
 	*x = ObservedEvent_ControllerMoved{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[629]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[627]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -53516,7 +53364,7 @@ func (x *ObservedEvent_ControllerMoved) String() string {
 func (*ObservedEvent_ControllerMoved) ProtoMessage() {}
 
 func (x *ObservedEvent_ControllerMoved) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[629]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[627]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -53559,7 +53407,7 @@ type ObservedEvent_ControllerRequestDelegated struct {
 
 func (x *ObservedEvent_ControllerRequestDelegated) Reset() {
 	*x = ObservedEvent_ControllerRequestDelegated{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[630]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[628]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -53571,7 +53419,7 @@ func (x *ObservedEvent_ControllerRequestDelegated) String() string {
 func (*ObservedEvent_ControllerRequestDelegated) ProtoMessage() {}
 
 func (x *ObservedEvent_ControllerRequestDelegated) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[630]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[628]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -53626,7 +53474,7 @@ type ObservedEvent_ResponseSnapshotAcquired struct {
 
 func (x *ObservedEvent_ResponseSnapshotAcquired) Reset() {
 	*x = ObservedEvent_ResponseSnapshotAcquired{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[631]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[629]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -53638,7 +53486,7 @@ func (x *ObservedEvent_ResponseSnapshotAcquired) String() string {
 func (*ObservedEvent_ResponseSnapshotAcquired) ProtoMessage() {}
 
 func (x *ObservedEvent_ResponseSnapshotAcquired) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[631]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[629]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -53685,7 +53533,7 @@ type ObservedEvent_ConnectionStalled struct {
 
 func (x *ObservedEvent_ConnectionStalled) Reset() {
 	*x = ObservedEvent_ConnectionStalled{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[632]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[630]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -53697,7 +53545,7 @@ func (x *ObservedEvent_ConnectionStalled) String() string {
 func (*ObservedEvent_ConnectionStalled) ProtoMessage() {}
 
 func (x *ObservedEvent_ConnectionStalled) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[632]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[630]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -53740,7 +53588,7 @@ type ObservedEvent_RuleArmed struct {
 
 func (x *ObservedEvent_RuleArmed) Reset() {
 	*x = ObservedEvent_RuleArmed{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[633]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[631]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -53752,7 +53600,7 @@ func (x *ObservedEvent_RuleArmed) String() string {
 func (*ObservedEvent_RuleArmed) ProtoMessage() {}
 
 func (x *ObservedEvent_RuleArmed) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[633]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[631]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -53810,7 +53658,7 @@ type ObservedEvent_RequestObserved struct {
 
 func (x *ObservedEvent_RequestObserved) Reset() {
 	*x = ObservedEvent_RequestObserved{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[634]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[632]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -53822,7 +53670,7 @@ func (x *ObservedEvent_RequestObserved) String() string {
 func (*ObservedEvent_RequestObserved) ProtoMessage() {}
 
 func (x *ObservedEvent_RequestObserved) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[634]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[632]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -53951,7 +53799,7 @@ type ObservedEvent_RuleMatched struct {
 
 func (x *ObservedEvent_RuleMatched) Reset() {
 	*x = ObservedEvent_RuleMatched{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[635]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[633]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -53963,7 +53811,7 @@ func (x *ObservedEvent_RuleMatched) String() string {
 func (*ObservedEvent_RuleMatched) ProtoMessage() {}
 
 func (x *ObservedEvent_RuleMatched) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[635]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[633]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -54026,7 +53874,7 @@ type ObservedEvent_FaultApplied struct {
 
 func (x *ObservedEvent_FaultApplied) Reset() {
 	*x = ObservedEvent_FaultApplied{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[636]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[634]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -54038,7 +53886,7 @@ func (x *ObservedEvent_FaultApplied) String() string {
 func (*ObservedEvent_FaultApplied) ProtoMessage() {}
 
 func (x *ObservedEvent_FaultApplied) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[636]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[634]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -54116,7 +53964,7 @@ type ObservedEvent_ResponseWritten struct {
 
 func (x *ObservedEvent_ResponseWritten) Reset() {
 	*x = ObservedEvent_ResponseWritten{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[637]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[635]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -54128,7 +53976,7 @@ func (x *ObservedEvent_ResponseWritten) String() string {
 func (*ObservedEvent_ResponseWritten) ProtoMessage() {}
 
 func (x *ObservedEvent_ResponseWritten) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[637]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[635]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -54190,7 +54038,7 @@ type ObservedEvent_ConnectionClosed struct {
 
 func (x *ObservedEvent_ConnectionClosed) Reset() {
 	*x = ObservedEvent_ConnectionClosed{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[638]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[636]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -54202,7 +54050,7 @@ func (x *ObservedEvent_ConnectionClosed) String() string {
 func (*ObservedEvent_ConnectionClosed) ProtoMessage() {}
 
 func (x *ObservedEvent_ConnectionClosed) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[638]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[636]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -54261,7 +54109,7 @@ type ObservedEvent_RequestHoldResolved struct {
 
 func (x *ObservedEvent_RequestHoldResolved) Reset() {
 	*x = ObservedEvent_RequestHoldResolved{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[639]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[637]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -54273,7 +54121,7 @@ func (x *ObservedEvent_RequestHoldResolved) String() string {
 func (*ObservedEvent_RequestHoldResolved) ProtoMessage() {}
 
 func (x *ObservedEvent_RequestHoldResolved) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[639]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[637]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -54355,7 +54203,7 @@ type ObservedEvent_ResponseWithheld struct {
 
 func (x *ObservedEvent_ResponseWithheld) Reset() {
 	*x = ObservedEvent_ResponseWithheld{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[640]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[638]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -54367,7 +54215,7 @@ func (x *ObservedEvent_ResponseWithheld) String() string {
 func (*ObservedEvent_ResponseWithheld) ProtoMessage() {}
 
 func (x *ObservedEvent_ResponseWithheld) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[640]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[638]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -54427,7 +54275,7 @@ type ObservedEvent_ResponseReleased struct {
 
 func (x *ObservedEvent_ResponseReleased) Reset() {
 	*x = ObservedEvent_ResponseReleased{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[641]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[639]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -54439,7 +54287,7 @@ func (x *ObservedEvent_ResponseReleased) String() string {
 func (*ObservedEvent_ResponseReleased) ProtoMessage() {}
 
 func (x *ObservedEvent_ResponseReleased) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[641]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[639]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -54500,7 +54348,7 @@ type ProducerIdentity_ProducedBatch struct {
 
 func (x *ProducerIdentity_ProducedBatch) Reset() {
 	*x = ProducerIdentity_ProducedBatch{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[642]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[640]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -54512,7 +54360,7 @@ func (x *ProducerIdentity_ProducedBatch) String() string {
 func (*ProducerIdentity_ProducedBatch) ProtoMessage() {}
 
 func (x *ProducerIdentity_ProducedBatch) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[642]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[640]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -54560,7 +54408,7 @@ type ResponseErrors_EntityError struct {
 
 func (x *ResponseErrors_EntityError) Reset() {
 	*x = ResponseErrors_EntityError{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[643]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[641]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -54572,7 +54420,7 @@ func (x *ResponseErrors_EntityError) String() string {
 func (*ResponseErrors_EntityError) ProtoMessage() {}
 
 func (x *ResponseErrors_EntityError) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[643]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[641]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -54701,7 +54549,7 @@ type ResponseErrors_TopicEntity struct {
 
 func (x *ResponseErrors_TopicEntity) Reset() {
 	*x = ResponseErrors_TopicEntity{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[644]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[642]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -54713,7 +54561,7 @@ func (x *ResponseErrors_TopicEntity) String() string {
 func (*ResponseErrors_TopicEntity) ProtoMessage() {}
 
 func (x *ResponseErrors_TopicEntity) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[644]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[642]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -54780,7 +54628,7 @@ type ResponseErrors_ConfigResource struct {
 
 func (x *ResponseErrors_ConfigResource) Reset() {
 	*x = ResponseErrors_ConfigResource{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[645]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[643]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -54792,7 +54640,7 @@ func (x *ResponseErrors_ConfigResource) String() string {
 func (*ResponseErrors_ConfigResource) ProtoMessage() {}
 
 func (x *ResponseErrors_ConfigResource) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[645]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[643]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -54840,7 +54688,7 @@ type RequestTopics_Target struct {
 
 func (x *RequestTopics_Target) Reset() {
 	*x = RequestTopics_Target{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[646]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[644]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -54852,7 +54700,7 @@ func (x *RequestTopics_Target) String() string {
 func (*RequestTopics_Target) ProtoMessage() {}
 
 func (x *RequestTopics_Target) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[646]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[644]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -54926,7 +54774,7 @@ type ProduceCompression_BatchCodec struct {
 
 func (x *ProduceCompression_BatchCodec) Reset() {
 	*x = ProduceCompression_BatchCodec{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[647]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[645]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -54938,7 +54786,7 @@ func (x *ProduceCompression_BatchCodec) String() string {
 func (*ProduceCompression_BatchCodec) ProtoMessage() {}
 
 func (x *ProduceCompression_BatchCodec) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[647]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[645]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -54984,7 +54832,7 @@ type ConnectionStatsValue_Broker struct {
 
 func (x *ConnectionStatsValue_Broker) Reset() {
 	*x = ConnectionStatsValue_Broker{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[648]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[646]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -54996,7 +54844,7 @@ func (x *ConnectionStatsValue_Broker) String() string {
 func (*ConnectionStatsValue_Broker) ProtoMessage() {}
 
 func (x *ConnectionStatsValue_Broker) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[648]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[646]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -55064,7 +54912,7 @@ type GroupStateValue_TopicAssignment struct {
 
 func (x *GroupStateValue_TopicAssignment) Reset() {
 	*x = GroupStateValue_TopicAssignment{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[649]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[647]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -55076,7 +54924,7 @@ func (x *GroupStateValue_TopicAssignment) String() string {
 func (*GroupStateValue_TopicAssignment) ProtoMessage() {}
 
 func (x *GroupStateValue_TopicAssignment) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[649]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[647]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -55117,7 +54965,7 @@ type GroupStateValue_Member struct {
 
 func (x *GroupStateValue_Member) Reset() {
 	*x = GroupStateValue_Member{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[650]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[648]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -55129,7 +54977,7 @@ func (x *GroupStateValue_Member) String() string {
 func (*GroupStateValue_Member) ProtoMessage() {}
 
 func (x *GroupStateValue_Member) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[650]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[648]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -55178,7 +55026,7 @@ type TopologyValue_PartitionLeader struct {
 
 func (x *TopologyValue_PartitionLeader) Reset() {
 	*x = TopologyValue_PartitionLeader{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[651]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[649]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -55190,7 +55038,7 @@ func (x *TopologyValue_PartitionLeader) String() string {
 func (*TopologyValue_PartitionLeader) ProtoMessage() {}
 
 func (x *TopologyValue_PartitionLeader) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[651]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[649]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -55241,7 +55089,7 @@ type TopologyValue_Topic struct {
 
 func (x *TopologyValue_Topic) Reset() {
 	*x = TopologyValue_Topic{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[652]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[650]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -55253,7 +55101,7 @@ func (x *TopologyValue_Topic) String() string {
 func (*TopologyValue_Topic) ProtoMessage() {}
 
 func (x *TopologyValue_Topic) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[652]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[650]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -55314,7 +55162,7 @@ type TopologyValue_Coordinator struct {
 
 func (x *TopologyValue_Coordinator) Reset() {
 	*x = TopologyValue_Coordinator{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[653]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[651]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -55326,7 +55174,7 @@ func (x *TopologyValue_Coordinator) String() string {
 func (*TopologyValue_Coordinator) ProtoMessage() {}
 
 func (x *TopologyValue_Coordinator) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[653]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[651]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -55366,7 +55214,7 @@ type TopologyValue_TransactionCoordinator struct {
 
 func (x *TopologyValue_TransactionCoordinator) Reset() {
 	*x = TopologyValue_TransactionCoordinator{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[654]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[652]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -55378,7 +55226,7 @@ func (x *TopologyValue_TransactionCoordinator) String() string {
 func (*TopologyValue_TransactionCoordinator) ProtoMessage() {}
 
 func (x *TopologyValue_TransactionCoordinator) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[654]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[652]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -55418,7 +55266,7 @@ type CommittedOffsetsValue_Entry struct {
 
 func (x *CommittedOffsetsValue_Entry) Reset() {
 	*x = CommittedOffsetsValue_Entry{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[655]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[653]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -55430,7 +55278,7 @@ func (x *CommittedOffsetsValue_Entry) String() string {
 func (*CommittedOffsetsValue_Entry) ProtoMessage() {}
 
 func (x *CommittedOffsetsValue_Entry) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[655]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[653]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -55473,7 +55321,7 @@ type PartitionOffsetsValue_Entry struct {
 
 func (x *PartitionOffsetsValue_Entry) Reset() {
 	*x = PartitionOffsetsValue_Entry{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[656]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[654]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -55485,7 +55333,7 @@ func (x *PartitionOffsetsValue_Entry) String() string {
 func (*PartitionOffsetsValue_Entry) ProtoMessage() {}
 
 func (x *PartitionOffsetsValue_Entry) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[656]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[654]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -55541,7 +55389,7 @@ type LogValue_Record struct {
 
 func (x *LogValue_Record) Reset() {
 	*x = LogValue_Record{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[657]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[655]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -55553,7 +55401,7 @@ func (x *LogValue_Record) String() string {
 func (*LogValue_Record) ProtoMessage() {}
 
 func (x *LogValue_Record) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[657]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[655]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -55600,7 +55448,7 @@ type ActorReadTopics_TopicRead struct {
 
 func (x *ActorReadTopics_TopicRead) Reset() {
 	*x = ActorReadTopics_TopicRead{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[663]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[661]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -55612,7 +55460,7 @@ func (x *ActorReadTopics_TopicRead) String() string {
 func (*ActorReadTopics_TopicRead) ProtoMessage() {}
 
 func (x *ActorReadTopics_TopicRead) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[663]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[661]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -55651,7 +55499,7 @@ type AcquireResponseSnapshotMutation_MetadataSource struct {
 
 func (x *AcquireResponseSnapshotMutation_MetadataSource) Reset() {
 	*x = AcquireResponseSnapshotMutation_MetadataSource{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[665]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[663]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -55663,7 +55511,7 @@ func (x *AcquireResponseSnapshotMutation_MetadataSource) String() string {
 func (*AcquireResponseSnapshotMutation_MetadataSource) ProtoMessage() {}
 
 func (x *AcquireResponseSnapshotMutation_MetadataSource) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[665]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[663]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -55695,7 +55543,7 @@ type AcquireResponseSnapshotMutation_CoordinatorSource struct {
 
 func (x *AcquireResponseSnapshotMutation_CoordinatorSource) Reset() {
 	*x = AcquireResponseSnapshotMutation_CoordinatorSource{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[666]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[664]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -55707,7 +55555,7 @@ func (x *AcquireResponseSnapshotMutation_CoordinatorSource) String() string {
 func (*AcquireResponseSnapshotMutation_CoordinatorSource) ProtoMessage() {}
 
 func (x *AcquireResponseSnapshotMutation_CoordinatorSource) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[666]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[664]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -55741,7 +55589,7 @@ type FetchSessionWindowsAssertion_Window struct {
 
 func (x *FetchSessionWindowsAssertion_Window) Reset() {
 	*x = FetchSessionWindowsAssertion_Window{}
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[667]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[665]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -55753,7 +55601,7 @@ func (x *FetchSessionWindowsAssertion_Window) String() string {
 func (*FetchSessionWindowsAssertion_Window) ProtoMessage() {}
 
 func (x *FetchSessionWindowsAssertion_Window) ProtoReflect() protoreflect.Message {
-	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[667]
+	mi := &file_kestrel_remote_v1_remote_proto_msgTypes[665]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -64711,464 +64559,439 @@ var file_kestrel_remote_v1_remote_proto_rawDesc = []byte{
 	0x01, 0x20, 0x01, 0x28, 0x09, 0x52, 0x07, 0x77, 0x69, 0x74, 0x6e, 0x65, 0x73, 0x73, 0x12, 0x14,
 	0x0a, 0x05, 0x67, 0x72, 0x6f, 0x75, 0x70, 0x18, 0x02, 0x20, 0x01, 0x28, 0x09, 0x52, 0x05, 0x67,
 	0x72, 0x6f, 0x75, 0x70, 0x12, 0x12, 0x0a, 0x04, 0x6e, 0x6f, 0x64, 0x65, 0x18, 0x03, 0x20, 0x01,
-	0x28, 0x05, 0x52, 0x04, 0x6e, 0x6f, 0x64, 0x65, 0x22, 0xa5, 0x01, 0x0a, 0x0f, 0x41, 0x63, 0x74,
-	0x6f, 0x72, 0x43, 0x6f, 0x6e, 0x74, 0x72, 0x6f, 0x6c, 0x41, 0x63, 0x6b, 0x12, 0x21, 0x0a, 0x09,
-	0x70, 0x61, 0x72, 0x74, 0x69, 0x74, 0x69, 0x6f, 0x6e, 0x18, 0x01, 0x20, 0x01, 0x28, 0x05, 0x48,
-	0x00, 0x52, 0x09, 0x70, 0x61, 0x72, 0x74, 0x69, 0x74, 0x69, 0x6f, 0x6e, 0x88, 0x01, 0x01, 0x12,
-	0x1b, 0x0a, 0x06, 0x6f, 0x66, 0x66, 0x73, 0x65, 0x74, 0x18, 0x02, 0x20, 0x01, 0x28, 0x03, 0x48,
-	0x01, 0x52, 0x06, 0x6f, 0x66, 0x66, 0x73, 0x65, 0x74, 0x88, 0x01, 0x01, 0x12, 0x19, 0x0a, 0x05,
-	0x76, 0x61, 0x6c, 0x75, 0x65, 0x18, 0x03, 0x20, 0x01, 0x28, 0x09, 0x48, 0x02, 0x52, 0x05, 0x76,
-	0x61, 0x6c, 0x75, 0x65, 0x88, 0x01, 0x01, 0x12, 0x14, 0x0a, 0x05, 0x65, 0x72, 0x72, 0x6f, 0x72,
-	0x18, 0x04, 0x20, 0x01, 0x28, 0x09, 0x52, 0x05, 0x65, 0x72, 0x72, 0x6f, 0x72, 0x42, 0x0c, 0x0a,
-	0x0a, 0x5f, 0x70, 0x61, 0x72, 0x74, 0x69, 0x74, 0x69, 0x6f, 0x6e, 0x42, 0x09, 0x0a, 0x07, 0x5f,
-	0x6f, 0x66, 0x66, 0x73, 0x65, 0x74, 0x42, 0x08, 0x0a, 0x06, 0x5f, 0x76, 0x61, 0x6c, 0x75, 0x65,
-	0x22, 0x6e, 0x0a, 0x14, 0x41, 0x63, 0x74, 0x6f, 0x72, 0x51, 0x75, 0x65, 0x75, 0x65, 0x64, 0x43,
-	0x61, 0x6c, 0x6c, 0x62, 0x61, 0x63, 0x6b, 0x73, 0x12, 0x14, 0x0a, 0x05, 0x61, 0x63, 0x74, 0x6f,
-	0x72, 0x18, 0x01, 0x20, 0x01, 0x28, 0x09, 0x52, 0x05, 0x61, 0x63, 0x74, 0x6f, 0x72, 0x12, 0x40,
-	0x0a, 0x09, 0x63, 0x61, 0x6c, 0x6c, 0x62, 0x61, 0x63, 0x6b, 0x73, 0x18, 0x02, 0x20, 0x03, 0x28,
-	0x0b, 0x32, 0x22, 0x2e, 0x6b, 0x65, 0x73, 0x74, 0x72, 0x65, 0x6c, 0x2e, 0x72, 0x65, 0x6d, 0x6f,
-	0x74, 0x65, 0x2e, 0x76, 0x31, 0x2e, 0x41, 0x63, 0x74, 0x6f, 0x72, 0x43, 0x6f, 0x6e, 0x74, 0x72,
-	0x6f, 0x6c, 0x41, 0x63, 0x6b, 0x52, 0x09, 0x63, 0x61, 0x6c, 0x6c, 0x62, 0x61, 0x63, 0x6b, 0x73,
-	0x22, 0x9e, 0x01, 0x0a, 0x13, 0x41, 0x63, 0x74, 0x6f, 0x72, 0x51, 0x75, 0x69, 0x65, 0x74, 0x43,
-	0x61, 0x6c, 0x6c, 0x62, 0x61, 0x63, 0x6b, 0x73, 0x12, 0x14, 0x0a, 0x05, 0x61, 0x63, 0x74, 0x6f,
-	0x72, 0x18, 0x01, 0x20, 0x01, 0x28, 0x09, 0x52, 0x05, 0x61, 0x63, 0x74, 0x6f, 0x72, 0x12, 0x28,
-	0x0a, 0x0d, 0x65, 0x6c, 0x61, 0x70, 0x73, 0x65, 0x64, 0x5f, 0x6e, 0x61, 0x6e, 0x6f, 0x73, 0x18,
-	0x02, 0x20, 0x01, 0x28, 0x04, 0x48, 0x00, 0x52, 0x0c, 0x65, 0x6c, 0x61, 0x70, 0x73, 0x65, 0x64,
-	0x4e, 0x61, 0x6e, 0x6f, 0x73, 0x88, 0x01, 0x01, 0x12, 0x25, 0x0a, 0x0b, 0x63, 0x6f, 0x6d, 0x70,
-	0x6c, 0x65, 0x74, 0x69, 0x6f, 0x6e, 0x73, 0x18, 0x03, 0x20, 0x01, 0x28, 0x0d, 0x48, 0x01, 0x52,
-	0x0b, 0x63, 0x6f, 0x6d, 0x70, 0x6c, 0x65, 0x74, 0x69, 0x6f, 0x6e, 0x73, 0x88, 0x01, 0x01, 0x42,
-	0x10, 0x0a, 0x0e, 0x5f, 0x65, 0x6c, 0x61, 0x70, 0x73, 0x65, 0x64, 0x5f, 0x6e, 0x61, 0x6e, 0x6f,
-	0x73, 0x42, 0x0e, 0x0a, 0x0c, 0x5f, 0x63, 0x6f, 0x6d, 0x70, 0x6c, 0x65, 0x74, 0x69, 0x6f, 0x6e,
-	0x73, 0x22, 0x4b, 0x0a, 0x13, 0x41, 0x63, 0x74, 0x6f, 0x72, 0x41, 0x73, 0x73, 0x69, 0x67, 0x6e,
-	0x65, 0x64, 0x4d, 0x65, 0x6d, 0x62, 0x65, 0x72, 0x12, 0x14, 0x0a, 0x05, 0x61, 0x63, 0x74, 0x6f,
-	0x72, 0x18, 0x01, 0x20, 0x01, 0x28, 0x09, 0x52, 0x05, 0x61, 0x63, 0x74, 0x6f, 0x72, 0x12, 0x1e,
-	0x0a, 0x0a, 0x70, 0x61, 0x72, 0x74, 0x69, 0x74, 0x69, 0x6f, 0x6e, 0x73, 0x18, 0x02, 0x20, 0x03,
-	0x28, 0x05, 0x52, 0x0a, 0x70, 0x61, 0x72, 0x74, 0x69, 0x74, 0x69, 0x6f, 0x6e, 0x73, 0x22, 0x5b,
-	0x0a, 0x17, 0x41, 0x63, 0x74, 0x6f, 0x72, 0x41, 0x73, 0x73, 0x69, 0x67, 0x6e, 0x6d, 0x65, 0x6e,
-	0x74, 0x53, 0x6e, 0x61, 0x70, 0x73, 0x68, 0x6f, 0x74, 0x12, 0x40, 0x0a, 0x07, 0x6d, 0x65, 0x6d,
-	0x62, 0x65, 0x72, 0x73, 0x18, 0x01, 0x20, 0x03, 0x28, 0x0b, 0x32, 0x26, 0x2e, 0x6b, 0x65, 0x73,
-	0x74, 0x72, 0x65, 0x6c, 0x2e, 0x72, 0x65, 0x6d, 0x6f, 0x74, 0x65, 0x2e, 0x76, 0x31, 0x2e, 0x41,
-	0x63, 0x74, 0x6f, 0x72, 0x41, 0x73, 0x73, 0x69, 0x67, 0x6e, 0x65, 0x64, 0x4d, 0x65, 0x6d, 0x62,
-	0x65, 0x72, 0x52, 0x07, 0x6d, 0x65, 0x6d, 0x62, 0x65, 0x72, 0x73, 0x22, 0x5f, 0x0a, 0x1d, 0x41,
-	0x63, 0x74, 0x6f, 0x72, 0x50, 0x61, 0x72, 0x74, 0x69, 0x74, 0x69, 0x6f, 0x6e, 0x42, 0x69, 0x6e,
-	0x64, 0x69, 0x6e, 0x67, 0x53, 0x6e, 0x61, 0x70, 0x73, 0x68, 0x6f, 0x74, 0x12, 0x14, 0x0a, 0x05,
-	0x61, 0x63, 0x74, 0x6f, 0x72, 0x18, 0x01, 0x20, 0x01, 0x28, 0x09, 0x52, 0x05, 0x61, 0x63, 0x74,
-	0x6f, 0x72, 0x12, 0x12, 0x0a, 0x04, 0x6e, 0x61, 0x6d, 0x65, 0x18, 0x02, 0x20, 0x01, 0x28, 0x09,
-	0x52, 0x04, 0x6e, 0x61, 0x6d, 0x65, 0x12, 0x14, 0x0a, 0x05, 0x6f, 0x77, 0x6e, 0x65, 0x64, 0x18,
-	0x03, 0x20, 0x03, 0x28, 0x05, 0x52, 0x05, 0x6f, 0x77, 0x6e, 0x65, 0x64, 0x22, 0x5b, 0x0a, 0x13,
-	0x41, 0x63, 0x74, 0x6f, 0x72, 0x56, 0x61, 0x6c, 0x75, 0x65, 0x73, 0x53, 0x6e, 0x61, 0x70, 0x73,
-	0x68, 0x6f, 0x74, 0x12, 0x14, 0x0a, 0x05, 0x61, 0x63, 0x74, 0x6f, 0x72, 0x18, 0x01, 0x20, 0x01,
-	0x28, 0x09, 0x52, 0x05, 0x61, 0x63, 0x74, 0x6f, 0x72, 0x12, 0x16, 0x0a, 0x06, 0x76, 0x61, 0x6c,
-	0x75, 0x65, 0x73, 0x18, 0x02, 0x20, 0x03, 0x28, 0x09, 0x52, 0x06, 0x76, 0x61, 0x6c, 0x75, 0x65,
-	0x73, 0x12, 0x16, 0x0a, 0x06, 0x65, 0x72, 0x72, 0x6f, 0x72, 0x73, 0x18, 0x03, 0x20, 0x03, 0x28,
-	0x09, 0x52, 0x06, 0x65, 0x72, 0x72, 0x6f, 0x72, 0x73, 0x22, 0x76, 0x0a, 0x17, 0x41, 0x63, 0x74,
-	0x6f, 0x72, 0x52, 0x65, 0x76, 0x6f, 0x63, 0x61, 0x74, 0x69, 0x6f, 0x6e, 0x53, 0x6e, 0x61, 0x70,
-	0x73, 0x68, 0x6f, 0x74, 0x12, 0x14, 0x0a, 0x05, 0x61, 0x63, 0x74, 0x6f, 0x72, 0x18, 0x01, 0x20,
-	0x01, 0x28, 0x09, 0x52, 0x05, 0x61, 0x63, 0x74, 0x6f, 0x72, 0x12, 0x45, 0x0a, 0x06, 0x65, 0x76,
-	0x65, 0x6e, 0x74, 0x73, 0x18, 0x02, 0x20, 0x03, 0x28, 0x0b, 0x32, 0x2d, 0x2e, 0x6b, 0x65, 0x73,
-	0x74, 0x72, 0x65, 0x6c, 0x2e, 0x72, 0x65, 0x6d, 0x6f, 0x74, 0x65, 0x2e, 0x76, 0x31, 0x2e, 0x41,
-	0x63, 0x74, 0x6f, 0x72, 0x52, 0x65, 0x76, 0x6f, 0x63, 0x61, 0x74, 0x69, 0x6f, 0x6e, 0x4f, 0x62,
-	0x73, 0x65, 0x72, 0x76, 0x61, 0x74, 0x69, 0x6f, 0x6e, 0x52, 0x06, 0x65, 0x76, 0x65, 0x6e, 0x74,
-	0x73, 0x22, 0x5b, 0x0a, 0x20, 0x41, 0x63, 0x74, 0x6f, 0x72, 0x46, 0x69, 0x6e, 0x61, 0x6c, 0x69,
-	0x7a, 0x65, 0x64, 0x46, 0x65, 0x61, 0x74, 0x75, 0x72, 0x65, 0x4f, 0x62, 0x73, 0x65, 0x72, 0x76,
-	0x61, 0x74, 0x69, 0x6f, 0x6e, 0x12, 0x12, 0x0a, 0x04, 0x6e, 0x61, 0x6d, 0x65, 0x18, 0x01, 0x20,
-	0x01, 0x28, 0x09, 0x52, 0x04, 0x6e, 0x61, 0x6d, 0x65, 0x12, 0x19, 0x0a, 0x05, 0x6c, 0x65, 0x76,
-	0x65, 0x6c, 0x18, 0x02, 0x20, 0x01, 0x28, 0x05, 0x48, 0x00, 0x52, 0x05, 0x6c, 0x65, 0x76, 0x65,
-	0x6c, 0x88, 0x01, 0x01, 0x42, 0x08, 0x0a, 0x06, 0x5f, 0x6c, 0x65, 0x76, 0x65, 0x6c, 0x22, 0x96,
-	0x01, 0x0a, 0x16, 0x41, 0x63, 0x74, 0x6f, 0x72, 0x50, 0x72, 0x6f, 0x63, 0x65, 0x73, 0x73, 0x65,
-	0x64, 0x50, 0x6f, 0x73, 0x69, 0x74, 0x69, 0x6f, 0x6e, 0x12, 0x21, 0x0a, 0x09, 0x70, 0x61, 0x72,
-	0x74, 0x69, 0x74, 0x69, 0x6f, 0x6e, 0x18, 0x01, 0x20, 0x01, 0x28, 0x05, 0x48, 0x00, 0x52, 0x09,
-	0x70, 0x61, 0x72, 0x74, 0x69, 0x74, 0x69, 0x6f, 0x6e, 0x88, 0x01, 0x01, 0x12, 0x1b, 0x0a, 0x06,
-	0x6f, 0x66, 0x66, 0x73, 0x65, 0x74, 0x18, 0x02, 0x20, 0x01, 0x28, 0x03, 0x48, 0x01, 0x52, 0x06,
-	0x6f, 0x66, 0x66, 0x73, 0x65, 0x74, 0x88, 0x01, 0x01, 0x12, 0x19, 0x0a, 0x05, 0x76, 0x61, 0x6c,
-	0x75, 0x65, 0x18, 0x03, 0x20, 0x01, 0x28, 0x09, 0x48, 0x02, 0x52, 0x05, 0x76, 0x61, 0x6c, 0x75,
-	0x65, 0x88, 0x01, 0x01, 0x42, 0x0c, 0x0a, 0x0a, 0x5f, 0x70, 0x61, 0x72, 0x74, 0x69, 0x74, 0x69,
-	0x6f, 0x6e, 0x42, 0x09, 0x0a, 0x07, 0x5f, 0x6f, 0x66, 0x66, 0x73, 0x65, 0x74, 0x42, 0x08, 0x0a,
-	0x06, 0x5f, 0x76, 0x61, 0x6c, 0x75, 0x65, 0x22, 0xf4, 0x01, 0x0a, 0x14, 0x41, 0x63, 0x74, 0x6f,
-	0x72, 0x50, 0x72, 0x6f, 0x63, 0x65, 0x73, 0x73, 0x65, 0x64, 0x52, 0x65, 0x63, 0x6f, 0x72, 0x64,
+	0x28, 0x05, 0x52, 0x04, 0x6e, 0x6f, 0x64, 0x65, 0x22, 0x9e, 0x01, 0x0a, 0x13, 0x41, 0x63, 0x74,
+	0x6f, 0x72, 0x51, 0x75, 0x69, 0x65, 0x74, 0x43, 0x61, 0x6c, 0x6c, 0x62, 0x61, 0x63, 0x6b, 0x73,
 	0x12, 0x14, 0x0a, 0x05, 0x61, 0x63, 0x74, 0x6f, 0x72, 0x18, 0x01, 0x20, 0x01, 0x28, 0x09, 0x52,
-	0x05, 0x61, 0x63, 0x74, 0x6f, 0x72, 0x12, 0x1f, 0x0a, 0x0b, 0x69, 0x6e, 0x70, 0x75, 0x74, 0x5f,
-	0x74, 0x6f, 0x70, 0x69, 0x63, 0x18, 0x02, 0x20, 0x01, 0x28, 0x09, 0x52, 0x0a, 0x69, 0x6e, 0x70,
-	0x75, 0x74, 0x54, 0x6f, 0x70, 0x69, 0x63, 0x12, 0x3f, 0x0a, 0x05, 0x69, 0x6e, 0x70, 0x75, 0x74,
-	0x18, 0x03, 0x20, 0x01, 0x28, 0x0b, 0x32, 0x29, 0x2e, 0x6b, 0x65, 0x73, 0x74, 0x72, 0x65, 0x6c,
-	0x2e, 0x72, 0x65, 0x6d, 0x6f, 0x74, 0x65, 0x2e, 0x76, 0x31, 0x2e, 0x41, 0x63, 0x74, 0x6f, 0x72,
-	0x50, 0x72, 0x6f, 0x63, 0x65, 0x73, 0x73, 0x65, 0x64, 0x50, 0x6f, 0x73, 0x69, 0x74, 0x69, 0x6f,
-	0x6e, 0x52, 0x05, 0x69, 0x6e, 0x70, 0x75, 0x74, 0x12, 0x21, 0x0a, 0x0c, 0x6f, 0x75, 0x74, 0x70,
-	0x75, 0x74, 0x5f, 0x74, 0x6f, 0x70, 0x69, 0x63, 0x18, 0x04, 0x20, 0x01, 0x28, 0x09, 0x52, 0x0b,
-	0x6f, 0x75, 0x74, 0x70, 0x75, 0x74, 0x54, 0x6f, 0x70, 0x69, 0x63, 0x12, 0x41, 0x0a, 0x06, 0x6f,
-	0x75, 0x74, 0x70, 0x75, 0x74, 0x18, 0x05, 0x20, 0x01, 0x28, 0x0b, 0x32, 0x29, 0x2e, 0x6b, 0x65,
-	0x73, 0x74, 0x72, 0x65, 0x6c, 0x2e, 0x72, 0x65, 0x6d, 0x6f, 0x74, 0x65, 0x2e, 0x76, 0x31, 0x2e,
-	0x41, 0x63, 0x74, 0x6f, 0x72, 0x50, 0x72, 0x6f, 0x63, 0x65, 0x73, 0x73, 0x65, 0x64, 0x50, 0x6f,
-	0x73, 0x69, 0x74, 0x69, 0x6f, 0x6e, 0x52, 0x06, 0x6f, 0x75, 0x74, 0x70, 0x75, 0x74, 0x22, 0xda,
-	0x05, 0x0a, 0x13, 0x41, 0x63, 0x74, 0x6f, 0x72, 0x43, 0x6f, 0x6e, 0x74, 0x72, 0x6f, 0x6c, 0x52,
-	0x65, 0x63, 0x65, 0x69, 0x70, 0x74, 0x12, 0x34, 0x0a, 0x06, 0x61, 0x63, 0x74, 0x69, 0x6f, 0x6e,
-	0x18, 0x65, 0x20, 0x01, 0x28, 0x0b, 0x32, 0x1c, 0x2e, 0x6b, 0x65, 0x73, 0x74, 0x72, 0x65, 0x6c,
-	0x2e, 0x72, 0x65, 0x6d, 0x6f, 0x74, 0x65, 0x2e, 0x76, 0x31, 0x2e, 0x41, 0x63, 0x74, 0x69, 0x6f,
-	0x6e, 0x52, 0x65, 0x66, 0x52, 0x06, 0x61, 0x63, 0x74, 0x69, 0x6f, 0x6e, 0x12, 0x4d, 0x0a, 0x0c,
-	0x61, 0x63, 0x6b, 0x6e, 0x6f, 0x77, 0x6c, 0x65, 0x64, 0x67, 0x65, 0x64, 0x18, 0x02, 0x20, 0x01,
-	0x28, 0x0b, 0x32, 0x27, 0x2e, 0x6b, 0x65, 0x73, 0x74, 0x72, 0x65, 0x6c, 0x2e, 0x72, 0x65, 0x6d,
-	0x6f, 0x74, 0x65, 0x2e, 0x76, 0x31, 0x2e, 0x41, 0x63, 0x74, 0x6f, 0x72, 0x51, 0x75, 0x65, 0x75,
-	0x65, 0x64, 0x43, 0x61, 0x6c, 0x6c, 0x62, 0x61, 0x63, 0x6b, 0x73, 0x48, 0x00, 0x52, 0x0c, 0x61,
-	0x63, 0x6b, 0x6e, 0x6f, 0x77, 0x6c, 0x65, 0x64, 0x67, 0x65, 0x64, 0x12, 0x3e, 0x0a, 0x05, 0x71,
-	0x75, 0x69, 0x65, 0x74, 0x18, 0x03, 0x20, 0x01, 0x28, 0x0b, 0x32, 0x26, 0x2e, 0x6b, 0x65, 0x73,
-	0x74, 0x72, 0x65, 0x6c, 0x2e, 0x72, 0x65, 0x6d, 0x6f, 0x74, 0x65, 0x2e, 0x76, 0x31, 0x2e, 0x41,
-	0x63, 0x74, 0x6f, 0x72, 0x51, 0x75, 0x69, 0x65, 0x74, 0x43, 0x61, 0x6c, 0x6c, 0x62, 0x61, 0x63,
-	0x6b, 0x73, 0x48, 0x00, 0x52, 0x05, 0x71, 0x75, 0x69, 0x65, 0x74, 0x12, 0x4c, 0x0a, 0x0a, 0x61,
-	0x73, 0x73, 0x69, 0x67, 0x6e, 0x6d, 0x65, 0x6e, 0x74, 0x18, 0x04, 0x20, 0x01, 0x28, 0x0b, 0x32,
-	0x2a, 0x2e, 0x6b, 0x65, 0x73, 0x74, 0x72, 0x65, 0x6c, 0x2e, 0x72, 0x65, 0x6d, 0x6f, 0x74, 0x65,
-	0x2e, 0x76, 0x31, 0x2e, 0x41, 0x63, 0x74, 0x6f, 0x72, 0x41, 0x73, 0x73, 0x69, 0x67, 0x6e, 0x6d,
-	0x65, 0x6e, 0x74, 0x53, 0x6e, 0x61, 0x70, 0x73, 0x68, 0x6f, 0x74, 0x48, 0x00, 0x52, 0x0a, 0x61,
-	0x73, 0x73, 0x69, 0x67, 0x6e, 0x6d, 0x65, 0x6e, 0x74, 0x12, 0x5f, 0x0a, 0x11, 0x70, 0x61, 0x72,
-	0x74, 0x69, 0x74, 0x69, 0x6f, 0x6e, 0x5f, 0x62, 0x69, 0x6e, 0x64, 0x69, 0x6e, 0x67, 0x18, 0x05,
-	0x20, 0x01, 0x28, 0x0b, 0x32, 0x30, 0x2e, 0x6b, 0x65, 0x73, 0x74, 0x72, 0x65, 0x6c, 0x2e, 0x72,
-	0x65, 0x6d, 0x6f, 0x74, 0x65, 0x2e, 0x76, 0x31, 0x2e, 0x41, 0x63, 0x74, 0x6f, 0x72, 0x50, 0x61,
-	0x72, 0x74, 0x69, 0x74, 0x69, 0x6f, 0x6e, 0x42, 0x69, 0x6e, 0x64, 0x69, 0x6e, 0x67, 0x53, 0x6e,
-	0x61, 0x70, 0x73, 0x68, 0x6f, 0x74, 0x48, 0x00, 0x52, 0x10, 0x70, 0x61, 0x72, 0x74, 0x69, 0x74,
-	0x69, 0x6f, 0x6e, 0x42, 0x69, 0x6e, 0x64, 0x69, 0x6e, 0x67, 0x12, 0x40, 0x0a, 0x06, 0x76, 0x61,
-	0x6c, 0x75, 0x65, 0x73, 0x18, 0x06, 0x20, 0x01, 0x28, 0x0b, 0x32, 0x26, 0x2e, 0x6b, 0x65, 0x73,
-	0x74, 0x72, 0x65, 0x6c, 0x2e, 0x72, 0x65, 0x6d, 0x6f, 0x74, 0x65, 0x2e, 0x76, 0x31, 0x2e, 0x41,
-	0x63, 0x74, 0x6f, 0x72, 0x56, 0x61, 0x6c, 0x75, 0x65, 0x73, 0x53, 0x6e, 0x61, 0x70, 0x73, 0x68,
-	0x6f, 0x74, 0x48, 0x00, 0x52, 0x06, 0x76, 0x61, 0x6c, 0x75, 0x65, 0x73, 0x12, 0x4e, 0x0a, 0x0b,
-	0x72, 0x65, 0x76, 0x6f, 0x63, 0x61, 0x74, 0x69, 0x6f, 0x6e, 0x73, 0x18, 0x07, 0x20, 0x01, 0x28,
-	0x0b, 0x32, 0x2a, 0x2e, 0x6b, 0x65, 0x73, 0x74, 0x72, 0x65, 0x6c, 0x2e, 0x72, 0x65, 0x6d, 0x6f,
-	0x74, 0x65, 0x2e, 0x76, 0x31, 0x2e, 0x41, 0x63, 0x74, 0x6f, 0x72, 0x52, 0x65, 0x76, 0x6f, 0x63,
-	0x61, 0x74, 0x69, 0x6f, 0x6e, 0x53, 0x6e, 0x61, 0x70, 0x73, 0x68, 0x6f, 0x74, 0x48, 0x00, 0x52,
-	0x0b, 0x72, 0x65, 0x76, 0x6f, 0x63, 0x61, 0x74, 0x69, 0x6f, 0x6e, 0x73, 0x12, 0x4f, 0x0a, 0x07,
-	0x66, 0x65, 0x61, 0x74, 0x75, 0x72, 0x65, 0x18, 0x08, 0x20, 0x01, 0x28, 0x0b, 0x32, 0x33, 0x2e,
-	0x6b, 0x65, 0x73, 0x74, 0x72, 0x65, 0x6c, 0x2e, 0x72, 0x65, 0x6d, 0x6f, 0x74, 0x65, 0x2e, 0x76,
-	0x31, 0x2e, 0x41, 0x63, 0x74, 0x6f, 0x72, 0x46, 0x69, 0x6e, 0x61, 0x6c, 0x69, 0x7a, 0x65, 0x64,
-	0x46, 0x65, 0x61, 0x74, 0x75, 0x72, 0x65, 0x4f, 0x62, 0x73, 0x65, 0x72, 0x76, 0x61, 0x74, 0x69,
-	0x6f, 0x6e, 0x48, 0x00, 0x52, 0x07, 0x66, 0x65, 0x61, 0x74, 0x75, 0x72, 0x65, 0x12, 0x47, 0x0a,
-	0x09, 0x70, 0x72, 0x6f, 0x63, 0x65, 0x73, 0x73, 0x65, 0x64, 0x18, 0x09, 0x20, 0x01, 0x28, 0x0b,
-	0x32, 0x27, 0x2e, 0x6b, 0x65, 0x73, 0x74, 0x72, 0x65, 0x6c, 0x2e, 0x72, 0x65, 0x6d, 0x6f, 0x74,
-	0x65, 0x2e, 0x76, 0x31, 0x2e, 0x41, 0x63, 0x74, 0x6f, 0x72, 0x50, 0x72, 0x6f, 0x63, 0x65, 0x73,
-	0x73, 0x65, 0x64, 0x52, 0x65, 0x63, 0x6f, 0x72, 0x64, 0x48, 0x00, 0x52, 0x09, 0x70, 0x72, 0x6f,
-	0x63, 0x65, 0x73, 0x73, 0x65, 0x64, 0x42, 0x0d, 0x0a, 0x0b, 0x6f, 0x62, 0x73, 0x65, 0x72, 0x76,
-	0x61, 0x74, 0x69, 0x6f, 0x6e, 0x4a, 0x04, 0x08, 0x01, 0x10, 0x02, 0x52, 0x0e, 0x61, 0x63, 0x74,
-	0x69, 0x6f, 0x6e, 0x5f, 0x6f, 0x72, 0x64, 0x69, 0x6e, 0x61, 0x6c, 0x22, 0xca, 0x04, 0x0a, 0x15,
-	0x41, 0x63, 0x74, 0x6f, 0x72, 0x43, 0x6f, 0x6d, 0x70, 0x6c, 0x65, 0x74, 0x69, 0x6f, 0x6e, 0x52,
-	0x65, 0x70, 0x6f, 0x72, 0x74, 0x12, 0x3a, 0x0a, 0x09, 0x63, 0x6f, 0x6d, 0x70, 0x6c, 0x65, 0x74,
-	0x65, 0x64, 0x18, 0x65, 0x20, 0x03, 0x28, 0x0b, 0x32, 0x1c, 0x2e, 0x6b, 0x65, 0x73, 0x74, 0x72,
-	0x65, 0x6c, 0x2e, 0x72, 0x65, 0x6d, 0x6f, 0x74, 0x65, 0x2e, 0x76, 0x31, 0x2e, 0x41, 0x63, 0x74,
-	0x69, 0x6f, 0x6e, 0x52, 0x65, 0x66, 0x52, 0x09, 0x63, 0x6f, 0x6d, 0x70, 0x6c, 0x65, 0x74, 0x65,
-	0x64, 0x12, 0x3b, 0x0a, 0x06, 0x61, 0x63, 0x74, 0x6f, 0x72, 0x73, 0x18, 0x02, 0x20, 0x03, 0x28,
-	0x0b, 0x32, 0x23, 0x2e, 0x6b, 0x65, 0x73, 0x74, 0x72, 0x65, 0x6c, 0x2e, 0x72, 0x65, 0x6d, 0x6f,
-	0x74, 0x65, 0x2e, 0x76, 0x31, 0x2e, 0x41, 0x63, 0x74, 0x6f, 0x72, 0x4f, 0x62, 0x73, 0x65, 0x72,
-	0x76, 0x61, 0x74, 0x69, 0x6f, 0x6e, 0x52, 0x06, 0x61, 0x63, 0x74, 0x6f, 0x72, 0x73, 0x12, 0x52,
-	0x0a, 0x0c, 0x63, 0x6f, 0x6f, 0x72, 0x64, 0x69, 0x6e, 0x61, 0x74, 0x6f, 0x72, 0x73, 0x18, 0x03,
-	0x20, 0x03, 0x28, 0x0b, 0x32, 0x2e, 0x2e, 0x6b, 0x65, 0x73, 0x74, 0x72, 0x65, 0x6c, 0x2e, 0x72,
-	0x65, 0x6d, 0x6f, 0x74, 0x65, 0x2e, 0x76, 0x31, 0x2e, 0x41, 0x63, 0x74, 0x6f, 0x72, 0x43, 0x6f,
-	0x6f, 0x72, 0x64, 0x69, 0x6e, 0x61, 0x74, 0x6f, 0x72, 0x4f, 0x62, 0x73, 0x65, 0x72, 0x76, 0x61,
-	0x74, 0x69, 0x6f, 0x6e, 0x52, 0x0c, 0x63, 0x6f, 0x6f, 0x72, 0x64, 0x69, 0x6e, 0x61, 0x74, 0x6f,
-	0x72, 0x73, 0x12, 0x51, 0x0a, 0x10, 0x63, 0x6f, 0x6e, 0x74, 0x72, 0x6f, 0x6c, 0x5f, 0x72, 0x65,
-	0x63, 0x65, 0x69, 0x70, 0x74, 0x73, 0x18, 0x05, 0x20, 0x03, 0x28, 0x0b, 0x32, 0x26, 0x2e, 0x6b,
-	0x65, 0x73, 0x74, 0x72, 0x65, 0x6c, 0x2e, 0x72, 0x65, 0x6d, 0x6f, 0x74, 0x65, 0x2e, 0x76, 0x31,
-	0x2e, 0x41, 0x63, 0x74, 0x6f, 0x72, 0x43, 0x6f, 0x6e, 0x74, 0x72, 0x6f, 0x6c, 0x52, 0x65, 0x63,
-	0x65, 0x69, 0x70, 0x74, 0x52, 0x0f, 0x63, 0x6f, 0x6e, 0x74, 0x72, 0x6f, 0x6c, 0x52, 0x65, 0x63,
-	0x65, 0x69, 0x70, 0x74, 0x73, 0x12, 0x3d, 0x0a, 0x05, 0x72, 0x65, 0x61, 0x64, 0x73, 0x18, 0x06,
-	0x20, 0x03, 0x28, 0x0b, 0x32, 0x27, 0x2e, 0x6b, 0x65, 0x73, 0x74, 0x72, 0x65, 0x6c, 0x2e, 0x72,
-	0x65, 0x6d, 0x6f, 0x74, 0x65, 0x2e, 0x76, 0x31, 0x2e, 0x41, 0x63, 0x74, 0x6f, 0x72, 0x52, 0x65,
-	0x61, 0x64, 0x4f, 0x62, 0x73, 0x65, 0x72, 0x76, 0x61, 0x74, 0x69, 0x6f, 0x6e, 0x52, 0x05, 0x72,
-	0x65, 0x61, 0x64, 0x73, 0x12, 0x4e, 0x0a, 0x0e, 0x77, 0x69, 0x72, 0x65, 0x5f, 0x72, 0x65, 0x73,
-	0x70, 0x6f, 0x6e, 0x73, 0x65, 0x73, 0x18, 0x07, 0x20, 0x03, 0x28, 0x0b, 0x32, 0x27, 0x2e, 0x6b,
-	0x65, 0x73, 0x74, 0x72, 0x65, 0x6c, 0x2e, 0x72, 0x65, 0x6d, 0x6f, 0x74, 0x65, 0x2e, 0x76, 0x31,
-	0x2e, 0x41, 0x63, 0x74, 0x6f, 0x72, 0x57, 0x69, 0x72, 0x65, 0x4f, 0x62, 0x73, 0x65, 0x72, 0x76,
-	0x61, 0x74, 0x69, 0x6f, 0x6e, 0x52, 0x0d, 0x77, 0x69, 0x72, 0x65, 0x52, 0x65, 0x73, 0x70, 0x6f,
-	0x6e, 0x73, 0x65, 0x73, 0x12, 0x5d, 0x0a, 0x12, 0x6f, 0x70, 0x65, 0x72, 0x61, 0x74, 0x69, 0x6f,
-	0x6e, 0x5f, 0x72, 0x65, 0x63, 0x65, 0x69, 0x70, 0x74, 0x73, 0x18, 0x08, 0x20, 0x03, 0x28, 0x0b,
-	0x32, 0x2e, 0x2e, 0x6b, 0x65, 0x73, 0x74, 0x72, 0x65, 0x6c, 0x2e, 0x72, 0x65, 0x6d, 0x6f, 0x74,
-	0x65, 0x2e, 0x76, 0x31, 0x2e, 0x41, 0x63, 0x74, 0x6f, 0x72, 0x43, 0x6c, 0x69, 0x65, 0x6e, 0x74,
-	0x4f, 0x70, 0x65, 0x72, 0x61, 0x74, 0x69, 0x6f, 0x6e, 0x52, 0x65, 0x63, 0x65, 0x69, 0x70, 0x74,
-	0x52, 0x11, 0x6f, 0x70, 0x65, 0x72, 0x61, 0x74, 0x69, 0x6f, 0x6e, 0x52, 0x65, 0x63, 0x65, 0x69,
-	0x70, 0x74, 0x73, 0x4a, 0x04, 0x08, 0x04, 0x10, 0x05, 0x4a, 0x04, 0x08, 0x01, 0x10, 0x02, 0x52,
-	0x04, 0x6c, 0x6f, 0x67, 0x73, 0x52, 0x11, 0x63, 0x6f, 0x6d, 0x70, 0x6c, 0x65, 0x74, 0x65, 0x64,
-	0x5f, 0x61, 0x63, 0x74, 0x69, 0x6f, 0x6e, 0x73, 0x22, 0xaf, 0x03, 0x0a, 0x1b, 0x41, 0x63, 0x74,
-	0x6f, 0x72, 0x43, 0x6c, 0x69, 0x65, 0x6e, 0x74, 0x4f, 0x70, 0x65, 0x72, 0x61, 0x74, 0x69, 0x6f,
-	0x6e, 0x52, 0x65, 0x63, 0x65, 0x69, 0x70, 0x74, 0x12, 0x34, 0x0a, 0x06, 0x61, 0x63, 0x74, 0x69,
-	0x6f, 0x6e, 0x18, 0x65, 0x20, 0x01, 0x28, 0x0b, 0x32, 0x1c, 0x2e, 0x6b, 0x65, 0x73, 0x74, 0x72,
-	0x65, 0x6c, 0x2e, 0x72, 0x65, 0x6d, 0x6f, 0x74, 0x65, 0x2e, 0x76, 0x31, 0x2e, 0x41, 0x63, 0x74,
-	0x69, 0x6f, 0x6e, 0x52, 0x65, 0x66, 0x52, 0x06, 0x61, 0x63, 0x74, 0x69, 0x6f, 0x6e, 0x12, 0x42,
-	0x0a, 0x07, 0x70, 0x72, 0x6f, 0x64, 0x75, 0x63, 0x65, 0x18, 0x02, 0x20, 0x01, 0x28, 0x0b, 0x32,
-	0x26, 0x2e, 0x6b, 0x65, 0x73, 0x74, 0x72, 0x65, 0x6c, 0x2e, 0x72, 0x65, 0x6d, 0x6f, 0x74, 0x65,
-	0x2e, 0x76, 0x31, 0x2e, 0x41, 0x63, 0x74, 0x6f, 0x72, 0x50, 0x72, 0x6f, 0x64, 0x75, 0x63, 0x65,
-	0x52, 0x65, 0x63, 0x65, 0x69, 0x70, 0x74, 0x48, 0x00, 0x52, 0x07, 0x70, 0x72, 0x6f, 0x64, 0x75,
-	0x63, 0x65, 0x12, 0x39, 0x0a, 0x04, 0x73, 0x65, 0x65, 0x64, 0x18, 0x03, 0x20, 0x01, 0x28, 0x0b,
-	0x32, 0x23, 0x2e, 0x6b, 0x65, 0x73, 0x74, 0x72, 0x65, 0x6c, 0x2e, 0x72, 0x65, 0x6d, 0x6f, 0x74,
-	0x65, 0x2e, 0x76, 0x31, 0x2e, 0x41, 0x63, 0x74, 0x6f, 0x72, 0x53, 0x65, 0x65, 0x64, 0x52, 0x65,
-	0x63, 0x65, 0x69, 0x70, 0x74, 0x48, 0x00, 0x52, 0x04, 0x73, 0x65, 0x65, 0x64, 0x12, 0x3c, 0x0a,
-	0x05, 0x62, 0x65, 0x67, 0x69, 0x6e, 0x18, 0x04, 0x20, 0x01, 0x28, 0x0b, 0x32, 0x24, 0x2e, 0x6b,
-	0x65, 0x73, 0x74, 0x72, 0x65, 0x6c, 0x2e, 0x72, 0x65, 0x6d, 0x6f, 0x74, 0x65, 0x2e, 0x76, 0x31,
-	0x2e, 0x41, 0x63, 0x74, 0x6f, 0x72, 0x42, 0x65, 0x67, 0x69, 0x6e, 0x52, 0x65, 0x63, 0x65, 0x69,
-	0x70, 0x74, 0x48, 0x00, 0x52, 0x05, 0x62, 0x65, 0x67, 0x69, 0x6e, 0x12, 0x36, 0x0a, 0x03, 0x65,
-	0x6e, 0x64, 0x18, 0x05, 0x20, 0x01, 0x28, 0x0b, 0x32, 0x22, 0x2e, 0x6b, 0x65, 0x73, 0x74, 0x72,
-	0x65, 0x6c, 0x2e, 0x72, 0x65, 0x6d, 0x6f, 0x74, 0x65, 0x2e, 0x76, 0x31, 0x2e, 0x41, 0x63, 0x74,
-	0x6f, 0x72, 0x45, 0x6e, 0x64, 0x52, 0x65, 0x63, 0x65, 0x69, 0x70, 0x74, 0x48, 0x00, 0x52, 0x03,
-	0x65, 0x6e, 0x64, 0x12, 0x42, 0x0a, 0x07, 0x61, 0x62, 0x61, 0x6e, 0x64, 0x6f, 0x6e, 0x18, 0x06,
-	0x20, 0x01, 0x28, 0x0b, 0x32, 0x26, 0x2e, 0x6b, 0x65, 0x73, 0x74, 0x72, 0x65, 0x6c, 0x2e, 0x72,
-	0x65, 0x6d, 0x6f, 0x74, 0x65, 0x2e, 0x76, 0x31, 0x2e, 0x41, 0x63, 0x74, 0x6f, 0x72, 0x41, 0x62,
-	0x61, 0x6e, 0x64, 0x6f, 0x6e, 0x52, 0x65, 0x63, 0x65, 0x69, 0x70, 0x74, 0x48, 0x00, 0x52, 0x07,
-	0x61, 0x62, 0x61, 0x6e, 0x64, 0x6f, 0x6e, 0x42, 0x0b, 0x0a, 0x09, 0x6f, 0x70, 0x65, 0x72, 0x61,
-	0x74, 0x69, 0x6f, 0x6e, 0x4a, 0x04, 0x08, 0x01, 0x10, 0x02, 0x52, 0x0e, 0x61, 0x63, 0x74, 0x69,
-	0x6f, 0x6e, 0x5f, 0x6f, 0x72, 0x64, 0x69, 0x6e, 0x61, 0x6c, 0x22, 0x69, 0x0a, 0x13, 0x41, 0x63,
-	0x74, 0x6f, 0x72, 0x50, 0x72, 0x6f, 0x64, 0x75, 0x63, 0x65, 0x52, 0x65, 0x63, 0x65, 0x69, 0x70,
-	0x74, 0x12, 0x14, 0x0a, 0x05, 0x61, 0x63, 0x74, 0x6f, 0x72, 0x18, 0x01, 0x20, 0x01, 0x28, 0x09,
-	0x52, 0x05, 0x61, 0x63, 0x74, 0x6f, 0x72, 0x12, 0x3c, 0x0a, 0x07, 0x72, 0x65, 0x63, 0x6f, 0x72,
-	0x64, 0x73, 0x18, 0x02, 0x20, 0x03, 0x28, 0x0b, 0x32, 0x22, 0x2e, 0x6b, 0x65, 0x73, 0x74, 0x72,
-	0x65, 0x6c, 0x2e, 0x72, 0x65, 0x6d, 0x6f, 0x74, 0x65, 0x2e, 0x76, 0x31, 0x2e, 0x41, 0x63, 0x74,
-	0x6f, 0x72, 0x53, 0x65, 0x6e, 0x74, 0x52, 0x65, 0x63, 0x6f, 0x72, 0x64, 0x52, 0x07, 0x72, 0x65,
-	0x63, 0x6f, 0x72, 0x64, 0x73, 0x22, 0x4e, 0x0a, 0x10, 0x41, 0x63, 0x74, 0x6f, 0x72, 0x53, 0x65,
-	0x65, 0x64, 0x52, 0x65, 0x63, 0x65, 0x69, 0x70, 0x74, 0x12, 0x3a, 0x0a, 0x06, 0x72, 0x65, 0x63,
-	0x6f, 0x72, 0x64, 0x18, 0x01, 0x20, 0x01, 0x28, 0x0b, 0x32, 0x22, 0x2e, 0x6b, 0x65, 0x73, 0x74,
-	0x72, 0x65, 0x6c, 0x2e, 0x72, 0x65, 0x6d, 0x6f, 0x74, 0x65, 0x2e, 0x76, 0x31, 0x2e, 0x41, 0x63,
-	0x74, 0x6f, 0x72, 0x53, 0x65, 0x6e, 0x74, 0x52, 0x65, 0x63, 0x6f, 0x72, 0x64, 0x52, 0x06, 0x72,
-	0x65, 0x63, 0x6f, 0x72, 0x64, 0x22, 0x4a, 0x0a, 0x11, 0x41, 0x63, 0x74, 0x6f, 0x72, 0x48, 0x65,
-	0x6c, 0x64, 0x49, 0x64, 0x65, 0x6e, 0x74, 0x69, 0x74, 0x79, 0x12, 0x1f, 0x0a, 0x0b, 0x70, 0x72,
-	0x6f, 0x64, 0x75, 0x63, 0x65, 0x72, 0x5f, 0x69, 0x64, 0x18, 0x01, 0x20, 0x01, 0x28, 0x03, 0x52,
-	0x0a, 0x70, 0x72, 0x6f, 0x64, 0x75, 0x63, 0x65, 0x72, 0x49, 0x64, 0x12, 0x14, 0x0a, 0x05, 0x65,
-	0x70, 0x6f, 0x63, 0x68, 0x18, 0x02, 0x20, 0x01, 0x28, 0x0d, 0x52, 0x05, 0x65, 0x70, 0x6f, 0x63,
-	0x68, 0x22, 0x81, 0x01, 0x0a, 0x11, 0x41, 0x63, 0x74, 0x6f, 0x72, 0x42, 0x65, 0x67, 0x69, 0x6e,
-	0x52, 0x65, 0x63, 0x65, 0x69, 0x70, 0x74, 0x12, 0x14, 0x0a, 0x05, 0x61, 0x63, 0x74, 0x6f, 0x72,
-	0x18, 0x01, 0x20, 0x01, 0x28, 0x09, 0x52, 0x05, 0x61, 0x63, 0x74, 0x6f, 0x72, 0x12, 0x40, 0x0a,
-	0x08, 0x69, 0x64, 0x65, 0x6e, 0x74, 0x69, 0x74, 0x79, 0x18, 0x02, 0x20, 0x01, 0x28, 0x0b, 0x32,
-	0x24, 0x2e, 0x6b, 0x65, 0x73, 0x74, 0x72, 0x65, 0x6c, 0x2e, 0x72, 0x65, 0x6d, 0x6f, 0x74, 0x65,
-	0x2e, 0x76, 0x31, 0x2e, 0x41, 0x63, 0x74, 0x6f, 0x72, 0x48, 0x65, 0x6c, 0x64, 0x49, 0x64, 0x65,
-	0x6e, 0x74, 0x69, 0x74, 0x79, 0x52, 0x08, 0x69, 0x64, 0x65, 0x6e, 0x74, 0x69, 0x74, 0x79, 0x12,
-	0x14, 0x0a, 0x05, 0x65, 0x72, 0x72, 0x6f, 0x72, 0x18, 0x03, 0x20, 0x01, 0x28, 0x09, 0x52, 0x05,
-	0x65, 0x72, 0x72, 0x6f, 0x72, 0x22, 0x97, 0x01, 0x0a, 0x0f, 0x41, 0x63, 0x74, 0x6f, 0x72, 0x45,
-	0x6e, 0x64, 0x52, 0x65, 0x63, 0x65, 0x69, 0x70, 0x74, 0x12, 0x14, 0x0a, 0x05, 0x61, 0x63, 0x74,
-	0x6f, 0x72, 0x18, 0x01, 0x20, 0x01, 0x28, 0x09, 0x52, 0x05, 0x61, 0x63, 0x74, 0x6f, 0x72, 0x12,
-	0x16, 0x0a, 0x06, 0x63, 0x6f, 0x6d, 0x6d, 0x69, 0x74, 0x18, 0x02, 0x20, 0x01, 0x28, 0x08, 0x52,
-	0x06, 0x63, 0x6f, 0x6d, 0x6d, 0x69, 0x74, 0x12, 0x40, 0x0a, 0x08, 0x69, 0x64, 0x65, 0x6e, 0x74,
-	0x69, 0x74, 0x79, 0x18, 0x03, 0x20, 0x01, 0x28, 0x0b, 0x32, 0x24, 0x2e, 0x6b, 0x65, 0x73, 0x74,
-	0x72, 0x65, 0x6c, 0x2e, 0x72, 0x65, 0x6d, 0x6f, 0x74, 0x65, 0x2e, 0x76, 0x31, 0x2e, 0x41, 0x63,
-	0x74, 0x6f, 0x72, 0x48, 0x65, 0x6c, 0x64, 0x49, 0x64, 0x65, 0x6e, 0x74, 0x69, 0x74, 0x79, 0x52,
-	0x08, 0x69, 0x64, 0x65, 0x6e, 0x74, 0x69, 0x74, 0x79, 0x12, 0x14, 0x0a, 0x05, 0x65, 0x72, 0x72,
-	0x6f, 0x72, 0x18, 0x04, 0x20, 0x01, 0x28, 0x09, 0x52, 0x05, 0x65, 0x72, 0x72, 0x6f, 0x72, 0x22,
-	0x75, 0x0a, 0x13, 0x41, 0x63, 0x74, 0x6f, 0x72, 0x41, 0x62, 0x61, 0x6e, 0x64, 0x6f, 0x6e, 0x52,
-	0x65, 0x63, 0x65, 0x69, 0x70, 0x74, 0x12, 0x14, 0x0a, 0x05, 0x61, 0x63, 0x74, 0x6f, 0x72, 0x18,
-	0x01, 0x20, 0x01, 0x28, 0x09, 0x52, 0x05, 0x61, 0x63, 0x74, 0x6f, 0x72, 0x12, 0x27, 0x0a, 0x0f,
-	0x61, 0x62, 0x6f, 0x72, 0x74, 0x5f, 0x61, 0x74, 0x74, 0x65, 0x6d, 0x70, 0x74, 0x65, 0x64, 0x18,
-	0x02, 0x20, 0x01, 0x28, 0x08, 0x52, 0x0e, 0x61, 0x62, 0x6f, 0x72, 0x74, 0x41, 0x74, 0x74, 0x65,
-	0x6d, 0x70, 0x74, 0x65, 0x64, 0x12, 0x1f, 0x0a, 0x0b, 0x61, 0x62, 0x6f, 0x72, 0x74, 0x5f, 0x65,
-	0x72, 0x72, 0x6f, 0x72, 0x18, 0x03, 0x20, 0x01, 0x28, 0x09, 0x52, 0x0a, 0x61, 0x62, 0x6f, 0x72,
-	0x74, 0x45, 0x72, 0x72, 0x6f, 0x72, 0x22, 0xb8, 0x01, 0x0a, 0x0f, 0x41, 0x63, 0x74, 0x6f, 0x72,
-	0x53, 0x65, 0x6e, 0x74, 0x52, 0x65, 0x63, 0x6f, 0x72, 0x64, 0x12, 0x14, 0x0a, 0x05, 0x74, 0x6f,
-	0x70, 0x69, 0x63, 0x18, 0x01, 0x20, 0x01, 0x28, 0x09, 0x52, 0x05, 0x74, 0x6f, 0x70, 0x69, 0x63,
-	0x12, 0x1c, 0x0a, 0x09, 0x70, 0x61, 0x72, 0x74, 0x69, 0x74, 0x69, 0x6f, 0x6e, 0x18, 0x02, 0x20,
-	0x01, 0x28, 0x0d, 0x52, 0x09, 0x70, 0x61, 0x72, 0x74, 0x69, 0x74, 0x69, 0x6f, 0x6e, 0x12, 0x1b,
-	0x0a, 0x06, 0x6f, 0x66, 0x66, 0x73, 0x65, 0x74, 0x18, 0x03, 0x20, 0x01, 0x28, 0x03, 0x48, 0x00,
-	0x52, 0x06, 0x6f, 0x66, 0x66, 0x73, 0x65, 0x74, 0x88, 0x01, 0x01, 0x12, 0x15, 0x0a, 0x03, 0x6b,
-	0x65, 0x79, 0x18, 0x04, 0x20, 0x01, 0x28, 0x09, 0x48, 0x01, 0x52, 0x03, 0x6b, 0x65, 0x79, 0x88,
-	0x01, 0x01, 0x12, 0x14, 0x0a, 0x05, 0x76, 0x61, 0x6c, 0x75, 0x65, 0x18, 0x05, 0x20, 0x01, 0x28,
-	0x09, 0x52, 0x05, 0x76, 0x61, 0x6c, 0x75, 0x65, 0x12, 0x14, 0x0a, 0x05, 0x65, 0x72, 0x72, 0x6f,
-	0x72, 0x18, 0x06, 0x20, 0x01, 0x28, 0x09, 0x52, 0x05, 0x65, 0x72, 0x72, 0x6f, 0x72, 0x42, 0x09,
-	0x0a, 0x07, 0x5f, 0x6f, 0x66, 0x66, 0x73, 0x65, 0x74, 0x42, 0x06, 0x0a, 0x04, 0x5f, 0x6b, 0x65,
-	0x79, 0x22, 0xd6, 0x02, 0x0a, 0x14, 0x41, 0x63, 0x74, 0x6f, 0x72, 0x57, 0x69, 0x72, 0x65, 0x4f,
-	0x62, 0x73, 0x65, 0x72, 0x76, 0x61, 0x74, 0x69, 0x6f, 0x6e, 0x12, 0x34, 0x0a, 0x06, 0x61, 0x63,
-	0x74, 0x69, 0x6f, 0x6e, 0x18, 0x65, 0x20, 0x01, 0x28, 0x0b, 0x32, 0x1c, 0x2e, 0x6b, 0x65, 0x73,
-	0x74, 0x72, 0x65, 0x6c, 0x2e, 0x72, 0x65, 0x6d, 0x6f, 0x74, 0x65, 0x2e, 0x76, 0x31, 0x2e, 0x41,
-	0x63, 0x74, 0x69, 0x6f, 0x6e, 0x52, 0x65, 0x66, 0x52, 0x06, 0x61, 0x63, 0x74, 0x69, 0x6f, 0x6e,
-	0x12, 0x34, 0x0a, 0x04, 0x6b, 0x69, 0x6e, 0x64, 0x18, 0x02, 0x20, 0x01, 0x28, 0x0e, 0x32, 0x20,
-	0x2e, 0x6b, 0x65, 0x73, 0x74, 0x72, 0x65, 0x6c, 0x2e, 0x72, 0x65, 0x6d, 0x6f, 0x74, 0x65, 0x2e,
-	0x76, 0x31, 0x2e, 0x41, 0x63, 0x74, 0x6f, 0x72, 0x57, 0x69, 0x72, 0x65, 0x4b, 0x69, 0x6e, 0x64,
-	0x52, 0x04, 0x6b, 0x69, 0x6e, 0x64, 0x12, 0x1f, 0x0a, 0x0b, 0x65, 0x72, 0x72, 0x6f, 0x72, 0x5f,
-	0x63, 0x6f, 0x64, 0x65, 0x73, 0x18, 0x03, 0x20, 0x03, 0x28, 0x05, 0x52, 0x0a, 0x65, 0x72, 0x72,
-	0x6f, 0x72, 0x43, 0x6f, 0x64, 0x65, 0x73, 0x12, 0x1b, 0x0a, 0x06, 0x6f, 0x66, 0x66, 0x73, 0x65,
-	0x74, 0x18, 0x04, 0x20, 0x01, 0x28, 0x03, 0x48, 0x00, 0x52, 0x06, 0x6f, 0x66, 0x66, 0x73, 0x65,
-	0x74, 0x88, 0x01, 0x01, 0x12, 0x24, 0x0a, 0x0b, 0x70, 0x72, 0x6f, 0x64, 0x75, 0x63, 0x65, 0x72,
-	0x5f, 0x69, 0x64, 0x18, 0x05, 0x20, 0x01, 0x28, 0x03, 0x48, 0x01, 0x52, 0x0a, 0x70, 0x72, 0x6f,
-	0x64, 0x75, 0x63, 0x65, 0x72, 0x49, 0x64, 0x88, 0x01, 0x01, 0x12, 0x2a, 0x0a, 0x0e, 0x70, 0x72,
-	0x6f, 0x64, 0x75, 0x63, 0x65, 0x72, 0x5f, 0x65, 0x70, 0x6f, 0x63, 0x68, 0x18, 0x06, 0x20, 0x01,
-	0x28, 0x05, 0x48, 0x02, 0x52, 0x0d, 0x70, 0x72, 0x6f, 0x64, 0x75, 0x63, 0x65, 0x72, 0x45, 0x70,
-	0x6f, 0x63, 0x68, 0x88, 0x01, 0x01, 0x42, 0x09, 0x0a, 0x07, 0x5f, 0x6f, 0x66, 0x66, 0x73, 0x65,
-	0x74, 0x42, 0x0e, 0x0a, 0x0c, 0x5f, 0x70, 0x72, 0x6f, 0x64, 0x75, 0x63, 0x65, 0x72, 0x5f, 0x69,
-	0x64, 0x42, 0x11, 0x0a, 0x0f, 0x5f, 0x70, 0x72, 0x6f, 0x64, 0x75, 0x63, 0x65, 0x72, 0x5f, 0x65,
-	0x70, 0x6f, 0x63, 0x68, 0x4a, 0x04, 0x08, 0x01, 0x10, 0x02, 0x52, 0x0e, 0x61, 0x63, 0x74, 0x69,
-	0x6f, 0x6e, 0x5f, 0x6f, 0x72, 0x64, 0x69, 0x6e, 0x61, 0x6c, 0x22, 0xba, 0x01, 0x0a, 0x12, 0x41,
-	0x63, 0x74, 0x6f, 0x72, 0x57, 0x69, 0x72, 0x65, 0x41, 0x73, 0x73, 0x65, 0x72, 0x74, 0x69, 0x6f,
-	0x6e, 0x12, 0x45, 0x0a, 0x09, 0x72, 0x65, 0x73, 0x70, 0x6f, 0x6e, 0x73, 0x65, 0x73, 0x18, 0x01,
-	0x20, 0x03, 0x28, 0x0b, 0x32, 0x27, 0x2e, 0x6b, 0x65, 0x73, 0x74, 0x72, 0x65, 0x6c, 0x2e, 0x72,
-	0x65, 0x6d, 0x6f, 0x74, 0x65, 0x2e, 0x76, 0x31, 0x2e, 0x41, 0x63, 0x74, 0x6f, 0x72, 0x57, 0x69,
-	0x72, 0x65, 0x45, 0x78, 0x70, 0x65, 0x63, 0x74, 0x61, 0x74, 0x69, 0x6f, 0x6e, 0x52, 0x09, 0x72,
-	0x65, 0x73, 0x70, 0x6f, 0x6e, 0x73, 0x65, 0x73, 0x12, 0x5d, 0x0a, 0x13, 0x64, 0x69, 0x73, 0x74,
-	0x69, 0x6e, 0x63, 0x74, 0x5f, 0x69, 0x64, 0x65, 0x6e, 0x74, 0x69, 0x74, 0x69, 0x65, 0x73, 0x18,
-	0x02, 0x20, 0x03, 0x28, 0x0b, 0x32, 0x2c, 0x2e, 0x6b, 0x65, 0x73, 0x74, 0x72, 0x65, 0x6c, 0x2e,
-	0x72, 0x65, 0x6d, 0x6f, 0x74, 0x65, 0x2e, 0x76, 0x31, 0x2e, 0x41, 0x63, 0x74, 0x6f, 0x72, 0x57,
-	0x69, 0x72, 0x65, 0x44, 0x69, 0x73, 0x74, 0x69, 0x6e, 0x63, 0x74, 0x49, 0x64, 0x65, 0x6e, 0x74,
-	0x69, 0x74, 0x79, 0x52, 0x12, 0x64, 0x69, 0x73, 0x74, 0x69, 0x6e, 0x63, 0x74, 0x49, 0x64, 0x65,
-	0x6e, 0x74, 0x69, 0x74, 0x69, 0x65, 0x73, 0x22, 0x87, 0x01, 0x0a, 0x19, 0x41, 0x63, 0x74, 0x6f,
-	0x72, 0x57, 0x69, 0x72, 0x65, 0x44, 0x69, 0x73, 0x74, 0x69, 0x6e, 0x63, 0x74, 0x49, 0x64, 0x65,
-	0x6e, 0x74, 0x69, 0x74, 0x79, 0x12, 0x32, 0x0a, 0x05, 0x6c, 0x61, 0x74, 0x65, 0x72, 0x18, 0x01,
-	0x20, 0x01, 0x28, 0x0b, 0x32, 0x1c, 0x2e, 0x6b, 0x65, 0x73, 0x74, 0x72, 0x65, 0x6c, 0x2e, 0x72,
-	0x65, 0x6d, 0x6f, 0x74, 0x65, 0x2e, 0x76, 0x31, 0x2e, 0x41, 0x63, 0x74, 0x69, 0x6f, 0x6e, 0x52,
-	0x65, 0x66, 0x52, 0x05, 0x6c, 0x61, 0x74, 0x65, 0x72, 0x12, 0x36, 0x0a, 0x07, 0x65, 0x61, 0x72,
-	0x6c, 0x69, 0x65, 0x72, 0x18, 0x02, 0x20, 0x01, 0x28, 0x0b, 0x32, 0x1c, 0x2e, 0x6b, 0x65, 0x73,
-	0x74, 0x72, 0x65, 0x6c, 0x2e, 0x72, 0x65, 0x6d, 0x6f, 0x74, 0x65, 0x2e, 0x76, 0x31, 0x2e, 0x41,
-	0x63, 0x74, 0x69, 0x6f, 0x6e, 0x52, 0x65, 0x66, 0x52, 0x07, 0x65, 0x61, 0x72, 0x6c, 0x69, 0x65,
-	0x72, 0x22, 0x9a, 0x02, 0x0a, 0x14, 0x41, 0x63, 0x74, 0x6f, 0x72, 0x57, 0x69, 0x72, 0x65, 0x45,
-	0x78, 0x70, 0x65, 0x63, 0x74, 0x61, 0x74, 0x69, 0x6f, 0x6e, 0x12, 0x34, 0x0a, 0x06, 0x61, 0x63,
-	0x74, 0x69, 0x6f, 0x6e, 0x18, 0x65, 0x20, 0x01, 0x28, 0x0b, 0x32, 0x1c, 0x2e, 0x6b, 0x65, 0x73,
-	0x74, 0x72, 0x65, 0x6c, 0x2e, 0x72, 0x65, 0x6d, 0x6f, 0x74, 0x65, 0x2e, 0x76, 0x31, 0x2e, 0x41,
-	0x63, 0x74, 0x69, 0x6f, 0x6e, 0x52, 0x65, 0x66, 0x52, 0x06, 0x61, 0x63, 0x74, 0x69, 0x6f, 0x6e,
-	0x12, 0x34, 0x0a, 0x04, 0x6b, 0x69, 0x6e, 0x64, 0x18, 0x02, 0x20, 0x01, 0x28, 0x0e, 0x32, 0x20,
-	0x2e, 0x6b, 0x65, 0x73, 0x74, 0x72, 0x65, 0x6c, 0x2e, 0x72, 0x65, 0x6d, 0x6f, 0x74, 0x65, 0x2e,
-	0x76, 0x31, 0x2e, 0x41, 0x63, 0x74, 0x6f, 0x72, 0x57, 0x69, 0x72, 0x65, 0x4b, 0x69, 0x6e, 0x64,
-	0x52, 0x04, 0x6b, 0x69, 0x6e, 0x64, 0x12, 0x37, 0x0a, 0x05, 0x6d, 0x61, 0x74, 0x63, 0x68, 0x18,
-	0x03, 0x20, 0x01, 0x28, 0x0e, 0x32, 0x21, 0x2e, 0x6b, 0x65, 0x73, 0x74, 0x72, 0x65, 0x6c, 0x2e,
-	0x72, 0x65, 0x6d, 0x6f, 0x74, 0x65, 0x2e, 0x76, 0x31, 0x2e, 0x41, 0x63, 0x74, 0x6f, 0x72, 0x57,
-	0x69, 0x72, 0x65, 0x4d, 0x61, 0x74, 0x63, 0x68, 0x52, 0x05, 0x6d, 0x61, 0x74, 0x63, 0x68, 0x12,
-	0x1f, 0x0a, 0x0b, 0x65, 0x72, 0x72, 0x6f, 0x72, 0x5f, 0x63, 0x6f, 0x64, 0x65, 0x73, 0x18, 0x04,
-	0x20, 0x03, 0x28, 0x05, 0x52, 0x0a, 0x65, 0x72, 0x72, 0x6f, 0x72, 0x43, 0x6f, 0x64, 0x65, 0x73,
-	0x12, 0x1b, 0x0a, 0x06, 0x6f, 0x66, 0x66, 0x73, 0x65, 0x74, 0x18, 0x05, 0x20, 0x01, 0x28, 0x03,
-	0x48, 0x00, 0x52, 0x06, 0x6f, 0x66, 0x66, 0x73, 0x65, 0x74, 0x88, 0x01, 0x01, 0x42, 0x09, 0x0a,
-	0x07, 0x5f, 0x6f, 0x66, 0x66, 0x73, 0x65, 0x74, 0x4a, 0x04, 0x08, 0x01, 0x10, 0x02, 0x52, 0x0e,
-	0x61, 0x63, 0x74, 0x69, 0x6f, 0x6e, 0x5f, 0x6f, 0x72, 0x64, 0x69, 0x6e, 0x61, 0x6c, 0x22, 0x52,
-	0x0a, 0x15, 0x41, 0x63, 0x74, 0x69, 0x6f, 0x6e, 0x41, 0x6e, 0x73, 0x77, 0x65, 0x72, 0x41, 0x73,
-	0x73, 0x65, 0x72, 0x74, 0x69, 0x6f, 0x6e, 0x12, 0x39, 0x0a, 0x07, 0x61, 0x6e, 0x73, 0x77, 0x65,
-	0x72, 0x73, 0x18, 0x01, 0x20, 0x03, 0x28, 0x0b, 0x32, 0x1f, 0x2e, 0x6b, 0x65, 0x73, 0x74, 0x72,
-	0x65, 0x6c, 0x2e, 0x72, 0x65, 0x6d, 0x6f, 0x74, 0x65, 0x2e, 0x76, 0x31, 0x2e, 0x41, 0x63, 0x74,
-	0x69, 0x6f, 0x6e, 0x41, 0x6e, 0x73, 0x77, 0x65, 0x72, 0x52, 0x07, 0x61, 0x6e, 0x73, 0x77, 0x65,
-	0x72, 0x73, 0x22, 0xcb, 0x11, 0x0a, 0x0c, 0x41, 0x63, 0x74, 0x69, 0x6f, 0x6e, 0x41, 0x6e, 0x73,
-	0x77, 0x65, 0x72, 0x12, 0x34, 0x0a, 0x06, 0x61, 0x63, 0x74, 0x69, 0x6f, 0x6e, 0x18, 0x65, 0x20,
-	0x01, 0x28, 0x0b, 0x32, 0x1c, 0x2e, 0x6b, 0x65, 0x73, 0x74, 0x72, 0x65, 0x6c, 0x2e, 0x72, 0x65,
-	0x6d, 0x6f, 0x74, 0x65, 0x2e, 0x76, 0x31, 0x2e, 0x41, 0x63, 0x74, 0x69, 0x6f, 0x6e, 0x52, 0x65,
-	0x66, 0x52, 0x06, 0x61, 0x63, 0x74, 0x69, 0x6f, 0x6e, 0x12, 0x21, 0x0a, 0x0b, 0x6c, 0x69, 0x73,
-	0x74, 0x5f, 0x6f, 0x66, 0x66, 0x73, 0x65, 0x74, 0x18, 0x02, 0x20, 0x01, 0x28, 0x03, 0x48, 0x00,
-	0x52, 0x0a, 0x6c, 0x69, 0x73, 0x74, 0x4f, 0x66, 0x66, 0x73, 0x65, 0x74, 0x12, 0x2a, 0x0a, 0x10,
-	0x65, 0x70, 0x6f, 0x63, 0x68, 0x5f, 0x65, 0x6e, 0x64, 0x5f, 0x6f, 0x66, 0x66, 0x73, 0x65, 0x74,
-	0x18, 0x03, 0x20, 0x01, 0x28, 0x03, 0x48, 0x00, 0x52, 0x0e, 0x65, 0x70, 0x6f, 0x63, 0x68, 0x45,
-	0x6e, 0x64, 0x4f, 0x66, 0x66, 0x73, 0x65, 0x74, 0x12, 0x23, 0x0a, 0x0c, 0x6d, 0x65, 0x6d, 0x62,
-	0x65, 0x72, 0x5f, 0x65, 0x72, 0x72, 0x6f, 0x72, 0x18, 0x04, 0x20, 0x01, 0x28, 0x05, 0x48, 0x00,
-	0x52, 0x0b, 0x6d, 0x65, 0x6d, 0x62, 0x65, 0x72, 0x45, 0x72, 0x72, 0x6f, 0x72, 0x12, 0x30, 0x0a,
-	0x13, 0x6f, 0x66, 0x66, 0x73, 0x65, 0x74, 0x5f, 0x63, 0x6f, 0x6d, 0x6d, 0x69, 0x74, 0x5f, 0x65,
-	0x72, 0x72, 0x6f, 0x72, 0x18, 0x05, 0x20, 0x01, 0x28, 0x05, 0x48, 0x00, 0x52, 0x11, 0x6f, 0x66,
-	0x66, 0x73, 0x65, 0x74, 0x43, 0x6f, 0x6d, 0x6d, 0x69, 0x74, 0x45, 0x72, 0x72, 0x6f, 0x72, 0x12,
-	0x49, 0x0a, 0x0c, 0x6f, 0x66, 0x66, 0x73, 0x65, 0x74, 0x5f, 0x66, 0x65, 0x74, 0x63, 0x68, 0x18,
-	0x06, 0x20, 0x01, 0x28, 0x0b, 0x32, 0x24, 0x2e, 0x6b, 0x65, 0x73, 0x74, 0x72, 0x65, 0x6c, 0x2e,
-	0x72, 0x65, 0x6d, 0x6f, 0x74, 0x65, 0x2e, 0x76, 0x31, 0x2e, 0x4f, 0x66, 0x66, 0x73, 0x65, 0x74,
-	0x46, 0x65, 0x74, 0x63, 0x68, 0x41, 0x6e, 0x73, 0x77, 0x65, 0x72, 0x48, 0x00, 0x52, 0x0b, 0x6f,
-	0x66, 0x66, 0x73, 0x65, 0x74, 0x46, 0x65, 0x74, 0x63, 0x68, 0x12, 0x4f, 0x0a, 0x0e, 0x63, 0x6f,
-	0x6d, 0x6d, 0x69, 0x74, 0x5f, 0x61, 0x74, 0x74, 0x65, 0x6d, 0x70, 0x74, 0x18, 0x07, 0x20, 0x01,
+	0x05, 0x61, 0x63, 0x74, 0x6f, 0x72, 0x12, 0x28, 0x0a, 0x0d, 0x65, 0x6c, 0x61, 0x70, 0x73, 0x65,
+	0x64, 0x5f, 0x6e, 0x61, 0x6e, 0x6f, 0x73, 0x18, 0x02, 0x20, 0x01, 0x28, 0x04, 0x48, 0x00, 0x52,
+	0x0c, 0x65, 0x6c, 0x61, 0x70, 0x73, 0x65, 0x64, 0x4e, 0x61, 0x6e, 0x6f, 0x73, 0x88, 0x01, 0x01,
+	0x12, 0x25, 0x0a, 0x0b, 0x63, 0x6f, 0x6d, 0x70, 0x6c, 0x65, 0x74, 0x69, 0x6f, 0x6e, 0x73, 0x18,
+	0x03, 0x20, 0x01, 0x28, 0x0d, 0x48, 0x01, 0x52, 0x0b, 0x63, 0x6f, 0x6d, 0x70, 0x6c, 0x65, 0x74,
+	0x69, 0x6f, 0x6e, 0x73, 0x88, 0x01, 0x01, 0x42, 0x10, 0x0a, 0x0e, 0x5f, 0x65, 0x6c, 0x61, 0x70,
+	0x73, 0x65, 0x64, 0x5f, 0x6e, 0x61, 0x6e, 0x6f, 0x73, 0x42, 0x0e, 0x0a, 0x0c, 0x5f, 0x63, 0x6f,
+	0x6d, 0x70, 0x6c, 0x65, 0x74, 0x69, 0x6f, 0x6e, 0x73, 0x22, 0x4b, 0x0a, 0x13, 0x41, 0x63, 0x74,
+	0x6f, 0x72, 0x41, 0x73, 0x73, 0x69, 0x67, 0x6e, 0x65, 0x64, 0x4d, 0x65, 0x6d, 0x62, 0x65, 0x72,
+	0x12, 0x14, 0x0a, 0x05, 0x61, 0x63, 0x74, 0x6f, 0x72, 0x18, 0x01, 0x20, 0x01, 0x28, 0x09, 0x52,
+	0x05, 0x61, 0x63, 0x74, 0x6f, 0x72, 0x12, 0x1e, 0x0a, 0x0a, 0x70, 0x61, 0x72, 0x74, 0x69, 0x74,
+	0x69, 0x6f, 0x6e, 0x73, 0x18, 0x02, 0x20, 0x03, 0x28, 0x05, 0x52, 0x0a, 0x70, 0x61, 0x72, 0x74,
+	0x69, 0x74, 0x69, 0x6f, 0x6e, 0x73, 0x22, 0x5b, 0x0a, 0x17, 0x41, 0x63, 0x74, 0x6f, 0x72, 0x41,
+	0x73, 0x73, 0x69, 0x67, 0x6e, 0x6d, 0x65, 0x6e, 0x74, 0x53, 0x6e, 0x61, 0x70, 0x73, 0x68, 0x6f,
+	0x74, 0x12, 0x40, 0x0a, 0x07, 0x6d, 0x65, 0x6d, 0x62, 0x65, 0x72, 0x73, 0x18, 0x01, 0x20, 0x03,
 	0x28, 0x0b, 0x32, 0x26, 0x2e, 0x6b, 0x65, 0x73, 0x74, 0x72, 0x65, 0x6c, 0x2e, 0x72, 0x65, 0x6d,
-	0x6f, 0x74, 0x65, 0x2e, 0x76, 0x31, 0x2e, 0x43, 0x6f, 0x6d, 0x6d, 0x69, 0x74, 0x41, 0x74, 0x74,
-	0x65, 0x6d, 0x70, 0x74, 0x41, 0x6e, 0x73, 0x77, 0x65, 0x72, 0x48, 0x00, 0x52, 0x0d, 0x63, 0x6f,
-	0x6d, 0x6d, 0x69, 0x74, 0x41, 0x74, 0x74, 0x65, 0x6d, 0x70, 0x74, 0x12, 0x52, 0x0a, 0x0f, 0x63,
-	0x6f, 0x6e, 0x73, 0x75, 0x6d, 0x65, 0x72, 0x5f, 0x65, 0x72, 0x72, 0x6f, 0x72, 0x73, 0x18, 0x08,
-	0x20, 0x01, 0x28, 0x0b, 0x32, 0x27, 0x2e, 0x6b, 0x65, 0x73, 0x74, 0x72, 0x65, 0x6c, 0x2e, 0x72,
-	0x65, 0x6d, 0x6f, 0x74, 0x65, 0x2e, 0x76, 0x31, 0x2e, 0x43, 0x6f, 0x6e, 0x73, 0x75, 0x6d, 0x65,
-	0x72, 0x45, 0x72, 0x72, 0x6f, 0x72, 0x73, 0x41, 0x6e, 0x73, 0x77, 0x65, 0x72, 0x48, 0x00, 0x52,
-	0x0e, 0x63, 0x6f, 0x6e, 0x73, 0x75, 0x6d, 0x65, 0x72, 0x45, 0x72, 0x72, 0x6f, 0x72, 0x73, 0x12,
-	0x3f, 0x0a, 0x08, 0x74, 0x68, 0x72, 0x6f, 0x74, 0x74, 0x6c, 0x65, 0x18, 0x09, 0x20, 0x01, 0x28,
-	0x0b, 0x32, 0x21, 0x2e, 0x6b, 0x65, 0x73, 0x74, 0x72, 0x65, 0x6c, 0x2e, 0x72, 0x65, 0x6d, 0x6f,
-	0x74, 0x65, 0x2e, 0x76, 0x31, 0x2e, 0x54, 0x68, 0x72, 0x6f, 0x74, 0x74, 0x6c, 0x65, 0x41, 0x6e,
-	0x73, 0x77, 0x65, 0x72, 0x48, 0x00, 0x52, 0x08, 0x74, 0x68, 0x72, 0x6f, 0x74, 0x74, 0x6c, 0x65,
-	0x12, 0x4f, 0x0a, 0x0e, 0x74, 0x6f, 0x70, 0x69, 0x63, 0x5f, 0x76, 0x65, 0x72, 0x64, 0x69, 0x63,
-	0x74, 0x73, 0x18, 0x0a, 0x20, 0x01, 0x28, 0x0b, 0x32, 0x26, 0x2e, 0x6b, 0x65, 0x73, 0x74, 0x72,
-	0x65, 0x6c, 0x2e, 0x72, 0x65, 0x6d, 0x6f, 0x74, 0x65, 0x2e, 0x76, 0x31, 0x2e, 0x54, 0x6f, 0x70,
-	0x69, 0x63, 0x56, 0x65, 0x72, 0x64, 0x69, 0x63, 0x74, 0x73, 0x41, 0x6e, 0x73, 0x77, 0x65, 0x72,
-	0x48, 0x00, 0x52, 0x0d, 0x74, 0x6f, 0x70, 0x69, 0x63, 0x56, 0x65, 0x72, 0x64, 0x69, 0x63, 0x74,
-	0x73, 0x12, 0x3f, 0x0a, 0x08, 0x6d, 0x65, 0x74, 0x61, 0x64, 0x61, 0x74, 0x61, 0x18, 0x0b, 0x20,
-	0x01, 0x28, 0x0b, 0x32, 0x21, 0x2e, 0x6b, 0x65, 0x73, 0x74, 0x72, 0x65, 0x6c, 0x2e, 0x72, 0x65,
-	0x6d, 0x6f, 0x74, 0x65, 0x2e, 0x76, 0x31, 0x2e, 0x4d, 0x65, 0x74, 0x61, 0x64, 0x61, 0x74, 0x61,
-	0x41, 0x6e, 0x73, 0x77, 0x65, 0x72, 0x48, 0x00, 0x52, 0x08, 0x6d, 0x65, 0x74, 0x61, 0x64, 0x61,
-	0x74, 0x61, 0x12, 0x52, 0x0a, 0x0f, 0x70, 0x72, 0x6f, 0x64, 0x75, 0x63, 0x65, 0x5f, 0x61, 0x74,
-	0x74, 0x65, 0x6d, 0x70, 0x74, 0x18, 0x0c, 0x20, 0x01, 0x28, 0x0b, 0x32, 0x27, 0x2e, 0x6b, 0x65,
-	0x73, 0x74, 0x72, 0x65, 0x6c, 0x2e, 0x72, 0x65, 0x6d, 0x6f, 0x74, 0x65, 0x2e, 0x76, 0x31, 0x2e,
-	0x50, 0x72, 0x6f, 0x64, 0x75, 0x63, 0x65, 0x41, 0x74, 0x74, 0x65, 0x6d, 0x70, 0x74, 0x41, 0x6e,
-	0x73, 0x77, 0x65, 0x72, 0x48, 0x00, 0x52, 0x0e, 0x70, 0x72, 0x6f, 0x64, 0x75, 0x63, 0x65, 0x41,
-	0x74, 0x74, 0x65, 0x6d, 0x70, 0x74, 0x12, 0x4c, 0x0a, 0x0d, 0x62, 0x61, 0x74, 0x63, 0x68, 0x5f,
-	0x70, 0x72, 0x6f, 0x64, 0x75, 0x63, 0x65, 0x18, 0x0d, 0x20, 0x01, 0x28, 0x0b, 0x32, 0x25, 0x2e,
-	0x6b, 0x65, 0x73, 0x74, 0x72, 0x65, 0x6c, 0x2e, 0x72, 0x65, 0x6d, 0x6f, 0x74, 0x65, 0x2e, 0x76,
-	0x31, 0x2e, 0x42, 0x61, 0x74, 0x63, 0x68, 0x50, 0x72, 0x6f, 0x64, 0x75, 0x63, 0x65, 0x41, 0x6e,
-	0x73, 0x77, 0x65, 0x72, 0x48, 0x00, 0x52, 0x0c, 0x62, 0x61, 0x74, 0x63, 0x68, 0x50, 0x72, 0x6f,
-	0x64, 0x75, 0x63, 0x65, 0x12, 0x4c, 0x0a, 0x0d, 0x6f, 0x62, 0x73, 0x65, 0x72, 0x76, 0x65, 0x64,
-	0x5f, 0x6f, 0x6e, 0x6c, 0x79, 0x18, 0x0e, 0x20, 0x01, 0x28, 0x0b, 0x32, 0x25, 0x2e, 0x6b, 0x65,
-	0x73, 0x74, 0x72, 0x65, 0x6c, 0x2e, 0x72, 0x65, 0x6d, 0x6f, 0x74, 0x65, 0x2e, 0x76, 0x31, 0x2e,
-	0x4f, 0x62, 0x73, 0x65, 0x72, 0x76, 0x65, 0x64, 0x4f, 0x6e, 0x6c, 0x79, 0x41, 0x6e, 0x73, 0x77,
-	0x65, 0x72, 0x48, 0x00, 0x52, 0x0c, 0x6f, 0x62, 0x73, 0x65, 0x72, 0x76, 0x65, 0x64, 0x4f, 0x6e,
-	0x6c, 0x79, 0x12, 0x53, 0x0a, 0x10, 0x61, 0x6c, 0x6c, 0x5f, 0x61, 0x63, 0x6b, 0x6e, 0x6f, 0x77,
-	0x6c, 0x65, 0x64, 0x67, 0x65, 0x64, 0x18, 0x0f, 0x20, 0x01, 0x28, 0x0b, 0x32, 0x26, 0x2e, 0x6b,
-	0x65, 0x73, 0x74, 0x72, 0x65, 0x6c, 0x2e, 0x72, 0x65, 0x6d, 0x6f, 0x74, 0x65, 0x2e, 0x76, 0x31,
-	0x2e, 0x41, 0x63, 0x74, 0x69, 0x6f, 0x6e, 0x4f, 0x75, 0x74, 0x63, 0x6f, 0x6d, 0x65, 0x41, 0x6e,
-	0x73, 0x77, 0x65, 0x72, 0x48, 0x00, 0x52, 0x0f, 0x61, 0x6c, 0x6c, 0x41, 0x63, 0x6b, 0x6e, 0x6f,
-	0x77, 0x6c, 0x65, 0x64, 0x67, 0x65, 0x64, 0x12, 0x4d, 0x0a, 0x0d, 0x6e, 0x6f, 0x5f, 0x63, 0x6f,
-	0x6d, 0x70, 0x6c, 0x65, 0x74, 0x69, 0x6f, 0x6e, 0x18, 0x10, 0x20, 0x01, 0x28, 0x0b, 0x32, 0x26,
+	0x6f, 0x74, 0x65, 0x2e, 0x76, 0x31, 0x2e, 0x41, 0x63, 0x74, 0x6f, 0x72, 0x41, 0x73, 0x73, 0x69,
+	0x67, 0x6e, 0x65, 0x64, 0x4d, 0x65, 0x6d, 0x62, 0x65, 0x72, 0x52, 0x07, 0x6d, 0x65, 0x6d, 0x62,
+	0x65, 0x72, 0x73, 0x22, 0x5f, 0x0a, 0x1d, 0x41, 0x63, 0x74, 0x6f, 0x72, 0x50, 0x61, 0x72, 0x74,
+	0x69, 0x74, 0x69, 0x6f, 0x6e, 0x42, 0x69, 0x6e, 0x64, 0x69, 0x6e, 0x67, 0x53, 0x6e, 0x61, 0x70,
+	0x73, 0x68, 0x6f, 0x74, 0x12, 0x14, 0x0a, 0x05, 0x61, 0x63, 0x74, 0x6f, 0x72, 0x18, 0x01, 0x20,
+	0x01, 0x28, 0x09, 0x52, 0x05, 0x61, 0x63, 0x74, 0x6f, 0x72, 0x12, 0x12, 0x0a, 0x04, 0x6e, 0x61,
+	0x6d, 0x65, 0x18, 0x02, 0x20, 0x01, 0x28, 0x09, 0x52, 0x04, 0x6e, 0x61, 0x6d, 0x65, 0x12, 0x14,
+	0x0a, 0x05, 0x6f, 0x77, 0x6e, 0x65, 0x64, 0x18, 0x03, 0x20, 0x03, 0x28, 0x05, 0x52, 0x05, 0x6f,
+	0x77, 0x6e, 0x65, 0x64, 0x22, 0x5b, 0x0a, 0x13, 0x41, 0x63, 0x74, 0x6f, 0x72, 0x56, 0x61, 0x6c,
+	0x75, 0x65, 0x73, 0x53, 0x6e, 0x61, 0x70, 0x73, 0x68, 0x6f, 0x74, 0x12, 0x14, 0x0a, 0x05, 0x61,
+	0x63, 0x74, 0x6f, 0x72, 0x18, 0x01, 0x20, 0x01, 0x28, 0x09, 0x52, 0x05, 0x61, 0x63, 0x74, 0x6f,
+	0x72, 0x12, 0x16, 0x0a, 0x06, 0x76, 0x61, 0x6c, 0x75, 0x65, 0x73, 0x18, 0x02, 0x20, 0x03, 0x28,
+	0x09, 0x52, 0x06, 0x76, 0x61, 0x6c, 0x75, 0x65, 0x73, 0x12, 0x16, 0x0a, 0x06, 0x65, 0x72, 0x72,
+	0x6f, 0x72, 0x73, 0x18, 0x03, 0x20, 0x03, 0x28, 0x09, 0x52, 0x06, 0x65, 0x72, 0x72, 0x6f, 0x72,
+	0x73, 0x22, 0x76, 0x0a, 0x17, 0x41, 0x63, 0x74, 0x6f, 0x72, 0x52, 0x65, 0x76, 0x6f, 0x63, 0x61,
+	0x74, 0x69, 0x6f, 0x6e, 0x53, 0x6e, 0x61, 0x70, 0x73, 0x68, 0x6f, 0x74, 0x12, 0x14, 0x0a, 0x05,
+	0x61, 0x63, 0x74, 0x6f, 0x72, 0x18, 0x01, 0x20, 0x01, 0x28, 0x09, 0x52, 0x05, 0x61, 0x63, 0x74,
+	0x6f, 0x72, 0x12, 0x45, 0x0a, 0x06, 0x65, 0x76, 0x65, 0x6e, 0x74, 0x73, 0x18, 0x02, 0x20, 0x03,
+	0x28, 0x0b, 0x32, 0x2d, 0x2e, 0x6b, 0x65, 0x73, 0x74, 0x72, 0x65, 0x6c, 0x2e, 0x72, 0x65, 0x6d,
+	0x6f, 0x74, 0x65, 0x2e, 0x76, 0x31, 0x2e, 0x41, 0x63, 0x74, 0x6f, 0x72, 0x52, 0x65, 0x76, 0x6f,
+	0x63, 0x61, 0x74, 0x69, 0x6f, 0x6e, 0x4f, 0x62, 0x73, 0x65, 0x72, 0x76, 0x61, 0x74, 0x69, 0x6f,
+	0x6e, 0x52, 0x06, 0x65, 0x76, 0x65, 0x6e, 0x74, 0x73, 0x22, 0x5b, 0x0a, 0x20, 0x41, 0x63, 0x74,
+	0x6f, 0x72, 0x46, 0x69, 0x6e, 0x61, 0x6c, 0x69, 0x7a, 0x65, 0x64, 0x46, 0x65, 0x61, 0x74, 0x75,
+	0x72, 0x65, 0x4f, 0x62, 0x73, 0x65, 0x72, 0x76, 0x61, 0x74, 0x69, 0x6f, 0x6e, 0x12, 0x12, 0x0a,
+	0x04, 0x6e, 0x61, 0x6d, 0x65, 0x18, 0x01, 0x20, 0x01, 0x28, 0x09, 0x52, 0x04, 0x6e, 0x61, 0x6d,
+	0x65, 0x12, 0x19, 0x0a, 0x05, 0x6c, 0x65, 0x76, 0x65, 0x6c, 0x18, 0x02, 0x20, 0x01, 0x28, 0x05,
+	0x48, 0x00, 0x52, 0x05, 0x6c, 0x65, 0x76, 0x65, 0x6c, 0x88, 0x01, 0x01, 0x42, 0x08, 0x0a, 0x06,
+	0x5f, 0x6c, 0x65, 0x76, 0x65, 0x6c, 0x22, 0x96, 0x01, 0x0a, 0x16, 0x41, 0x63, 0x74, 0x6f, 0x72,
+	0x50, 0x72, 0x6f, 0x63, 0x65, 0x73, 0x73, 0x65, 0x64, 0x50, 0x6f, 0x73, 0x69, 0x74, 0x69, 0x6f,
+	0x6e, 0x12, 0x21, 0x0a, 0x09, 0x70, 0x61, 0x72, 0x74, 0x69, 0x74, 0x69, 0x6f, 0x6e, 0x18, 0x01,
+	0x20, 0x01, 0x28, 0x05, 0x48, 0x00, 0x52, 0x09, 0x70, 0x61, 0x72, 0x74, 0x69, 0x74, 0x69, 0x6f,
+	0x6e, 0x88, 0x01, 0x01, 0x12, 0x1b, 0x0a, 0x06, 0x6f, 0x66, 0x66, 0x73, 0x65, 0x74, 0x18, 0x02,
+	0x20, 0x01, 0x28, 0x03, 0x48, 0x01, 0x52, 0x06, 0x6f, 0x66, 0x66, 0x73, 0x65, 0x74, 0x88, 0x01,
+	0x01, 0x12, 0x19, 0x0a, 0x05, 0x76, 0x61, 0x6c, 0x75, 0x65, 0x18, 0x03, 0x20, 0x01, 0x28, 0x09,
+	0x48, 0x02, 0x52, 0x05, 0x76, 0x61, 0x6c, 0x75, 0x65, 0x88, 0x01, 0x01, 0x42, 0x0c, 0x0a, 0x0a,
+	0x5f, 0x70, 0x61, 0x72, 0x74, 0x69, 0x74, 0x69, 0x6f, 0x6e, 0x42, 0x09, 0x0a, 0x07, 0x5f, 0x6f,
+	0x66, 0x66, 0x73, 0x65, 0x74, 0x42, 0x08, 0x0a, 0x06, 0x5f, 0x76, 0x61, 0x6c, 0x75, 0x65, 0x22,
+	0xf4, 0x01, 0x0a, 0x14, 0x41, 0x63, 0x74, 0x6f, 0x72, 0x50, 0x72, 0x6f, 0x63, 0x65, 0x73, 0x73,
+	0x65, 0x64, 0x52, 0x65, 0x63, 0x6f, 0x72, 0x64, 0x12, 0x14, 0x0a, 0x05, 0x61, 0x63, 0x74, 0x6f,
+	0x72, 0x18, 0x01, 0x20, 0x01, 0x28, 0x09, 0x52, 0x05, 0x61, 0x63, 0x74, 0x6f, 0x72, 0x12, 0x1f,
+	0x0a, 0x0b, 0x69, 0x6e, 0x70, 0x75, 0x74, 0x5f, 0x74, 0x6f, 0x70, 0x69, 0x63, 0x18, 0x02, 0x20,
+	0x01, 0x28, 0x09, 0x52, 0x0a, 0x69, 0x6e, 0x70, 0x75, 0x74, 0x54, 0x6f, 0x70, 0x69, 0x63, 0x12,
+	0x3f, 0x0a, 0x05, 0x69, 0x6e, 0x70, 0x75, 0x74, 0x18, 0x03, 0x20, 0x01, 0x28, 0x0b, 0x32, 0x29,
 	0x2e, 0x6b, 0x65, 0x73, 0x74, 0x72, 0x65, 0x6c, 0x2e, 0x72, 0x65, 0x6d, 0x6f, 0x74, 0x65, 0x2e,
-	0x76, 0x31, 0x2e, 0x41, 0x63, 0x74, 0x69, 0x6f, 0x6e, 0x4f, 0x75, 0x74, 0x63, 0x6f, 0x6d, 0x65,
-	0x41, 0x6e, 0x73, 0x77, 0x65, 0x72, 0x48, 0x00, 0x52, 0x0c, 0x6e, 0x6f, 0x43, 0x6f, 0x6d, 0x70,
-	0x6c, 0x65, 0x74, 0x69, 0x6f, 0x6e, 0x12, 0x4d, 0x0a, 0x0d, 0x6f, 0x66, 0x66, 0x73, 0x65, 0x74,
-	0x5f, 0x73, 0x74, 0x61, 0x67, 0x65, 0x64, 0x18, 0x11, 0x20, 0x01, 0x28, 0x0b, 0x32, 0x26, 0x2e,
+	0x76, 0x31, 0x2e, 0x41, 0x63, 0x74, 0x6f, 0x72, 0x50, 0x72, 0x6f, 0x63, 0x65, 0x73, 0x73, 0x65,
+	0x64, 0x50, 0x6f, 0x73, 0x69, 0x74, 0x69, 0x6f, 0x6e, 0x52, 0x05, 0x69, 0x6e, 0x70, 0x75, 0x74,
+	0x12, 0x21, 0x0a, 0x0c, 0x6f, 0x75, 0x74, 0x70, 0x75, 0x74, 0x5f, 0x74, 0x6f, 0x70, 0x69, 0x63,
+	0x18, 0x04, 0x20, 0x01, 0x28, 0x09, 0x52, 0x0b, 0x6f, 0x75, 0x74, 0x70, 0x75, 0x74, 0x54, 0x6f,
+	0x70, 0x69, 0x63, 0x12, 0x41, 0x0a, 0x06, 0x6f, 0x75, 0x74, 0x70, 0x75, 0x74, 0x18, 0x05, 0x20,
+	0x01, 0x28, 0x0b, 0x32, 0x29, 0x2e, 0x6b, 0x65, 0x73, 0x74, 0x72, 0x65, 0x6c, 0x2e, 0x72, 0x65,
+	0x6d, 0x6f, 0x74, 0x65, 0x2e, 0x76, 0x31, 0x2e, 0x41, 0x63, 0x74, 0x6f, 0x72, 0x50, 0x72, 0x6f,
+	0x63, 0x65, 0x73, 0x73, 0x65, 0x64, 0x50, 0x6f, 0x73, 0x69, 0x74, 0x69, 0x6f, 0x6e, 0x52, 0x06,
+	0x6f, 0x75, 0x74, 0x70, 0x75, 0x74, 0x22, 0x9f, 0x05, 0x0a, 0x13, 0x41, 0x63, 0x74, 0x6f, 0x72,
+	0x43, 0x6f, 0x6e, 0x74, 0x72, 0x6f, 0x6c, 0x52, 0x65, 0x63, 0x65, 0x69, 0x70, 0x74, 0x12, 0x34,
+	0x0a, 0x06, 0x61, 0x63, 0x74, 0x69, 0x6f, 0x6e, 0x18, 0x65, 0x20, 0x01, 0x28, 0x0b, 0x32, 0x1c,
+	0x2e, 0x6b, 0x65, 0x73, 0x74, 0x72, 0x65, 0x6c, 0x2e, 0x72, 0x65, 0x6d, 0x6f, 0x74, 0x65, 0x2e,
+	0x76, 0x31, 0x2e, 0x41, 0x63, 0x74, 0x69, 0x6f, 0x6e, 0x52, 0x65, 0x66, 0x52, 0x06, 0x61, 0x63,
+	0x74, 0x69, 0x6f, 0x6e, 0x12, 0x3e, 0x0a, 0x05, 0x71, 0x75, 0x69, 0x65, 0x74, 0x18, 0x03, 0x20,
+	0x01, 0x28, 0x0b, 0x32, 0x26, 0x2e, 0x6b, 0x65, 0x73, 0x74, 0x72, 0x65, 0x6c, 0x2e, 0x72, 0x65,
+	0x6d, 0x6f, 0x74, 0x65, 0x2e, 0x76, 0x31, 0x2e, 0x41, 0x63, 0x74, 0x6f, 0x72, 0x51, 0x75, 0x69,
+	0x65, 0x74, 0x43, 0x61, 0x6c, 0x6c, 0x62, 0x61, 0x63, 0x6b, 0x73, 0x48, 0x00, 0x52, 0x05, 0x71,
+	0x75, 0x69, 0x65, 0x74, 0x12, 0x4c, 0x0a, 0x0a, 0x61, 0x73, 0x73, 0x69, 0x67, 0x6e, 0x6d, 0x65,
+	0x6e, 0x74, 0x18, 0x04, 0x20, 0x01, 0x28, 0x0b, 0x32, 0x2a, 0x2e, 0x6b, 0x65, 0x73, 0x74, 0x72,
+	0x65, 0x6c, 0x2e, 0x72, 0x65, 0x6d, 0x6f, 0x74, 0x65, 0x2e, 0x76, 0x31, 0x2e, 0x41, 0x63, 0x74,
+	0x6f, 0x72, 0x41, 0x73, 0x73, 0x69, 0x67, 0x6e, 0x6d, 0x65, 0x6e, 0x74, 0x53, 0x6e, 0x61, 0x70,
+	0x73, 0x68, 0x6f, 0x74, 0x48, 0x00, 0x52, 0x0a, 0x61, 0x73, 0x73, 0x69, 0x67, 0x6e, 0x6d, 0x65,
+	0x6e, 0x74, 0x12, 0x5f, 0x0a, 0x11, 0x70, 0x61, 0x72, 0x74, 0x69, 0x74, 0x69, 0x6f, 0x6e, 0x5f,
+	0x62, 0x69, 0x6e, 0x64, 0x69, 0x6e, 0x67, 0x18, 0x05, 0x20, 0x01, 0x28, 0x0b, 0x32, 0x30, 0x2e,
 	0x6b, 0x65, 0x73, 0x74, 0x72, 0x65, 0x6c, 0x2e, 0x72, 0x65, 0x6d, 0x6f, 0x74, 0x65, 0x2e, 0x76,
-	0x31, 0x2e, 0x41, 0x63, 0x74, 0x69, 0x6f, 0x6e, 0x4f, 0x75, 0x74, 0x63, 0x6f, 0x6d, 0x65, 0x41,
-	0x6e, 0x73, 0x77, 0x65, 0x72, 0x48, 0x00, 0x52, 0x0c, 0x6f, 0x66, 0x66, 0x73, 0x65, 0x74, 0x53,
-	0x74, 0x61, 0x67, 0x65, 0x64, 0x12, 0x4f, 0x0a, 0x0e, 0x70, 0x69, 0x70, 0x65, 0x6c, 0x69, 0x6e,
-	0x65, 0x5f, 0x71, 0x75, 0x69, 0x65, 0x74, 0x18, 0x12, 0x20, 0x01, 0x28, 0x0b, 0x32, 0x26, 0x2e,
-	0x6b, 0x65, 0x73, 0x74, 0x72, 0x65, 0x6c, 0x2e, 0x72, 0x65, 0x6d, 0x6f, 0x74, 0x65, 0x2e, 0x76,
-	0x31, 0x2e, 0x41, 0x63, 0x74, 0x69, 0x6f, 0x6e, 0x4f, 0x75, 0x74, 0x63, 0x6f, 0x6d, 0x65, 0x41,
-	0x6e, 0x73, 0x77, 0x65, 0x72, 0x48, 0x00, 0x52, 0x0d, 0x70, 0x69, 0x70, 0x65, 0x6c, 0x69, 0x6e,
-	0x65, 0x51, 0x75, 0x69, 0x65, 0x74, 0x12, 0x4c, 0x0a, 0x0d, 0x66, 0x65, 0x61, 0x74, 0x75, 0x72,
-	0x65, 0x5f, 0x6c, 0x65, 0x76, 0x65, 0x6c, 0x18, 0x13, 0x20, 0x01, 0x28, 0x0b, 0x32, 0x25, 0x2e,
-	0x6b, 0x65, 0x73, 0x74, 0x72, 0x65, 0x6c, 0x2e, 0x72, 0x65, 0x6d, 0x6f, 0x74, 0x65, 0x2e, 0x76,
-	0x31, 0x2e, 0x46, 0x65, 0x61, 0x74, 0x75, 0x72, 0x65, 0x4c, 0x65, 0x76, 0x65, 0x6c, 0x41, 0x6e,
-	0x73, 0x77, 0x65, 0x72, 0x48, 0x00, 0x52, 0x0c, 0x66, 0x65, 0x61, 0x74, 0x75, 0x72, 0x65, 0x4c,
-	0x65, 0x76, 0x65, 0x6c, 0x12, 0x4c, 0x0a, 0x0d, 0x74, 0x69, 0x6d, 0x65, 0x64, 0x5f, 0x70, 0x72,
-	0x6f, 0x64, 0x75, 0x63, 0x65, 0x18, 0x14, 0x20, 0x01, 0x28, 0x0b, 0x32, 0x25, 0x2e, 0x6b, 0x65,
-	0x73, 0x74, 0x72, 0x65, 0x6c, 0x2e, 0x72, 0x65, 0x6d, 0x6f, 0x74, 0x65, 0x2e, 0x76, 0x31, 0x2e,
-	0x54, 0x69, 0x6d, 0x65, 0x64, 0x50, 0x72, 0x6f, 0x64, 0x75, 0x63, 0x65, 0x41, 0x6e, 0x73, 0x77,
-	0x65, 0x72, 0x48, 0x00, 0x52, 0x0c, 0x74, 0x69, 0x6d, 0x65, 0x64, 0x50, 0x72, 0x6f, 0x64, 0x75,
-	0x63, 0x65, 0x12, 0x4c, 0x0a, 0x0d, 0x73, 0x74, 0x61, 0x62, 0x6c, 0x65, 0x5f, 0x6f, 0x66, 0x66,
-	0x73, 0x65, 0x74, 0x18, 0x15, 0x20, 0x01, 0x28, 0x0b, 0x32, 0x25, 0x2e, 0x6b, 0x65, 0x73, 0x74,
-	0x72, 0x65, 0x6c, 0x2e, 0x72, 0x65, 0x6d, 0x6f, 0x74, 0x65, 0x2e, 0x76, 0x31, 0x2e, 0x53, 0x74,
-	0x61, 0x62, 0x6c, 0x65, 0x4f, 0x66, 0x66, 0x73, 0x65, 0x74, 0x41, 0x6e, 0x73, 0x77, 0x65, 0x72,
-	0x48, 0x00, 0x52, 0x0c, 0x73, 0x74, 0x61, 0x62, 0x6c, 0x65, 0x4f, 0x66, 0x66, 0x73, 0x65, 0x74,
-	0x12, 0x55, 0x0a, 0x10, 0x72, 0x65, 0x73, 0x6f, 0x6c, 0x75, 0x74, 0x69, 0x6f, 0x6e, 0x5f, 0x61,
-	0x62, 0x6f, 0x72, 0x74, 0x18, 0x16, 0x20, 0x01, 0x28, 0x0b, 0x32, 0x28, 0x2e, 0x6b, 0x65, 0x73,
-	0x74, 0x72, 0x65, 0x6c, 0x2e, 0x72, 0x65, 0x6d, 0x6f, 0x74, 0x65, 0x2e, 0x76, 0x31, 0x2e, 0x52,
-	0x65, 0x73, 0x6f, 0x6c, 0x75, 0x74, 0x69, 0x6f, 0x6e, 0x41, 0x62, 0x6f, 0x72, 0x74, 0x41, 0x6e,
-	0x73, 0x77, 0x65, 0x72, 0x48, 0x00, 0x52, 0x0f, 0x72, 0x65, 0x73, 0x6f, 0x6c, 0x75, 0x74, 0x69,
-	0x6f, 0x6e, 0x41, 0x62, 0x6f, 0x72, 0x74, 0x12, 0x5b, 0x0a, 0x12, 0x6b, 0x65, 0x79, 0x65, 0x64,
-	0x5f, 0x64, 0x65, 0x73, 0x74, 0x69, 0x6e, 0x61, 0x74, 0x69, 0x6f, 0x6e, 0x73, 0x18, 0x17, 0x20,
-	0x01, 0x28, 0x0b, 0x32, 0x2a, 0x2e, 0x6b, 0x65, 0x73, 0x74, 0x72, 0x65, 0x6c, 0x2e, 0x72, 0x65,
-	0x6d, 0x6f, 0x74, 0x65, 0x2e, 0x76, 0x31, 0x2e, 0x4b, 0x65, 0x79, 0x65, 0x64, 0x44, 0x65, 0x73,
-	0x74, 0x69, 0x6e, 0x61, 0x74, 0x69, 0x6f, 0x6e, 0x73, 0x41, 0x6e, 0x73, 0x77, 0x65, 0x72, 0x48,
-	0x00, 0x52, 0x11, 0x6b, 0x65, 0x79, 0x65, 0x64, 0x44, 0x65, 0x73, 0x74, 0x69, 0x6e, 0x61, 0x74,
-	0x69, 0x6f, 0x6e, 0x73, 0x12, 0x39, 0x0a, 0x06, 0x70, 0x6f, 0x6c, 0x6c, 0x65, 0x64, 0x18, 0x18,
-	0x20, 0x01, 0x28, 0x0b, 0x32, 0x1f, 0x2e, 0x6b, 0x65, 0x73, 0x74, 0x72, 0x65, 0x6c, 0x2e, 0x72,
-	0x65, 0x6d, 0x6f, 0x74, 0x65, 0x2e, 0x76, 0x31, 0x2e, 0x50, 0x6f, 0x6c, 0x6c, 0x65, 0x64, 0x41,
-	0x6e, 0x73, 0x77, 0x65, 0x72, 0x48, 0x00, 0x52, 0x06, 0x70, 0x6f, 0x6c, 0x6c, 0x65, 0x64, 0x12,
-	0x4f, 0x0a, 0x0e, 0x74, 0x6f, 0x70, 0x69, 0x63, 0x5f, 0x64, 0x65, 0x6c, 0x69, 0x76, 0x65, 0x72,
-	0x79, 0x18, 0x19, 0x20, 0x01, 0x28, 0x0b, 0x32, 0x26, 0x2e, 0x6b, 0x65, 0x73, 0x74, 0x72, 0x65,
-	0x6c, 0x2e, 0x72, 0x65, 0x6d, 0x6f, 0x74, 0x65, 0x2e, 0x76, 0x31, 0x2e, 0x54, 0x6f, 0x70, 0x69,
-	0x63, 0x44, 0x65, 0x6c, 0x69, 0x76, 0x65, 0x72, 0x79, 0x41, 0x6e, 0x73, 0x77, 0x65, 0x72, 0x48,
-	0x00, 0x52, 0x0d, 0x74, 0x6f, 0x70, 0x69, 0x63, 0x44, 0x65, 0x6c, 0x69, 0x76, 0x65, 0x72, 0x79,
-	0x12, 0x52, 0x0a, 0x0f, 0x76, 0x61, 0x6c, 0x75, 0x65, 0x73, 0x5f, 0x72, 0x65, 0x63, 0x65, 0x69,
-	0x76, 0x65, 0x64, 0x18, 0x1a, 0x20, 0x01, 0x28, 0x0b, 0x32, 0x27, 0x2e, 0x6b, 0x65, 0x73, 0x74,
-	0x72, 0x65, 0x6c, 0x2e, 0x72, 0x65, 0x6d, 0x6f, 0x74, 0x65, 0x2e, 0x76, 0x31, 0x2e, 0x56, 0x61,
-	0x6c, 0x75, 0x65, 0x73, 0x52, 0x65, 0x63, 0x65, 0x69, 0x76, 0x65, 0x64, 0x41, 0x6e, 0x73, 0x77,
-	0x65, 0x72, 0x48, 0x00, 0x52, 0x0e, 0x76, 0x61, 0x6c, 0x75, 0x65, 0x73, 0x52, 0x65, 0x63, 0x65,
-	0x69, 0x76, 0x65, 0x64, 0x12, 0x48, 0x0a, 0x0b, 0x72, 0x65, 0x76, 0x6f, 0x63, 0x61, 0x74, 0x69,
-	0x6f, 0x6e, 0x73, 0x18, 0x1b, 0x20, 0x01, 0x28, 0x0b, 0x32, 0x24, 0x2e, 0x6b, 0x65, 0x73, 0x74,
-	0x72, 0x65, 0x6c, 0x2e, 0x72, 0x65, 0x6d, 0x6f, 0x74, 0x65, 0x2e, 0x76, 0x31, 0x2e, 0x52, 0x65,
-	0x76, 0x6f, 0x63, 0x61, 0x74, 0x69, 0x6f, 0x6e, 0x73, 0x41, 0x6e, 0x73, 0x77, 0x65, 0x72, 0x48,
-	0x00, 0x52, 0x0b, 0x72, 0x65, 0x76, 0x6f, 0x63, 0x61, 0x74, 0x69, 0x6f, 0x6e, 0x73, 0x12, 0x58,
-	0x0a, 0x11, 0x61, 0x73, 0x73, 0x69, 0x67, 0x6e, 0x6d, 0x65, 0x6e, 0x74, 0x5f, 0x73, 0x68, 0x61,
-	0x72, 0x65, 0x73, 0x18, 0x1c, 0x20, 0x01, 0x28, 0x0b, 0x32, 0x29, 0x2e, 0x6b, 0x65, 0x73, 0x74,
-	0x72, 0x65, 0x6c, 0x2e, 0x72, 0x65, 0x6d, 0x6f, 0x74, 0x65, 0x2e, 0x76, 0x31, 0x2e, 0x41, 0x73,
-	0x73, 0x69, 0x67, 0x6e, 0x6d, 0x65, 0x6e, 0x74, 0x53, 0x68, 0x61, 0x72, 0x65, 0x73, 0x41, 0x6e,
-	0x73, 0x77, 0x65, 0x72, 0x48, 0x00, 0x52, 0x10, 0x61, 0x73, 0x73, 0x69, 0x67, 0x6e, 0x6d, 0x65,
-	0x6e, 0x74, 0x53, 0x68, 0x61, 0x72, 0x65, 0x73, 0x12, 0x52, 0x0a, 0x0f, 0x65, 0x78, 0x74, 0x65,
-	0x72, 0x6e, 0x61, 0x6c, 0x5f, 0x76, 0x61, 0x6c, 0x75, 0x65, 0x73, 0x18, 0x1d, 0x20, 0x01, 0x28,
+	0x31, 0x2e, 0x41, 0x63, 0x74, 0x6f, 0x72, 0x50, 0x61, 0x72, 0x74, 0x69, 0x74, 0x69, 0x6f, 0x6e,
+	0x42, 0x69, 0x6e, 0x64, 0x69, 0x6e, 0x67, 0x53, 0x6e, 0x61, 0x70, 0x73, 0x68, 0x6f, 0x74, 0x48,
+	0x00, 0x52, 0x10, 0x70, 0x61, 0x72, 0x74, 0x69, 0x74, 0x69, 0x6f, 0x6e, 0x42, 0x69, 0x6e, 0x64,
+	0x69, 0x6e, 0x67, 0x12, 0x40, 0x0a, 0x06, 0x76, 0x61, 0x6c, 0x75, 0x65, 0x73, 0x18, 0x06, 0x20,
+	0x01, 0x28, 0x0b, 0x32, 0x26, 0x2e, 0x6b, 0x65, 0x73, 0x74, 0x72, 0x65, 0x6c, 0x2e, 0x72, 0x65,
+	0x6d, 0x6f, 0x74, 0x65, 0x2e, 0x76, 0x31, 0x2e, 0x41, 0x63, 0x74, 0x6f, 0x72, 0x56, 0x61, 0x6c,
+	0x75, 0x65, 0x73, 0x53, 0x6e, 0x61, 0x70, 0x73, 0x68, 0x6f, 0x74, 0x48, 0x00, 0x52, 0x06, 0x76,
+	0x61, 0x6c, 0x75, 0x65, 0x73, 0x12, 0x4e, 0x0a, 0x0b, 0x72, 0x65, 0x76, 0x6f, 0x63, 0x61, 0x74,
+	0x69, 0x6f, 0x6e, 0x73, 0x18, 0x07, 0x20, 0x01, 0x28, 0x0b, 0x32, 0x2a, 0x2e, 0x6b, 0x65, 0x73,
+	0x74, 0x72, 0x65, 0x6c, 0x2e, 0x72, 0x65, 0x6d, 0x6f, 0x74, 0x65, 0x2e, 0x76, 0x31, 0x2e, 0x41,
+	0x63, 0x74, 0x6f, 0x72, 0x52, 0x65, 0x76, 0x6f, 0x63, 0x61, 0x74, 0x69, 0x6f, 0x6e, 0x53, 0x6e,
+	0x61, 0x70, 0x73, 0x68, 0x6f, 0x74, 0x48, 0x00, 0x52, 0x0b, 0x72, 0x65, 0x76, 0x6f, 0x63, 0x61,
+	0x74, 0x69, 0x6f, 0x6e, 0x73, 0x12, 0x4f, 0x0a, 0x07, 0x66, 0x65, 0x61, 0x74, 0x75, 0x72, 0x65,
+	0x18, 0x08, 0x20, 0x01, 0x28, 0x0b, 0x32, 0x33, 0x2e, 0x6b, 0x65, 0x73, 0x74, 0x72, 0x65, 0x6c,
+	0x2e, 0x72, 0x65, 0x6d, 0x6f, 0x74, 0x65, 0x2e, 0x76, 0x31, 0x2e, 0x41, 0x63, 0x74, 0x6f, 0x72,
+	0x46, 0x69, 0x6e, 0x61, 0x6c, 0x69, 0x7a, 0x65, 0x64, 0x46, 0x65, 0x61, 0x74, 0x75, 0x72, 0x65,
+	0x4f, 0x62, 0x73, 0x65, 0x72, 0x76, 0x61, 0x74, 0x69, 0x6f, 0x6e, 0x48, 0x00, 0x52, 0x07, 0x66,
+	0x65, 0x61, 0x74, 0x75, 0x72, 0x65, 0x12, 0x47, 0x0a, 0x09, 0x70, 0x72, 0x6f, 0x63, 0x65, 0x73,
+	0x73, 0x65, 0x64, 0x18, 0x09, 0x20, 0x01, 0x28, 0x0b, 0x32, 0x27, 0x2e, 0x6b, 0x65, 0x73, 0x74,
+	0x72, 0x65, 0x6c, 0x2e, 0x72, 0x65, 0x6d, 0x6f, 0x74, 0x65, 0x2e, 0x76, 0x31, 0x2e, 0x41, 0x63,
+	0x74, 0x6f, 0x72, 0x50, 0x72, 0x6f, 0x63, 0x65, 0x73, 0x73, 0x65, 0x64, 0x52, 0x65, 0x63, 0x6f,
+	0x72, 0x64, 0x48, 0x00, 0x52, 0x09, 0x70, 0x72, 0x6f, 0x63, 0x65, 0x73, 0x73, 0x65, 0x64, 0x42,
+	0x0d, 0x0a, 0x0b, 0x6f, 0x62, 0x73, 0x65, 0x72, 0x76, 0x61, 0x74, 0x69, 0x6f, 0x6e, 0x4a, 0x04,
+	0x08, 0x01, 0x10, 0x02, 0x4a, 0x04, 0x08, 0x02, 0x10, 0x03, 0x52, 0x0e, 0x61, 0x63, 0x74, 0x69,
+	0x6f, 0x6e, 0x5f, 0x6f, 0x72, 0x64, 0x69, 0x6e, 0x61, 0x6c, 0x52, 0x0c, 0x61, 0x63, 0x6b, 0x6e,
+	0x6f, 0x77, 0x6c, 0x65, 0x64, 0x67, 0x65, 0x64, 0x22, 0xca, 0x04, 0x0a, 0x15, 0x41, 0x63, 0x74,
+	0x6f, 0x72, 0x43, 0x6f, 0x6d, 0x70, 0x6c, 0x65, 0x74, 0x69, 0x6f, 0x6e, 0x52, 0x65, 0x70, 0x6f,
+	0x72, 0x74, 0x12, 0x3a, 0x0a, 0x09, 0x63, 0x6f, 0x6d, 0x70, 0x6c, 0x65, 0x74, 0x65, 0x64, 0x18,
+	0x65, 0x20, 0x03, 0x28, 0x0b, 0x32, 0x1c, 0x2e, 0x6b, 0x65, 0x73, 0x74, 0x72, 0x65, 0x6c, 0x2e,
+	0x72, 0x65, 0x6d, 0x6f, 0x74, 0x65, 0x2e, 0x76, 0x31, 0x2e, 0x41, 0x63, 0x74, 0x69, 0x6f, 0x6e,
+	0x52, 0x65, 0x66, 0x52, 0x09, 0x63, 0x6f, 0x6d, 0x70, 0x6c, 0x65, 0x74, 0x65, 0x64, 0x12, 0x3b,
+	0x0a, 0x06, 0x61, 0x63, 0x74, 0x6f, 0x72, 0x73, 0x18, 0x02, 0x20, 0x03, 0x28, 0x0b, 0x32, 0x23,
+	0x2e, 0x6b, 0x65, 0x73, 0x74, 0x72, 0x65, 0x6c, 0x2e, 0x72, 0x65, 0x6d, 0x6f, 0x74, 0x65, 0x2e,
+	0x76, 0x31, 0x2e, 0x41, 0x63, 0x74, 0x6f, 0x72, 0x4f, 0x62, 0x73, 0x65, 0x72, 0x76, 0x61, 0x74,
+	0x69, 0x6f, 0x6e, 0x52, 0x06, 0x61, 0x63, 0x74, 0x6f, 0x72, 0x73, 0x12, 0x52, 0x0a, 0x0c, 0x63,
+	0x6f, 0x6f, 0x72, 0x64, 0x69, 0x6e, 0x61, 0x74, 0x6f, 0x72, 0x73, 0x18, 0x03, 0x20, 0x03, 0x28,
+	0x0b, 0x32, 0x2e, 0x2e, 0x6b, 0x65, 0x73, 0x74, 0x72, 0x65, 0x6c, 0x2e, 0x72, 0x65, 0x6d, 0x6f,
+	0x74, 0x65, 0x2e, 0x76, 0x31, 0x2e, 0x41, 0x63, 0x74, 0x6f, 0x72, 0x43, 0x6f, 0x6f, 0x72, 0x64,
+	0x69, 0x6e, 0x61, 0x74, 0x6f, 0x72, 0x4f, 0x62, 0x73, 0x65, 0x72, 0x76, 0x61, 0x74, 0x69, 0x6f,
+	0x6e, 0x52, 0x0c, 0x63, 0x6f, 0x6f, 0x72, 0x64, 0x69, 0x6e, 0x61, 0x74, 0x6f, 0x72, 0x73, 0x12,
+	0x51, 0x0a, 0x10, 0x63, 0x6f, 0x6e, 0x74, 0x72, 0x6f, 0x6c, 0x5f, 0x72, 0x65, 0x63, 0x65, 0x69,
+	0x70, 0x74, 0x73, 0x18, 0x05, 0x20, 0x03, 0x28, 0x0b, 0x32, 0x26, 0x2e, 0x6b, 0x65, 0x73, 0x74,
+	0x72, 0x65, 0x6c, 0x2e, 0x72, 0x65, 0x6d, 0x6f, 0x74, 0x65, 0x2e, 0x76, 0x31, 0x2e, 0x41, 0x63,
+	0x74, 0x6f, 0x72, 0x43, 0x6f, 0x6e, 0x74, 0x72, 0x6f, 0x6c, 0x52, 0x65, 0x63, 0x65, 0x69, 0x70,
+	0x74, 0x52, 0x0f, 0x63, 0x6f, 0x6e, 0x74, 0x72, 0x6f, 0x6c, 0x52, 0x65, 0x63, 0x65, 0x69, 0x70,
+	0x74, 0x73, 0x12, 0x3d, 0x0a, 0x05, 0x72, 0x65, 0x61, 0x64, 0x73, 0x18, 0x06, 0x20, 0x03, 0x28,
 	0x0b, 0x32, 0x27, 0x2e, 0x6b, 0x65, 0x73, 0x74, 0x72, 0x65, 0x6c, 0x2e, 0x72, 0x65, 0x6d, 0x6f,
-	0x74, 0x65, 0x2e, 0x76, 0x31, 0x2e, 0x45, 0x78, 0x74, 0x65, 0x72, 0x6e, 0x61, 0x6c, 0x56, 0x61,
-	0x6c, 0x75, 0x65, 0x73, 0x41, 0x6e, 0x73, 0x77, 0x65, 0x72, 0x48, 0x00, 0x52, 0x0e, 0x65, 0x78,
-	0x74, 0x65, 0x72, 0x6e, 0x61, 0x6c, 0x56, 0x61, 0x6c, 0x75, 0x65, 0x73, 0x12, 0x52, 0x0a, 0x0f,
-	0x70, 0x72, 0x6f, 0x63, 0x65, 0x73, 0x73, 0x65, 0x64, 0x5f, 0x69, 0x6e, 0x70, 0x75, 0x74, 0x18,
-	0x1e, 0x20, 0x01, 0x28, 0x0b, 0x32, 0x27, 0x2e, 0x6b, 0x65, 0x73, 0x74, 0x72, 0x65, 0x6c, 0x2e,
-	0x72, 0x65, 0x6d, 0x6f, 0x74, 0x65, 0x2e, 0x76, 0x31, 0x2e, 0x50, 0x72, 0x6f, 0x63, 0x65, 0x73,
-	0x73, 0x65, 0x64, 0x49, 0x6e, 0x70, 0x75, 0x74, 0x41, 0x6e, 0x73, 0x77, 0x65, 0x72, 0x48, 0x00,
-	0x52, 0x0e, 0x70, 0x72, 0x6f, 0x63, 0x65, 0x73, 0x73, 0x65, 0x64, 0x49, 0x6e, 0x70, 0x75, 0x74,
-	0x42, 0x08, 0x0a, 0x06, 0x61, 0x6e, 0x73, 0x77, 0x65, 0x72, 0x4a, 0x04, 0x08, 0x01, 0x10, 0x02,
-	0x52, 0x0e, 0x61, 0x63, 0x74, 0x69, 0x6f, 0x6e, 0x5f, 0x6f, 0x72, 0x64, 0x69, 0x6e, 0x61, 0x6c,
+	0x74, 0x65, 0x2e, 0x76, 0x31, 0x2e, 0x41, 0x63, 0x74, 0x6f, 0x72, 0x52, 0x65, 0x61, 0x64, 0x4f,
+	0x62, 0x73, 0x65, 0x72, 0x76, 0x61, 0x74, 0x69, 0x6f, 0x6e, 0x52, 0x05, 0x72, 0x65, 0x61, 0x64,
+	0x73, 0x12, 0x4e, 0x0a, 0x0e, 0x77, 0x69, 0x72, 0x65, 0x5f, 0x72, 0x65, 0x73, 0x70, 0x6f, 0x6e,
+	0x73, 0x65, 0x73, 0x18, 0x07, 0x20, 0x03, 0x28, 0x0b, 0x32, 0x27, 0x2e, 0x6b, 0x65, 0x73, 0x74,
+	0x72, 0x65, 0x6c, 0x2e, 0x72, 0x65, 0x6d, 0x6f, 0x74, 0x65, 0x2e, 0x76, 0x31, 0x2e, 0x41, 0x63,
+	0x74, 0x6f, 0x72, 0x57, 0x69, 0x72, 0x65, 0x4f, 0x62, 0x73, 0x65, 0x72, 0x76, 0x61, 0x74, 0x69,
+	0x6f, 0x6e, 0x52, 0x0d, 0x77, 0x69, 0x72, 0x65, 0x52, 0x65, 0x73, 0x70, 0x6f, 0x6e, 0x73, 0x65,
+	0x73, 0x12, 0x5d, 0x0a, 0x12, 0x6f, 0x70, 0x65, 0x72, 0x61, 0x74, 0x69, 0x6f, 0x6e, 0x5f, 0x72,
+	0x65, 0x63, 0x65, 0x69, 0x70, 0x74, 0x73, 0x18, 0x08, 0x20, 0x03, 0x28, 0x0b, 0x32, 0x2e, 0x2e,
+	0x6b, 0x65, 0x73, 0x74, 0x72, 0x65, 0x6c, 0x2e, 0x72, 0x65, 0x6d, 0x6f, 0x74, 0x65, 0x2e, 0x76,
+	0x31, 0x2e, 0x41, 0x63, 0x74, 0x6f, 0x72, 0x43, 0x6c, 0x69, 0x65, 0x6e, 0x74, 0x4f, 0x70, 0x65,
+	0x72, 0x61, 0x74, 0x69, 0x6f, 0x6e, 0x52, 0x65, 0x63, 0x65, 0x69, 0x70, 0x74, 0x52, 0x11, 0x6f,
+	0x70, 0x65, 0x72, 0x61, 0x74, 0x69, 0x6f, 0x6e, 0x52, 0x65, 0x63, 0x65, 0x69, 0x70, 0x74, 0x73,
+	0x4a, 0x04, 0x08, 0x04, 0x10, 0x05, 0x4a, 0x04, 0x08, 0x01, 0x10, 0x02, 0x52, 0x04, 0x6c, 0x6f,
+	0x67, 0x73, 0x52, 0x11, 0x63, 0x6f, 0x6d, 0x70, 0x6c, 0x65, 0x74, 0x65, 0x64, 0x5f, 0x61, 0x63,
+	0x74, 0x69, 0x6f, 0x6e, 0x73, 0x22, 0xaf, 0x03, 0x0a, 0x1b, 0x41, 0x63, 0x74, 0x6f, 0x72, 0x43,
+	0x6c, 0x69, 0x65, 0x6e, 0x74, 0x4f, 0x70, 0x65, 0x72, 0x61, 0x74, 0x69, 0x6f, 0x6e, 0x52, 0x65,
+	0x63, 0x65, 0x69, 0x70, 0x74, 0x12, 0x34, 0x0a, 0x06, 0x61, 0x63, 0x74, 0x69, 0x6f, 0x6e, 0x18,
+	0x65, 0x20, 0x01, 0x28, 0x0b, 0x32, 0x1c, 0x2e, 0x6b, 0x65, 0x73, 0x74, 0x72, 0x65, 0x6c, 0x2e,
+	0x72, 0x65, 0x6d, 0x6f, 0x74, 0x65, 0x2e, 0x76, 0x31, 0x2e, 0x41, 0x63, 0x74, 0x69, 0x6f, 0x6e,
+	0x52, 0x65, 0x66, 0x52, 0x06, 0x61, 0x63, 0x74, 0x69, 0x6f, 0x6e, 0x12, 0x42, 0x0a, 0x07, 0x70,
+	0x72, 0x6f, 0x64, 0x75, 0x63, 0x65, 0x18, 0x02, 0x20, 0x01, 0x28, 0x0b, 0x32, 0x26, 0x2e, 0x6b,
+	0x65, 0x73, 0x74, 0x72, 0x65, 0x6c, 0x2e, 0x72, 0x65, 0x6d, 0x6f, 0x74, 0x65, 0x2e, 0x76, 0x31,
+	0x2e, 0x41, 0x63, 0x74, 0x6f, 0x72, 0x50, 0x72, 0x6f, 0x64, 0x75, 0x63, 0x65, 0x52, 0x65, 0x63,
+	0x65, 0x69, 0x70, 0x74, 0x48, 0x00, 0x52, 0x07, 0x70, 0x72, 0x6f, 0x64, 0x75, 0x63, 0x65, 0x12,
+	0x39, 0x0a, 0x04, 0x73, 0x65, 0x65, 0x64, 0x18, 0x03, 0x20, 0x01, 0x28, 0x0b, 0x32, 0x23, 0x2e,
+	0x6b, 0x65, 0x73, 0x74, 0x72, 0x65, 0x6c, 0x2e, 0x72, 0x65, 0x6d, 0x6f, 0x74, 0x65, 0x2e, 0x76,
+	0x31, 0x2e, 0x41, 0x63, 0x74, 0x6f, 0x72, 0x53, 0x65, 0x65, 0x64, 0x52, 0x65, 0x63, 0x65, 0x69,
+	0x70, 0x74, 0x48, 0x00, 0x52, 0x04, 0x73, 0x65, 0x65, 0x64, 0x12, 0x3c, 0x0a, 0x05, 0x62, 0x65,
+	0x67, 0x69, 0x6e, 0x18, 0x04, 0x20, 0x01, 0x28, 0x0b, 0x32, 0x24, 0x2e, 0x6b, 0x65, 0x73, 0x74,
+	0x72, 0x65, 0x6c, 0x2e, 0x72, 0x65, 0x6d, 0x6f, 0x74, 0x65, 0x2e, 0x76, 0x31, 0x2e, 0x41, 0x63,
+	0x74, 0x6f, 0x72, 0x42, 0x65, 0x67, 0x69, 0x6e, 0x52, 0x65, 0x63, 0x65, 0x69, 0x70, 0x74, 0x48,
+	0x00, 0x52, 0x05, 0x62, 0x65, 0x67, 0x69, 0x6e, 0x12, 0x36, 0x0a, 0x03, 0x65, 0x6e, 0x64, 0x18,
+	0x05, 0x20, 0x01, 0x28, 0x0b, 0x32, 0x22, 0x2e, 0x6b, 0x65, 0x73, 0x74, 0x72, 0x65, 0x6c, 0x2e,
+	0x72, 0x65, 0x6d, 0x6f, 0x74, 0x65, 0x2e, 0x76, 0x31, 0x2e, 0x41, 0x63, 0x74, 0x6f, 0x72, 0x45,
+	0x6e, 0x64, 0x52, 0x65, 0x63, 0x65, 0x69, 0x70, 0x74, 0x48, 0x00, 0x52, 0x03, 0x65, 0x6e, 0x64,
+	0x12, 0x42, 0x0a, 0x07, 0x61, 0x62, 0x61, 0x6e, 0x64, 0x6f, 0x6e, 0x18, 0x06, 0x20, 0x01, 0x28,
+	0x0b, 0x32, 0x26, 0x2e, 0x6b, 0x65, 0x73, 0x74, 0x72, 0x65, 0x6c, 0x2e, 0x72, 0x65, 0x6d, 0x6f,
+	0x74, 0x65, 0x2e, 0x76, 0x31, 0x2e, 0x41, 0x63, 0x74, 0x6f, 0x72, 0x41, 0x62, 0x61, 0x6e, 0x64,
+	0x6f, 0x6e, 0x52, 0x65, 0x63, 0x65, 0x69, 0x70, 0x74, 0x48, 0x00, 0x52, 0x07, 0x61, 0x62, 0x61,
+	0x6e, 0x64, 0x6f, 0x6e, 0x42, 0x0b, 0x0a, 0x09, 0x6f, 0x70, 0x65, 0x72, 0x61, 0x74, 0x69, 0x6f,
+	0x6e, 0x4a, 0x04, 0x08, 0x01, 0x10, 0x02, 0x52, 0x0e, 0x61, 0x63, 0x74, 0x69, 0x6f, 0x6e, 0x5f,
+	0x6f, 0x72, 0x64, 0x69, 0x6e, 0x61, 0x6c, 0x22, 0x69, 0x0a, 0x13, 0x41, 0x63, 0x74, 0x6f, 0x72,
+	0x50, 0x72, 0x6f, 0x64, 0x75, 0x63, 0x65, 0x52, 0x65, 0x63, 0x65, 0x69, 0x70, 0x74, 0x12, 0x14,
+	0x0a, 0x05, 0x61, 0x63, 0x74, 0x6f, 0x72, 0x18, 0x01, 0x20, 0x01, 0x28, 0x09, 0x52, 0x05, 0x61,
+	0x63, 0x74, 0x6f, 0x72, 0x12, 0x3c, 0x0a, 0x07, 0x72, 0x65, 0x63, 0x6f, 0x72, 0x64, 0x73, 0x18,
+	0x02, 0x20, 0x03, 0x28, 0x0b, 0x32, 0x22, 0x2e, 0x6b, 0x65, 0x73, 0x74, 0x72, 0x65, 0x6c, 0x2e,
+	0x72, 0x65, 0x6d, 0x6f, 0x74, 0x65, 0x2e, 0x76, 0x31, 0x2e, 0x41, 0x63, 0x74, 0x6f, 0x72, 0x53,
+	0x65, 0x6e, 0x74, 0x52, 0x65, 0x63, 0x6f, 0x72, 0x64, 0x52, 0x07, 0x72, 0x65, 0x63, 0x6f, 0x72,
+	0x64, 0x73, 0x22, 0x4e, 0x0a, 0x10, 0x41, 0x63, 0x74, 0x6f, 0x72, 0x53, 0x65, 0x65, 0x64, 0x52,
+	0x65, 0x63, 0x65, 0x69, 0x70, 0x74, 0x12, 0x3a, 0x0a, 0x06, 0x72, 0x65, 0x63, 0x6f, 0x72, 0x64,
+	0x18, 0x01, 0x20, 0x01, 0x28, 0x0b, 0x32, 0x22, 0x2e, 0x6b, 0x65, 0x73, 0x74, 0x72, 0x65, 0x6c,
+	0x2e, 0x72, 0x65, 0x6d, 0x6f, 0x74, 0x65, 0x2e, 0x76, 0x31, 0x2e, 0x41, 0x63, 0x74, 0x6f, 0x72,
+	0x53, 0x65, 0x6e, 0x74, 0x52, 0x65, 0x63, 0x6f, 0x72, 0x64, 0x52, 0x06, 0x72, 0x65, 0x63, 0x6f,
+	0x72, 0x64, 0x22, 0x4a, 0x0a, 0x11, 0x41, 0x63, 0x74, 0x6f, 0x72, 0x48, 0x65, 0x6c, 0x64, 0x49,
+	0x64, 0x65, 0x6e, 0x74, 0x69, 0x74, 0x79, 0x12, 0x1f, 0x0a, 0x0b, 0x70, 0x72, 0x6f, 0x64, 0x75,
+	0x63, 0x65, 0x72, 0x5f, 0x69, 0x64, 0x18, 0x01, 0x20, 0x01, 0x28, 0x03, 0x52, 0x0a, 0x70, 0x72,
+	0x6f, 0x64, 0x75, 0x63, 0x65, 0x72, 0x49, 0x64, 0x12, 0x14, 0x0a, 0x05, 0x65, 0x70, 0x6f, 0x63,
+	0x68, 0x18, 0x02, 0x20, 0x01, 0x28, 0x0d, 0x52, 0x05, 0x65, 0x70, 0x6f, 0x63, 0x68, 0x22, 0x81,
+	0x01, 0x0a, 0x11, 0x41, 0x63, 0x74, 0x6f, 0x72, 0x42, 0x65, 0x67, 0x69, 0x6e, 0x52, 0x65, 0x63,
+	0x65, 0x69, 0x70, 0x74, 0x12, 0x14, 0x0a, 0x05, 0x61, 0x63, 0x74, 0x6f, 0x72, 0x18, 0x01, 0x20,
+	0x01, 0x28, 0x09, 0x52, 0x05, 0x61, 0x63, 0x74, 0x6f, 0x72, 0x12, 0x40, 0x0a, 0x08, 0x69, 0x64,
+	0x65, 0x6e, 0x74, 0x69, 0x74, 0x79, 0x18, 0x02, 0x20, 0x01, 0x28, 0x0b, 0x32, 0x24, 0x2e, 0x6b,
+	0x65, 0x73, 0x74, 0x72, 0x65, 0x6c, 0x2e, 0x72, 0x65, 0x6d, 0x6f, 0x74, 0x65, 0x2e, 0x76, 0x31,
+	0x2e, 0x41, 0x63, 0x74, 0x6f, 0x72, 0x48, 0x65, 0x6c, 0x64, 0x49, 0x64, 0x65, 0x6e, 0x74, 0x69,
+	0x74, 0x79, 0x52, 0x08, 0x69, 0x64, 0x65, 0x6e, 0x74, 0x69, 0x74, 0x79, 0x12, 0x14, 0x0a, 0x05,
+	0x65, 0x72, 0x72, 0x6f, 0x72, 0x18, 0x03, 0x20, 0x01, 0x28, 0x09, 0x52, 0x05, 0x65, 0x72, 0x72,
+	0x6f, 0x72, 0x22, 0x97, 0x01, 0x0a, 0x0f, 0x41, 0x63, 0x74, 0x6f, 0x72, 0x45, 0x6e, 0x64, 0x52,
+	0x65, 0x63, 0x65, 0x69, 0x70, 0x74, 0x12, 0x14, 0x0a, 0x05, 0x61, 0x63, 0x74, 0x6f, 0x72, 0x18,
+	0x01, 0x20, 0x01, 0x28, 0x09, 0x52, 0x05, 0x61, 0x63, 0x74, 0x6f, 0x72, 0x12, 0x16, 0x0a, 0x06,
+	0x63, 0x6f, 0x6d, 0x6d, 0x69, 0x74, 0x18, 0x02, 0x20, 0x01, 0x28, 0x08, 0x52, 0x06, 0x63, 0x6f,
+	0x6d, 0x6d, 0x69, 0x74, 0x12, 0x40, 0x0a, 0x08, 0x69, 0x64, 0x65, 0x6e, 0x74, 0x69, 0x74, 0x79,
+	0x18, 0x03, 0x20, 0x01, 0x28, 0x0b, 0x32, 0x24, 0x2e, 0x6b, 0x65, 0x73, 0x74, 0x72, 0x65, 0x6c,
+	0x2e, 0x72, 0x65, 0x6d, 0x6f, 0x74, 0x65, 0x2e, 0x76, 0x31, 0x2e, 0x41, 0x63, 0x74, 0x6f, 0x72,
+	0x48, 0x65, 0x6c, 0x64, 0x49, 0x64, 0x65, 0x6e, 0x74, 0x69, 0x74, 0x79, 0x52, 0x08, 0x69, 0x64,
+	0x65, 0x6e, 0x74, 0x69, 0x74, 0x79, 0x12, 0x14, 0x0a, 0x05, 0x65, 0x72, 0x72, 0x6f, 0x72, 0x18,
+	0x04, 0x20, 0x01, 0x28, 0x09, 0x52, 0x05, 0x65, 0x72, 0x72, 0x6f, 0x72, 0x22, 0x75, 0x0a, 0x13,
+	0x41, 0x63, 0x74, 0x6f, 0x72, 0x41, 0x62, 0x61, 0x6e, 0x64, 0x6f, 0x6e, 0x52, 0x65, 0x63, 0x65,
+	0x69, 0x70, 0x74, 0x12, 0x14, 0x0a, 0x05, 0x61, 0x63, 0x74, 0x6f, 0x72, 0x18, 0x01, 0x20, 0x01,
+	0x28, 0x09, 0x52, 0x05, 0x61, 0x63, 0x74, 0x6f, 0x72, 0x12, 0x27, 0x0a, 0x0f, 0x61, 0x62, 0x6f,
+	0x72, 0x74, 0x5f, 0x61, 0x74, 0x74, 0x65, 0x6d, 0x70, 0x74, 0x65, 0x64, 0x18, 0x02, 0x20, 0x01,
+	0x28, 0x08, 0x52, 0x0e, 0x61, 0x62, 0x6f, 0x72, 0x74, 0x41, 0x74, 0x74, 0x65, 0x6d, 0x70, 0x74,
+	0x65, 0x64, 0x12, 0x1f, 0x0a, 0x0b, 0x61, 0x62, 0x6f, 0x72, 0x74, 0x5f, 0x65, 0x72, 0x72, 0x6f,
+	0x72, 0x18, 0x03, 0x20, 0x01, 0x28, 0x09, 0x52, 0x0a, 0x61, 0x62, 0x6f, 0x72, 0x74, 0x45, 0x72,
+	0x72, 0x6f, 0x72, 0x22, 0xb8, 0x01, 0x0a, 0x0f, 0x41, 0x63, 0x74, 0x6f, 0x72, 0x53, 0x65, 0x6e,
+	0x74, 0x52, 0x65, 0x63, 0x6f, 0x72, 0x64, 0x12, 0x14, 0x0a, 0x05, 0x74, 0x6f, 0x70, 0x69, 0x63,
+	0x18, 0x01, 0x20, 0x01, 0x28, 0x09, 0x52, 0x05, 0x74, 0x6f, 0x70, 0x69, 0x63, 0x12, 0x1c, 0x0a,
+	0x09, 0x70, 0x61, 0x72, 0x74, 0x69, 0x74, 0x69, 0x6f, 0x6e, 0x18, 0x02, 0x20, 0x01, 0x28, 0x0d,
+	0x52, 0x09, 0x70, 0x61, 0x72, 0x74, 0x69, 0x74, 0x69, 0x6f, 0x6e, 0x12, 0x1b, 0x0a, 0x06, 0x6f,
+	0x66, 0x66, 0x73, 0x65, 0x74, 0x18, 0x03, 0x20, 0x01, 0x28, 0x03, 0x48, 0x00, 0x52, 0x06, 0x6f,
+	0x66, 0x66, 0x73, 0x65, 0x74, 0x88, 0x01, 0x01, 0x12, 0x15, 0x0a, 0x03, 0x6b, 0x65, 0x79, 0x18,
+	0x04, 0x20, 0x01, 0x28, 0x09, 0x48, 0x01, 0x52, 0x03, 0x6b, 0x65, 0x79, 0x88, 0x01, 0x01, 0x12,
+	0x14, 0x0a, 0x05, 0x76, 0x61, 0x6c, 0x75, 0x65, 0x18, 0x05, 0x20, 0x01, 0x28, 0x09, 0x52, 0x05,
+	0x76, 0x61, 0x6c, 0x75, 0x65, 0x12, 0x14, 0x0a, 0x05, 0x65, 0x72, 0x72, 0x6f, 0x72, 0x18, 0x06,
+	0x20, 0x01, 0x28, 0x09, 0x52, 0x05, 0x65, 0x72, 0x72, 0x6f, 0x72, 0x42, 0x09, 0x0a, 0x07, 0x5f,
+	0x6f, 0x66, 0x66, 0x73, 0x65, 0x74, 0x42, 0x06, 0x0a, 0x04, 0x5f, 0x6b, 0x65, 0x79, 0x22, 0xd6,
+	0x02, 0x0a, 0x14, 0x41, 0x63, 0x74, 0x6f, 0x72, 0x57, 0x69, 0x72, 0x65, 0x4f, 0x62, 0x73, 0x65,
+	0x72, 0x76, 0x61, 0x74, 0x69, 0x6f, 0x6e, 0x12, 0x34, 0x0a, 0x06, 0x61, 0x63, 0x74, 0x69, 0x6f,
+	0x6e, 0x18, 0x65, 0x20, 0x01, 0x28, 0x0b, 0x32, 0x1c, 0x2e, 0x6b, 0x65, 0x73, 0x74, 0x72, 0x65,
+	0x6c, 0x2e, 0x72, 0x65, 0x6d, 0x6f, 0x74, 0x65, 0x2e, 0x76, 0x31, 0x2e, 0x41, 0x63, 0x74, 0x69,
+	0x6f, 0x6e, 0x52, 0x65, 0x66, 0x52, 0x06, 0x61, 0x63, 0x74, 0x69, 0x6f, 0x6e, 0x12, 0x34, 0x0a,
+	0x04, 0x6b, 0x69, 0x6e, 0x64, 0x18, 0x02, 0x20, 0x01, 0x28, 0x0e, 0x32, 0x20, 0x2e, 0x6b, 0x65,
+	0x73, 0x74, 0x72, 0x65, 0x6c, 0x2e, 0x72, 0x65, 0x6d, 0x6f, 0x74, 0x65, 0x2e, 0x76, 0x31, 0x2e,
+	0x41, 0x63, 0x74, 0x6f, 0x72, 0x57, 0x69, 0x72, 0x65, 0x4b, 0x69, 0x6e, 0x64, 0x52, 0x04, 0x6b,
+	0x69, 0x6e, 0x64, 0x12, 0x1f, 0x0a, 0x0b, 0x65, 0x72, 0x72, 0x6f, 0x72, 0x5f, 0x63, 0x6f, 0x64,
+	0x65, 0x73, 0x18, 0x03, 0x20, 0x03, 0x28, 0x05, 0x52, 0x0a, 0x65, 0x72, 0x72, 0x6f, 0x72, 0x43,
+	0x6f, 0x64, 0x65, 0x73, 0x12, 0x1b, 0x0a, 0x06, 0x6f, 0x66, 0x66, 0x73, 0x65, 0x74, 0x18, 0x04,
+	0x20, 0x01, 0x28, 0x03, 0x48, 0x00, 0x52, 0x06, 0x6f, 0x66, 0x66, 0x73, 0x65, 0x74, 0x88, 0x01,
+	0x01, 0x12, 0x24, 0x0a, 0x0b, 0x70, 0x72, 0x6f, 0x64, 0x75, 0x63, 0x65, 0x72, 0x5f, 0x69, 0x64,
+	0x18, 0x05, 0x20, 0x01, 0x28, 0x03, 0x48, 0x01, 0x52, 0x0a, 0x70, 0x72, 0x6f, 0x64, 0x75, 0x63,
+	0x65, 0x72, 0x49, 0x64, 0x88, 0x01, 0x01, 0x12, 0x2a, 0x0a, 0x0e, 0x70, 0x72, 0x6f, 0x64, 0x75,
+	0x63, 0x65, 0x72, 0x5f, 0x65, 0x70, 0x6f, 0x63, 0x68, 0x18, 0x06, 0x20, 0x01, 0x28, 0x05, 0x48,
+	0x02, 0x52, 0x0d, 0x70, 0x72, 0x6f, 0x64, 0x75, 0x63, 0x65, 0x72, 0x45, 0x70, 0x6f, 0x63, 0x68,
+	0x88, 0x01, 0x01, 0x42, 0x09, 0x0a, 0x07, 0x5f, 0x6f, 0x66, 0x66, 0x73, 0x65, 0x74, 0x42, 0x0e,
+	0x0a, 0x0c, 0x5f, 0x70, 0x72, 0x6f, 0x64, 0x75, 0x63, 0x65, 0x72, 0x5f, 0x69, 0x64, 0x42, 0x11,
+	0x0a, 0x0f, 0x5f, 0x70, 0x72, 0x6f, 0x64, 0x75, 0x63, 0x65, 0x72, 0x5f, 0x65, 0x70, 0x6f, 0x63,
+	0x68, 0x4a, 0x04, 0x08, 0x01, 0x10, 0x02, 0x52, 0x0e, 0x61, 0x63, 0x74, 0x69, 0x6f, 0x6e, 0x5f,
+	0x6f, 0x72, 0x64, 0x69, 0x6e, 0x61, 0x6c, 0x22, 0xba, 0x01, 0x0a, 0x12, 0x41, 0x63, 0x74, 0x6f,
+	0x72, 0x57, 0x69, 0x72, 0x65, 0x41, 0x73, 0x73, 0x65, 0x72, 0x74, 0x69, 0x6f, 0x6e, 0x12, 0x45,
+	0x0a, 0x09, 0x72, 0x65, 0x73, 0x70, 0x6f, 0x6e, 0x73, 0x65, 0x73, 0x18, 0x01, 0x20, 0x03, 0x28,
+	0x0b, 0x32, 0x27, 0x2e, 0x6b, 0x65, 0x73, 0x74, 0x72, 0x65, 0x6c, 0x2e, 0x72, 0x65, 0x6d, 0x6f,
+	0x74, 0x65, 0x2e, 0x76, 0x31, 0x2e, 0x41, 0x63, 0x74, 0x6f, 0x72, 0x57, 0x69, 0x72, 0x65, 0x45,
+	0x78, 0x70, 0x65, 0x63, 0x74, 0x61, 0x74, 0x69, 0x6f, 0x6e, 0x52, 0x09, 0x72, 0x65, 0x73, 0x70,
+	0x6f, 0x6e, 0x73, 0x65, 0x73, 0x12, 0x5d, 0x0a, 0x13, 0x64, 0x69, 0x73, 0x74, 0x69, 0x6e, 0x63,
+	0x74, 0x5f, 0x69, 0x64, 0x65, 0x6e, 0x74, 0x69, 0x74, 0x69, 0x65, 0x73, 0x18, 0x02, 0x20, 0x03,
+	0x28, 0x0b, 0x32, 0x2c, 0x2e, 0x6b, 0x65, 0x73, 0x74, 0x72, 0x65, 0x6c, 0x2e, 0x72, 0x65, 0x6d,
+	0x6f, 0x74, 0x65, 0x2e, 0x76, 0x31, 0x2e, 0x41, 0x63, 0x74, 0x6f, 0x72, 0x57, 0x69, 0x72, 0x65,
+	0x44, 0x69, 0x73, 0x74, 0x69, 0x6e, 0x63, 0x74, 0x49, 0x64, 0x65, 0x6e, 0x74, 0x69, 0x74, 0x79,
+	0x52, 0x12, 0x64, 0x69, 0x73, 0x74, 0x69, 0x6e, 0x63, 0x74, 0x49, 0x64, 0x65, 0x6e, 0x74, 0x69,
+	0x74, 0x69, 0x65, 0x73, 0x22, 0x87, 0x01, 0x0a, 0x19, 0x41, 0x63, 0x74, 0x6f, 0x72, 0x57, 0x69,
+	0x72, 0x65, 0x44, 0x69, 0x73, 0x74, 0x69, 0x6e, 0x63, 0x74, 0x49, 0x64, 0x65, 0x6e, 0x74, 0x69,
+	0x74, 0x79, 0x12, 0x32, 0x0a, 0x05, 0x6c, 0x61, 0x74, 0x65, 0x72, 0x18, 0x01, 0x20, 0x01, 0x28,
+	0x0b, 0x32, 0x1c, 0x2e, 0x6b, 0x65, 0x73, 0x74, 0x72, 0x65, 0x6c, 0x2e, 0x72, 0x65, 0x6d, 0x6f,
+	0x74, 0x65, 0x2e, 0x76, 0x31, 0x2e, 0x41, 0x63, 0x74, 0x69, 0x6f, 0x6e, 0x52, 0x65, 0x66, 0x52,
+	0x05, 0x6c, 0x61, 0x74, 0x65, 0x72, 0x12, 0x36, 0x0a, 0x07, 0x65, 0x61, 0x72, 0x6c, 0x69, 0x65,
+	0x72, 0x18, 0x02, 0x20, 0x01, 0x28, 0x0b, 0x32, 0x1c, 0x2e, 0x6b, 0x65, 0x73, 0x74, 0x72, 0x65,
+	0x6c, 0x2e, 0x72, 0x65, 0x6d, 0x6f, 0x74, 0x65, 0x2e, 0x76, 0x31, 0x2e, 0x41, 0x63, 0x74, 0x69,
+	0x6f, 0x6e, 0x52, 0x65, 0x66, 0x52, 0x07, 0x65, 0x61, 0x72, 0x6c, 0x69, 0x65, 0x72, 0x22, 0x9a,
+	0x02, 0x0a, 0x14, 0x41, 0x63, 0x74, 0x6f, 0x72, 0x57, 0x69, 0x72, 0x65, 0x45, 0x78, 0x70, 0x65,
+	0x63, 0x74, 0x61, 0x74, 0x69, 0x6f, 0x6e, 0x12, 0x34, 0x0a, 0x06, 0x61, 0x63, 0x74, 0x69, 0x6f,
+	0x6e, 0x18, 0x65, 0x20, 0x01, 0x28, 0x0b, 0x32, 0x1c, 0x2e, 0x6b, 0x65, 0x73, 0x74, 0x72, 0x65,
+	0x6c, 0x2e, 0x72, 0x65, 0x6d, 0x6f, 0x74, 0x65, 0x2e, 0x76, 0x31, 0x2e, 0x41, 0x63, 0x74, 0x69,
+	0x6f, 0x6e, 0x52, 0x65, 0x66, 0x52, 0x06, 0x61, 0x63, 0x74, 0x69, 0x6f, 0x6e, 0x12, 0x34, 0x0a,
+	0x04, 0x6b, 0x69, 0x6e, 0x64, 0x18, 0x02, 0x20, 0x01, 0x28, 0x0e, 0x32, 0x20, 0x2e, 0x6b, 0x65,
+	0x73, 0x74, 0x72, 0x65, 0x6c, 0x2e, 0x72, 0x65, 0x6d, 0x6f, 0x74, 0x65, 0x2e, 0x76, 0x31, 0x2e,
+	0x41, 0x63, 0x74, 0x6f, 0x72, 0x57, 0x69, 0x72, 0x65, 0x4b, 0x69, 0x6e, 0x64, 0x52, 0x04, 0x6b,
+	0x69, 0x6e, 0x64, 0x12, 0x37, 0x0a, 0x05, 0x6d, 0x61, 0x74, 0x63, 0x68, 0x18, 0x03, 0x20, 0x01,
+	0x28, 0x0e, 0x32, 0x21, 0x2e, 0x6b, 0x65, 0x73, 0x74, 0x72, 0x65, 0x6c, 0x2e, 0x72, 0x65, 0x6d,
+	0x6f, 0x74, 0x65, 0x2e, 0x76, 0x31, 0x2e, 0x41, 0x63, 0x74, 0x6f, 0x72, 0x57, 0x69, 0x72, 0x65,
+	0x4d, 0x61, 0x74, 0x63, 0x68, 0x52, 0x05, 0x6d, 0x61, 0x74, 0x63, 0x68, 0x12, 0x1f, 0x0a, 0x0b,
+	0x65, 0x72, 0x72, 0x6f, 0x72, 0x5f, 0x63, 0x6f, 0x64, 0x65, 0x73, 0x18, 0x04, 0x20, 0x03, 0x28,
+	0x05, 0x52, 0x0a, 0x65, 0x72, 0x72, 0x6f, 0x72, 0x43, 0x6f, 0x64, 0x65, 0x73, 0x12, 0x1b, 0x0a,
+	0x06, 0x6f, 0x66, 0x66, 0x73, 0x65, 0x74, 0x18, 0x05, 0x20, 0x01, 0x28, 0x03, 0x48, 0x00, 0x52,
+	0x06, 0x6f, 0x66, 0x66, 0x73, 0x65, 0x74, 0x88, 0x01, 0x01, 0x42, 0x09, 0x0a, 0x07, 0x5f, 0x6f,
+	0x66, 0x66, 0x73, 0x65, 0x74, 0x4a, 0x04, 0x08, 0x01, 0x10, 0x02, 0x52, 0x0e, 0x61, 0x63, 0x74,
+	0x69, 0x6f, 0x6e, 0x5f, 0x6f, 0x72, 0x64, 0x69, 0x6e, 0x61, 0x6c, 0x22, 0x52, 0x0a, 0x15, 0x41,
+	0x63, 0x74, 0x69, 0x6f, 0x6e, 0x41, 0x6e, 0x73, 0x77, 0x65, 0x72, 0x41, 0x73, 0x73, 0x65, 0x72,
+	0x74, 0x69, 0x6f, 0x6e, 0x12, 0x39, 0x0a, 0x07, 0x61, 0x6e, 0x73, 0x77, 0x65, 0x72, 0x73, 0x18,
+	0x01, 0x20, 0x03, 0x28, 0x0b, 0x32, 0x1f, 0x2e, 0x6b, 0x65, 0x73, 0x74, 0x72, 0x65, 0x6c, 0x2e,
+	0x72, 0x65, 0x6d, 0x6f, 0x74, 0x65, 0x2e, 0x76, 0x31, 0x2e, 0x41, 0x63, 0x74, 0x69, 0x6f, 0x6e,
+	0x41, 0x6e, 0x73, 0x77, 0x65, 0x72, 0x52, 0x07, 0x61, 0x6e, 0x73, 0x77, 0x65, 0x72, 0x73, 0x22,
+	0x8e, 0x11, 0x0a, 0x0c, 0x41, 0x63, 0x74, 0x69, 0x6f, 0x6e, 0x41, 0x6e, 0x73, 0x77, 0x65, 0x72,
+	0x12, 0x34, 0x0a, 0x06, 0x61, 0x63, 0x74, 0x69, 0x6f, 0x6e, 0x18, 0x65, 0x20, 0x01, 0x28, 0x0b,
+	0x32, 0x1c, 0x2e, 0x6b, 0x65, 0x73, 0x74, 0x72, 0x65, 0x6c, 0x2e, 0x72, 0x65, 0x6d, 0x6f, 0x74,
+	0x65, 0x2e, 0x76, 0x31, 0x2e, 0x41, 0x63, 0x74, 0x69, 0x6f, 0x6e, 0x52, 0x65, 0x66, 0x52, 0x06,
+	0x61, 0x63, 0x74, 0x69, 0x6f, 0x6e, 0x12, 0x21, 0x0a, 0x0b, 0x6c, 0x69, 0x73, 0x74, 0x5f, 0x6f,
+	0x66, 0x66, 0x73, 0x65, 0x74, 0x18, 0x02, 0x20, 0x01, 0x28, 0x03, 0x48, 0x00, 0x52, 0x0a, 0x6c,
+	0x69, 0x73, 0x74, 0x4f, 0x66, 0x66, 0x73, 0x65, 0x74, 0x12, 0x2a, 0x0a, 0x10, 0x65, 0x70, 0x6f,
+	0x63, 0x68, 0x5f, 0x65, 0x6e, 0x64, 0x5f, 0x6f, 0x66, 0x66, 0x73, 0x65, 0x74, 0x18, 0x03, 0x20,
+	0x01, 0x28, 0x03, 0x48, 0x00, 0x52, 0x0e, 0x65, 0x70, 0x6f, 0x63, 0x68, 0x45, 0x6e, 0x64, 0x4f,
+	0x66, 0x66, 0x73, 0x65, 0x74, 0x12, 0x23, 0x0a, 0x0c, 0x6d, 0x65, 0x6d, 0x62, 0x65, 0x72, 0x5f,
+	0x65, 0x72, 0x72, 0x6f, 0x72, 0x18, 0x04, 0x20, 0x01, 0x28, 0x05, 0x48, 0x00, 0x52, 0x0b, 0x6d,
+	0x65, 0x6d, 0x62, 0x65, 0x72, 0x45, 0x72, 0x72, 0x6f, 0x72, 0x12, 0x30, 0x0a, 0x13, 0x6f, 0x66,
+	0x66, 0x73, 0x65, 0x74, 0x5f, 0x63, 0x6f, 0x6d, 0x6d, 0x69, 0x74, 0x5f, 0x65, 0x72, 0x72, 0x6f,
+	0x72, 0x18, 0x05, 0x20, 0x01, 0x28, 0x05, 0x48, 0x00, 0x52, 0x11, 0x6f, 0x66, 0x66, 0x73, 0x65,
+	0x74, 0x43, 0x6f, 0x6d, 0x6d, 0x69, 0x74, 0x45, 0x72, 0x72, 0x6f, 0x72, 0x12, 0x49, 0x0a, 0x0c,
+	0x6f, 0x66, 0x66, 0x73, 0x65, 0x74, 0x5f, 0x66, 0x65, 0x74, 0x63, 0x68, 0x18, 0x06, 0x20, 0x01,
+	0x28, 0x0b, 0x32, 0x24, 0x2e, 0x6b, 0x65, 0x73, 0x74, 0x72, 0x65, 0x6c, 0x2e, 0x72, 0x65, 0x6d,
+	0x6f, 0x74, 0x65, 0x2e, 0x76, 0x31, 0x2e, 0x4f, 0x66, 0x66, 0x73, 0x65, 0x74, 0x46, 0x65, 0x74,
+	0x63, 0x68, 0x41, 0x6e, 0x73, 0x77, 0x65, 0x72, 0x48, 0x00, 0x52, 0x0b, 0x6f, 0x66, 0x66, 0x73,
+	0x65, 0x74, 0x46, 0x65, 0x74, 0x63, 0x68, 0x12, 0x4f, 0x0a, 0x0e, 0x63, 0x6f, 0x6d, 0x6d, 0x69,
+	0x74, 0x5f, 0x61, 0x74, 0x74, 0x65, 0x6d, 0x70, 0x74, 0x18, 0x07, 0x20, 0x01, 0x28, 0x0b, 0x32,
+	0x26, 0x2e, 0x6b, 0x65, 0x73, 0x74, 0x72, 0x65, 0x6c, 0x2e, 0x72, 0x65, 0x6d, 0x6f, 0x74, 0x65,
+	0x2e, 0x76, 0x31, 0x2e, 0x43, 0x6f, 0x6d, 0x6d, 0x69, 0x74, 0x41, 0x74, 0x74, 0x65, 0x6d, 0x70,
+	0x74, 0x41, 0x6e, 0x73, 0x77, 0x65, 0x72, 0x48, 0x00, 0x52, 0x0d, 0x63, 0x6f, 0x6d, 0x6d, 0x69,
+	0x74, 0x41, 0x74, 0x74, 0x65, 0x6d, 0x70, 0x74, 0x12, 0x52, 0x0a, 0x0f, 0x63, 0x6f, 0x6e, 0x73,
+	0x75, 0x6d, 0x65, 0x72, 0x5f, 0x65, 0x72, 0x72, 0x6f, 0x72, 0x73, 0x18, 0x08, 0x20, 0x01, 0x28,
+	0x0b, 0x32, 0x27, 0x2e, 0x6b, 0x65, 0x73, 0x74, 0x72, 0x65, 0x6c, 0x2e, 0x72, 0x65, 0x6d, 0x6f,
+	0x74, 0x65, 0x2e, 0x76, 0x31, 0x2e, 0x43, 0x6f, 0x6e, 0x73, 0x75, 0x6d, 0x65, 0x72, 0x45, 0x72,
+	0x72, 0x6f, 0x72, 0x73, 0x41, 0x6e, 0x73, 0x77, 0x65, 0x72, 0x48, 0x00, 0x52, 0x0e, 0x63, 0x6f,
+	0x6e, 0x73, 0x75, 0x6d, 0x65, 0x72, 0x45, 0x72, 0x72, 0x6f, 0x72, 0x73, 0x12, 0x3f, 0x0a, 0x08,
+	0x74, 0x68, 0x72, 0x6f, 0x74, 0x74, 0x6c, 0x65, 0x18, 0x09, 0x20, 0x01, 0x28, 0x0b, 0x32, 0x21,
+	0x2e, 0x6b, 0x65, 0x73, 0x74, 0x72, 0x65, 0x6c, 0x2e, 0x72, 0x65, 0x6d, 0x6f, 0x74, 0x65, 0x2e,
+	0x76, 0x31, 0x2e, 0x54, 0x68, 0x72, 0x6f, 0x74, 0x74, 0x6c, 0x65, 0x41, 0x6e, 0x73, 0x77, 0x65,
+	0x72, 0x48, 0x00, 0x52, 0x08, 0x74, 0x68, 0x72, 0x6f, 0x74, 0x74, 0x6c, 0x65, 0x12, 0x4f, 0x0a,
+	0x0e, 0x74, 0x6f, 0x70, 0x69, 0x63, 0x5f, 0x76, 0x65, 0x72, 0x64, 0x69, 0x63, 0x74, 0x73, 0x18,
+	0x0a, 0x20, 0x01, 0x28, 0x0b, 0x32, 0x26, 0x2e, 0x6b, 0x65, 0x73, 0x74, 0x72, 0x65, 0x6c, 0x2e,
+	0x72, 0x65, 0x6d, 0x6f, 0x74, 0x65, 0x2e, 0x76, 0x31, 0x2e, 0x54, 0x6f, 0x70, 0x69, 0x63, 0x56,
+	0x65, 0x72, 0x64, 0x69, 0x63, 0x74, 0x73, 0x41, 0x6e, 0x73, 0x77, 0x65, 0x72, 0x48, 0x00, 0x52,
+	0x0d, 0x74, 0x6f, 0x70, 0x69, 0x63, 0x56, 0x65, 0x72, 0x64, 0x69, 0x63, 0x74, 0x73, 0x12, 0x3f,
+	0x0a, 0x08, 0x6d, 0x65, 0x74, 0x61, 0x64, 0x61, 0x74, 0x61, 0x18, 0x0b, 0x20, 0x01, 0x28, 0x0b,
+	0x32, 0x21, 0x2e, 0x6b, 0x65, 0x73, 0x74, 0x72, 0x65, 0x6c, 0x2e, 0x72, 0x65, 0x6d, 0x6f, 0x74,
+	0x65, 0x2e, 0x76, 0x31, 0x2e, 0x4d, 0x65, 0x74, 0x61, 0x64, 0x61, 0x74, 0x61, 0x41, 0x6e, 0x73,
+	0x77, 0x65, 0x72, 0x48, 0x00, 0x52, 0x08, 0x6d, 0x65, 0x74, 0x61, 0x64, 0x61, 0x74, 0x61, 0x12,
+	0x52, 0x0a, 0x0f, 0x70, 0x72, 0x6f, 0x64, 0x75, 0x63, 0x65, 0x5f, 0x61, 0x74, 0x74, 0x65, 0x6d,
+	0x70, 0x74, 0x18, 0x0c, 0x20, 0x01, 0x28, 0x0b, 0x32, 0x27, 0x2e, 0x6b, 0x65, 0x73, 0x74, 0x72,
+	0x65, 0x6c, 0x2e, 0x72, 0x65, 0x6d, 0x6f, 0x74, 0x65, 0x2e, 0x76, 0x31, 0x2e, 0x50, 0x72, 0x6f,
+	0x64, 0x75, 0x63, 0x65, 0x41, 0x74, 0x74, 0x65, 0x6d, 0x70, 0x74, 0x41, 0x6e, 0x73, 0x77, 0x65,
+	0x72, 0x48, 0x00, 0x52, 0x0e, 0x70, 0x72, 0x6f, 0x64, 0x75, 0x63, 0x65, 0x41, 0x74, 0x74, 0x65,
+	0x6d, 0x70, 0x74, 0x12, 0x4c, 0x0a, 0x0d, 0x62, 0x61, 0x74, 0x63, 0x68, 0x5f, 0x70, 0x72, 0x6f,
+	0x64, 0x75, 0x63, 0x65, 0x18, 0x0d, 0x20, 0x01, 0x28, 0x0b, 0x32, 0x25, 0x2e, 0x6b, 0x65, 0x73,
+	0x74, 0x72, 0x65, 0x6c, 0x2e, 0x72, 0x65, 0x6d, 0x6f, 0x74, 0x65, 0x2e, 0x76, 0x31, 0x2e, 0x42,
+	0x61, 0x74, 0x63, 0x68, 0x50, 0x72, 0x6f, 0x64, 0x75, 0x63, 0x65, 0x41, 0x6e, 0x73, 0x77, 0x65,
+	0x72, 0x48, 0x00, 0x52, 0x0c, 0x62, 0x61, 0x74, 0x63, 0x68, 0x50, 0x72, 0x6f, 0x64, 0x75, 0x63,
+	0x65, 0x12, 0x4c, 0x0a, 0x0d, 0x6f, 0x62, 0x73, 0x65, 0x72, 0x76, 0x65, 0x64, 0x5f, 0x6f, 0x6e,
+	0x6c, 0x79, 0x18, 0x0e, 0x20, 0x01, 0x28, 0x0b, 0x32, 0x25, 0x2e, 0x6b, 0x65, 0x73, 0x74, 0x72,
+	0x65, 0x6c, 0x2e, 0x72, 0x65, 0x6d, 0x6f, 0x74, 0x65, 0x2e, 0x76, 0x31, 0x2e, 0x4f, 0x62, 0x73,
+	0x65, 0x72, 0x76, 0x65, 0x64, 0x4f, 0x6e, 0x6c, 0x79, 0x41, 0x6e, 0x73, 0x77, 0x65, 0x72, 0x48,
+	0x00, 0x52, 0x0c, 0x6f, 0x62, 0x73, 0x65, 0x72, 0x76, 0x65, 0x64, 0x4f, 0x6e, 0x6c, 0x79, 0x12,
+	0x4d, 0x0a, 0x0d, 0x6e, 0x6f, 0x5f, 0x63, 0x6f, 0x6d, 0x70, 0x6c, 0x65, 0x74, 0x69, 0x6f, 0x6e,
+	0x18, 0x10, 0x20, 0x01, 0x28, 0x0b, 0x32, 0x26, 0x2e, 0x6b, 0x65, 0x73, 0x74, 0x72, 0x65, 0x6c,
+	0x2e, 0x72, 0x65, 0x6d, 0x6f, 0x74, 0x65, 0x2e, 0x76, 0x31, 0x2e, 0x41, 0x63, 0x74, 0x69, 0x6f,
+	0x6e, 0x4f, 0x75, 0x74, 0x63, 0x6f, 0x6d, 0x65, 0x41, 0x6e, 0x73, 0x77, 0x65, 0x72, 0x48, 0x00,
+	0x52, 0x0c, 0x6e, 0x6f, 0x43, 0x6f, 0x6d, 0x70, 0x6c, 0x65, 0x74, 0x69, 0x6f, 0x6e, 0x12, 0x4d,
+	0x0a, 0x0d, 0x6f, 0x66, 0x66, 0x73, 0x65, 0x74, 0x5f, 0x73, 0x74, 0x61, 0x67, 0x65, 0x64, 0x18,
+	0x11, 0x20, 0x01, 0x28, 0x0b, 0x32, 0x26, 0x2e, 0x6b, 0x65, 0x73, 0x74, 0x72, 0x65, 0x6c, 0x2e,
+	0x72, 0x65, 0x6d, 0x6f, 0x74, 0x65, 0x2e, 0x76, 0x31, 0x2e, 0x41, 0x63, 0x74, 0x69, 0x6f, 0x6e,
+	0x4f, 0x75, 0x74, 0x63, 0x6f, 0x6d, 0x65, 0x41, 0x6e, 0x73, 0x77, 0x65, 0x72, 0x48, 0x00, 0x52,
+	0x0c, 0x6f, 0x66, 0x66, 0x73, 0x65, 0x74, 0x53, 0x74, 0x61, 0x67, 0x65, 0x64, 0x12, 0x4f, 0x0a,
+	0x0e, 0x70, 0x69, 0x70, 0x65, 0x6c, 0x69, 0x6e, 0x65, 0x5f, 0x71, 0x75, 0x69, 0x65, 0x74, 0x18,
+	0x12, 0x20, 0x01, 0x28, 0x0b, 0x32, 0x26, 0x2e, 0x6b, 0x65, 0x73, 0x74, 0x72, 0x65, 0x6c, 0x2e,
+	0x72, 0x65, 0x6d, 0x6f, 0x74, 0x65, 0x2e, 0x76, 0x31, 0x2e, 0x41, 0x63, 0x74, 0x69, 0x6f, 0x6e,
+	0x4f, 0x75, 0x74, 0x63, 0x6f, 0x6d, 0x65, 0x41, 0x6e, 0x73, 0x77, 0x65, 0x72, 0x48, 0x00, 0x52,
+	0x0d, 0x70, 0x69, 0x70, 0x65, 0x6c, 0x69, 0x6e, 0x65, 0x51, 0x75, 0x69, 0x65, 0x74, 0x12, 0x4c,
+	0x0a, 0x0d, 0x66, 0x65, 0x61, 0x74, 0x75, 0x72, 0x65, 0x5f, 0x6c, 0x65, 0x76, 0x65, 0x6c, 0x18,
+	0x13, 0x20, 0x01, 0x28, 0x0b, 0x32, 0x25, 0x2e, 0x6b, 0x65, 0x73, 0x74, 0x72, 0x65, 0x6c, 0x2e,
+	0x72, 0x65, 0x6d, 0x6f, 0x74, 0x65, 0x2e, 0x76, 0x31, 0x2e, 0x46, 0x65, 0x61, 0x74, 0x75, 0x72,
+	0x65, 0x4c, 0x65, 0x76, 0x65, 0x6c, 0x41, 0x6e, 0x73, 0x77, 0x65, 0x72, 0x48, 0x00, 0x52, 0x0c,
+	0x66, 0x65, 0x61, 0x74, 0x75, 0x72, 0x65, 0x4c, 0x65, 0x76, 0x65, 0x6c, 0x12, 0x4c, 0x0a, 0x0d,
+	0x74, 0x69, 0x6d, 0x65, 0x64, 0x5f, 0x70, 0x72, 0x6f, 0x64, 0x75, 0x63, 0x65, 0x18, 0x14, 0x20,
+	0x01, 0x28, 0x0b, 0x32, 0x25, 0x2e, 0x6b, 0x65, 0x73, 0x74, 0x72, 0x65, 0x6c, 0x2e, 0x72, 0x65,
+	0x6d, 0x6f, 0x74, 0x65, 0x2e, 0x76, 0x31, 0x2e, 0x54, 0x69, 0x6d, 0x65, 0x64, 0x50, 0x72, 0x6f,
+	0x64, 0x75, 0x63, 0x65, 0x41, 0x6e, 0x73, 0x77, 0x65, 0x72, 0x48, 0x00, 0x52, 0x0c, 0x74, 0x69,
+	0x6d, 0x65, 0x64, 0x50, 0x72, 0x6f, 0x64, 0x75, 0x63, 0x65, 0x12, 0x4c, 0x0a, 0x0d, 0x73, 0x74,
+	0x61, 0x62, 0x6c, 0x65, 0x5f, 0x6f, 0x66, 0x66, 0x73, 0x65, 0x74, 0x18, 0x15, 0x20, 0x01, 0x28,
+	0x0b, 0x32, 0x25, 0x2e, 0x6b, 0x65, 0x73, 0x74, 0x72, 0x65, 0x6c, 0x2e, 0x72, 0x65, 0x6d, 0x6f,
+	0x74, 0x65, 0x2e, 0x76, 0x31, 0x2e, 0x53, 0x74, 0x61, 0x62, 0x6c, 0x65, 0x4f, 0x66, 0x66, 0x73,
+	0x65, 0x74, 0x41, 0x6e, 0x73, 0x77, 0x65, 0x72, 0x48, 0x00, 0x52, 0x0c, 0x73, 0x74, 0x61, 0x62,
+	0x6c, 0x65, 0x4f, 0x66, 0x66, 0x73, 0x65, 0x74, 0x12, 0x55, 0x0a, 0x10, 0x72, 0x65, 0x73, 0x6f,
+	0x6c, 0x75, 0x74, 0x69, 0x6f, 0x6e, 0x5f, 0x61, 0x62, 0x6f, 0x72, 0x74, 0x18, 0x16, 0x20, 0x01,
+	0x28, 0x0b, 0x32, 0x28, 0x2e, 0x6b, 0x65, 0x73, 0x74, 0x72, 0x65, 0x6c, 0x2e, 0x72, 0x65, 0x6d,
+	0x6f, 0x74, 0x65, 0x2e, 0x76, 0x31, 0x2e, 0x52, 0x65, 0x73, 0x6f, 0x6c, 0x75, 0x74, 0x69, 0x6f,
+	0x6e, 0x41, 0x62, 0x6f, 0x72, 0x74, 0x41, 0x6e, 0x73, 0x77, 0x65, 0x72, 0x48, 0x00, 0x52, 0x0f,
+	0x72, 0x65, 0x73, 0x6f, 0x6c, 0x75, 0x74, 0x69, 0x6f, 0x6e, 0x41, 0x62, 0x6f, 0x72, 0x74, 0x12,
+	0x5b, 0x0a, 0x12, 0x6b, 0x65, 0x79, 0x65, 0x64, 0x5f, 0x64, 0x65, 0x73, 0x74, 0x69, 0x6e, 0x61,
+	0x74, 0x69, 0x6f, 0x6e, 0x73, 0x18, 0x17, 0x20, 0x01, 0x28, 0x0b, 0x32, 0x2a, 0x2e, 0x6b, 0x65,
+	0x73, 0x74, 0x72, 0x65, 0x6c, 0x2e, 0x72, 0x65, 0x6d, 0x6f, 0x74, 0x65, 0x2e, 0x76, 0x31, 0x2e,
+	0x4b, 0x65, 0x79, 0x65, 0x64, 0x44, 0x65, 0x73, 0x74, 0x69, 0x6e, 0x61, 0x74, 0x69, 0x6f, 0x6e,
+	0x73, 0x41, 0x6e, 0x73, 0x77, 0x65, 0x72, 0x48, 0x00, 0x52, 0x11, 0x6b, 0x65, 0x79, 0x65, 0x64,
+	0x44, 0x65, 0x73, 0x74, 0x69, 0x6e, 0x61, 0x74, 0x69, 0x6f, 0x6e, 0x73, 0x12, 0x39, 0x0a, 0x06,
+	0x70, 0x6f, 0x6c, 0x6c, 0x65, 0x64, 0x18, 0x18, 0x20, 0x01, 0x28, 0x0b, 0x32, 0x1f, 0x2e, 0x6b,
+	0x65, 0x73, 0x74, 0x72, 0x65, 0x6c, 0x2e, 0x72, 0x65, 0x6d, 0x6f, 0x74, 0x65, 0x2e, 0x76, 0x31,
+	0x2e, 0x50, 0x6f, 0x6c, 0x6c, 0x65, 0x64, 0x41, 0x6e, 0x73, 0x77, 0x65, 0x72, 0x48, 0x00, 0x52,
+	0x06, 0x70, 0x6f, 0x6c, 0x6c, 0x65, 0x64, 0x12, 0x4f, 0x0a, 0x0e, 0x74, 0x6f, 0x70, 0x69, 0x63,
+	0x5f, 0x64, 0x65, 0x6c, 0x69, 0x76, 0x65, 0x72, 0x79, 0x18, 0x19, 0x20, 0x01, 0x28, 0x0b, 0x32,
+	0x26, 0x2e, 0x6b, 0x65, 0x73, 0x74, 0x72, 0x65, 0x6c, 0x2e, 0x72, 0x65, 0x6d, 0x6f, 0x74, 0x65,
+	0x2e, 0x76, 0x31, 0x2e, 0x54, 0x6f, 0x70, 0x69, 0x63, 0x44, 0x65, 0x6c, 0x69, 0x76, 0x65, 0x72,
+	0x79, 0x41, 0x6e, 0x73, 0x77, 0x65, 0x72, 0x48, 0x00, 0x52, 0x0d, 0x74, 0x6f, 0x70, 0x69, 0x63,
+	0x44, 0x65, 0x6c, 0x69, 0x76, 0x65, 0x72, 0x79, 0x12, 0x52, 0x0a, 0x0f, 0x76, 0x61, 0x6c, 0x75,
+	0x65, 0x73, 0x5f, 0x72, 0x65, 0x63, 0x65, 0x69, 0x76, 0x65, 0x64, 0x18, 0x1a, 0x20, 0x01, 0x28,
+	0x0b, 0x32, 0x27, 0x2e, 0x6b, 0x65, 0x73, 0x74, 0x72, 0x65, 0x6c, 0x2e, 0x72, 0x65, 0x6d, 0x6f,
+	0x74, 0x65, 0x2e, 0x76, 0x31, 0x2e, 0x56, 0x61, 0x6c, 0x75, 0x65, 0x73, 0x52, 0x65, 0x63, 0x65,
+	0x69, 0x76, 0x65, 0x64, 0x41, 0x6e, 0x73, 0x77, 0x65, 0x72, 0x48, 0x00, 0x52, 0x0e, 0x76, 0x61,
+	0x6c, 0x75, 0x65, 0x73, 0x52, 0x65, 0x63, 0x65, 0x69, 0x76, 0x65, 0x64, 0x12, 0x48, 0x0a, 0x0b,
+	0x72, 0x65, 0x76, 0x6f, 0x63, 0x61, 0x74, 0x69, 0x6f, 0x6e, 0x73, 0x18, 0x1b, 0x20, 0x01, 0x28,
+	0x0b, 0x32, 0x24, 0x2e, 0x6b, 0x65, 0x73, 0x74, 0x72, 0x65, 0x6c, 0x2e, 0x72, 0x65, 0x6d, 0x6f,
+	0x74, 0x65, 0x2e, 0x76, 0x31, 0x2e, 0x52, 0x65, 0x76, 0x6f, 0x63, 0x61, 0x74, 0x69, 0x6f, 0x6e,
+	0x73, 0x41, 0x6e, 0x73, 0x77, 0x65, 0x72, 0x48, 0x00, 0x52, 0x0b, 0x72, 0x65, 0x76, 0x6f, 0x63,
+	0x61, 0x74, 0x69, 0x6f, 0x6e, 0x73, 0x12, 0x58, 0x0a, 0x11, 0x61, 0x73, 0x73, 0x69, 0x67, 0x6e,
+	0x6d, 0x65, 0x6e, 0x74, 0x5f, 0x73, 0x68, 0x61, 0x72, 0x65, 0x73, 0x18, 0x1c, 0x20, 0x01, 0x28,
+	0x0b, 0x32, 0x29, 0x2e, 0x6b, 0x65, 0x73, 0x74, 0x72, 0x65, 0x6c, 0x2e, 0x72, 0x65, 0x6d, 0x6f,
+	0x74, 0x65, 0x2e, 0x76, 0x31, 0x2e, 0x41, 0x73, 0x73, 0x69, 0x67, 0x6e, 0x6d, 0x65, 0x6e, 0x74,
+	0x53, 0x68, 0x61, 0x72, 0x65, 0x73, 0x41, 0x6e, 0x73, 0x77, 0x65, 0x72, 0x48, 0x00, 0x52, 0x10,
+	0x61, 0x73, 0x73, 0x69, 0x67, 0x6e, 0x6d, 0x65, 0x6e, 0x74, 0x53, 0x68, 0x61, 0x72, 0x65, 0x73,
+	0x12, 0x52, 0x0a, 0x0f, 0x65, 0x78, 0x74, 0x65, 0x72, 0x6e, 0x61, 0x6c, 0x5f, 0x76, 0x61, 0x6c,
+	0x75, 0x65, 0x73, 0x18, 0x1d, 0x20, 0x01, 0x28, 0x0b, 0x32, 0x27, 0x2e, 0x6b, 0x65, 0x73, 0x74,
+	0x72, 0x65, 0x6c, 0x2e, 0x72, 0x65, 0x6d, 0x6f, 0x74, 0x65, 0x2e, 0x76, 0x31, 0x2e, 0x45, 0x78,
+	0x74, 0x65, 0x72, 0x6e, 0x61, 0x6c, 0x56, 0x61, 0x6c, 0x75, 0x65, 0x73, 0x41, 0x6e, 0x73, 0x77,
+	0x65, 0x72, 0x48, 0x00, 0x52, 0x0e, 0x65, 0x78, 0x74, 0x65, 0x72, 0x6e, 0x61, 0x6c, 0x56, 0x61,
+	0x6c, 0x75, 0x65, 0x73, 0x12, 0x52, 0x0a, 0x0f, 0x70, 0x72, 0x6f, 0x63, 0x65, 0x73, 0x73, 0x65,
+	0x64, 0x5f, 0x69, 0x6e, 0x70, 0x75, 0x74, 0x18, 0x1e, 0x20, 0x01, 0x28, 0x0b, 0x32, 0x27, 0x2e,
+	0x6b, 0x65, 0x73, 0x74, 0x72, 0x65, 0x6c, 0x2e, 0x72, 0x65, 0x6d, 0x6f, 0x74, 0x65, 0x2e, 0x76,
+	0x31, 0x2e, 0x50, 0x72, 0x6f, 0x63, 0x65, 0x73, 0x73, 0x65, 0x64, 0x49, 0x6e, 0x70, 0x75, 0x74,
+	0x41, 0x6e, 0x73, 0x77, 0x65, 0x72, 0x48, 0x00, 0x52, 0x0e, 0x70, 0x72, 0x6f, 0x63, 0x65, 0x73,
+	0x73, 0x65, 0x64, 0x49, 0x6e, 0x70, 0x75, 0x74, 0x42, 0x08, 0x0a, 0x06, 0x61, 0x6e, 0x73, 0x77,
+	0x65, 0x72, 0x4a, 0x04, 0x08, 0x01, 0x10, 0x02, 0x4a, 0x04, 0x08, 0x0f, 0x10, 0x10, 0x52, 0x0e,
+	0x61, 0x63, 0x74, 0x69, 0x6f, 0x6e, 0x5f, 0x6f, 0x72, 0x64, 0x69, 0x6e, 0x61, 0x6c, 0x52, 0x10,
+	0x61, 0x6c, 0x6c, 0x5f, 0x61, 0x63, 0x6b, 0x6e, 0x6f, 0x77, 0x6c, 0x65, 0x64, 0x67, 0x65, 0x64,
 	0x22, 0xf1, 0x04, 0x0a, 0x0c, 0x50, 0x6f, 0x6c, 0x6c, 0x65, 0x64, 0x41, 0x6e, 0x73, 0x77, 0x65,
 	0x72, 0x12, 0x38, 0x0a, 0x05, 0x65, 0x78, 0x61, 0x63, 0x74, 0x18, 0x01, 0x20, 0x01, 0x28, 0x0b,
 	0x32, 0x20, 0x2e, 0x6b, 0x65, 0x73, 0x74, 0x72, 0x65, 0x6c, 0x2e, 0x72, 0x65, 0x6d, 0x6f, 0x74,
@@ -66878,7 +66701,7 @@ func file_kestrel_remote_v1_remote_proto_rawDescGZIP() []byte {
 }
 
 var file_kestrel_remote_v1_remote_proto_enumTypes = make([]protoimpl.EnumInfo, 83)
-var file_kestrel_remote_v1_remote_proto_msgTypes = make([]protoimpl.MessageInfo, 669)
+var file_kestrel_remote_v1_remote_proto_msgTypes = make([]protoimpl.MessageInfo, 667)
 var file_kestrel_remote_v1_remote_proto_goTypes = []any{
 	(FaultMechanism)(0),                                       // 0: kestrel.remote.v1.FaultMechanism
 	(FaultErrorOrigin)(0),                                     // 1: kestrel.remote.v1.FaultErrorOrigin
@@ -67513,127 +67336,125 @@ var file_kestrel_remote_v1_remote_proto_goTypes = []any{
 	(*ActorOffsetReceipt)(nil),                                // 630: kestrel.remote.v1.ActorOffsetReceipt
 	(*ActorObservation)(nil),                                  // 631: kestrel.remote.v1.ActorObservation
 	(*ActorCoordinatorObservation)(nil),                       // 632: kestrel.remote.v1.ActorCoordinatorObservation
-	(*ActorControlAck)(nil),                                   // 633: kestrel.remote.v1.ActorControlAck
-	(*ActorQueuedCallbacks)(nil),                              // 634: kestrel.remote.v1.ActorQueuedCallbacks
-	(*ActorQuietCallbacks)(nil),                               // 635: kestrel.remote.v1.ActorQuietCallbacks
-	(*ActorAssignedMember)(nil),                               // 636: kestrel.remote.v1.ActorAssignedMember
-	(*ActorAssignmentSnapshot)(nil),                           // 637: kestrel.remote.v1.ActorAssignmentSnapshot
-	(*ActorPartitionBindingSnapshot)(nil),                     // 638: kestrel.remote.v1.ActorPartitionBindingSnapshot
-	(*ActorValuesSnapshot)(nil),                               // 639: kestrel.remote.v1.ActorValuesSnapshot
-	(*ActorRevocationSnapshot)(nil),                           // 640: kestrel.remote.v1.ActorRevocationSnapshot
-	(*ActorFinalizedFeatureObservation)(nil),                  // 641: kestrel.remote.v1.ActorFinalizedFeatureObservation
-	(*ActorProcessedPosition)(nil),                            // 642: kestrel.remote.v1.ActorProcessedPosition
-	(*ActorProcessedRecord)(nil),                              // 643: kestrel.remote.v1.ActorProcessedRecord
-	(*ActorControlReceipt)(nil),                               // 644: kestrel.remote.v1.ActorControlReceipt
-	(*ActorCompletionReport)(nil),                             // 645: kestrel.remote.v1.ActorCompletionReport
-	(*ActorClientOperationReceipt)(nil),                       // 646: kestrel.remote.v1.ActorClientOperationReceipt
-	(*ActorProduceReceipt)(nil),                               // 647: kestrel.remote.v1.ActorProduceReceipt
-	(*ActorSeedReceipt)(nil),                                  // 648: kestrel.remote.v1.ActorSeedReceipt
-	(*ActorHeldIdentity)(nil),                                 // 649: kestrel.remote.v1.ActorHeldIdentity
-	(*ActorBeginReceipt)(nil),                                 // 650: kestrel.remote.v1.ActorBeginReceipt
-	(*ActorEndReceipt)(nil),                                   // 651: kestrel.remote.v1.ActorEndReceipt
-	(*ActorAbandonReceipt)(nil),                               // 652: kestrel.remote.v1.ActorAbandonReceipt
-	(*ActorSentRecord)(nil),                                   // 653: kestrel.remote.v1.ActorSentRecord
-	(*ActorWireObservation)(nil),                              // 654: kestrel.remote.v1.ActorWireObservation
-	(*ActorWireAssertion)(nil),                                // 655: kestrel.remote.v1.ActorWireAssertion
-	(*ActorWireDistinctIdentity)(nil),                         // 656: kestrel.remote.v1.ActorWireDistinctIdentity
-	(*ActorWireExpectation)(nil),                              // 657: kestrel.remote.v1.ActorWireExpectation
-	(*ActionAnswerAssertion)(nil),                             // 658: kestrel.remote.v1.ActionAnswerAssertion
-	(*ActionAnswer)(nil),                                      // 659: kestrel.remote.v1.ActionAnswer
-	(*PolledAnswer)(nil),                                      // 660: kestrel.remote.v1.PolledAnswer
-	(*PolledRecords)(nil),                                     // 661: kestrel.remote.v1.PolledRecords
-	(*TopicDeliveryAnswer)(nil),                               // 662: kestrel.remote.v1.TopicDeliveryAnswer
-	(*ValuesReceivedAnswer)(nil),                              // 663: kestrel.remote.v1.ValuesReceivedAnswer
-	(*RevocationsAnswer)(nil),                                 // 664: kestrel.remote.v1.RevocationsAnswer
-	(*AssignmentSharesAnswer)(nil),                            // 665: kestrel.remote.v1.AssignmentSharesAnswer
-	(*ExternalValuesAnswer)(nil),                              // 666: kestrel.remote.v1.ExternalValuesAnswer
-	(*ProcessedInputAnswer)(nil),                              // 667: kestrel.remote.v1.ProcessedInputAnswer
-	(*ActionOutcomeAnswer)(nil),                               // 668: kestrel.remote.v1.ActionOutcomeAnswer
-	(*FeatureLevelAnswer)(nil),                                // 669: kestrel.remote.v1.FeatureLevelAnswer
-	(*ResolutionAbortAnswer)(nil),                             // 670: kestrel.remote.v1.ResolutionAbortAnswer
-	(*KeyedDestinationsAnswer)(nil),                           // 671: kestrel.remote.v1.KeyedDestinationsAnswer
-	(*TimedProduceAnswer)(nil),                                // 672: kestrel.remote.v1.TimedProduceAnswer
-	(*StableOffsetAnswer)(nil),                                // 673: kestrel.remote.v1.StableOffsetAnswer
-	(*ObservedOnlyAnswer)(nil),                                // 674: kestrel.remote.v1.ObservedOnlyAnswer
-	(*OffsetFetchAnswer)(nil),                                 // 675: kestrel.remote.v1.OffsetFetchAnswer
-	(*CommitAttemptAnswer)(nil),                               // 676: kestrel.remote.v1.CommitAttemptAnswer
-	(*ConsumerErrorsAnswer)(nil),                              // 677: kestrel.remote.v1.ConsumerErrorsAnswer
-	(*ThrottleAnswer)(nil),                                    // 678: kestrel.remote.v1.ThrottleAnswer
-	(*TopicVerdictAnswer)(nil),                                // 679: kestrel.remote.v1.TopicVerdictAnswer
-	(*TopicVerdictsAnswer)(nil),                               // 680: kestrel.remote.v1.TopicVerdictsAnswer
-	(*MetadataAnswer)(nil),                                    // 681: kestrel.remote.v1.MetadataAnswer
-	(*ProduceAttemptAnswer)(nil),                              // 682: kestrel.remote.v1.ProduceAttemptAnswer
-	(*BatchProduceEntityAnswer)(nil),                          // 683: kestrel.remote.v1.BatchProduceEntityAnswer
-	(*BatchProduceAnswer)(nil),                                // 684: kestrel.remote.v1.BatchProduceAnswer
-	(*ActorReadObservation)(nil),                              // 685: kestrel.remote.v1.ActorReadObservation
-	(*ActorObservedRecord)(nil),                               // 686: kestrel.remote.v1.ActorObservedRecord
-	(*ActorReadAssertion)(nil),                                // 687: kestrel.remote.v1.ActorReadAssertion
-	(*ActorReadExpectation)(nil),                              // 688: kestrel.remote.v1.ActorReadExpectation
-	(*ClientOperationAssertion)(nil),                          // 689: kestrel.remote.v1.ClientOperationAssertion
-	(*ClientOperationExpectation)(nil),                        // 690: kestrel.remote.v1.ClientOperationExpectation
-	(*ActorTopicPrefix)(nil),                                  // 691: kestrel.remote.v1.ActorTopicPrefix
-	(*SignalRunRequest)(nil),                                  // 692: kestrel.remote.v1.SignalRunRequest
-	(*BarrierSignal)(nil),                                     // 693: kestrel.remote.v1.BarrierSignal
-	(*CheckpointArrival)(nil),                                 // 694: kestrel.remote.v1.CheckpointArrival
-	(*LegacyCompletion)(nil),                                  // 695: kestrel.remote.v1.LegacyCompletion
-	(*ActorCompletion)(nil),                                   // 696: kestrel.remote.v1.ActorCompletion
-	(*BareCompletion)(nil),                                    // 697: kestrel.remote.v1.BareCompletion
-	(*SignalRunResponse)(nil),                                 // 698: kestrel.remote.v1.SignalRunResponse
-	(*CancelRunRequest)(nil),                                  // 699: kestrel.remote.v1.CancelRunRequest
-	(*Run)(nil),                                               // 700: kestrel.remote.v1.Run
-	(*StepStatus)(nil),                                        // 701: kestrel.remote.v1.StepStatus
-	(*RunOutcome)(nil),                                        // 702: kestrel.remote.v1.RunOutcome
-	(*AssertionOutcome)(nil),                                  // 703: kestrel.remote.v1.AssertionOutcome
-	(*ErrorDetail)(nil),                                       // 704: kestrel.remote.v1.ErrorDetail
-	(*ReadRunEvidenceRequest)(nil),                            // 705: kestrel.remote.v1.ReadRunEvidenceRequest
-	(*NamedRunWitness)(nil),                                   // 706: kestrel.remote.v1.NamedRunWitness
-	(*RunEvidenceItem)(nil),                                   // 707: kestrel.remote.v1.RunEvidenceItem
-	(*RunEvidencePage)(nil),                                   // 708: kestrel.remote.v1.RunEvidencePage
-	nil,                                                       // 709: kestrel.remote.v1.CreateSessionRequest.BackendOptionsEntry
-	nil,                                                       // 710: kestrel.remote.v1.TopicSpec.ConfigsEntry
-	nil,                                                       // 711: kestrel.remote.v1.ClusterSpec.BrokerSettingsEntry
-	(*ObservedEvent_ControllerMoved)(nil),                     // 712: kestrel.remote.v1.ObservedEvent.ControllerMoved
-	(*ObservedEvent_ControllerRequestDelegated)(nil),          // 713: kestrel.remote.v1.ObservedEvent.ControllerRequestDelegated
-	(*ObservedEvent_ResponseSnapshotAcquired)(nil),            // 714: kestrel.remote.v1.ObservedEvent.ResponseSnapshotAcquired
-	(*ObservedEvent_ConnectionStalled)(nil),                   // 715: kestrel.remote.v1.ObservedEvent.ConnectionStalled
-	(*ObservedEvent_RuleArmed)(nil),                           // 716: kestrel.remote.v1.ObservedEvent.RuleArmed
-	(*ObservedEvent_RequestObserved)(nil),                     // 717: kestrel.remote.v1.ObservedEvent.RequestObserved
-	(*ObservedEvent_RuleMatched)(nil),                         // 718: kestrel.remote.v1.ObservedEvent.RuleMatched
-	(*ObservedEvent_FaultApplied)(nil),                        // 719: kestrel.remote.v1.ObservedEvent.FaultApplied
-	(*ObservedEvent_ResponseWritten)(nil),                     // 720: kestrel.remote.v1.ObservedEvent.ResponseWritten
-	(*ObservedEvent_ConnectionClosed)(nil),                    // 721: kestrel.remote.v1.ObservedEvent.ConnectionClosed
-	(*ObservedEvent_RequestHoldResolved)(nil),                 // 722: kestrel.remote.v1.ObservedEvent.RequestHoldResolved
-	(*ObservedEvent_ResponseWithheld)(nil),                    // 723: kestrel.remote.v1.ObservedEvent.ResponseWithheld
-	(*ObservedEvent_ResponseReleased)(nil),                    // 724: kestrel.remote.v1.ObservedEvent.ResponseReleased
-	(*ProducerIdentity_ProducedBatch)(nil),                    // 725: kestrel.remote.v1.ProducerIdentity.ProducedBatch
-	(*ResponseErrors_EntityError)(nil),                        // 726: kestrel.remote.v1.ResponseErrors.EntityError
-	(*ResponseErrors_TopicEntity)(nil),                        // 727: kestrel.remote.v1.ResponseErrors.TopicEntity
-	(*ResponseErrors_ConfigResource)(nil),                     // 728: kestrel.remote.v1.ResponseErrors.ConfigResource
-	(*RequestTopics_Target)(nil),                              // 729: kestrel.remote.v1.RequestTopics.Target
-	(*ProduceCompression_BatchCodec)(nil),                     // 730: kestrel.remote.v1.ProduceCompression.BatchCodec
-	(*ConnectionStatsValue_Broker)(nil),                       // 731: kestrel.remote.v1.ConnectionStatsValue.Broker
-	(*GroupStateValue_TopicAssignment)(nil),                   // 732: kestrel.remote.v1.GroupStateValue.TopicAssignment
-	(*GroupStateValue_Member)(nil),                            // 733: kestrel.remote.v1.GroupStateValue.Member
-	(*TopologyValue_PartitionLeader)(nil),                     // 734: kestrel.remote.v1.TopologyValue.PartitionLeader
-	(*TopologyValue_Topic)(nil),                               // 735: kestrel.remote.v1.TopologyValue.Topic
-	(*TopologyValue_Coordinator)(nil),                         // 736: kestrel.remote.v1.TopologyValue.Coordinator
-	(*TopologyValue_TransactionCoordinator)(nil),              // 737: kestrel.remote.v1.TopologyValue.TransactionCoordinator
-	(*CommittedOffsetsValue_Entry)(nil),                       // 738: kestrel.remote.v1.CommittedOffsetsValue.Entry
-	(*PartitionOffsetsValue_Entry)(nil),                       // 739: kestrel.remote.v1.PartitionOffsetsValue.Entry
-	(*LogValue_Record)(nil),                                   // 740: kestrel.remote.v1.LogValue.Record
-	nil,                                                       // 741: kestrel.remote.v1.InstantiateScenarioRequest.ArgumentsEntry
-	nil,                                                       // 742: kestrel.remote.v1.DefinitionProvenance.ParametersEntry
-	nil,                                                       // 743: kestrel.remote.v1.TraceReference.EventsByTypeEntry
-	nil,                                                       // 744: kestrel.remote.v1.ScenarioDefinition.ArgumentsEntry
-	nil,                                                       // 745: kestrel.remote.v1.ActorScopedTopicExchange.ValuesEntry
-	(*ActorReadTopics_TopicRead)(nil),                         // 746: kestrel.remote.v1.ActorReadTopics.TopicRead
-	nil,                                                       // 747: kestrel.remote.v1.InvokeFragmentStep.ArgumentsEntry
-	(*AcquireResponseSnapshotMutation_MetadataSource)(nil),    // 748: kestrel.remote.v1.AcquireResponseSnapshotMutation.MetadataSource
-	(*AcquireResponseSnapshotMutation_CoordinatorSource)(nil), // 749: kestrel.remote.v1.AcquireResponseSnapshotMutation.CoordinatorSource
-	(*FetchSessionWindowsAssertion_Window)(nil),               // 750: kestrel.remote.v1.FetchSessionWindowsAssertion.Window
-	nil,                           // 751: kestrel.remote.v1.ExecutionTarget.BackendOptionsEntry
-	(*emptypb.Empty)(nil),         // 752: google.protobuf.Empty
-	(*timestamppb.Timestamp)(nil), // 753: google.protobuf.Timestamp
+	(*ActorQuietCallbacks)(nil),                               // 633: kestrel.remote.v1.ActorQuietCallbacks
+	(*ActorAssignedMember)(nil),                               // 634: kestrel.remote.v1.ActorAssignedMember
+	(*ActorAssignmentSnapshot)(nil),                           // 635: kestrel.remote.v1.ActorAssignmentSnapshot
+	(*ActorPartitionBindingSnapshot)(nil),                     // 636: kestrel.remote.v1.ActorPartitionBindingSnapshot
+	(*ActorValuesSnapshot)(nil),                               // 637: kestrel.remote.v1.ActorValuesSnapshot
+	(*ActorRevocationSnapshot)(nil),                           // 638: kestrel.remote.v1.ActorRevocationSnapshot
+	(*ActorFinalizedFeatureObservation)(nil),                  // 639: kestrel.remote.v1.ActorFinalizedFeatureObservation
+	(*ActorProcessedPosition)(nil),                            // 640: kestrel.remote.v1.ActorProcessedPosition
+	(*ActorProcessedRecord)(nil),                              // 641: kestrel.remote.v1.ActorProcessedRecord
+	(*ActorControlReceipt)(nil),                               // 642: kestrel.remote.v1.ActorControlReceipt
+	(*ActorCompletionReport)(nil),                             // 643: kestrel.remote.v1.ActorCompletionReport
+	(*ActorClientOperationReceipt)(nil),                       // 644: kestrel.remote.v1.ActorClientOperationReceipt
+	(*ActorProduceReceipt)(nil),                               // 645: kestrel.remote.v1.ActorProduceReceipt
+	(*ActorSeedReceipt)(nil),                                  // 646: kestrel.remote.v1.ActorSeedReceipt
+	(*ActorHeldIdentity)(nil),                                 // 647: kestrel.remote.v1.ActorHeldIdentity
+	(*ActorBeginReceipt)(nil),                                 // 648: kestrel.remote.v1.ActorBeginReceipt
+	(*ActorEndReceipt)(nil),                                   // 649: kestrel.remote.v1.ActorEndReceipt
+	(*ActorAbandonReceipt)(nil),                               // 650: kestrel.remote.v1.ActorAbandonReceipt
+	(*ActorSentRecord)(nil),                                   // 651: kestrel.remote.v1.ActorSentRecord
+	(*ActorWireObservation)(nil),                              // 652: kestrel.remote.v1.ActorWireObservation
+	(*ActorWireAssertion)(nil),                                // 653: kestrel.remote.v1.ActorWireAssertion
+	(*ActorWireDistinctIdentity)(nil),                         // 654: kestrel.remote.v1.ActorWireDistinctIdentity
+	(*ActorWireExpectation)(nil),                              // 655: kestrel.remote.v1.ActorWireExpectation
+	(*ActionAnswerAssertion)(nil),                             // 656: kestrel.remote.v1.ActionAnswerAssertion
+	(*ActionAnswer)(nil),                                      // 657: kestrel.remote.v1.ActionAnswer
+	(*PolledAnswer)(nil),                                      // 658: kestrel.remote.v1.PolledAnswer
+	(*PolledRecords)(nil),                                     // 659: kestrel.remote.v1.PolledRecords
+	(*TopicDeliveryAnswer)(nil),                               // 660: kestrel.remote.v1.TopicDeliveryAnswer
+	(*ValuesReceivedAnswer)(nil),                              // 661: kestrel.remote.v1.ValuesReceivedAnswer
+	(*RevocationsAnswer)(nil),                                 // 662: kestrel.remote.v1.RevocationsAnswer
+	(*AssignmentSharesAnswer)(nil),                            // 663: kestrel.remote.v1.AssignmentSharesAnswer
+	(*ExternalValuesAnswer)(nil),                              // 664: kestrel.remote.v1.ExternalValuesAnswer
+	(*ProcessedInputAnswer)(nil),                              // 665: kestrel.remote.v1.ProcessedInputAnswer
+	(*ActionOutcomeAnswer)(nil),                               // 666: kestrel.remote.v1.ActionOutcomeAnswer
+	(*FeatureLevelAnswer)(nil),                                // 667: kestrel.remote.v1.FeatureLevelAnswer
+	(*ResolutionAbortAnswer)(nil),                             // 668: kestrel.remote.v1.ResolutionAbortAnswer
+	(*KeyedDestinationsAnswer)(nil),                           // 669: kestrel.remote.v1.KeyedDestinationsAnswer
+	(*TimedProduceAnswer)(nil),                                // 670: kestrel.remote.v1.TimedProduceAnswer
+	(*StableOffsetAnswer)(nil),                                // 671: kestrel.remote.v1.StableOffsetAnswer
+	(*ObservedOnlyAnswer)(nil),                                // 672: kestrel.remote.v1.ObservedOnlyAnswer
+	(*OffsetFetchAnswer)(nil),                                 // 673: kestrel.remote.v1.OffsetFetchAnswer
+	(*CommitAttemptAnswer)(nil),                               // 674: kestrel.remote.v1.CommitAttemptAnswer
+	(*ConsumerErrorsAnswer)(nil),                              // 675: kestrel.remote.v1.ConsumerErrorsAnswer
+	(*ThrottleAnswer)(nil),                                    // 676: kestrel.remote.v1.ThrottleAnswer
+	(*TopicVerdictAnswer)(nil),                                // 677: kestrel.remote.v1.TopicVerdictAnswer
+	(*TopicVerdictsAnswer)(nil),                               // 678: kestrel.remote.v1.TopicVerdictsAnswer
+	(*MetadataAnswer)(nil),                                    // 679: kestrel.remote.v1.MetadataAnswer
+	(*ProduceAttemptAnswer)(nil),                              // 680: kestrel.remote.v1.ProduceAttemptAnswer
+	(*BatchProduceEntityAnswer)(nil),                          // 681: kestrel.remote.v1.BatchProduceEntityAnswer
+	(*BatchProduceAnswer)(nil),                                // 682: kestrel.remote.v1.BatchProduceAnswer
+	(*ActorReadObservation)(nil),                              // 683: kestrel.remote.v1.ActorReadObservation
+	(*ActorObservedRecord)(nil),                               // 684: kestrel.remote.v1.ActorObservedRecord
+	(*ActorReadAssertion)(nil),                                // 685: kestrel.remote.v1.ActorReadAssertion
+	(*ActorReadExpectation)(nil),                              // 686: kestrel.remote.v1.ActorReadExpectation
+	(*ClientOperationAssertion)(nil),                          // 687: kestrel.remote.v1.ClientOperationAssertion
+	(*ClientOperationExpectation)(nil),                        // 688: kestrel.remote.v1.ClientOperationExpectation
+	(*ActorTopicPrefix)(nil),                                  // 689: kestrel.remote.v1.ActorTopicPrefix
+	(*SignalRunRequest)(nil),                                  // 690: kestrel.remote.v1.SignalRunRequest
+	(*BarrierSignal)(nil),                                     // 691: kestrel.remote.v1.BarrierSignal
+	(*CheckpointArrival)(nil),                                 // 692: kestrel.remote.v1.CheckpointArrival
+	(*LegacyCompletion)(nil),                                  // 693: kestrel.remote.v1.LegacyCompletion
+	(*ActorCompletion)(nil),                                   // 694: kestrel.remote.v1.ActorCompletion
+	(*BareCompletion)(nil),                                    // 695: kestrel.remote.v1.BareCompletion
+	(*SignalRunResponse)(nil),                                 // 696: kestrel.remote.v1.SignalRunResponse
+	(*CancelRunRequest)(nil),                                  // 697: kestrel.remote.v1.CancelRunRequest
+	(*Run)(nil),                                               // 698: kestrel.remote.v1.Run
+	(*StepStatus)(nil),                                        // 699: kestrel.remote.v1.StepStatus
+	(*RunOutcome)(nil),                                        // 700: kestrel.remote.v1.RunOutcome
+	(*AssertionOutcome)(nil),                                  // 701: kestrel.remote.v1.AssertionOutcome
+	(*ErrorDetail)(nil),                                       // 702: kestrel.remote.v1.ErrorDetail
+	(*ReadRunEvidenceRequest)(nil),                            // 703: kestrel.remote.v1.ReadRunEvidenceRequest
+	(*NamedRunWitness)(nil),                                   // 704: kestrel.remote.v1.NamedRunWitness
+	(*RunEvidenceItem)(nil),                                   // 705: kestrel.remote.v1.RunEvidenceItem
+	(*RunEvidencePage)(nil),                                   // 706: kestrel.remote.v1.RunEvidencePage
+	nil,                                                       // 707: kestrel.remote.v1.CreateSessionRequest.BackendOptionsEntry
+	nil,                                                       // 708: kestrel.remote.v1.TopicSpec.ConfigsEntry
+	nil,                                                       // 709: kestrel.remote.v1.ClusterSpec.BrokerSettingsEntry
+	(*ObservedEvent_ControllerMoved)(nil),                     // 710: kestrel.remote.v1.ObservedEvent.ControllerMoved
+	(*ObservedEvent_ControllerRequestDelegated)(nil),          // 711: kestrel.remote.v1.ObservedEvent.ControllerRequestDelegated
+	(*ObservedEvent_ResponseSnapshotAcquired)(nil),            // 712: kestrel.remote.v1.ObservedEvent.ResponseSnapshotAcquired
+	(*ObservedEvent_ConnectionStalled)(nil),                   // 713: kestrel.remote.v1.ObservedEvent.ConnectionStalled
+	(*ObservedEvent_RuleArmed)(nil),                           // 714: kestrel.remote.v1.ObservedEvent.RuleArmed
+	(*ObservedEvent_RequestObserved)(nil),                     // 715: kestrel.remote.v1.ObservedEvent.RequestObserved
+	(*ObservedEvent_RuleMatched)(nil),                         // 716: kestrel.remote.v1.ObservedEvent.RuleMatched
+	(*ObservedEvent_FaultApplied)(nil),                        // 717: kestrel.remote.v1.ObservedEvent.FaultApplied
+	(*ObservedEvent_ResponseWritten)(nil),                     // 718: kestrel.remote.v1.ObservedEvent.ResponseWritten
+	(*ObservedEvent_ConnectionClosed)(nil),                    // 719: kestrel.remote.v1.ObservedEvent.ConnectionClosed
+	(*ObservedEvent_RequestHoldResolved)(nil),                 // 720: kestrel.remote.v1.ObservedEvent.RequestHoldResolved
+	(*ObservedEvent_ResponseWithheld)(nil),                    // 721: kestrel.remote.v1.ObservedEvent.ResponseWithheld
+	(*ObservedEvent_ResponseReleased)(nil),                    // 722: kestrel.remote.v1.ObservedEvent.ResponseReleased
+	(*ProducerIdentity_ProducedBatch)(nil),                    // 723: kestrel.remote.v1.ProducerIdentity.ProducedBatch
+	(*ResponseErrors_EntityError)(nil),                        // 724: kestrel.remote.v1.ResponseErrors.EntityError
+	(*ResponseErrors_TopicEntity)(nil),                        // 725: kestrel.remote.v1.ResponseErrors.TopicEntity
+	(*ResponseErrors_ConfigResource)(nil),                     // 726: kestrel.remote.v1.ResponseErrors.ConfigResource
+	(*RequestTopics_Target)(nil),                              // 727: kestrel.remote.v1.RequestTopics.Target
+	(*ProduceCompression_BatchCodec)(nil),                     // 728: kestrel.remote.v1.ProduceCompression.BatchCodec
+	(*ConnectionStatsValue_Broker)(nil),                       // 729: kestrel.remote.v1.ConnectionStatsValue.Broker
+	(*GroupStateValue_TopicAssignment)(nil),                   // 730: kestrel.remote.v1.GroupStateValue.TopicAssignment
+	(*GroupStateValue_Member)(nil),                            // 731: kestrel.remote.v1.GroupStateValue.Member
+	(*TopologyValue_PartitionLeader)(nil),                     // 732: kestrel.remote.v1.TopologyValue.PartitionLeader
+	(*TopologyValue_Topic)(nil),                               // 733: kestrel.remote.v1.TopologyValue.Topic
+	(*TopologyValue_Coordinator)(nil),                         // 734: kestrel.remote.v1.TopologyValue.Coordinator
+	(*TopologyValue_TransactionCoordinator)(nil),              // 735: kestrel.remote.v1.TopologyValue.TransactionCoordinator
+	(*CommittedOffsetsValue_Entry)(nil),                       // 736: kestrel.remote.v1.CommittedOffsetsValue.Entry
+	(*PartitionOffsetsValue_Entry)(nil),                       // 737: kestrel.remote.v1.PartitionOffsetsValue.Entry
+	(*LogValue_Record)(nil),                                   // 738: kestrel.remote.v1.LogValue.Record
+	nil,                                                       // 739: kestrel.remote.v1.InstantiateScenarioRequest.ArgumentsEntry
+	nil,                                                       // 740: kestrel.remote.v1.DefinitionProvenance.ParametersEntry
+	nil,                                                       // 741: kestrel.remote.v1.TraceReference.EventsByTypeEntry
+	nil,                                                       // 742: kestrel.remote.v1.ScenarioDefinition.ArgumentsEntry
+	nil,                                                       // 743: kestrel.remote.v1.ActorScopedTopicExchange.ValuesEntry
+	(*ActorReadTopics_TopicRead)(nil),                         // 744: kestrel.remote.v1.ActorReadTopics.TopicRead
+	nil,                                                       // 745: kestrel.remote.v1.InvokeFragmentStep.ArgumentsEntry
+	(*AcquireResponseSnapshotMutation_MetadataSource)(nil),    // 746: kestrel.remote.v1.AcquireResponseSnapshotMutation.MetadataSource
+	(*AcquireResponseSnapshotMutation_CoordinatorSource)(nil), // 747: kestrel.remote.v1.AcquireResponseSnapshotMutation.CoordinatorSource
+	(*FetchSessionWindowsAssertion_Window)(nil),               // 748: kestrel.remote.v1.FetchSessionWindowsAssertion.Window
+	nil,                           // 749: kestrel.remote.v1.ExecutionTarget.BackendOptionsEntry
+	(*emptypb.Empty)(nil),         // 750: google.protobuf.Empty
+	(*timestamppb.Timestamp)(nil), // 751: google.protobuf.Timestamp
 }
 var file_kestrel_remote_v1_remote_proto_depIdxs = []int32{
 	85,   // 0: kestrel.remote.v1.GetCapabilitiesResponse.limits:type_name -> kestrel.remote.v1.Limits
@@ -67649,16 +67470,16 @@ var file_kestrel_remote_v1_remote_proto_depIdxs = []int32{
 	225,  // 10: kestrel.remote.v1.Operation.arm_connection_rule:type_name -> kestrel.remote.v1.ArmConnectionRuleResult
 	227,  // 11: kestrel.remote.v1.Operation.disarm_connection_rule:type_name -> kestrel.remote.v1.DisarmConnectionRuleResult
 	159,  // 12: kestrel.remote.v1.Operation.execute_mutation:type_name -> kestrel.remote.v1.ExecuteMutationResult
-	704,  // 13: kestrel.remote.v1.Operation.error:type_name -> kestrel.remote.v1.ErrorDetail
-	752,  // 14: kestrel.remote.v1.GetOperationRequest.run_creation_scope:type_name -> google.protobuf.Empty
-	709,  // 15: kestrel.remote.v1.CreateSessionRequest.backend_options:type_name -> kestrel.remote.v1.CreateSessionRequest.BackendOptionsEntry
+	702,  // 13: kestrel.remote.v1.Operation.error:type_name -> kestrel.remote.v1.ErrorDetail
+	750,  // 14: kestrel.remote.v1.GetOperationRequest.run_creation_scope:type_name -> google.protobuf.Empty
+	707,  // 15: kestrel.remote.v1.CreateSessionRequest.backend_options:type_name -> kestrel.remote.v1.CreateSessionRequest.BackendOptionsEntry
 	94,   // 16: kestrel.remote.v1.CreateSessionRequest.specification:type_name -> kestrel.remote.v1.ClusterSpec
 	88,   // 17: kestrel.remote.v1.CreateSessionRequest.session_credential_verifier:type_name -> kestrel.remote.v1.CredentialVerifier
 	88,   // 18: kestrel.remote.v1.CreateSessionRequest.recovery_verifier:type_name -> kestrel.remote.v1.CredentialVerifier
-	710,  // 19: kestrel.remote.v1.TopicSpec.configs:type_name -> kestrel.remote.v1.TopicSpec.ConfigsEntry
+	708,  // 19: kestrel.remote.v1.TopicSpec.configs:type_name -> kestrel.remote.v1.TopicSpec.ConfigsEntry
 	91,   // 20: kestrel.remote.v1.ClusterSpec.topics:type_name -> kestrel.remote.v1.TopicSpec
 	90,   // 21: kestrel.remote.v1.ClusterSpec.kafka_release:type_name -> kestrel.remote.v1.KafkaRelease
-	711,  // 22: kestrel.remote.v1.ClusterSpec.broker_settings:type_name -> kestrel.remote.v1.ClusterSpec.BrokerSettingsEntry
+	709,  // 22: kestrel.remote.v1.ClusterSpec.broker_settings:type_name -> kestrel.remote.v1.ClusterSpec.BrokerSettingsEntry
 	93,   // 23: kestrel.remote.v1.ClusterSpec.endpoints:type_name -> kestrel.remote.v1.EndpointSpec
 	92,   // 24: kestrel.remote.v1.ClusterSpec.topic_auto_creation:type_name -> kestrel.remote.v1.TopicAutoCreation
 	95,   // 25: kestrel.remote.v1.ClusterSpec.security:type_name -> kestrel.remote.v1.SecuritySpec
@@ -67696,31 +67517,31 @@ var file_kestrel_remote_v1_remote_proto_depIdxs = []int32{
 	122,  // 57: kestrel.remote.v1.AwaitResponse.timed_out:type_name -> kestrel.remote.v1.TimedOut
 	117,  // 58: kestrel.remote.v1.AwaitResponse.lost:type_name -> kestrel.remote.v1.Lost
 	123,  // 59: kestrel.remote.v1.AwaitResponse.closed:type_name -> kestrel.remote.v1.ClosedDuringWait
-	753,  // 60: kestrel.remote.v1.ObservedEvent.timestamp:type_name -> google.protobuf.Timestamp
-	716,  // 61: kestrel.remote.v1.ObservedEvent.rule_armed:type_name -> kestrel.remote.v1.ObservedEvent.RuleArmed
-	717,  // 62: kestrel.remote.v1.ObservedEvent.request_observed:type_name -> kestrel.remote.v1.ObservedEvent.RequestObserved
-	718,  // 63: kestrel.remote.v1.ObservedEvent.rule_matched:type_name -> kestrel.remote.v1.ObservedEvent.RuleMatched
-	719,  // 64: kestrel.remote.v1.ObservedEvent.fault_applied:type_name -> kestrel.remote.v1.ObservedEvent.FaultApplied
-	720,  // 65: kestrel.remote.v1.ObservedEvent.response_written:type_name -> kestrel.remote.v1.ObservedEvent.ResponseWritten
-	721,  // 66: kestrel.remote.v1.ObservedEvent.connection_closed:type_name -> kestrel.remote.v1.ObservedEvent.ConnectionClosed
-	722,  // 67: kestrel.remote.v1.ObservedEvent.request_hold_resolved:type_name -> kestrel.remote.v1.ObservedEvent.RequestHoldResolved
-	723,  // 68: kestrel.remote.v1.ObservedEvent.response_withheld:type_name -> kestrel.remote.v1.ObservedEvent.ResponseWithheld
-	724,  // 69: kestrel.remote.v1.ObservedEvent.response_released:type_name -> kestrel.remote.v1.ObservedEvent.ResponseReleased
-	715,  // 70: kestrel.remote.v1.ObservedEvent.connection_stalled:type_name -> kestrel.remote.v1.ObservedEvent.ConnectionStalled
-	714,  // 71: kestrel.remote.v1.ObservedEvent.response_snapshot_acquired:type_name -> kestrel.remote.v1.ObservedEvent.ResponseSnapshotAcquired
-	713,  // 72: kestrel.remote.v1.ObservedEvent.controller_request_delegated:type_name -> kestrel.remote.v1.ObservedEvent.ControllerRequestDelegated
-	712,  // 73: kestrel.remote.v1.ObservedEvent.controller_moved:type_name -> kestrel.remote.v1.ObservedEvent.ControllerMoved
+	751,  // 60: kestrel.remote.v1.ObservedEvent.timestamp:type_name -> google.protobuf.Timestamp
+	714,  // 61: kestrel.remote.v1.ObservedEvent.rule_armed:type_name -> kestrel.remote.v1.ObservedEvent.RuleArmed
+	715,  // 62: kestrel.remote.v1.ObservedEvent.request_observed:type_name -> kestrel.remote.v1.ObservedEvent.RequestObserved
+	716,  // 63: kestrel.remote.v1.ObservedEvent.rule_matched:type_name -> kestrel.remote.v1.ObservedEvent.RuleMatched
+	717,  // 64: kestrel.remote.v1.ObservedEvent.fault_applied:type_name -> kestrel.remote.v1.ObservedEvent.FaultApplied
+	718,  // 65: kestrel.remote.v1.ObservedEvent.response_written:type_name -> kestrel.remote.v1.ObservedEvent.ResponseWritten
+	719,  // 66: kestrel.remote.v1.ObservedEvent.connection_closed:type_name -> kestrel.remote.v1.ObservedEvent.ConnectionClosed
+	720,  // 67: kestrel.remote.v1.ObservedEvent.request_hold_resolved:type_name -> kestrel.remote.v1.ObservedEvent.RequestHoldResolved
+	721,  // 68: kestrel.remote.v1.ObservedEvent.response_withheld:type_name -> kestrel.remote.v1.ObservedEvent.ResponseWithheld
+	722,  // 69: kestrel.remote.v1.ObservedEvent.response_released:type_name -> kestrel.remote.v1.ObservedEvent.ResponseReleased
+	713,  // 70: kestrel.remote.v1.ObservedEvent.connection_stalled:type_name -> kestrel.remote.v1.ObservedEvent.ConnectionStalled
+	712,  // 71: kestrel.remote.v1.ObservedEvent.response_snapshot_acquired:type_name -> kestrel.remote.v1.ObservedEvent.ResponseSnapshotAcquired
+	711,  // 72: kestrel.remote.v1.ObservedEvent.controller_request_delegated:type_name -> kestrel.remote.v1.ObservedEvent.ControllerRequestDelegated
+	710,  // 73: kestrel.remote.v1.ObservedEvent.controller_moved:type_name -> kestrel.remote.v1.ObservedEvent.ControllerMoved
 	13,   // 74: kestrel.remote.v1.ResponseDelivery.outcome:type_name -> kestrel.remote.v1.ResponseDeliveryOutcome
 	14,   // 75: kestrel.remote.v1.ResponseDelivery.peer_close:type_name -> kestrel.remote.v1.PeerCloseKind
 	15,   // 76: kestrel.remote.v1.ResponseDelivery.attempt:type_name -> kestrel.remote.v1.WriteAttempt
-	725,  // 77: kestrel.remote.v1.ProducerIdentity.batches:type_name -> kestrel.remote.v1.ProducerIdentity.ProducedBatch
-	726,  // 78: kestrel.remote.v1.ResponseErrors.entities:type_name -> kestrel.remote.v1.ResponseErrors.EntityError
+	723,  // 77: kestrel.remote.v1.ProducerIdentity.batches:type_name -> kestrel.remote.v1.ProducerIdentity.ProducedBatch
+	724,  // 78: kestrel.remote.v1.ResponseErrors.entities:type_name -> kestrel.remote.v1.ResponseErrors.EntityError
 	131,  // 79: kestrel.remote.v1.RequestDetails.coordinator_keys:type_name -> kestrel.remote.v1.CoordinatorKeys
 	132,  // 80: kestrel.remote.v1.RequestDetails.groups:type_name -> kestrel.remote.v1.RequestGroups
 	133,  // 81: kestrel.remote.v1.RequestDetails.topics:type_name -> kestrel.remote.v1.RequestTopics
 	134,  // 82: kestrel.remote.v1.RequestDetails.produce_compression:type_name -> kestrel.remote.v1.ProduceCompression
-	729,  // 83: kestrel.remote.v1.RequestTopics.targets:type_name -> kestrel.remote.v1.RequestTopics.Target
-	730,  // 84: kestrel.remote.v1.ProduceCompression.batches:type_name -> kestrel.remote.v1.ProduceCompression.BatchCodec
+	727,  // 83: kestrel.remote.v1.RequestTopics.targets:type_name -> kestrel.remote.v1.RequestTopics.Target
+	728,  // 84: kestrel.remote.v1.ProduceCompression.batches:type_name -> kestrel.remote.v1.ProduceCompression.BatchCodec
 	144,  // 85: kestrel.remote.v1.StateQuery.committed_offsets:type_name -> kestrel.remote.v1.CommittedOffsetsQuery
 	145,  // 86: kestrel.remote.v1.StateQuery.partition_offsets:type_name -> kestrel.remote.v1.PartitionOffsetsQuery
 	146,  // 87: kestrel.remote.v1.StateQuery.log:type_name -> kestrel.remote.v1.LogReadQuery
@@ -67749,17 +67570,17 @@ var file_kestrel_remote_v1_remote_proto_depIdxs = []int32{
 	152,  // 110: kestrel.remote.v1.StateValue.connection_stats:type_name -> kestrel.remote.v1.ConnectionStatsValue
 	151,  // 111: kestrel.remote.v1.StateValue.transaction_state:type_name -> kestrel.remote.v1.TransactionStateValue
 	136,  // 112: kestrel.remote.v1.TransactionStateValue.partitions:type_name -> kestrel.remote.v1.TopicPartitionRef
-	731,  // 113: kestrel.remote.v1.ConnectionStatsValue.brokers:type_name -> kestrel.remote.v1.ConnectionStatsValue.Broker
-	733,  // 114: kestrel.remote.v1.GroupStateValue.members:type_name -> kestrel.remote.v1.GroupStateValue.Member
-	735,  // 115: kestrel.remote.v1.TopologyValue.topics:type_name -> kestrel.remote.v1.TopologyValue.Topic
-	736,  // 116: kestrel.remote.v1.TopologyValue.coordinators:type_name -> kestrel.remote.v1.TopologyValue.Coordinator
-	737,  // 117: kestrel.remote.v1.TopologyValue.transaction_coordinators:type_name -> kestrel.remote.v1.TopologyValue.TransactionCoordinator
+	729,  // 113: kestrel.remote.v1.ConnectionStatsValue.brokers:type_name -> kestrel.remote.v1.ConnectionStatsValue.Broker
+	731,  // 114: kestrel.remote.v1.GroupStateValue.members:type_name -> kestrel.remote.v1.GroupStateValue.Member
+	733,  // 115: kestrel.remote.v1.TopologyValue.topics:type_name -> kestrel.remote.v1.TopologyValue.Topic
+	734,  // 116: kestrel.remote.v1.TopologyValue.coordinators:type_name -> kestrel.remote.v1.TopologyValue.Coordinator
+	735,  // 117: kestrel.remote.v1.TopologyValue.transaction_coordinators:type_name -> kestrel.remote.v1.TopologyValue.TransactionCoordinator
 	143,  // 118: kestrel.remote.v1.TopologyValue.share_coordinators:type_name -> kestrel.remote.v1.ShareCoordinatorEntry
-	738,  // 119: kestrel.remote.v1.CommittedOffsetsValue.offsets:type_name -> kestrel.remote.v1.CommittedOffsetsValue.Entry
-	739,  // 120: kestrel.remote.v1.PartitionOffsetsValue.offsets:type_name -> kestrel.remote.v1.PartitionOffsetsValue.Entry
-	740,  // 121: kestrel.remote.v1.LogValue.records:type_name -> kestrel.remote.v1.LogValue.Record
+	736,  // 119: kestrel.remote.v1.CommittedOffsetsValue.offsets:type_name -> kestrel.remote.v1.CommittedOffsetsValue.Entry
+	737,  // 120: kestrel.remote.v1.PartitionOffsetsValue.offsets:type_name -> kestrel.remote.v1.PartitionOffsetsValue.Entry
+	738,  // 121: kestrel.remote.v1.LogValue.records:type_name -> kestrel.remote.v1.LogValue.Record
 	444,  // 122: kestrel.remote.v1.ExecuteMutationRequest.mutation:type_name -> kestrel.remote.v1.MutateStep
-	752,  // 123: kestrel.remote.v1.ExecuteMutationResult.applied:type_name -> google.protobuf.Empty
+	750,  // 123: kestrel.remote.v1.ExecuteMutationResult.applied:type_name -> google.protobuf.Empty
 	160,  // 124: kestrel.remote.v1.ExecuteMutationResult.broker_added:type_name -> kestrel.remote.v1.AddedBrokerEffect
 	20,   // 125: kestrel.remote.v1.FaultSelector.scope:type_name -> kestrel.remote.v1.OccurrenceScope
 	188,  // 126: kestrel.remote.v1.FaultAction.return_error:type_name -> kestrel.remote.v1.ReturnErrorAction
@@ -67831,15 +67652,15 @@ var file_kestrel_remote_v1_remote_proto_depIdxs = []int32{
 	237,  // 192: kestrel.remote.v1.ListScenarioDescriptorsResponse.descriptors:type_name -> kestrel.remote.v1.CatalogueDescriptor
 	420,  // 193: kestrel.remote.v1.CatalogueDescriptor.parameters:type_name -> kestrel.remote.v1.ParameterDecl
 	27,   // 194: kestrel.remote.v1.CatalogueDescriptor.workload_form:type_name -> kestrel.remote.v1.CatalogueWorkloadForm
-	741,  // 195: kestrel.remote.v1.InstantiateScenarioRequest.arguments:type_name -> kestrel.remote.v1.InstantiateScenarioRequest.ArgumentsEntry
+	739,  // 195: kestrel.remote.v1.InstantiateScenarioRequest.arguments:type_name -> kestrel.remote.v1.InstantiateScenarioRequest.ArgumentsEntry
 	19,   // 196: kestrel.remote.v1.CatalogueReadback.isolation:type_name -> kestrel.remote.v1.ReadIsolation
 	241,  // 197: kestrel.remote.v1.CatalogueReadback.extent:type_name -> kestrel.remote.v1.ReadExtent
 	268,  // 198: kestrel.remote.v1.CatalogueScenario.definition:type_name -> kestrel.remote.v1.ScenarioDefinition
 	603,  // 199: kestrel.remote.v1.RunReportExport.actor_binding:type_name -> kestrel.remote.v1.ActorBinding
 	605,  // 200: kestrel.remote.v1.RunReportExport.intervention_receipts:type_name -> kestrel.remote.v1.InterventionReceipt
-	645,  // 201: kestrel.remote.v1.RunReportExport.actor_report:type_name -> kestrel.remote.v1.ActorCompletionReport
+	643,  // 201: kestrel.remote.v1.RunReportExport.actor_report:type_name -> kestrel.remote.v1.ActorCompletionReport
 	259,  // 202: kestrel.remote.v1.RunEvent.state_changed:type_name -> kestrel.remote.v1.RunStateChanged
-	701,  // 203: kestrel.remote.v1.RunEvent.step_changed:type_name -> kestrel.remote.v1.StepStatus
+	699,  // 203: kestrel.remote.v1.RunEvent.step_changed:type_name -> kestrel.remote.v1.StepStatus
 	261,  // 204: kestrel.remote.v1.RunEvent.barrier_signalled:type_name -> kestrel.remote.v1.BarrierSignalled
 	262,  // 205: kestrel.remote.v1.RunEvent.terminal:type_name -> kestrel.remote.v1.RunTerminal
 	260,  // 206: kestrel.remote.v1.RunEvent.workload_checkpoint_changed:type_name -> kestrel.remote.v1.WorkloadCheckpointChanged
@@ -67855,21 +67676,21 @@ var file_kestrel_remote_v1_remote_proto_depIdxs = []int32{
 	254,  // 216: kestrel.remote.v1.RunEvent.receipt_late:type_name -> kestrel.remote.v1.ReceiptLate
 	255,  // 217: kestrel.remote.v1.RunEvent.invocation_unknown:type_name -> kestrel.remote.v1.InvocationUnknown
 	75,   // 218: kestrel.remote.v1.RunStateChanged.state:type_name -> kestrel.remote.v1.RunState
-	702,  // 219: kestrel.remote.v1.RunTerminal.outcome:type_name -> kestrel.remote.v1.RunOutcome
+	700,  // 219: kestrel.remote.v1.RunTerminal.outcome:type_name -> kestrel.remote.v1.RunOutcome
 	265,  // 220: kestrel.remote.v1.RunTerminal.evidence:type_name -> kestrel.remote.v1.EvidenceReference
 	263,  // 221: kestrel.remote.v1.RunTerminal.selection:type_name -> kestrel.remote.v1.RunVariantSelection
-	742,  // 222: kestrel.remote.v1.DefinitionProvenance.parameters:type_name -> kestrel.remote.v1.DefinitionProvenance.ParametersEntry
+	740,  // 222: kestrel.remote.v1.DefinitionProvenance.parameters:type_name -> kestrel.remote.v1.DefinitionProvenance.ParametersEntry
 	29,   // 223: kestrel.remote.v1.DefinitionProvenance.lineage_kind:type_name -> kestrel.remote.v1.LineageKind
 	266,  // 224: kestrel.remote.v1.EvidenceReference.trace:type_name -> kestrel.remote.v1.TraceReference
 	267,  // 225: kestrel.remote.v1.EvidenceReference.witnesses:type_name -> kestrel.remote.v1.WitnessReference
-	743,  // 226: kestrel.remote.v1.TraceReference.events_by_type:type_name -> kestrel.remote.v1.TraceReference.EventsByTypeEntry
+	741,  // 226: kestrel.remote.v1.TraceReference.events_by_type:type_name -> kestrel.remote.v1.TraceReference.EventsByTypeEntry
 	28,   // 227: kestrel.remote.v1.WitnessReference.answer:type_name -> kestrel.remote.v1.WitnessAnswerKind
 	18,   // 228: kestrel.remote.v1.WitnessReference.guarantee:type_name -> kestrel.remote.v1.StateGuarantee
 	94,   // 229: kestrel.remote.v1.ScenarioDefinition.cluster:type_name -> kestrel.remote.v1.ClusterSpec
 	423,  // 230: kestrel.remote.v1.ScenarioDefinition.steps:type_name -> kestrel.remote.v1.ScenarioStep
 	506,  // 231: kestrel.remote.v1.ScenarioDefinition.assertions:type_name -> kestrel.remote.v1.ScenarioAssertion
 	420,  // 232: kestrel.remote.v1.ScenarioDefinition.parameters:type_name -> kestrel.remote.v1.ParameterDecl
-	744,  // 233: kestrel.remote.v1.ScenarioDefinition.arguments:type_name -> kestrel.remote.v1.ScenarioDefinition.ArgumentsEntry
+	742,  // 233: kestrel.remote.v1.ScenarioDefinition.arguments:type_name -> kestrel.remote.v1.ScenarioDefinition.ArgumentsEntry
 	421,  // 234: kestrel.remote.v1.ScenarioDefinition.fragments:type_name -> kestrel.remote.v1.FragmentDecl
 	412,  // 235: kestrel.remote.v1.ScenarioDefinition.variants:type_name -> kestrel.remote.v1.VariantSpec
 	414,  // 236: kestrel.remote.v1.ScenarioDefinition.requirements:type_name -> kestrel.remote.v1.CompatibilityRequirementSpec
@@ -67882,8 +67703,8 @@ var file_kestrel_remote_v1_remote_proto_depIdxs = []int32{
 	270,  // 243: kestrel.remote.v1.InsertionSlot.covers:type_name -> kestrel.remote.v1.InterferenceFootprint
 	274,  // 244: kestrel.remote.v1.ActionSlotAnchor.action:type_name -> kestrel.remote.v1.ActionRef
 	30,   // 245: kestrel.remote.v1.ActionSlotAnchor.position:type_name -> kestrel.remote.v1.InsertionPosition
-	752,  // 246: kestrel.remote.v1.WorkloadContract.none:type_name -> google.protobuf.Empty
-	752,  // 247: kestrel.remote.v1.WorkloadContract.untyped:type_name -> google.protobuf.Empty
+	750,  // 246: kestrel.remote.v1.WorkloadContract.none:type_name -> google.protobuf.Empty
+	750,  // 247: kestrel.remote.v1.WorkloadContract.untyped:type_name -> google.protobuf.Empty
 	275,  // 248: kestrel.remote.v1.WorkloadContract.actor_plan:type_name -> kestrel.remote.v1.ActorWorkload
 	276,  // 249: kestrel.remote.v1.ActorWorkload.actors:type_name -> kestrel.remote.v1.WorkloadActor
 	411,  // 250: kestrel.remote.v1.ActorWorkload.actions:type_name -> kestrel.remote.v1.ActorAction
@@ -67909,7 +67730,7 @@ var file_kestrel_remote_v1_remote_proto_depIdxs = []int32{
 	305,  // 270: kestrel.remote.v1.ActorProtocolProbeReceipt.tagged:type_name -> kestrel.remote.v1.ProtocolProbeLeg
 	304,  // 271: kestrel.remote.v1.ProtocolProbeAssertion.exchange:type_name -> kestrel.remote.v1.ActorProtocolProbePair
 	274,  // 272: kestrel.remote.v1.ProtocolProbeAssertion.action:type_name -> kestrel.remote.v1.ActionRef
-	745,  // 273: kestrel.remote.v1.ActorScopedTopicExchange.values:type_name -> kestrel.remote.v1.ActorScopedTopicExchange.ValuesEntry
+	743,  // 273: kestrel.remote.v1.ActorScopedTopicExchange.values:type_name -> kestrel.remote.v1.ActorScopedTopicExchange.ValuesEntry
 	274,  // 274: kestrel.remote.v1.ActorScopedTopicReceipt.action:type_name -> kestrel.remote.v1.ActionRef
 	309,  // 275: kestrel.remote.v1.ActorScopedTopicReceipt.metadata:type_name -> kestrel.remote.v1.ScopedTopicVerdict
 	309,  // 276: kestrel.remote.v1.ActorScopedTopicReceipt.produce:type_name -> kestrel.remote.v1.ScopedTopicVerdict
@@ -67960,7 +67781,7 @@ var file_kestrel_remote_v1_remote_proto_depIdxs = []int32{
 	365,  // 321: kestrel.remote.v1.ActorTopicPollObservation.records:type_name -> kestrel.remote.v1.TopicOffsetValue
 	274,  // 322: kestrel.remote.v1.ActorDiscoveryObservation.action:type_name -> kestrel.remote.v1.ActionRef
 	19,   // 323: kestrel.remote.v1.ActorReadTopics.isolation:type_name -> kestrel.remote.v1.ReadIsolation
-	746,  // 324: kestrel.remote.v1.ActorReadTopics.topics:type_name -> kestrel.remote.v1.ActorReadTopics.TopicRead
+	744,  // 324: kestrel.remote.v1.ActorReadTopics.topics:type_name -> kestrel.remote.v1.ActorReadTopics.TopicRead
 	44,   // 325: kestrel.remote.v1.ActorLookupCoordinator.kind:type_name -> kestrel.remote.v1.CoordinatorKind
 	274,  // 326: kestrel.remote.v1.ActorBindGroupCoordinator.lookup:type_name -> kestrel.remote.v1.ActionRef
 	274,  // 327: kestrel.remote.v1.ActorInitAtCoordinator.lookup:type_name -> kestrel.remote.v1.ActionRef
@@ -68134,7 +67955,7 @@ var file_kestrel_remote_v1_remote_proto_depIdxs = []int32{
 	423,  // 495: kestrel.remote.v1.ConditionalStep.otherwise:type_name -> kestrel.remote.v1.ScenarioStep
 	423,  // 496: kestrel.remote.v1.RepeatStep.body:type_name -> kestrel.remote.v1.ScenarioStep
 	466,  // 497: kestrel.remote.v1.RepeatStep.until:type_name -> kestrel.remote.v1.ScenarioCondition
-	747,  // 498: kestrel.remote.v1.InvokeFragmentStep.arguments:type_name -> kestrel.remote.v1.InvokeFragmentStep.ArgumentsEntry
+	745,  // 498: kestrel.remote.v1.InvokeFragmentStep.arguments:type_name -> kestrel.remote.v1.InvokeFragmentStep.ArgumentsEntry
 	136,  // 499: kestrel.remote.v1.WitnessStep.partitions:type_name -> kestrel.remote.v1.TopicPartitionRef
 	52,   // 500: kestrel.remote.v1.WitnessStep.timing:type_name -> kestrel.remote.v1.WitnessTiming
 	137,  // 501: kestrel.remote.v1.WitnessStep.query:type_name -> kestrel.remote.v1.StateQuery
@@ -68160,8 +67981,8 @@ var file_kestrel_remote_v1_remote_proto_depIdxs = []int32{
 	465,  // 521: kestrel.remote.v1.MutateStep.close_broker_connections:type_name -> kestrel.remote.v1.CloseBrokerConnectionsMutation
 	445,  // 522: kestrel.remote.v1.MutateStep.move_group_coordinator:type_name -> kestrel.remote.v1.MoveGroupCoordinatorMutation
 	446,  // 523: kestrel.remote.v1.MutateStep.move_transaction_coordinator:type_name -> kestrel.remote.v1.MoveTransactionCoordinatorMutation
-	748,  // 524: kestrel.remote.v1.AcquireResponseSnapshotMutation.metadata:type_name -> kestrel.remote.v1.AcquireResponseSnapshotMutation.MetadataSource
-	749,  // 525: kestrel.remote.v1.AcquireResponseSnapshotMutation.coordinator:type_name -> kestrel.remote.v1.AcquireResponseSnapshotMutation.CoordinatorSource
+	746,  // 524: kestrel.remote.v1.AcquireResponseSnapshotMutation.metadata:type_name -> kestrel.remote.v1.AcquireResponseSnapshotMutation.MetadataSource
+	747,  // 525: kestrel.remote.v1.AcquireResponseSnapshotMutation.coordinator:type_name -> kestrel.remote.v1.AcquireResponseSnapshotMutation.CoordinatorSource
 	136,  // 526: kestrel.remote.v1.SetFollowersMutation.partition:type_name -> kestrel.remote.v1.TopicPartitionRef
 	3,    // 527: kestrel.remote.v1.ChangeScramCredentialMutation.mechanism:type_name -> kestrel.remote.v1.SaslMechanismSpec
 	91,   // 528: kestrel.remote.v1.CreateTopicMutation.topic:type_name -> kestrel.remote.v1.TopicSpec
@@ -68284,11 +68105,11 @@ var file_kestrel_remote_v1_remote_proto_depIdxs = []int32{
 	488,  // 645: kestrel.remote.v1.ScenarioAssertion.metadata_topology:type_name -> kestrel.remote.v1.MetadataTopologyAssertion
 	489,  // 646: kestrel.remote.v1.ScenarioAssertion.fault_application_window:type_name -> kestrel.remote.v1.FaultApplicationWindowAssertion
 	526,  // 647: kestrel.remote.v1.ScenarioAssertion.transaction_coordinator_recovery:type_name -> kestrel.remote.v1.TransactionCoordinatorRecoveryAssertion
-	687,  // 648: kestrel.remote.v1.ScenarioAssertion.actor_read:type_name -> kestrel.remote.v1.ActorReadAssertion
-	655,  // 649: kestrel.remote.v1.ScenarioAssertion.actor_wire:type_name -> kestrel.remote.v1.ActorWireAssertion
+	685,  // 648: kestrel.remote.v1.ScenarioAssertion.actor_read:type_name -> kestrel.remote.v1.ActorReadAssertion
+	653,  // 649: kestrel.remote.v1.ScenarioAssertion.actor_wire:type_name -> kestrel.remote.v1.ActorWireAssertion
 	475,  // 650: kestrel.remote.v1.ScenarioAssertion.partitioned_offset:type_name -> kestrel.remote.v1.PartitionedOffsetAssertion
-	689,  // 651: kestrel.remote.v1.ScenarioAssertion.client_operation:type_name -> kestrel.remote.v1.ClientOperationAssertion
-	658,  // 652: kestrel.remote.v1.ScenarioAssertion.action_answer:type_name -> kestrel.remote.v1.ActionAnswerAssertion
+	687,  // 651: kestrel.remote.v1.ScenarioAssertion.client_operation:type_name -> kestrel.remote.v1.ClientOperationAssertion
+	656,  // 652: kestrel.remote.v1.ScenarioAssertion.action_answer:type_name -> kestrel.remote.v1.ActionAnswerAssertion
 	520,  // 653: kestrel.remote.v1.ScenarioAssertion.native_producer_identity:type_name -> kestrel.remote.v1.NativeProducerIdentityAssertion
 	521,  // 654: kestrel.remote.v1.ScenarioAssertion.fetch_session_windows:type_name -> kestrel.remote.v1.FetchSessionWindowsAssertion
 	519,  // 655: kestrel.remote.v1.ScenarioAssertion.fetch_leader_transition:type_name -> kestrel.remote.v1.FetchLeaderTransitionAssertion
@@ -68306,7 +68127,7 @@ var file_kestrel_remote_v1_remote_proto_depIdxs = []int32{
 	136,  // 667: kestrel.remote.v1.NativeProducerIdentityAssertion.partition:type_name -> kestrel.remote.v1.TopicPartitionRef
 	274,  // 668: kestrel.remote.v1.NativeProducerIdentityAssertion.action:type_name -> kestrel.remote.v1.ActionRef
 	136,  // 669: kestrel.remote.v1.FetchSessionWindowsAssertion.partition:type_name -> kestrel.remote.v1.TopicPartitionRef
-	750,  // 670: kestrel.remote.v1.FetchSessionWindowsAssertion.windows:type_name -> kestrel.remote.v1.FetchSessionWindowsAssertion.Window
+	748,  // 670: kestrel.remote.v1.FetchSessionWindowsAssertion.windows:type_name -> kestrel.remote.v1.FetchSessionWindowsAssertion.Window
 	136,  // 671: kestrel.remote.v1.PartitionResponseWindowAssertion.partition:type_name -> kestrel.remote.v1.TopicPartitionRef
 	136,  // 672: kestrel.remote.v1.PartitionTrafficAssertion.partition:type_name -> kestrel.remote.v1.TopicPartitionRef
 	136,  // 673: kestrel.remote.v1.ProducerReinitializationAssertion.partition:type_name -> kestrel.remote.v1.TopicPartitionRef
@@ -68368,7 +68189,7 @@ var file_kestrel_remote_v1_remote_proto_depIdxs = []int32{
 	565,  // 729: kestrel.remote.v1.ListManagedExecutorsResponse.executors:type_name -> kestrel.remote.v1.ManagedExecutorDescriptor
 	268,  // 730: kestrel.remote.v1.PreflightRunRequest.definition:type_name -> kestrel.remote.v1.ScenarioDefinition
 	598,  // 731: kestrel.remote.v1.PreflightRunRequest.target:type_name -> kestrel.remote.v1.ExecutionTarget
-	752,  // 732: kestrel.remote.v1.PreflightRunRequest.none:type_name -> google.protobuf.Empty
+	750,  // 732: kestrel.remote.v1.PreflightRunRequest.none:type_name -> google.protobuf.Empty
 	564,  // 733: kestrel.remote.v1.PreflightRunRequest.managed_executor:type_name -> kestrel.remote.v1.ManagedExecutorReference
 	603,  // 734: kestrel.remote.v1.PreflightRunRequest.external:type_name -> kestrel.remote.v1.ActorBinding
 	572,  // 735: kestrel.remote.v1.PreflightRunRequest.remote_binding:type_name -> kestrel.remote.v1.BindingDeclaration
@@ -68407,14 +68228,14 @@ var file_kestrel_remote_v1_remote_proto_depIdxs = []int32{
 	592,  // 768: kestrel.remote.v1.BindingHostMessage.cancel:type_name -> kestrel.remote.v1.BindingCancel
 	593,  // 769: kestrel.remote.v1.BindingHostMessage.finish:type_name -> kestrel.remote.v1.BindingFinish
 	594,  // 770: kestrel.remote.v1.BindingHostMessage.fence:type_name -> kestrel.remote.v1.BindingFence
-	700,  // 771: kestrel.remote.v1.BindingAttached.run:type_name -> kestrel.remote.v1.Run
+	698,  // 771: kestrel.remote.v1.BindingAttached.run:type_name -> kestrel.remote.v1.Run
 	579,  // 772: kestrel.remote.v1.BindingOpen.actors:type_name -> kestrel.remote.v1.BindingActor
 	31,   // 773: kestrel.remote.v1.BindingActor.role:type_name -> kestrel.remote.v1.WorkloadActorRole
 	274,  // 774: kestrel.remote.v1.BindingInvoke.action:type_name -> kestrel.remote.v1.ActionRef
 	411,  // 775: kestrel.remote.v1.BindingInvoke.request:type_name -> kestrel.remote.v1.ActorAction
 	604,  // 776: kestrel.remote.v1.BindingIntervene.choice:type_name -> kestrel.remote.v1.InterventionBinding
 	585,  // 777: kestrel.remote.v1.BindingReceipt.done:type_name -> kestrel.remote.v1.BindingDone
-	645,  // 778: kestrel.remote.v1.BindingReceipt.report:type_name -> kestrel.remote.v1.ActorCompletionReport
+	643,  // 778: kestrel.remote.v1.BindingReceipt.report:type_name -> kestrel.remote.v1.ActorCompletionReport
 	64,   // 779: kestrel.remote.v1.BindingFailure.kind:type_name -> kestrel.remote.v1.BindingFailureKind
 	65,   // 780: kestrel.remote.v1.BindingResume.state:type_name -> kestrel.remote.v1.BindingResumeState
 	584,  // 781: kestrel.remote.v1.BindingResume.receipt:type_name -> kestrel.remote.v1.BindingReceipt
@@ -68427,7 +68248,7 @@ var file_kestrel_remote_v1_remote_proto_depIdxs = []int32{
 	598,  // 788: kestrel.remote.v1.CreateRunRequest.target:type_name -> kestrel.remote.v1.ExecutionTarget
 	80,   // 789: kestrel.remote.v1.CreateRunRequest.evidence_policy:type_name -> kestrel.remote.v1.RunEvidencePolicy
 	603,  // 790: kestrel.remote.v1.CreateRunRequest.actor_binding:type_name -> kestrel.remote.v1.ActorBinding
-	751,  // 791: kestrel.remote.v1.ExecutionTarget.backend_options:type_name -> kestrel.remote.v1.ExecutionTarget.BackendOptionsEntry
+	749,  // 791: kestrel.remote.v1.ExecutionTarget.backend_options:type_name -> kestrel.remote.v1.ExecutionTarget.BackendOptionsEntry
 	93,   // 792: kestrel.remote.v1.ExecutionTarget.endpoints:type_name -> kestrel.remote.v1.EndpointSpec
 	95,   // 793: kestrel.remote.v1.ExecutionTarget.security:type_name -> kestrel.remote.v1.SecuritySpec
 	565,  // 794: kestrel.remote.v1.ExecutionProvenance.managed_executor:type_name -> kestrel.remote.v1.ManagedExecutorDescriptor
@@ -68512,249 +68333,246 @@ var file_kestrel_remote_v1_remote_proto_depIdxs = []int32{
 	367,  // 873: kestrel.remote.v1.ActorObservation.topic_polls:type_name -> kestrel.remote.v1.ActorTopicPollObservation
 	371,  // 874: kestrel.remote.v1.ActorObservation.discovery:type_name -> kestrel.remote.v1.ActorDiscoveryObservation
 	617,  // 875: kestrel.remote.v1.ActorObservation.produce_attempts:type_name -> kestrel.remote.v1.ActorProduceAttemptObservation
-	633,  // 876: kestrel.remote.v1.ActorQueuedCallbacks.callbacks:type_name -> kestrel.remote.v1.ActorControlAck
-	636,  // 877: kestrel.remote.v1.ActorAssignmentSnapshot.members:type_name -> kestrel.remote.v1.ActorAssignedMember
-	608,  // 878: kestrel.remote.v1.ActorRevocationSnapshot.events:type_name -> kestrel.remote.v1.ActorRevocationObservation
-	642,  // 879: kestrel.remote.v1.ActorProcessedRecord.input:type_name -> kestrel.remote.v1.ActorProcessedPosition
-	642,  // 880: kestrel.remote.v1.ActorProcessedRecord.output:type_name -> kestrel.remote.v1.ActorProcessedPosition
-	274,  // 881: kestrel.remote.v1.ActorControlReceipt.action:type_name -> kestrel.remote.v1.ActionRef
-	634,  // 882: kestrel.remote.v1.ActorControlReceipt.acknowledged:type_name -> kestrel.remote.v1.ActorQueuedCallbacks
-	635,  // 883: kestrel.remote.v1.ActorControlReceipt.quiet:type_name -> kestrel.remote.v1.ActorQuietCallbacks
-	637,  // 884: kestrel.remote.v1.ActorControlReceipt.assignment:type_name -> kestrel.remote.v1.ActorAssignmentSnapshot
-	638,  // 885: kestrel.remote.v1.ActorControlReceipt.partition_binding:type_name -> kestrel.remote.v1.ActorPartitionBindingSnapshot
-	639,  // 886: kestrel.remote.v1.ActorControlReceipt.values:type_name -> kestrel.remote.v1.ActorValuesSnapshot
-	640,  // 887: kestrel.remote.v1.ActorControlReceipt.revocations:type_name -> kestrel.remote.v1.ActorRevocationSnapshot
-	641,  // 888: kestrel.remote.v1.ActorControlReceipt.feature:type_name -> kestrel.remote.v1.ActorFinalizedFeatureObservation
-	643,  // 889: kestrel.remote.v1.ActorControlReceipt.processed:type_name -> kestrel.remote.v1.ActorProcessedRecord
-	274,  // 890: kestrel.remote.v1.ActorCompletionReport.completed:type_name -> kestrel.remote.v1.ActionRef
-	631,  // 891: kestrel.remote.v1.ActorCompletionReport.actors:type_name -> kestrel.remote.v1.ActorObservation
-	632,  // 892: kestrel.remote.v1.ActorCompletionReport.coordinators:type_name -> kestrel.remote.v1.ActorCoordinatorObservation
-	644,  // 893: kestrel.remote.v1.ActorCompletionReport.control_receipts:type_name -> kestrel.remote.v1.ActorControlReceipt
-	685,  // 894: kestrel.remote.v1.ActorCompletionReport.reads:type_name -> kestrel.remote.v1.ActorReadObservation
-	654,  // 895: kestrel.remote.v1.ActorCompletionReport.wire_responses:type_name -> kestrel.remote.v1.ActorWireObservation
-	646,  // 896: kestrel.remote.v1.ActorCompletionReport.operation_receipts:type_name -> kestrel.remote.v1.ActorClientOperationReceipt
-	274,  // 897: kestrel.remote.v1.ActorClientOperationReceipt.action:type_name -> kestrel.remote.v1.ActionRef
-	647,  // 898: kestrel.remote.v1.ActorClientOperationReceipt.produce:type_name -> kestrel.remote.v1.ActorProduceReceipt
-	648,  // 899: kestrel.remote.v1.ActorClientOperationReceipt.seed:type_name -> kestrel.remote.v1.ActorSeedReceipt
-	650,  // 900: kestrel.remote.v1.ActorClientOperationReceipt.begin:type_name -> kestrel.remote.v1.ActorBeginReceipt
-	651,  // 901: kestrel.remote.v1.ActorClientOperationReceipt.end:type_name -> kestrel.remote.v1.ActorEndReceipt
-	652,  // 902: kestrel.remote.v1.ActorClientOperationReceipt.abandon:type_name -> kestrel.remote.v1.ActorAbandonReceipt
-	653,  // 903: kestrel.remote.v1.ActorProduceReceipt.records:type_name -> kestrel.remote.v1.ActorSentRecord
-	653,  // 904: kestrel.remote.v1.ActorSeedReceipt.record:type_name -> kestrel.remote.v1.ActorSentRecord
-	649,  // 905: kestrel.remote.v1.ActorBeginReceipt.identity:type_name -> kestrel.remote.v1.ActorHeldIdentity
-	649,  // 906: kestrel.remote.v1.ActorEndReceipt.identity:type_name -> kestrel.remote.v1.ActorHeldIdentity
-	274,  // 907: kestrel.remote.v1.ActorWireObservation.action:type_name -> kestrel.remote.v1.ActionRef
-	68,   // 908: kestrel.remote.v1.ActorWireObservation.kind:type_name -> kestrel.remote.v1.ActorWireKind
-	657,  // 909: kestrel.remote.v1.ActorWireAssertion.responses:type_name -> kestrel.remote.v1.ActorWireExpectation
-	656,  // 910: kestrel.remote.v1.ActorWireAssertion.distinct_identities:type_name -> kestrel.remote.v1.ActorWireDistinctIdentity
-	274,  // 911: kestrel.remote.v1.ActorWireDistinctIdentity.later:type_name -> kestrel.remote.v1.ActionRef
-	274,  // 912: kestrel.remote.v1.ActorWireDistinctIdentity.earlier:type_name -> kestrel.remote.v1.ActionRef
-	274,  // 913: kestrel.remote.v1.ActorWireExpectation.action:type_name -> kestrel.remote.v1.ActionRef
-	68,   // 914: kestrel.remote.v1.ActorWireExpectation.kind:type_name -> kestrel.remote.v1.ActorWireKind
-	69,   // 915: kestrel.remote.v1.ActorWireExpectation.match:type_name -> kestrel.remote.v1.ActorWireMatch
-	659,  // 916: kestrel.remote.v1.ActionAnswerAssertion.answers:type_name -> kestrel.remote.v1.ActionAnswer
-	274,  // 917: kestrel.remote.v1.ActionAnswer.action:type_name -> kestrel.remote.v1.ActionRef
-	675,  // 918: kestrel.remote.v1.ActionAnswer.offset_fetch:type_name -> kestrel.remote.v1.OffsetFetchAnswer
-	676,  // 919: kestrel.remote.v1.ActionAnswer.commit_attempt:type_name -> kestrel.remote.v1.CommitAttemptAnswer
-	677,  // 920: kestrel.remote.v1.ActionAnswer.consumer_errors:type_name -> kestrel.remote.v1.ConsumerErrorsAnswer
-	678,  // 921: kestrel.remote.v1.ActionAnswer.throttle:type_name -> kestrel.remote.v1.ThrottleAnswer
-	680,  // 922: kestrel.remote.v1.ActionAnswer.topic_verdicts:type_name -> kestrel.remote.v1.TopicVerdictsAnswer
-	681,  // 923: kestrel.remote.v1.ActionAnswer.metadata:type_name -> kestrel.remote.v1.MetadataAnswer
-	682,  // 924: kestrel.remote.v1.ActionAnswer.produce_attempt:type_name -> kestrel.remote.v1.ProduceAttemptAnswer
-	684,  // 925: kestrel.remote.v1.ActionAnswer.batch_produce:type_name -> kestrel.remote.v1.BatchProduceAnswer
-	674,  // 926: kestrel.remote.v1.ActionAnswer.observed_only:type_name -> kestrel.remote.v1.ObservedOnlyAnswer
-	668,  // 927: kestrel.remote.v1.ActionAnswer.all_acknowledged:type_name -> kestrel.remote.v1.ActionOutcomeAnswer
-	668,  // 928: kestrel.remote.v1.ActionAnswer.no_completion:type_name -> kestrel.remote.v1.ActionOutcomeAnswer
-	668,  // 929: kestrel.remote.v1.ActionAnswer.offset_staged:type_name -> kestrel.remote.v1.ActionOutcomeAnswer
-	668,  // 930: kestrel.remote.v1.ActionAnswer.pipeline_quiet:type_name -> kestrel.remote.v1.ActionOutcomeAnswer
-	669,  // 931: kestrel.remote.v1.ActionAnswer.feature_level:type_name -> kestrel.remote.v1.FeatureLevelAnswer
-	672,  // 932: kestrel.remote.v1.ActionAnswer.timed_produce:type_name -> kestrel.remote.v1.TimedProduceAnswer
-	673,  // 933: kestrel.remote.v1.ActionAnswer.stable_offset:type_name -> kestrel.remote.v1.StableOffsetAnswer
-	670,  // 934: kestrel.remote.v1.ActionAnswer.resolution_abort:type_name -> kestrel.remote.v1.ResolutionAbortAnswer
-	671,  // 935: kestrel.remote.v1.ActionAnswer.keyed_destinations:type_name -> kestrel.remote.v1.KeyedDestinationsAnswer
-	660,  // 936: kestrel.remote.v1.ActionAnswer.polled:type_name -> kestrel.remote.v1.PolledAnswer
-	662,  // 937: kestrel.remote.v1.ActionAnswer.topic_delivery:type_name -> kestrel.remote.v1.TopicDeliveryAnswer
-	663,  // 938: kestrel.remote.v1.ActionAnswer.values_received:type_name -> kestrel.remote.v1.ValuesReceivedAnswer
-	664,  // 939: kestrel.remote.v1.ActionAnswer.revocations:type_name -> kestrel.remote.v1.RevocationsAnswer
-	665,  // 940: kestrel.remote.v1.ActionAnswer.assignment_shares:type_name -> kestrel.remote.v1.AssignmentSharesAnswer
-	666,  // 941: kestrel.remote.v1.ActionAnswer.external_values:type_name -> kestrel.remote.v1.ExternalValuesAnswer
-	667,  // 942: kestrel.remote.v1.ActionAnswer.processed_input:type_name -> kestrel.remote.v1.ProcessedInputAnswer
-	661,  // 943: kestrel.remote.v1.PolledAnswer.exact:type_name -> kestrel.remote.v1.PolledRecords
-	661,  // 944: kestrel.remote.v1.PolledAnswer.prefix:type_name -> kestrel.remote.v1.PolledRecords
-	661,  // 945: kestrel.remote.v1.PolledAnswer.positions:type_name -> kestrel.remote.v1.PolledRecords
-	661,  // 946: kestrel.remote.v1.PolledAnswer.unordered_values:type_name -> kestrel.remote.v1.PolledRecords
-	668,  // 947: kestrel.remote.v1.PolledAnswer.empty:type_name -> kestrel.remote.v1.ActionOutcomeAnswer
-	668,  // 948: kestrel.remote.v1.PolledAnswer.non_empty:type_name -> kestrel.remote.v1.ActionOutcomeAnswer
-	668,  // 949: kestrel.remote.v1.PolledAnswer.unrestricted:type_name -> kestrel.remote.v1.ActionOutcomeAnswer
-	40,   // 950: kestrel.remote.v1.PolledAnswer.errors:type_name -> kestrel.remote.v1.PollErrorPolicy
-	334,  // 951: kestrel.remote.v1.PolledRecords.records:type_name -> kestrel.remote.v1.DirectOffsetValue
-	365,  // 952: kestrel.remote.v1.TopicDeliveryAnswer.records:type_name -> kestrel.remote.v1.TopicOffsetValue
-	287,  // 953: kestrel.remote.v1.RevocationsAnswer.events:type_name -> kestrel.remote.v1.ActorRevocation
-	283,  // 954: kestrel.remote.v1.AssignmentSharesAnswer.shares:type_name -> kestrel.remote.v1.ActorAssignment
-	70,   // 955: kestrel.remote.v1.CommitAttemptAnswer.result:type_name -> kestrel.remote.v1.CommitResult
-	679,  // 956: kestrel.remote.v1.TopicVerdictsAnswer.verdicts:type_name -> kestrel.remote.v1.TopicVerdictAnswer
-	354,  // 957: kestrel.remote.v1.MetadataAnswer.partitions:type_name -> kestrel.remote.v1.MetadataPartitionExpectation
-	36,   // 958: kestrel.remote.v1.ProduceAttemptAnswer.outcome:type_name -> kestrel.remote.v1.ProducerAttemptOutcome
-	136,  // 959: kestrel.remote.v1.BatchProduceEntityAnswer.entity:type_name -> kestrel.remote.v1.TopicPartitionRef
-	683,  // 960: kestrel.remote.v1.BatchProduceAnswer.entities:type_name -> kestrel.remote.v1.BatchProduceEntityAnswer
-	274,  // 961: kestrel.remote.v1.ActorReadObservation.action:type_name -> kestrel.remote.v1.ActionRef
-	71,   // 962: kestrel.remote.v1.ActorReadObservation.kind:type_name -> kestrel.remote.v1.ActorReadKind
-	19,   // 963: kestrel.remote.v1.ActorReadObservation.isolation:type_name -> kestrel.remote.v1.ReadIsolation
-	686,  // 964: kestrel.remote.v1.ActorReadObservation.records:type_name -> kestrel.remote.v1.ActorObservedRecord
-	688,  // 965: kestrel.remote.v1.ActorReadAssertion.reads:type_name -> kestrel.remote.v1.ActorReadExpectation
-	274,  // 966: kestrel.remote.v1.ActorReadExpectation.action:type_name -> kestrel.remote.v1.ActionRef
-	71,   // 967: kestrel.remote.v1.ActorReadExpectation.kind:type_name -> kestrel.remote.v1.ActorReadKind
-	19,   // 968: kestrel.remote.v1.ActorReadExpectation.isolation:type_name -> kestrel.remote.v1.ReadIsolation
-	691,  // 969: kestrel.remote.v1.ActorReadExpectation.topics:type_name -> kestrel.remote.v1.ActorTopicPrefix
-	690,  // 970: kestrel.remote.v1.ClientOperationAssertion.operations:type_name -> kestrel.remote.v1.ClientOperationExpectation
-	274,  // 971: kestrel.remote.v1.ClientOperationExpectation.action:type_name -> kestrel.remote.v1.ActionRef
-	72,   // 972: kestrel.remote.v1.ClientOperationExpectation.outcome:type_name -> kestrel.remote.v1.ClientOperationOutcome
-	240,  // 973: kestrel.remote.v1.ActorTopicPrefix.records:type_name -> kestrel.remote.v1.CatalogueExpectedRecord
-	693,  // 974: kestrel.remote.v1.SignalRunRequest.barrier:type_name -> kestrel.remote.v1.BarrierSignal
-	694,  // 975: kestrel.remote.v1.SignalRunRequest.checkpoint_arrival:type_name -> kestrel.remote.v1.CheckpointArrival
-	695,  // 976: kestrel.remote.v1.SignalRunRequest.legacy_completion:type_name -> kestrel.remote.v1.LegacyCompletion
-	696,  // 977: kestrel.remote.v1.SignalRunRequest.actor_completion:type_name -> kestrel.remote.v1.ActorCompletion
-	697,  // 978: kestrel.remote.v1.SignalRunRequest.bare_completion:type_name -> kestrel.remote.v1.BareCompletion
-	605,  // 979: kestrel.remote.v1.CheckpointArrival.receipt:type_name -> kestrel.remote.v1.InterventionReceipt
-	551,  // 980: kestrel.remote.v1.LegacyCompletion.report:type_name -> kestrel.remote.v1.WorkloadReport
-	645,  // 981: kestrel.remote.v1.ActorCompletion.report:type_name -> kestrel.remote.v1.ActorCompletionReport
-	700,  // 982: kestrel.remote.v1.SignalRunResponse.run:type_name -> kestrel.remote.v1.Run
-	74,   // 983: kestrel.remote.v1.SignalRunResponse.disposition:type_name -> kestrel.remote.v1.SignalDisposition
-	73,   // 984: kestrel.remote.v1.SignalRunResponse.resume_wait:type_name -> kestrel.remote.v1.ResumeWaitOutcome
-	75,   // 985: kestrel.remote.v1.Run.state:type_name -> kestrel.remote.v1.RunState
-	702,  // 986: kestrel.remote.v1.Run.outcome:type_name -> kestrel.remote.v1.RunOutcome
-	701,  // 987: kestrel.remote.v1.Run.steps:type_name -> kestrel.remote.v1.StepStatus
-	265,  // 988: kestrel.remote.v1.Run.evidence:type_name -> kestrel.remote.v1.EvidenceReference
-	264,  // 989: kestrel.remote.v1.Run.provenance:type_name -> kestrel.remote.v1.DefinitionProvenance
-	263,  // 990: kestrel.remote.v1.Run.selection:type_name -> kestrel.remote.v1.RunVariantSelection
-	599,  // 991: kestrel.remote.v1.Run.execution:type_name -> kestrel.remote.v1.ExecutionProvenance
-	603,  // 992: kestrel.remote.v1.Run.actor_binding:type_name -> kestrel.remote.v1.ActorBinding
-	605,  // 993: kestrel.remote.v1.Run.intervention_receipts:type_name -> kestrel.remote.v1.InterventionReceipt
-	645,  // 994: kestrel.remote.v1.Run.actor_report:type_name -> kestrel.remote.v1.ActorCompletionReport
-	76,   // 995: kestrel.remote.v1.StepStatus.state:type_name -> kestrel.remote.v1.StepState
-	77,   // 996: kestrel.remote.v1.RunOutcome.kind:type_name -> kestrel.remote.v1.RunOutcomeKind
-	703,  // 997: kestrel.remote.v1.RunOutcome.assertions:type_name -> kestrel.remote.v1.AssertionOutcome
-	703,  // 998: kestrel.remote.v1.RunOutcome.diagnostic_assertions:type_name -> kestrel.remote.v1.AssertionOutcome
-	78,   // 999: kestrel.remote.v1.ErrorDetail.kind:type_name -> kestrel.remote.v1.ErrorKind
-	79,   // 1000: kestrel.remote.v1.ErrorDetail.unresolved_cause:type_name -> kestrel.remote.v1.UnresolvedCause
-	148,  // 1001: kestrel.remote.v1.NamedRunWitness.witness:type_name -> kestrel.remote.v1.StateWitness
-	124,  // 1002: kestrel.remote.v1.RunEvidenceItem.observation:type_name -> kestrel.remote.v1.ObservedEvent
-	706,  // 1003: kestrel.remote.v1.RunEvidenceItem.witness:type_name -> kestrel.remote.v1.NamedRunWitness
-	551,  // 1004: kestrel.remote.v1.RunEvidenceItem.workload_report:type_name -> kestrel.remote.v1.WorkloadReport
-	81,   // 1005: kestrel.remote.v1.RunEvidencePage.status:type_name -> kestrel.remote.v1.RunEvidenceStatus
-	264,  // 1006: kestrel.remote.v1.RunEvidencePage.provenance:type_name -> kestrel.remote.v1.DefinitionProvenance
-	599,  // 1007: kestrel.remote.v1.RunEvidencePage.execution:type_name -> kestrel.remote.v1.ExecutionProvenance
-	702,  // 1008: kestrel.remote.v1.RunEvidencePage.outcome:type_name -> kestrel.remote.v1.RunOutcome
-	265,  // 1009: kestrel.remote.v1.RunEvidencePage.reference:type_name -> kestrel.remote.v1.EvidenceReference
-	707,  // 1010: kestrel.remote.v1.RunEvidencePage.items:type_name -> kestrel.remote.v1.RunEvidenceItem
-	126,  // 1011: kestrel.remote.v1.ObservedEvent.RequestObserved.partitions:type_name -> kestrel.remote.v1.PartitionReference
-	127,  // 1012: kestrel.remote.v1.ObservedEvent.RequestObserved.producer:type_name -> kestrel.remote.v1.ProducerIdentity
-	129,  // 1013: kestrel.remote.v1.ObservedEvent.RequestObserved.fetch_session:type_name -> kestrel.remote.v1.FetchSession
-	135,  // 1014: kestrel.remote.v1.ObservedEvent.RequestObserved.group_member:type_name -> kestrel.remote.v1.GroupMember
-	130,  // 1015: kestrel.remote.v1.ObservedEvent.RequestObserved.details:type_name -> kestrel.remote.v1.RequestDetails
-	16,   // 1016: kestrel.remote.v1.ObservedEvent.FaultApplied.phase:type_name -> kestrel.remote.v1.RequestPhase
-	0,    // 1017: kestrel.remote.v1.ObservedEvent.FaultApplied.mechanism:type_name -> kestrel.remote.v1.FaultMechanism
-	1,    // 1018: kestrel.remote.v1.ObservedEvent.FaultApplied.error_origin:type_name -> kestrel.remote.v1.FaultErrorOrigin
-	128,  // 1019: kestrel.remote.v1.ObservedEvent.ResponseWritten.errors:type_name -> kestrel.remote.v1.ResponseErrors
-	17,   // 1020: kestrel.remote.v1.ObservedEvent.ConnectionClosed.reason:type_name -> kestrel.remote.v1.ConnectionCloseReason
-	11,   // 1021: kestrel.remote.v1.ObservedEvent.RequestHoldResolved.state:type_name -> kestrel.remote.v1.HoldState
-	12,   // 1022: kestrel.remote.v1.ObservedEvent.RequestHoldResolved.cause:type_name -> kestrel.remote.v1.HoldCause
-	11,   // 1023: kestrel.remote.v1.ObservedEvent.ResponseReleased.state:type_name -> kestrel.remote.v1.HoldState
-	12,   // 1024: kestrel.remote.v1.ObservedEvent.ResponseReleased.cause:type_name -> kestrel.remote.v1.HoldCause
-	125,  // 1025: kestrel.remote.v1.ObservedEvent.ResponseReleased.delivery:type_name -> kestrel.remote.v1.ResponseDelivery
-	126,  // 1026: kestrel.remote.v1.ProducerIdentity.ProducedBatch.partition:type_name -> kestrel.remote.v1.PartitionReference
-	126,  // 1027: kestrel.remote.v1.ResponseErrors.EntityError.partition:type_name -> kestrel.remote.v1.PartitionReference
-	727,  // 1028: kestrel.remote.v1.ResponseErrors.EntityError.topic:type_name -> kestrel.remote.v1.ResponseErrors.TopicEntity
-	728,  // 1029: kestrel.remote.v1.ResponseErrors.EntityError.config_resource:type_name -> kestrel.remote.v1.ResponseErrors.ConfigResource
-	126,  // 1030: kestrel.remote.v1.ProduceCompression.BatchCodec.partition:type_name -> kestrel.remote.v1.PartitionReference
-	732,  // 1031: kestrel.remote.v1.GroupStateValue.Member.assignment:type_name -> kestrel.remote.v1.GroupStateValue.TopicAssignment
-	734,  // 1032: kestrel.remote.v1.TopologyValue.Topic.partitions:type_name -> kestrel.remote.v1.TopologyValue.PartitionLeader
-	136,  // 1033: kestrel.remote.v1.CommittedOffsetsValue.Entry.partition:type_name -> kestrel.remote.v1.TopicPartitionRef
-	136,  // 1034: kestrel.remote.v1.PartitionOffsetsValue.Entry.partition:type_name -> kestrel.remote.v1.TopicPartitionRef
-	241,  // 1035: kestrel.remote.v1.ActorReadTopics.TopicRead.extent:type_name -> kestrel.remote.v1.ReadExtent
-	83,   // 1036: kestrel.remote.v1.Host.GetCapabilities:input_type -> kestrel.remote.v1.GetCapabilitiesRequest
-	87,   // 1037: kestrel.remote.v1.Operations.Get:input_type -> kestrel.remote.v1.GetOperationRequest
-	89,   // 1038: kestrel.remote.v1.Sessions.CreateSession:input_type -> kestrel.remote.v1.CreateSessionRequest
-	107,  // 1039: kestrel.remote.v1.Sessions.CloseSession:input_type -> kestrel.remote.v1.CloseSessionRequest
-	109,  // 1040: kestrel.remote.v1.Sessions.FinishSession:input_type -> kestrel.remote.v1.FinishSessionRequest
-	113,  // 1041: kestrel.remote.v1.Events.Subscribe:input_type -> kestrel.remote.v1.SubscribeRequest
-	119,  // 1042: kestrel.remote.v1.Events.Await:input_type -> kestrel.remote.v1.AwaitRequest
-	147,  // 1043: kestrel.remote.v1.State.ReadState:input_type -> kestrel.remote.v1.ReadStateRequest
-	195,  // 1044: kestrel.remote.v1.Faults.ArmFault:input_type -> kestrel.remote.v1.ArmFaultRequest
-	197,  // 1045: kestrel.remote.v1.Faults.DisarmFault:input_type -> kestrel.remote.v1.DisarmFaultRequest
-	199,  // 1046: kestrel.remote.v1.Faults.DisarmAllFaults:input_type -> kestrel.remote.v1.DisarmAllFaultsRequest
-	202,  // 1047: kestrel.remote.v1.Faults.WaitFault:input_type -> kestrel.remote.v1.WaitFaultRequest
-	207,  // 1048: kestrel.remote.v1.Faults.GetFault:input_type -> kestrel.remote.v1.GetFaultRequest
-	212,  // 1049: kestrel.remote.v1.Faults.ListFaults:input_type -> kestrel.remote.v1.ListFaultsRequest
-	209,  // 1050: kestrel.remote.v1.Faults.ReleaseHold:input_type -> kestrel.remote.v1.ReleaseHoldRequest
-	224,  // 1051: kestrel.remote.v1.Faults.ArmConnectionRule:input_type -> kestrel.remote.v1.ArmConnectionRuleRequest
-	226,  // 1052: kestrel.remote.v1.Faults.DisarmConnectionRule:input_type -> kestrel.remote.v1.DisarmConnectionRuleRequest
-	228,  // 1053: kestrel.remote.v1.Faults.GetConnectionRule:input_type -> kestrel.remote.v1.GetConnectionRuleRequest
-	230,  // 1054: kestrel.remote.v1.Faults.ListConnectionRules:input_type -> kestrel.remote.v1.ListConnectionRulesRequest
-	232,  // 1055: kestrel.remote.v1.Faults.WaitConnectionRule:input_type -> kestrel.remote.v1.WaitConnectionRuleRequest
-	158,  // 1056: kestrel.remote.v1.Cluster.ExecuteMutation:input_type -> kestrel.remote.v1.ExecuteMutationRequest
-	158,  // 1057: kestrel.remote.v1.Cluster.ExecuteMutationWithResult:input_type -> kestrel.remote.v1.ExecuteMutationRequest
-	235,  // 1058: kestrel.remote.v1.Catalogue.ListScenarioDescriptors:input_type -> kestrel.remote.v1.ListScenarioDescriptorsRequest
-	238,  // 1059: kestrel.remote.v1.Catalogue.DescribeScenarioDescriptor:input_type -> kestrel.remote.v1.DescribeScenarioRequest
-	239,  // 1060: kestrel.remote.v1.Catalogue.InstantiateScenario:input_type -> kestrel.remote.v1.InstantiateScenarioRequest
-	555,  // 1061: kestrel.remote.v1.Scenarios.ValidateScenario:input_type -> kestrel.remote.v1.ValidateScenarioRequest
-	558,  // 1062: kestrel.remote.v1.Scenarios.ComposeScenario:input_type -> kestrel.remote.v1.ComposeScenarioRequest
-	566,  // 1063: kestrel.remote.v1.Scenarios.ListManagedExecutors:input_type -> kestrel.remote.v1.ListManagedExecutorsRequest
-	568,  // 1064: kestrel.remote.v1.Scenarios.PreflightRun:input_type -> kestrel.remote.v1.PreflightRunRequest
-	596,  // 1065: kestrel.remote.v1.Scenarios.CreateManagedRun:input_type -> kestrel.remote.v1.CreateManagedRunRequest
-	573,  // 1066: kestrel.remote.v1.Scenarios.CreateBoundRun:input_type -> kestrel.remote.v1.CreateBoundRunRequest
-	574,  // 1067: kestrel.remote.v1.Scenarios.OpenBindingSession:input_type -> kestrel.remote.v1.BindingClientMessage
-	597,  // 1068: kestrel.remote.v1.Scenarios.CreateRun:input_type -> kestrel.remote.v1.CreateRunRequest
-	602,  // 1069: kestrel.remote.v1.Scenarios.GetRun:input_type -> kestrel.remote.v1.GetRunRequest
-	692,  // 1070: kestrel.remote.v1.Scenarios.SignalRun:input_type -> kestrel.remote.v1.SignalRunRequest
-	699,  // 1071: kestrel.remote.v1.Scenarios.CancelRun:input_type -> kestrel.remote.v1.CancelRunRequest
-	246,  // 1072: kestrel.remote.v1.Scenarios.StreamRunEvents:input_type -> kestrel.remote.v1.StreamRunEventsRequest
-	244,  // 1073: kestrel.remote.v1.Scenarios.ExportRunReport:input_type -> kestrel.remote.v1.ExportRunReportRequest
-	705,  // 1074: kestrel.remote.v1.Scenarios.ReadRunEvidence:input_type -> kestrel.remote.v1.ReadRunEvidenceRequest
-	84,   // 1075: kestrel.remote.v1.Host.GetCapabilities:output_type -> kestrel.remote.v1.GetCapabilitiesResponse
-	86,   // 1076: kestrel.remote.v1.Operations.Get:output_type -> kestrel.remote.v1.Operation
-	86,   // 1077: kestrel.remote.v1.Sessions.CreateSession:output_type -> kestrel.remote.v1.Operation
-	86,   // 1078: kestrel.remote.v1.Sessions.CloseSession:output_type -> kestrel.remote.v1.Operation
-	86,   // 1079: kestrel.remote.v1.Sessions.FinishSession:output_type -> kestrel.remote.v1.Operation
-	114,  // 1080: kestrel.remote.v1.Events.Subscribe:output_type -> kestrel.remote.v1.SubscribeResponse
-	121,  // 1081: kestrel.remote.v1.Events.Await:output_type -> kestrel.remote.v1.AwaitResponse
-	148,  // 1082: kestrel.remote.v1.State.ReadState:output_type -> kestrel.remote.v1.StateWitness
-	86,   // 1083: kestrel.remote.v1.Faults.ArmFault:output_type -> kestrel.remote.v1.Operation
-	86,   // 1084: kestrel.remote.v1.Faults.DisarmFault:output_type -> kestrel.remote.v1.Operation
-	86,   // 1085: kestrel.remote.v1.Faults.DisarmAllFaults:output_type -> kestrel.remote.v1.Operation
-	203,  // 1086: kestrel.remote.v1.Faults.WaitFault:output_type -> kestrel.remote.v1.WaitFaultResponse
-	208,  // 1087: kestrel.remote.v1.Faults.GetFault:output_type -> kestrel.remote.v1.FaultStatus
-	213,  // 1088: kestrel.remote.v1.Faults.ListFaults:output_type -> kestrel.remote.v1.ListFaultsResponse
-	86,   // 1089: kestrel.remote.v1.Faults.ReleaseHold:output_type -> kestrel.remote.v1.Operation
-	86,   // 1090: kestrel.remote.v1.Faults.ArmConnectionRule:output_type -> kestrel.remote.v1.Operation
-	86,   // 1091: kestrel.remote.v1.Faults.DisarmConnectionRule:output_type -> kestrel.remote.v1.Operation
-	229,  // 1092: kestrel.remote.v1.Faults.GetConnectionRule:output_type -> kestrel.remote.v1.ConnectionRuleStatus
-	231,  // 1093: kestrel.remote.v1.Faults.ListConnectionRules:output_type -> kestrel.remote.v1.ListConnectionRulesResponse
-	233,  // 1094: kestrel.remote.v1.Faults.WaitConnectionRule:output_type -> kestrel.remote.v1.WaitConnectionRuleResponse
-	86,   // 1095: kestrel.remote.v1.Cluster.ExecuteMutation:output_type -> kestrel.remote.v1.Operation
-	86,   // 1096: kestrel.remote.v1.Cluster.ExecuteMutationWithResult:output_type -> kestrel.remote.v1.Operation
-	236,  // 1097: kestrel.remote.v1.Catalogue.ListScenarioDescriptors:output_type -> kestrel.remote.v1.ListScenarioDescriptorsResponse
-	237,  // 1098: kestrel.remote.v1.Catalogue.DescribeScenarioDescriptor:output_type -> kestrel.remote.v1.CatalogueDescriptor
-	243,  // 1099: kestrel.remote.v1.Catalogue.InstantiateScenario:output_type -> kestrel.remote.v1.CatalogueScenario
-	556,  // 1100: kestrel.remote.v1.Scenarios.ValidateScenario:output_type -> kestrel.remote.v1.ValidateScenarioResponse
-	563,  // 1101: kestrel.remote.v1.Scenarios.ComposeScenario:output_type -> kestrel.remote.v1.ComposeScenarioResponse
-	567,  // 1102: kestrel.remote.v1.Scenarios.ListManagedExecutors:output_type -> kestrel.remote.v1.ListManagedExecutorsResponse
-	569,  // 1103: kestrel.remote.v1.Scenarios.PreflightRun:output_type -> kestrel.remote.v1.PreflightRunResponse
-	86,   // 1104: kestrel.remote.v1.Scenarios.CreateManagedRun:output_type -> kestrel.remote.v1.Operation
-	86,   // 1105: kestrel.remote.v1.Scenarios.CreateBoundRun:output_type -> kestrel.remote.v1.Operation
-	575,  // 1106: kestrel.remote.v1.Scenarios.OpenBindingSession:output_type -> kestrel.remote.v1.BindingHostMessage
-	86,   // 1107: kestrel.remote.v1.Scenarios.CreateRun:output_type -> kestrel.remote.v1.Operation
-	700,  // 1108: kestrel.remote.v1.Scenarios.GetRun:output_type -> kestrel.remote.v1.Run
-	698,  // 1109: kestrel.remote.v1.Scenarios.SignalRun:output_type -> kestrel.remote.v1.SignalRunResponse
-	700,  // 1110: kestrel.remote.v1.Scenarios.CancelRun:output_type -> kestrel.remote.v1.Run
-	247,  // 1111: kestrel.remote.v1.Scenarios.StreamRunEvents:output_type -> kestrel.remote.v1.RunEvent
-	245,  // 1112: kestrel.remote.v1.Scenarios.ExportRunReport:output_type -> kestrel.remote.v1.RunReportExport
-	708,  // 1113: kestrel.remote.v1.Scenarios.ReadRunEvidence:output_type -> kestrel.remote.v1.RunEvidencePage
-	1075, // [1075:1114] is the sub-list for method output_type
-	1036, // [1036:1075] is the sub-list for method input_type
-	1036, // [1036:1036] is the sub-list for extension type_name
-	1036, // [1036:1036] is the sub-list for extension extendee
-	0,    // [0:1036] is the sub-list for field type_name
+	634,  // 876: kestrel.remote.v1.ActorAssignmentSnapshot.members:type_name -> kestrel.remote.v1.ActorAssignedMember
+	608,  // 877: kestrel.remote.v1.ActorRevocationSnapshot.events:type_name -> kestrel.remote.v1.ActorRevocationObservation
+	640,  // 878: kestrel.remote.v1.ActorProcessedRecord.input:type_name -> kestrel.remote.v1.ActorProcessedPosition
+	640,  // 879: kestrel.remote.v1.ActorProcessedRecord.output:type_name -> kestrel.remote.v1.ActorProcessedPosition
+	274,  // 880: kestrel.remote.v1.ActorControlReceipt.action:type_name -> kestrel.remote.v1.ActionRef
+	633,  // 881: kestrel.remote.v1.ActorControlReceipt.quiet:type_name -> kestrel.remote.v1.ActorQuietCallbacks
+	635,  // 882: kestrel.remote.v1.ActorControlReceipt.assignment:type_name -> kestrel.remote.v1.ActorAssignmentSnapshot
+	636,  // 883: kestrel.remote.v1.ActorControlReceipt.partition_binding:type_name -> kestrel.remote.v1.ActorPartitionBindingSnapshot
+	637,  // 884: kestrel.remote.v1.ActorControlReceipt.values:type_name -> kestrel.remote.v1.ActorValuesSnapshot
+	638,  // 885: kestrel.remote.v1.ActorControlReceipt.revocations:type_name -> kestrel.remote.v1.ActorRevocationSnapshot
+	639,  // 886: kestrel.remote.v1.ActorControlReceipt.feature:type_name -> kestrel.remote.v1.ActorFinalizedFeatureObservation
+	641,  // 887: kestrel.remote.v1.ActorControlReceipt.processed:type_name -> kestrel.remote.v1.ActorProcessedRecord
+	274,  // 888: kestrel.remote.v1.ActorCompletionReport.completed:type_name -> kestrel.remote.v1.ActionRef
+	631,  // 889: kestrel.remote.v1.ActorCompletionReport.actors:type_name -> kestrel.remote.v1.ActorObservation
+	632,  // 890: kestrel.remote.v1.ActorCompletionReport.coordinators:type_name -> kestrel.remote.v1.ActorCoordinatorObservation
+	642,  // 891: kestrel.remote.v1.ActorCompletionReport.control_receipts:type_name -> kestrel.remote.v1.ActorControlReceipt
+	683,  // 892: kestrel.remote.v1.ActorCompletionReport.reads:type_name -> kestrel.remote.v1.ActorReadObservation
+	652,  // 893: kestrel.remote.v1.ActorCompletionReport.wire_responses:type_name -> kestrel.remote.v1.ActorWireObservation
+	644,  // 894: kestrel.remote.v1.ActorCompletionReport.operation_receipts:type_name -> kestrel.remote.v1.ActorClientOperationReceipt
+	274,  // 895: kestrel.remote.v1.ActorClientOperationReceipt.action:type_name -> kestrel.remote.v1.ActionRef
+	645,  // 896: kestrel.remote.v1.ActorClientOperationReceipt.produce:type_name -> kestrel.remote.v1.ActorProduceReceipt
+	646,  // 897: kestrel.remote.v1.ActorClientOperationReceipt.seed:type_name -> kestrel.remote.v1.ActorSeedReceipt
+	648,  // 898: kestrel.remote.v1.ActorClientOperationReceipt.begin:type_name -> kestrel.remote.v1.ActorBeginReceipt
+	649,  // 899: kestrel.remote.v1.ActorClientOperationReceipt.end:type_name -> kestrel.remote.v1.ActorEndReceipt
+	650,  // 900: kestrel.remote.v1.ActorClientOperationReceipt.abandon:type_name -> kestrel.remote.v1.ActorAbandonReceipt
+	651,  // 901: kestrel.remote.v1.ActorProduceReceipt.records:type_name -> kestrel.remote.v1.ActorSentRecord
+	651,  // 902: kestrel.remote.v1.ActorSeedReceipt.record:type_name -> kestrel.remote.v1.ActorSentRecord
+	647,  // 903: kestrel.remote.v1.ActorBeginReceipt.identity:type_name -> kestrel.remote.v1.ActorHeldIdentity
+	647,  // 904: kestrel.remote.v1.ActorEndReceipt.identity:type_name -> kestrel.remote.v1.ActorHeldIdentity
+	274,  // 905: kestrel.remote.v1.ActorWireObservation.action:type_name -> kestrel.remote.v1.ActionRef
+	68,   // 906: kestrel.remote.v1.ActorWireObservation.kind:type_name -> kestrel.remote.v1.ActorWireKind
+	655,  // 907: kestrel.remote.v1.ActorWireAssertion.responses:type_name -> kestrel.remote.v1.ActorWireExpectation
+	654,  // 908: kestrel.remote.v1.ActorWireAssertion.distinct_identities:type_name -> kestrel.remote.v1.ActorWireDistinctIdentity
+	274,  // 909: kestrel.remote.v1.ActorWireDistinctIdentity.later:type_name -> kestrel.remote.v1.ActionRef
+	274,  // 910: kestrel.remote.v1.ActorWireDistinctIdentity.earlier:type_name -> kestrel.remote.v1.ActionRef
+	274,  // 911: kestrel.remote.v1.ActorWireExpectation.action:type_name -> kestrel.remote.v1.ActionRef
+	68,   // 912: kestrel.remote.v1.ActorWireExpectation.kind:type_name -> kestrel.remote.v1.ActorWireKind
+	69,   // 913: kestrel.remote.v1.ActorWireExpectation.match:type_name -> kestrel.remote.v1.ActorWireMatch
+	657,  // 914: kestrel.remote.v1.ActionAnswerAssertion.answers:type_name -> kestrel.remote.v1.ActionAnswer
+	274,  // 915: kestrel.remote.v1.ActionAnswer.action:type_name -> kestrel.remote.v1.ActionRef
+	673,  // 916: kestrel.remote.v1.ActionAnswer.offset_fetch:type_name -> kestrel.remote.v1.OffsetFetchAnswer
+	674,  // 917: kestrel.remote.v1.ActionAnswer.commit_attempt:type_name -> kestrel.remote.v1.CommitAttemptAnswer
+	675,  // 918: kestrel.remote.v1.ActionAnswer.consumer_errors:type_name -> kestrel.remote.v1.ConsumerErrorsAnswer
+	676,  // 919: kestrel.remote.v1.ActionAnswer.throttle:type_name -> kestrel.remote.v1.ThrottleAnswer
+	678,  // 920: kestrel.remote.v1.ActionAnswer.topic_verdicts:type_name -> kestrel.remote.v1.TopicVerdictsAnswer
+	679,  // 921: kestrel.remote.v1.ActionAnswer.metadata:type_name -> kestrel.remote.v1.MetadataAnswer
+	680,  // 922: kestrel.remote.v1.ActionAnswer.produce_attempt:type_name -> kestrel.remote.v1.ProduceAttemptAnswer
+	682,  // 923: kestrel.remote.v1.ActionAnswer.batch_produce:type_name -> kestrel.remote.v1.BatchProduceAnswer
+	672,  // 924: kestrel.remote.v1.ActionAnswer.observed_only:type_name -> kestrel.remote.v1.ObservedOnlyAnswer
+	666,  // 925: kestrel.remote.v1.ActionAnswer.no_completion:type_name -> kestrel.remote.v1.ActionOutcomeAnswer
+	666,  // 926: kestrel.remote.v1.ActionAnswer.offset_staged:type_name -> kestrel.remote.v1.ActionOutcomeAnswer
+	666,  // 927: kestrel.remote.v1.ActionAnswer.pipeline_quiet:type_name -> kestrel.remote.v1.ActionOutcomeAnswer
+	667,  // 928: kestrel.remote.v1.ActionAnswer.feature_level:type_name -> kestrel.remote.v1.FeatureLevelAnswer
+	670,  // 929: kestrel.remote.v1.ActionAnswer.timed_produce:type_name -> kestrel.remote.v1.TimedProduceAnswer
+	671,  // 930: kestrel.remote.v1.ActionAnswer.stable_offset:type_name -> kestrel.remote.v1.StableOffsetAnswer
+	668,  // 931: kestrel.remote.v1.ActionAnswer.resolution_abort:type_name -> kestrel.remote.v1.ResolutionAbortAnswer
+	669,  // 932: kestrel.remote.v1.ActionAnswer.keyed_destinations:type_name -> kestrel.remote.v1.KeyedDestinationsAnswer
+	658,  // 933: kestrel.remote.v1.ActionAnswer.polled:type_name -> kestrel.remote.v1.PolledAnswer
+	660,  // 934: kestrel.remote.v1.ActionAnswer.topic_delivery:type_name -> kestrel.remote.v1.TopicDeliveryAnswer
+	661,  // 935: kestrel.remote.v1.ActionAnswer.values_received:type_name -> kestrel.remote.v1.ValuesReceivedAnswer
+	662,  // 936: kestrel.remote.v1.ActionAnswer.revocations:type_name -> kestrel.remote.v1.RevocationsAnswer
+	663,  // 937: kestrel.remote.v1.ActionAnswer.assignment_shares:type_name -> kestrel.remote.v1.AssignmentSharesAnswer
+	664,  // 938: kestrel.remote.v1.ActionAnswer.external_values:type_name -> kestrel.remote.v1.ExternalValuesAnswer
+	665,  // 939: kestrel.remote.v1.ActionAnswer.processed_input:type_name -> kestrel.remote.v1.ProcessedInputAnswer
+	659,  // 940: kestrel.remote.v1.PolledAnswer.exact:type_name -> kestrel.remote.v1.PolledRecords
+	659,  // 941: kestrel.remote.v1.PolledAnswer.prefix:type_name -> kestrel.remote.v1.PolledRecords
+	659,  // 942: kestrel.remote.v1.PolledAnswer.positions:type_name -> kestrel.remote.v1.PolledRecords
+	659,  // 943: kestrel.remote.v1.PolledAnswer.unordered_values:type_name -> kestrel.remote.v1.PolledRecords
+	666,  // 944: kestrel.remote.v1.PolledAnswer.empty:type_name -> kestrel.remote.v1.ActionOutcomeAnswer
+	666,  // 945: kestrel.remote.v1.PolledAnswer.non_empty:type_name -> kestrel.remote.v1.ActionOutcomeAnswer
+	666,  // 946: kestrel.remote.v1.PolledAnswer.unrestricted:type_name -> kestrel.remote.v1.ActionOutcomeAnswer
+	40,   // 947: kestrel.remote.v1.PolledAnswer.errors:type_name -> kestrel.remote.v1.PollErrorPolicy
+	334,  // 948: kestrel.remote.v1.PolledRecords.records:type_name -> kestrel.remote.v1.DirectOffsetValue
+	365,  // 949: kestrel.remote.v1.TopicDeliveryAnswer.records:type_name -> kestrel.remote.v1.TopicOffsetValue
+	287,  // 950: kestrel.remote.v1.RevocationsAnswer.events:type_name -> kestrel.remote.v1.ActorRevocation
+	283,  // 951: kestrel.remote.v1.AssignmentSharesAnswer.shares:type_name -> kestrel.remote.v1.ActorAssignment
+	70,   // 952: kestrel.remote.v1.CommitAttemptAnswer.result:type_name -> kestrel.remote.v1.CommitResult
+	677,  // 953: kestrel.remote.v1.TopicVerdictsAnswer.verdicts:type_name -> kestrel.remote.v1.TopicVerdictAnswer
+	354,  // 954: kestrel.remote.v1.MetadataAnswer.partitions:type_name -> kestrel.remote.v1.MetadataPartitionExpectation
+	36,   // 955: kestrel.remote.v1.ProduceAttemptAnswer.outcome:type_name -> kestrel.remote.v1.ProducerAttemptOutcome
+	136,  // 956: kestrel.remote.v1.BatchProduceEntityAnswer.entity:type_name -> kestrel.remote.v1.TopicPartitionRef
+	681,  // 957: kestrel.remote.v1.BatchProduceAnswer.entities:type_name -> kestrel.remote.v1.BatchProduceEntityAnswer
+	274,  // 958: kestrel.remote.v1.ActorReadObservation.action:type_name -> kestrel.remote.v1.ActionRef
+	71,   // 959: kestrel.remote.v1.ActorReadObservation.kind:type_name -> kestrel.remote.v1.ActorReadKind
+	19,   // 960: kestrel.remote.v1.ActorReadObservation.isolation:type_name -> kestrel.remote.v1.ReadIsolation
+	684,  // 961: kestrel.remote.v1.ActorReadObservation.records:type_name -> kestrel.remote.v1.ActorObservedRecord
+	686,  // 962: kestrel.remote.v1.ActorReadAssertion.reads:type_name -> kestrel.remote.v1.ActorReadExpectation
+	274,  // 963: kestrel.remote.v1.ActorReadExpectation.action:type_name -> kestrel.remote.v1.ActionRef
+	71,   // 964: kestrel.remote.v1.ActorReadExpectation.kind:type_name -> kestrel.remote.v1.ActorReadKind
+	19,   // 965: kestrel.remote.v1.ActorReadExpectation.isolation:type_name -> kestrel.remote.v1.ReadIsolation
+	689,  // 966: kestrel.remote.v1.ActorReadExpectation.topics:type_name -> kestrel.remote.v1.ActorTopicPrefix
+	688,  // 967: kestrel.remote.v1.ClientOperationAssertion.operations:type_name -> kestrel.remote.v1.ClientOperationExpectation
+	274,  // 968: kestrel.remote.v1.ClientOperationExpectation.action:type_name -> kestrel.remote.v1.ActionRef
+	72,   // 969: kestrel.remote.v1.ClientOperationExpectation.outcome:type_name -> kestrel.remote.v1.ClientOperationOutcome
+	240,  // 970: kestrel.remote.v1.ActorTopicPrefix.records:type_name -> kestrel.remote.v1.CatalogueExpectedRecord
+	691,  // 971: kestrel.remote.v1.SignalRunRequest.barrier:type_name -> kestrel.remote.v1.BarrierSignal
+	692,  // 972: kestrel.remote.v1.SignalRunRequest.checkpoint_arrival:type_name -> kestrel.remote.v1.CheckpointArrival
+	693,  // 973: kestrel.remote.v1.SignalRunRequest.legacy_completion:type_name -> kestrel.remote.v1.LegacyCompletion
+	694,  // 974: kestrel.remote.v1.SignalRunRequest.actor_completion:type_name -> kestrel.remote.v1.ActorCompletion
+	695,  // 975: kestrel.remote.v1.SignalRunRequest.bare_completion:type_name -> kestrel.remote.v1.BareCompletion
+	605,  // 976: kestrel.remote.v1.CheckpointArrival.receipt:type_name -> kestrel.remote.v1.InterventionReceipt
+	551,  // 977: kestrel.remote.v1.LegacyCompletion.report:type_name -> kestrel.remote.v1.WorkloadReport
+	643,  // 978: kestrel.remote.v1.ActorCompletion.report:type_name -> kestrel.remote.v1.ActorCompletionReport
+	698,  // 979: kestrel.remote.v1.SignalRunResponse.run:type_name -> kestrel.remote.v1.Run
+	74,   // 980: kestrel.remote.v1.SignalRunResponse.disposition:type_name -> kestrel.remote.v1.SignalDisposition
+	73,   // 981: kestrel.remote.v1.SignalRunResponse.resume_wait:type_name -> kestrel.remote.v1.ResumeWaitOutcome
+	75,   // 982: kestrel.remote.v1.Run.state:type_name -> kestrel.remote.v1.RunState
+	700,  // 983: kestrel.remote.v1.Run.outcome:type_name -> kestrel.remote.v1.RunOutcome
+	699,  // 984: kestrel.remote.v1.Run.steps:type_name -> kestrel.remote.v1.StepStatus
+	265,  // 985: kestrel.remote.v1.Run.evidence:type_name -> kestrel.remote.v1.EvidenceReference
+	264,  // 986: kestrel.remote.v1.Run.provenance:type_name -> kestrel.remote.v1.DefinitionProvenance
+	263,  // 987: kestrel.remote.v1.Run.selection:type_name -> kestrel.remote.v1.RunVariantSelection
+	599,  // 988: kestrel.remote.v1.Run.execution:type_name -> kestrel.remote.v1.ExecutionProvenance
+	603,  // 989: kestrel.remote.v1.Run.actor_binding:type_name -> kestrel.remote.v1.ActorBinding
+	605,  // 990: kestrel.remote.v1.Run.intervention_receipts:type_name -> kestrel.remote.v1.InterventionReceipt
+	643,  // 991: kestrel.remote.v1.Run.actor_report:type_name -> kestrel.remote.v1.ActorCompletionReport
+	76,   // 992: kestrel.remote.v1.StepStatus.state:type_name -> kestrel.remote.v1.StepState
+	77,   // 993: kestrel.remote.v1.RunOutcome.kind:type_name -> kestrel.remote.v1.RunOutcomeKind
+	701,  // 994: kestrel.remote.v1.RunOutcome.assertions:type_name -> kestrel.remote.v1.AssertionOutcome
+	701,  // 995: kestrel.remote.v1.RunOutcome.diagnostic_assertions:type_name -> kestrel.remote.v1.AssertionOutcome
+	78,   // 996: kestrel.remote.v1.ErrorDetail.kind:type_name -> kestrel.remote.v1.ErrorKind
+	79,   // 997: kestrel.remote.v1.ErrorDetail.unresolved_cause:type_name -> kestrel.remote.v1.UnresolvedCause
+	148,  // 998: kestrel.remote.v1.NamedRunWitness.witness:type_name -> kestrel.remote.v1.StateWitness
+	124,  // 999: kestrel.remote.v1.RunEvidenceItem.observation:type_name -> kestrel.remote.v1.ObservedEvent
+	704,  // 1000: kestrel.remote.v1.RunEvidenceItem.witness:type_name -> kestrel.remote.v1.NamedRunWitness
+	551,  // 1001: kestrel.remote.v1.RunEvidenceItem.workload_report:type_name -> kestrel.remote.v1.WorkloadReport
+	81,   // 1002: kestrel.remote.v1.RunEvidencePage.status:type_name -> kestrel.remote.v1.RunEvidenceStatus
+	264,  // 1003: kestrel.remote.v1.RunEvidencePage.provenance:type_name -> kestrel.remote.v1.DefinitionProvenance
+	599,  // 1004: kestrel.remote.v1.RunEvidencePage.execution:type_name -> kestrel.remote.v1.ExecutionProvenance
+	700,  // 1005: kestrel.remote.v1.RunEvidencePage.outcome:type_name -> kestrel.remote.v1.RunOutcome
+	265,  // 1006: kestrel.remote.v1.RunEvidencePage.reference:type_name -> kestrel.remote.v1.EvidenceReference
+	705,  // 1007: kestrel.remote.v1.RunEvidencePage.items:type_name -> kestrel.remote.v1.RunEvidenceItem
+	126,  // 1008: kestrel.remote.v1.ObservedEvent.RequestObserved.partitions:type_name -> kestrel.remote.v1.PartitionReference
+	127,  // 1009: kestrel.remote.v1.ObservedEvent.RequestObserved.producer:type_name -> kestrel.remote.v1.ProducerIdentity
+	129,  // 1010: kestrel.remote.v1.ObservedEvent.RequestObserved.fetch_session:type_name -> kestrel.remote.v1.FetchSession
+	135,  // 1011: kestrel.remote.v1.ObservedEvent.RequestObserved.group_member:type_name -> kestrel.remote.v1.GroupMember
+	130,  // 1012: kestrel.remote.v1.ObservedEvent.RequestObserved.details:type_name -> kestrel.remote.v1.RequestDetails
+	16,   // 1013: kestrel.remote.v1.ObservedEvent.FaultApplied.phase:type_name -> kestrel.remote.v1.RequestPhase
+	0,    // 1014: kestrel.remote.v1.ObservedEvent.FaultApplied.mechanism:type_name -> kestrel.remote.v1.FaultMechanism
+	1,    // 1015: kestrel.remote.v1.ObservedEvent.FaultApplied.error_origin:type_name -> kestrel.remote.v1.FaultErrorOrigin
+	128,  // 1016: kestrel.remote.v1.ObservedEvent.ResponseWritten.errors:type_name -> kestrel.remote.v1.ResponseErrors
+	17,   // 1017: kestrel.remote.v1.ObservedEvent.ConnectionClosed.reason:type_name -> kestrel.remote.v1.ConnectionCloseReason
+	11,   // 1018: kestrel.remote.v1.ObservedEvent.RequestHoldResolved.state:type_name -> kestrel.remote.v1.HoldState
+	12,   // 1019: kestrel.remote.v1.ObservedEvent.RequestHoldResolved.cause:type_name -> kestrel.remote.v1.HoldCause
+	11,   // 1020: kestrel.remote.v1.ObservedEvent.ResponseReleased.state:type_name -> kestrel.remote.v1.HoldState
+	12,   // 1021: kestrel.remote.v1.ObservedEvent.ResponseReleased.cause:type_name -> kestrel.remote.v1.HoldCause
+	125,  // 1022: kestrel.remote.v1.ObservedEvent.ResponseReleased.delivery:type_name -> kestrel.remote.v1.ResponseDelivery
+	126,  // 1023: kestrel.remote.v1.ProducerIdentity.ProducedBatch.partition:type_name -> kestrel.remote.v1.PartitionReference
+	126,  // 1024: kestrel.remote.v1.ResponseErrors.EntityError.partition:type_name -> kestrel.remote.v1.PartitionReference
+	725,  // 1025: kestrel.remote.v1.ResponseErrors.EntityError.topic:type_name -> kestrel.remote.v1.ResponseErrors.TopicEntity
+	726,  // 1026: kestrel.remote.v1.ResponseErrors.EntityError.config_resource:type_name -> kestrel.remote.v1.ResponseErrors.ConfigResource
+	126,  // 1027: kestrel.remote.v1.ProduceCompression.BatchCodec.partition:type_name -> kestrel.remote.v1.PartitionReference
+	730,  // 1028: kestrel.remote.v1.GroupStateValue.Member.assignment:type_name -> kestrel.remote.v1.GroupStateValue.TopicAssignment
+	732,  // 1029: kestrel.remote.v1.TopologyValue.Topic.partitions:type_name -> kestrel.remote.v1.TopologyValue.PartitionLeader
+	136,  // 1030: kestrel.remote.v1.CommittedOffsetsValue.Entry.partition:type_name -> kestrel.remote.v1.TopicPartitionRef
+	136,  // 1031: kestrel.remote.v1.PartitionOffsetsValue.Entry.partition:type_name -> kestrel.remote.v1.TopicPartitionRef
+	241,  // 1032: kestrel.remote.v1.ActorReadTopics.TopicRead.extent:type_name -> kestrel.remote.v1.ReadExtent
+	83,   // 1033: kestrel.remote.v1.Host.GetCapabilities:input_type -> kestrel.remote.v1.GetCapabilitiesRequest
+	87,   // 1034: kestrel.remote.v1.Operations.Get:input_type -> kestrel.remote.v1.GetOperationRequest
+	89,   // 1035: kestrel.remote.v1.Sessions.CreateSession:input_type -> kestrel.remote.v1.CreateSessionRequest
+	107,  // 1036: kestrel.remote.v1.Sessions.CloseSession:input_type -> kestrel.remote.v1.CloseSessionRequest
+	109,  // 1037: kestrel.remote.v1.Sessions.FinishSession:input_type -> kestrel.remote.v1.FinishSessionRequest
+	113,  // 1038: kestrel.remote.v1.Events.Subscribe:input_type -> kestrel.remote.v1.SubscribeRequest
+	119,  // 1039: kestrel.remote.v1.Events.Await:input_type -> kestrel.remote.v1.AwaitRequest
+	147,  // 1040: kestrel.remote.v1.State.ReadState:input_type -> kestrel.remote.v1.ReadStateRequest
+	195,  // 1041: kestrel.remote.v1.Faults.ArmFault:input_type -> kestrel.remote.v1.ArmFaultRequest
+	197,  // 1042: kestrel.remote.v1.Faults.DisarmFault:input_type -> kestrel.remote.v1.DisarmFaultRequest
+	199,  // 1043: kestrel.remote.v1.Faults.DisarmAllFaults:input_type -> kestrel.remote.v1.DisarmAllFaultsRequest
+	202,  // 1044: kestrel.remote.v1.Faults.WaitFault:input_type -> kestrel.remote.v1.WaitFaultRequest
+	207,  // 1045: kestrel.remote.v1.Faults.GetFault:input_type -> kestrel.remote.v1.GetFaultRequest
+	212,  // 1046: kestrel.remote.v1.Faults.ListFaults:input_type -> kestrel.remote.v1.ListFaultsRequest
+	209,  // 1047: kestrel.remote.v1.Faults.ReleaseHold:input_type -> kestrel.remote.v1.ReleaseHoldRequest
+	224,  // 1048: kestrel.remote.v1.Faults.ArmConnectionRule:input_type -> kestrel.remote.v1.ArmConnectionRuleRequest
+	226,  // 1049: kestrel.remote.v1.Faults.DisarmConnectionRule:input_type -> kestrel.remote.v1.DisarmConnectionRuleRequest
+	228,  // 1050: kestrel.remote.v1.Faults.GetConnectionRule:input_type -> kestrel.remote.v1.GetConnectionRuleRequest
+	230,  // 1051: kestrel.remote.v1.Faults.ListConnectionRules:input_type -> kestrel.remote.v1.ListConnectionRulesRequest
+	232,  // 1052: kestrel.remote.v1.Faults.WaitConnectionRule:input_type -> kestrel.remote.v1.WaitConnectionRuleRequest
+	158,  // 1053: kestrel.remote.v1.Cluster.ExecuteMutation:input_type -> kestrel.remote.v1.ExecuteMutationRequest
+	158,  // 1054: kestrel.remote.v1.Cluster.ExecuteMutationWithResult:input_type -> kestrel.remote.v1.ExecuteMutationRequest
+	235,  // 1055: kestrel.remote.v1.Catalogue.ListScenarioDescriptors:input_type -> kestrel.remote.v1.ListScenarioDescriptorsRequest
+	238,  // 1056: kestrel.remote.v1.Catalogue.DescribeScenarioDescriptor:input_type -> kestrel.remote.v1.DescribeScenarioRequest
+	239,  // 1057: kestrel.remote.v1.Catalogue.InstantiateScenario:input_type -> kestrel.remote.v1.InstantiateScenarioRequest
+	555,  // 1058: kestrel.remote.v1.Scenarios.ValidateScenario:input_type -> kestrel.remote.v1.ValidateScenarioRequest
+	558,  // 1059: kestrel.remote.v1.Scenarios.ComposeScenario:input_type -> kestrel.remote.v1.ComposeScenarioRequest
+	566,  // 1060: kestrel.remote.v1.Scenarios.ListManagedExecutors:input_type -> kestrel.remote.v1.ListManagedExecutorsRequest
+	568,  // 1061: kestrel.remote.v1.Scenarios.PreflightRun:input_type -> kestrel.remote.v1.PreflightRunRequest
+	596,  // 1062: kestrel.remote.v1.Scenarios.CreateManagedRun:input_type -> kestrel.remote.v1.CreateManagedRunRequest
+	573,  // 1063: kestrel.remote.v1.Scenarios.CreateBoundRun:input_type -> kestrel.remote.v1.CreateBoundRunRequest
+	574,  // 1064: kestrel.remote.v1.Scenarios.OpenBindingSession:input_type -> kestrel.remote.v1.BindingClientMessage
+	597,  // 1065: kestrel.remote.v1.Scenarios.CreateRun:input_type -> kestrel.remote.v1.CreateRunRequest
+	602,  // 1066: kestrel.remote.v1.Scenarios.GetRun:input_type -> kestrel.remote.v1.GetRunRequest
+	690,  // 1067: kestrel.remote.v1.Scenarios.SignalRun:input_type -> kestrel.remote.v1.SignalRunRequest
+	697,  // 1068: kestrel.remote.v1.Scenarios.CancelRun:input_type -> kestrel.remote.v1.CancelRunRequest
+	246,  // 1069: kestrel.remote.v1.Scenarios.StreamRunEvents:input_type -> kestrel.remote.v1.StreamRunEventsRequest
+	244,  // 1070: kestrel.remote.v1.Scenarios.ExportRunReport:input_type -> kestrel.remote.v1.ExportRunReportRequest
+	703,  // 1071: kestrel.remote.v1.Scenarios.ReadRunEvidence:input_type -> kestrel.remote.v1.ReadRunEvidenceRequest
+	84,   // 1072: kestrel.remote.v1.Host.GetCapabilities:output_type -> kestrel.remote.v1.GetCapabilitiesResponse
+	86,   // 1073: kestrel.remote.v1.Operations.Get:output_type -> kestrel.remote.v1.Operation
+	86,   // 1074: kestrel.remote.v1.Sessions.CreateSession:output_type -> kestrel.remote.v1.Operation
+	86,   // 1075: kestrel.remote.v1.Sessions.CloseSession:output_type -> kestrel.remote.v1.Operation
+	86,   // 1076: kestrel.remote.v1.Sessions.FinishSession:output_type -> kestrel.remote.v1.Operation
+	114,  // 1077: kestrel.remote.v1.Events.Subscribe:output_type -> kestrel.remote.v1.SubscribeResponse
+	121,  // 1078: kestrel.remote.v1.Events.Await:output_type -> kestrel.remote.v1.AwaitResponse
+	148,  // 1079: kestrel.remote.v1.State.ReadState:output_type -> kestrel.remote.v1.StateWitness
+	86,   // 1080: kestrel.remote.v1.Faults.ArmFault:output_type -> kestrel.remote.v1.Operation
+	86,   // 1081: kestrel.remote.v1.Faults.DisarmFault:output_type -> kestrel.remote.v1.Operation
+	86,   // 1082: kestrel.remote.v1.Faults.DisarmAllFaults:output_type -> kestrel.remote.v1.Operation
+	203,  // 1083: kestrel.remote.v1.Faults.WaitFault:output_type -> kestrel.remote.v1.WaitFaultResponse
+	208,  // 1084: kestrel.remote.v1.Faults.GetFault:output_type -> kestrel.remote.v1.FaultStatus
+	213,  // 1085: kestrel.remote.v1.Faults.ListFaults:output_type -> kestrel.remote.v1.ListFaultsResponse
+	86,   // 1086: kestrel.remote.v1.Faults.ReleaseHold:output_type -> kestrel.remote.v1.Operation
+	86,   // 1087: kestrel.remote.v1.Faults.ArmConnectionRule:output_type -> kestrel.remote.v1.Operation
+	86,   // 1088: kestrel.remote.v1.Faults.DisarmConnectionRule:output_type -> kestrel.remote.v1.Operation
+	229,  // 1089: kestrel.remote.v1.Faults.GetConnectionRule:output_type -> kestrel.remote.v1.ConnectionRuleStatus
+	231,  // 1090: kestrel.remote.v1.Faults.ListConnectionRules:output_type -> kestrel.remote.v1.ListConnectionRulesResponse
+	233,  // 1091: kestrel.remote.v1.Faults.WaitConnectionRule:output_type -> kestrel.remote.v1.WaitConnectionRuleResponse
+	86,   // 1092: kestrel.remote.v1.Cluster.ExecuteMutation:output_type -> kestrel.remote.v1.Operation
+	86,   // 1093: kestrel.remote.v1.Cluster.ExecuteMutationWithResult:output_type -> kestrel.remote.v1.Operation
+	236,  // 1094: kestrel.remote.v1.Catalogue.ListScenarioDescriptors:output_type -> kestrel.remote.v1.ListScenarioDescriptorsResponse
+	237,  // 1095: kestrel.remote.v1.Catalogue.DescribeScenarioDescriptor:output_type -> kestrel.remote.v1.CatalogueDescriptor
+	243,  // 1096: kestrel.remote.v1.Catalogue.InstantiateScenario:output_type -> kestrel.remote.v1.CatalogueScenario
+	556,  // 1097: kestrel.remote.v1.Scenarios.ValidateScenario:output_type -> kestrel.remote.v1.ValidateScenarioResponse
+	563,  // 1098: kestrel.remote.v1.Scenarios.ComposeScenario:output_type -> kestrel.remote.v1.ComposeScenarioResponse
+	567,  // 1099: kestrel.remote.v1.Scenarios.ListManagedExecutors:output_type -> kestrel.remote.v1.ListManagedExecutorsResponse
+	569,  // 1100: kestrel.remote.v1.Scenarios.PreflightRun:output_type -> kestrel.remote.v1.PreflightRunResponse
+	86,   // 1101: kestrel.remote.v1.Scenarios.CreateManagedRun:output_type -> kestrel.remote.v1.Operation
+	86,   // 1102: kestrel.remote.v1.Scenarios.CreateBoundRun:output_type -> kestrel.remote.v1.Operation
+	575,  // 1103: kestrel.remote.v1.Scenarios.OpenBindingSession:output_type -> kestrel.remote.v1.BindingHostMessage
+	86,   // 1104: kestrel.remote.v1.Scenarios.CreateRun:output_type -> kestrel.remote.v1.Operation
+	698,  // 1105: kestrel.remote.v1.Scenarios.GetRun:output_type -> kestrel.remote.v1.Run
+	696,  // 1106: kestrel.remote.v1.Scenarios.SignalRun:output_type -> kestrel.remote.v1.SignalRunResponse
+	698,  // 1107: kestrel.remote.v1.Scenarios.CancelRun:output_type -> kestrel.remote.v1.Run
+	247,  // 1108: kestrel.remote.v1.Scenarios.StreamRunEvents:output_type -> kestrel.remote.v1.RunEvent
+	245,  // 1109: kestrel.remote.v1.Scenarios.ExportRunReport:output_type -> kestrel.remote.v1.RunReportExport
+	706,  // 1110: kestrel.remote.v1.Scenarios.ReadRunEvidence:output_type -> kestrel.remote.v1.RunEvidencePage
+	1072, // [1072:1111] is the sub-list for method output_type
+	1033, // [1033:1072] is the sub-list for method input_type
+	1033, // [1033:1033] is the sub-list for extension type_name
+	1033, // [1033:1033] is the sub-list for extension extendee
+	0,    // [0:1033] is the sub-list for field type_name
 }
 
 func init() { file_kestrel_remote_v1_remote_proto_init() }
@@ -69412,11 +69230,9 @@ func file_kestrel_remote_v1_remote_proto_init() {
 	file_kestrel_remote_v1_remote_proto_msgTypes[546].OneofWrappers = []any{}
 	file_kestrel_remote_v1_remote_proto_msgTypes[547].OneofWrappers = []any{}
 	file_kestrel_remote_v1_remote_proto_msgTypes[550].OneofWrappers = []any{}
-	file_kestrel_remote_v1_remote_proto_msgTypes[552].OneofWrappers = []any{}
-	file_kestrel_remote_v1_remote_proto_msgTypes[558].OneofWrappers = []any{}
-	file_kestrel_remote_v1_remote_proto_msgTypes[559].OneofWrappers = []any{}
-	file_kestrel_remote_v1_remote_proto_msgTypes[561].OneofWrappers = []any{
-		(*ActorControlReceipt_Acknowledged)(nil),
+	file_kestrel_remote_v1_remote_proto_msgTypes[556].OneofWrappers = []any{}
+	file_kestrel_remote_v1_remote_proto_msgTypes[557].OneofWrappers = []any{}
+	file_kestrel_remote_v1_remote_proto_msgTypes[559].OneofWrappers = []any{
 		(*ActorControlReceipt_Quiet)(nil),
 		(*ActorControlReceipt_Assignment)(nil),
 		(*ActorControlReceipt_PartitionBinding)(nil),
@@ -69425,17 +69241,17 @@ func file_kestrel_remote_v1_remote_proto_init() {
 		(*ActorControlReceipt_Feature)(nil),
 		(*ActorControlReceipt_Processed)(nil),
 	}
-	file_kestrel_remote_v1_remote_proto_msgTypes[563].OneofWrappers = []any{
+	file_kestrel_remote_v1_remote_proto_msgTypes[561].OneofWrappers = []any{
 		(*ActorClientOperationReceipt_Produce)(nil),
 		(*ActorClientOperationReceipt_Seed)(nil),
 		(*ActorClientOperationReceipt_Begin)(nil),
 		(*ActorClientOperationReceipt_End)(nil),
 		(*ActorClientOperationReceipt_Abandon)(nil),
 	}
-	file_kestrel_remote_v1_remote_proto_msgTypes[570].OneofWrappers = []any{}
-	file_kestrel_remote_v1_remote_proto_msgTypes[571].OneofWrappers = []any{}
-	file_kestrel_remote_v1_remote_proto_msgTypes[574].OneofWrappers = []any{}
-	file_kestrel_remote_v1_remote_proto_msgTypes[576].OneofWrappers = []any{
+	file_kestrel_remote_v1_remote_proto_msgTypes[568].OneofWrappers = []any{}
+	file_kestrel_remote_v1_remote_proto_msgTypes[569].OneofWrappers = []any{}
+	file_kestrel_remote_v1_remote_proto_msgTypes[572].OneofWrappers = []any{}
+	file_kestrel_remote_v1_remote_proto_msgTypes[574].OneofWrappers = []any{
 		(*ActionAnswer_ListOffset)(nil),
 		(*ActionAnswer_EpochEndOffset)(nil),
 		(*ActionAnswer_MemberError)(nil),
@@ -69449,7 +69265,6 @@ func file_kestrel_remote_v1_remote_proto_init() {
 		(*ActionAnswer_ProduceAttempt)(nil),
 		(*ActionAnswer_BatchProduce)(nil),
 		(*ActionAnswer_ObservedOnly)(nil),
-		(*ActionAnswer_AllAcknowledged)(nil),
 		(*ActionAnswer_NoCompletion)(nil),
 		(*ActionAnswer_OffsetStaged)(nil),
 		(*ActionAnswer_PipelineQuiet)(nil),
@@ -69466,7 +69281,7 @@ func file_kestrel_remote_v1_remote_proto_init() {
 		(*ActionAnswer_ExternalValues)(nil),
 		(*ActionAnswer_ProcessedInput)(nil),
 	}
-	file_kestrel_remote_v1_remote_proto_msgTypes[577].OneofWrappers = []any{
+	file_kestrel_remote_v1_remote_proto_msgTypes[575].OneofWrappers = []any{
 		(*PolledAnswer_Exact)(nil),
 		(*PolledAnswer_Prefix)(nil),
 		(*PolledAnswer_Positions)(nil),
@@ -69477,25 +69292,27 @@ func file_kestrel_remote_v1_remote_proto_init() {
 		(*PolledAnswer_Contains)(nil),
 		(*PolledAnswer_Unrestricted)(nil),
 	}
-	file_kestrel_remote_v1_remote_proto_msgTypes[589].OneofWrappers = []any{}
-	file_kestrel_remote_v1_remote_proto_msgTypes[590].OneofWrappers = []any{}
+	file_kestrel_remote_v1_remote_proto_msgTypes[587].OneofWrappers = []any{}
+	file_kestrel_remote_v1_remote_proto_msgTypes[588].OneofWrappers = []any{}
+	file_kestrel_remote_v1_remote_proto_msgTypes[591].OneofWrappers = []any{}
+	file_kestrel_remote_v1_remote_proto_msgTypes[592].OneofWrappers = []any{}
 	file_kestrel_remote_v1_remote_proto_msgTypes[593].OneofWrappers = []any{}
 	file_kestrel_remote_v1_remote_proto_msgTypes[594].OneofWrappers = []any{}
-	file_kestrel_remote_v1_remote_proto_msgTypes[595].OneofWrappers = []any{}
-	file_kestrel_remote_v1_remote_proto_msgTypes[596].OneofWrappers = []any{}
-	file_kestrel_remote_v1_remote_proto_msgTypes[603].OneofWrappers = []any{}
-	file_kestrel_remote_v1_remote_proto_msgTypes[609].OneofWrappers = []any{
+	file_kestrel_remote_v1_remote_proto_msgTypes[601].OneofWrappers = []any{}
+	file_kestrel_remote_v1_remote_proto_msgTypes[607].OneofWrappers = []any{
 		(*SignalRunRequest_Barrier)(nil),
 		(*SignalRunRequest_CheckpointArrival)(nil),
 		(*SignalRunRequest_LegacyCompletion)(nil),
 		(*SignalRunRequest_ActorCompletion)(nil),
 		(*SignalRunRequest_BareCompletion)(nil),
 	}
-	file_kestrel_remote_v1_remote_proto_msgTypes[624].OneofWrappers = []any{
+	file_kestrel_remote_v1_remote_proto_msgTypes[622].OneofWrappers = []any{
 		(*RunEvidenceItem_Observation)(nil),
 		(*RunEvidenceItem_Witness)(nil),
 		(*RunEvidenceItem_WorkloadReport)(nil),
 	}
+	file_kestrel_remote_v1_remote_proto_msgTypes[630].OneofWrappers = []any{}
+	file_kestrel_remote_v1_remote_proto_msgTypes[631].OneofWrappers = []any{}
 	file_kestrel_remote_v1_remote_proto_msgTypes[632].OneofWrappers = []any{}
 	file_kestrel_remote_v1_remote_proto_msgTypes[633].OneofWrappers = []any{}
 	file_kestrel_remote_v1_remote_proto_msgTypes[634].OneofWrappers = []any{}
@@ -69504,38 +69321,36 @@ func file_kestrel_remote_v1_remote_proto_init() {
 	file_kestrel_remote_v1_remote_proto_msgTypes[637].OneofWrappers = []any{}
 	file_kestrel_remote_v1_remote_proto_msgTypes[638].OneofWrappers = []any{}
 	file_kestrel_remote_v1_remote_proto_msgTypes[639].OneofWrappers = []any{}
-	file_kestrel_remote_v1_remote_proto_msgTypes[640].OneofWrappers = []any{}
-	file_kestrel_remote_v1_remote_proto_msgTypes[641].OneofWrappers = []any{}
-	file_kestrel_remote_v1_remote_proto_msgTypes[643].OneofWrappers = []any{
+	file_kestrel_remote_v1_remote_proto_msgTypes[641].OneofWrappers = []any{
 		(*ResponseErrors_EntityError_Partition)(nil),
 		(*ResponseErrors_EntityError_Topic)(nil),
 		(*ResponseErrors_EntityError_GroupId)(nil),
 		(*ResponseErrors_EntityError_CoordinatorKey)(nil),
 		(*ResponseErrors_EntityError_ConfigResource)(nil),
 	}
-	file_kestrel_remote_v1_remote_proto_msgTypes[644].OneofWrappers = []any{
+	file_kestrel_remote_v1_remote_proto_msgTypes[642].OneofWrappers = []any{
 		(*ResponseErrors_TopicEntity_TopicName)(nil),
 		(*ResponseErrors_TopicEntity_TopicId)(nil),
 	}
-	file_kestrel_remote_v1_remote_proto_msgTypes[646].OneofWrappers = []any{
+	file_kestrel_remote_v1_remote_proto_msgTypes[644].OneofWrappers = []any{
 		(*RequestTopics_Target_TopicName)(nil),
 		(*RequestTopics_Target_TopicId)(nil),
 	}
+	file_kestrel_remote_v1_remote_proto_msgTypes[646].OneofWrappers = []any{}
 	file_kestrel_remote_v1_remote_proto_msgTypes[648].OneofWrappers = []any{}
+	file_kestrel_remote_v1_remote_proto_msgTypes[649].OneofWrappers = []any{}
 	file_kestrel_remote_v1_remote_proto_msgTypes[650].OneofWrappers = []any{}
-	file_kestrel_remote_v1_remote_proto_msgTypes[651].OneofWrappers = []any{}
-	file_kestrel_remote_v1_remote_proto_msgTypes[652].OneofWrappers = []any{}
-	file_kestrel_remote_v1_remote_proto_msgTypes[656].OneofWrappers = []any{}
-	file_kestrel_remote_v1_remote_proto_msgTypes[657].OneofWrappers = []any{}
-	file_kestrel_remote_v1_remote_proto_msgTypes[665].OneofWrappers = []any{}
-	file_kestrel_remote_v1_remote_proto_msgTypes[666].OneofWrappers = []any{}
+	file_kestrel_remote_v1_remote_proto_msgTypes[654].OneofWrappers = []any{}
+	file_kestrel_remote_v1_remote_proto_msgTypes[655].OneofWrappers = []any{}
+	file_kestrel_remote_v1_remote_proto_msgTypes[663].OneofWrappers = []any{}
+	file_kestrel_remote_v1_remote_proto_msgTypes[664].OneofWrappers = []any{}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: file_kestrel_remote_v1_remote_proto_rawDesc,
 			NumEnums:      83,
-			NumMessages:   669,
+			NumMessages:   667,
 			NumExtensions: 0,
 			NumServices:   9,
 		},

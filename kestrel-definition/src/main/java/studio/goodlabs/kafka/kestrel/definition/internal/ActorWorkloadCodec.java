@@ -111,7 +111,7 @@ public final class ActorWorkloadCodec {
             }
             else if(action instanceof Metadata a) w.setMetadata(ref(a.actor()));
             else if(action instanceof Produce a) w.setProduce(produce(a.actor(),a.records()).toBuilder().setTimeoutMillis(a.timeoutMillis()).setTopic(a.topic().wire()));
-            else if(action instanceof QueueProduce a) w.setQueueProduce(produce(a.actor(),a.records()));
+            else if(action instanceof QueueProduce a) w.setQueueProduce(produce(a.actor(),a.records()).toBuilder().setTopic(a.topic().wire()));
             else if(action instanceof AwaitAcks a) w.setAwaitAcks(waitFor(a.actor(),a.timeoutMillis()));
             else if(action instanceof NoAcks a) w.setNoAcks(waitFor(a.actor(),a.durationMillis()));
             else if(action instanceof AwaitAssignment a) {
@@ -284,8 +284,7 @@ public final class ActorWorkloadCodec {
             case PRODUCE -> new Produce(w.getProduce().getActor(),records(w.getProduce()),w.getProduce().getTimeoutMillis(),TopicRef.fromWire(w.getProduce().getTopic()));
             case QUEUE_PRODUCE -> {
                 if(w.getQueueProduce().getTimeoutMillis()!=0) throw new IllegalArgumentException("queue timeout belongs to AwaitAcks");
-                if(!w.getQueueProduce().getTopic().isEmpty()) throw new IllegalArgumentException("queued Produce addresses the primary topic only");
-                yield new QueueProduce(w.getQueueProduce().getActor(),records(w.getQueueProduce()));
+                yield new QueueProduce(w.getQueueProduce().getActor(),records(w.getQueueProduce()),TopicRef.fromWire(w.getQueueProduce().getTopic()));
             }
             case AWAIT_ACKS -> new AwaitAcks(w.getAwaitAcks().getActor(),w.getAwaitAcks().getTimeoutMillis());
             case NO_ACKS -> new NoAcks(w.getNoAcks().getActor(),w.getNoAcks().getTimeoutMillis());

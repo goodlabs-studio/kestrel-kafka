@@ -1,5 +1,5 @@
-experiment produce.held-head-pipeline 6
-digest sha-256:194489129f4ebc3d5a264f475d159125a6c2b0cd4d39ba3e8c681deeb9dcbfba
+experiment produce.held-head-pipeline 7
+digest sha-256:9dcb8acb07665d427b926df434b8cf006a843580e41a77e90ea3675c5ec5b58f
 outcome PASSED
 assertion exact-log:records true
 assertion fault-applied:held-head=1 true
@@ -18,5 +18,5 @@ lane arrived:acked
 lane resumed:acked
 read #10 READBACK READ_UNCOMMITTED [0@0=warm 0@1=b0 0@2=b1 0@3=b2 0@4=b3 0@5=b4]
 sent #2 [0@0=warm]
+sent #9 [0@1=b0 0@2=b1 0@3=b2 0@4=b3 0@5=b4]
 quiet #7 completions=0
-acknowledged #9 [0@1=b0 0@2=b1 0@3=b2 0@4=b3 0@5=b4]

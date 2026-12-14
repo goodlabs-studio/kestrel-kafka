@@ -56,7 +56,9 @@ type publisher struct {
 
 // queued is a send handed to the client whose acknowledgement has not been awaited.
 type queued struct {
+	topic     string
 	partition int32
+	key       *string
 	value     string
 	done      chan struct{}
 	offset    int64
@@ -394,9 +396,10 @@ func (p *OrderPublisher) queueProduce(ctx context.Context, call *bs.Call) (*remo
 	if err != nil {
 		return nil, err
 	}
+	topic := topicOf(call, action.GetTopic())
 	for _, input := range action.GetRecords() {
-		send := &queued{partition: int32(input.GetPartition().GetFixed()), value: input.GetValue(), done: make(chan struct{})}
-		pub.client.Produce(ctx, p.recordOf(call, call.Opened.Topic, input), func(record *kgo.Record, err error) {
+		send := &queued{topic: topic, partition: int32(input.GetPartition().GetFixed()), key: input.Key, value: input.GetValue(), done: make(chan struct{})}
+		pub.client.Produce(ctx, p.recordOf(call, topic, input), func(record *kgo.Record, err error) {
 			send.offset, send.err = record.Offset, err
 			close(send.done)
 		})
@@ -407,7 +410,8 @@ func (p *OrderPublisher) queueProduce(ctx context.Context, call *bs.Call) (*remo
 	return nil, nil
 }
 
-// awaitAcks reports, for every send the actor queued, the broker's actual answer.
+// awaitAcks reports, for every send the actor queued, the broker's actual answer, as the receipt every send has: one record per queued record, in the order queued, each
+// with the topic it was sent to (the same ActorProduceReceipt a synchronous Produce reports).
 func (p *OrderPublisher) awaitAcks(ctx context.Context, call *bs.Call) (*remotev1.ActorCompletionReport, error) {
 	action := call.Action.GetAwaitAcks()
 	pub, err := p.publisherOf(action.GetActor())
@@ -418,7 +422,7 @@ func (p *OrderPublisher) awaitAcks(ctx context.Context, call *bs.Call) (*remotev
 	sends := pub.pending
 	pub.pending = nil
 	p.mu.Unlock()
-	acks := &remotev1.ActorQueuedCallbacks{Actor: action.GetActor()}
+	receipt := &remotev1.ActorProduceReceipt{Actor: action.GetActor()}
 	for _, send := range sends {
 		select {
 		case <-send.done:
@@ -427,13 +431,17 @@ func (p *OrderPublisher) awaitAcks(ctx context.Context, call *bs.Call) (*remotev
 		case <-ctx.Done():
 			return nil, ctx.Err()
 		}
-		partition, offset, value, errText := send.partition, send.offset, send.value, ""
+		sent := &remotev1.ActorSentRecord{Topic: send.topic, Partition: uint32(send.partition), Key: send.key, Value: send.value}
 		if send.err != nil {
-			offset, errText = -1, send.err.Error()
+			sent.Error = send.err.Error()
+		} else {
+			offset := send.offset
+			sent.Offset = &offset
 		}
-		acks.Callbacks = append(acks.Callbacks, &remotev1.ActorControlAck{Partition: &partition, Offset: &offset, Value: &value, Error: errText})
+		receipt.Records = append(receipt.Records, sent)
 	}
-	return controlReceipt(call, &remotev1.ActorControlReceipt_Acknowledged{Acknowledged: acks}), nil
+	return &remotev1.ActorCompletionReport{OperationReceipts: []*remotev1.ActorClientOperationReceipt{{Action: call.Ref,
+		Operation: &remotev1.ActorClientOperationReceipt_Produce{Produce: receipt}}}}, nil
 }
 
 // noAcks observes, for the interval, how many of the queued sends the client reports done.
@@ -471,8 +479,6 @@ func (p *OrderPublisher) noAcks(ctx context.Context, call *bs.Call) (*remotev1.A
 func controlReceipt(call *bs.Call, observation any) *remotev1.ActorCompletionReport {
 	receipt := &remotev1.ActorControlReceipt{Action: call.Ref}
 	switch o := observation.(type) {
-	case *remotev1.ActorControlReceipt_Acknowledged:
-		receipt.Observation = o
 	case *remotev1.ActorControlReceipt_Quiet:
 		receipt.Observation = o
 	}

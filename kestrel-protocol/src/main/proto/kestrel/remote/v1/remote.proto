@@ -2749,8 +2749,8 @@ message ActorRecordInput {
   optional string key = 3; // absent is Kafka null; present empty is empty bytes
 }
 // `topic` (feature scenario.topic-addressing.v1, #525 S17): the topic the records are sent to; empty is the workload's primary topic. A named topic
-// must be declared by the definition's cluster and must not be the primary topic's own name. Only `produce` may name a topic: `queue_produce` stays
-// on the primary topic and a non-empty topic there is refused.
+// must be declared by the definition's cluster and must not be the primary topic's own name. Both `produce` and `queue_produce` may name a topic (S23: one acknowledgement
+// receipt): the acknowledgement of a queued record, reported by the await that drains it, names the topic it was sent to. `timeout_millis` is a `produce` field only.
 message ActorProduce { string actor = 1; repeated ActorRecordInput records = 2; uint32 timeout_millis = 3; string topic = 4; }
 message ActorWait { string actor = 1; uint32 timeout_millis = 2; }
 message ActorAssignment { string actor = 1; uint32 count = 2; }
@@ -4982,8 +4982,6 @@ message ActorObservation {
   repeated ActorProduceAttemptObservation produce_attempts = 12; // scenario.native-producer.v1
 }
 message ActorCoordinatorObservation { string witness = 1; string group = 2; int32 node = 3; }
-message ActorControlAck { optional int32 partition = 1; optional int64 offset = 2; optional string value = 3; string error = 4; }
-message ActorQueuedCallbacks { string actor = 1; repeated ActorControlAck callbacks = 2; }
 message ActorQuietCallbacks { string actor = 1; optional uint64 elapsed_nanos = 2; optional uint32 completions = 3; }
 message ActorAssignedMember { string actor = 1; repeated int32 partitions = 2; }
 message ActorAssignmentSnapshot { repeated ActorAssignedMember members = 1; }
@@ -4997,7 +4995,6 @@ message ActorProcessedRecord { string actor = 1; string input_topic = 2; ActorPr
 message ActorControlReceipt {
   ActionRef action = 101;
   oneof observation {
-    ActorQueuedCallbacks acknowledged = 2;
     ActorQuietCallbacks quiet = 3;
     ActorAssignmentSnapshot assignment = 4;
     ActorPartitionBindingSnapshot partition_binding = 5;
@@ -5007,6 +5004,7 @@ message ActorControlReceipt {
     ActorProcessedRecord processed = 9;
   }
   reserved 1; reserved "action_ordinal";
+  reserved 2; reserved "acknowledged";  // the acknowledgements of a queued send are the ActorProduceReceipt of the AwaitAcks that drains the queue (S23: one acknowledgement receipt)
 }
 message ActorCompletionReport {
   // The actions actually completed, in the current control-lane order: exactly the plan's action ids, in plan order, each in the plan's own form.
@@ -5029,8 +5027,8 @@ message ActorCompletionReport {
   reserved 1; reserved "completed_actions";
 }
 
-// Feature scenario.client-operation-receipts.v1. The receipt of the Produce or SeedRecord action `action`. The client reports what it did, never a
-// belief that an expectation held: a Produce reports one record per record of the action, in order; a SeedRecord reports its one record.
+// Feature scenario.client-operation-receipts.v1. The receipt of the Produce, SeedRecord or AwaitAcks action `action` (an AwaitAcks drains the records QueueProduce queued for its actor: its receipt is the acknowledgement of each of them, as a Produce reports its own, S23). The client reports what it did, never a
+// belief that an expectation held: a Produce reports one record per record of the action, in order; an AwaitAcks reports one record per record queued for its actor since the last await, in the order queued, each with the topic it was sent to; a SeedRecord reports its one record.
 message ActorClientOperationReceipt {
   ActionRef action = 101;
   oneof operation {
@@ -5156,6 +5154,7 @@ message ActionAnswerAssertion {
 message ActionAnswer {
   ActionRef action = 101;
   reserved 1; reserved "action_ordinal";
+  reserved 15; reserved "all_acknowledged";  // AwaitAcks is judged like every send, by the ClientOperationAssertion over its one receipt (S23)
   oneof answer {
     int64 list_offset = 2;               // NativeListOffset: the offset it must answer
     int64 epoch_end_offset = 3;          // EpochEndOffset: the end offset both routes must answer for the requested epoch
@@ -5172,7 +5171,6 @@ message ActionAnswer {
     // The explicit statement that the experiment requires nothing of what the operation answered (any operation that has a result to judge). It is the
     // only unrestricted form: an operation with no statement at all is refused (#455, #525 S21), so an omission never replaces an intended expectation.
     ObservedOnlyAnswer observed_only = 14;
-    ActionOutcomeAnswer all_acknowledged = 15;  // AwaitAcks: every drained callback was an acknowledgment without error
     ActionOutcomeAnswer no_completion = 16;     // NoAcks: no send completed during the interval
     ActionOutcomeAnswer offset_staged = 17;     // StageTransactionalOffset: both staging requests were answered without error
     ActionOutcomeAnswer pipeline_quiet = 18;    // MetadataPipeline QUIET: no response arrived during the interval
