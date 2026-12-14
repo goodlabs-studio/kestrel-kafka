@@ -44,17 +44,17 @@ class ProducerSourceVerificationTest {
     }
 
     @Test @SourceVerifies({QueueProduce.class, AwaitAcks.class})
-    void queuedRecordsAreSentWithoutWaitingAndTheirCallbacksAreReportedInOrderByAwaitAcks() throws Exception {
+    void queuedRecordsAreSentWithoutWaitingAndTheirAcknowledgementsAreReportedInOrderByAwaitAcks() throws Exception {
         try (var h = new SourceHarness(List.of(Actor.producer("p", 1)), List.of(new Open("p"), new Close("p")))) {
             h.run(new Open("p"));
             h.run(new QueueProduce("p", List.of(record("a"), record("b"))));
             var id = h.run(new AwaitAcks("p", 5_000));
             h.run(new Close("p"));
             assertEquals(List.of("a", "b"), h.producedValues());
-            var acknowledged = (ControlLaneReport.Acknowledged) h.report(ControlLaneReport.class).receipts().stream()
+            var acknowledged = (ClientOperationReport.Produced) h.report(ClientOperationReport.class).receipts().stream()
                     .filter(r -> r.action().equals(id)).findFirst().orElseThrow();
-            assertEquals(List.of("a", "b"), acknowledged.callbacks().stream().map(ControlLaneReport.Ack::value).toList());
-            assertTrue(acknowledged.callbacks().stream().allMatch(c -> c.error().isEmpty() && c.partition() == 0 && c.offset() >= 41), String.valueOf(acknowledged));
+            assertEquals(List.of("a", "b"), acknowledged.acks().stream().map(ClientOperationReport.Ack::value).toList());
+            assertTrue(acknowledged.acks().stream().allMatch(c -> c.error().isEmpty() && c.partition() == 0 && c.offset() >= 41), String.valueOf(acknowledged));
         }
     }
 

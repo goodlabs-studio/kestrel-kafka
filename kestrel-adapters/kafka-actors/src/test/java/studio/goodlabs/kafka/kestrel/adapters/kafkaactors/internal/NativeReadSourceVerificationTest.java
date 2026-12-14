@@ -19,7 +19,6 @@ import org.apache.kafka.common.protocol.ApiKeys;
 import org.apache.kafka.common.protocol.Errors;
 import org.junit.jupiter.api.Test;
 import studio.goodlabs.kafka.kestrel.domain.assertion.ActorReadReport;
-import studio.goodlabs.kafka.kestrel.domain.assertion.NamedLogReadReport;
 import studio.goodlabs.kafka.kestrel.domain.assertion.NativeConsumerReport;
 import studio.goodlabs.kafka.kestrel.domain.identity.ActionId;
 import studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload.*;
@@ -239,17 +238,17 @@ class NativeReadSourceVerificationTest {
             new ConsumerPeer(h.broker, SourceHarness.TOPIC).append(0, "a", "b");
             h.run(new Open("p"));
             var plainId = h.run(plain);
-            h.run(witnessed);
+            var witnessedId = h.run(witnessed);
             h.run(new Close("p"));
             assertEquals(List.of(0, 1), fetchIsolations(h));
             var window = read(h, plainId);
             assertEquals(ActorReadReport.Kind.READ_WINDOW, window.kind());
             assertEquals(List.of("a", "b"), values(window));
             assertTrue(window.elapsedMillis() >= 0);
-            var named = h.report(NamedLogReadReport.class).reads();
-            assertEquals(1, named.size());
-            assertEquals("w", named.get(0).witness());
-            assertEquals(List.of("a", "b"), named.get(0).values());
+            // a window that names a log witness is the same read receipt: the comparison with the log is the definition's assertion
+            var witnessedWindow = read(h, witnessedId);
+            assertEquals(ActorReadReport.Kind.READ_WINDOW, witnessedWindow.kind());
+            assertEquals(List.of("a", "b"), values(witnessedWindow));
         }
     }
 
