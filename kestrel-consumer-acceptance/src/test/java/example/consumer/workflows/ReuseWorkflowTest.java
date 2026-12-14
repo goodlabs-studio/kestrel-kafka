@@ -32,7 +32,7 @@ import studio.goodlabs.kafka.kestrel.domain.scenario.Catalogue;
  */
 @Timeout(600)
 class ReuseWorkflowTest {
-    private static final Catalogue.Reference LOST_RESPONSE = new Catalogue.Reference("produce.before-apply-disconnect-idempotent", "4");
+    private static final Catalogue.Reference LOST_RESPONSE = new Catalogue.Reference("produce.before-apply-disconnect-idempotent", "5");
     private static final Catalogue.Reference UNSUPPORTED = new Catalogue.Reference("consumer.concurrent-produce-poll", "2");
 
     private static ExecutionTarget target(Path cache) { return new ExecutionTarget("kfake", Map.of("cache-dir", cache.toString())); }
