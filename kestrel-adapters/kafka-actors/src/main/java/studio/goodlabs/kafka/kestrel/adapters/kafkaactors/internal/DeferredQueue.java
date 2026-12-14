@@ -27,6 +27,17 @@ final class DeferredQueue<T> {
         return true;
     }
 
+    /**
+     * Ends the deferral without sending: what was still held when the identity could not be established, in submission order. Nothing held here was ever
+     * submitted to the client, so the caller reports each as refused, and an item offered afterwards is sent directly (there is no identity to wait for).
+     */
+    synchronized List<T> abandon() {
+        var unsent = List.copyOf(held);
+        held.clear();
+        deferring = false;
+        return unsent;
+    }
+
     /** What sends one held item; it may fail, and a failure stops the flush with the rest still held. */
     interface Sender<T> { void send(T item) throws Exception; }
 

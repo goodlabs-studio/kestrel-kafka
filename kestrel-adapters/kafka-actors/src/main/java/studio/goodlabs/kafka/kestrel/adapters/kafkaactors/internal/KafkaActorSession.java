@@ -262,6 +262,11 @@ public final class KafkaActorSession implements OperationBinding.Session {
                 }
             });
         }
+        /** A queued record the client never accepted: its acknowledgement is the refusal, so the settlement of the queue does not wait for a callback that cannot come. */
+        synchronized void refuse(ActorWorkload.Record record, Throwable cause) {
+            callbacks.add(new ControlLaneReport.Ack(fixed(record), -1, record.value(), cause.getClass().getName()));
+            notifyAll();
+        }
         synchronized List<ControlLaneReport.Ack> await(int millis) throws Exception {
             require(pending > 0, "no queued operations");
             var deadline = new Deadline(millis);
@@ -1341,7 +1346,20 @@ public final class KafkaActorSession implements OperationBinding.Session {
             var tracked = Objects.requireNonNull(operations.get(w.initOrdinal), "no outstanding initialization at " + w.initOrdinal);
             // The initialization and the sending of the work queued beside it share one budget counted from when it began; what is left of
             // it, not a fresh one, bounds this wait, and the grace is only for the worker thread to be joined.
-            tracked.op().await(TimeUnit.NANOSECONDS.toMillis(w.initBudget.left()) + 5_000L);
+            try {
+                tracked.op().await(TimeUnit.NANOSECONDS.toMillis(w.initBudget.left()) + 5_000L);
+            } catch (KafkaException refusal) {
+                // The cluster refused the initialization (or the begin that follows it). What the client saw is the observation, typed evidence that the definition judges,
+                // never an infrastructure failure of the executor; only a local timeout or interruption is the executor's own.
+                if (localOutcome(refusal)) throw refusal;
+                operations.release(w.initOrdinal);
+                w.initPending = false;
+                w.failed = true;
+                // The records queued beside the identity were never submitted to the client: each is reported refused, in order, as a failed acknowledgement.
+                for (var unsent : w.deferral.abandon()) w.refuse(unsent, refusal);
+                sends.add(new ClientOperationReport.Began(w.initOrdinal, id, Optional.empty(), String.valueOf(refusal)));
+                return w;
+            }
             operations.release(w.initOrdinal);
             w.initPending = false;
             w.identified = true;
