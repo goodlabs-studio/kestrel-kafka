@@ -105,6 +105,40 @@ class TypedSendEvidenceOraclesTest {
         assertThat(result.detail()).contains("3 copies").contains("2 justified");
     }
 
+    private static ClientOperationReport.Ack unattempted(TopicPartition p, String key, String value) {
+        return new ClientOperationReport.Ack(p.topic(), p.partition(), -1, key, value, "org.apache.kafka.common.KafkaException", false);
+    }
+
+    @Test
+    void aSendThatWasNeverAttemptedJustifiesNoCopyOfTheRecord() {
+        var sends = receipts(produced(1, ack(P0, null, "a", "")), produced(2, unattempted(P0, null, "a")));
+
+        var result = DUPLICATES.evaluate(evidence(sends, log(P0, true, null, "a", null, "a")));
+
+        assertThat(result.passed()).as("one actual send and one that was never attempted: two copies are one too many").isFalse();
+        assertThat(result.detail()).contains("2 copies").contains("1 justified");
+    }
+
+    @Test
+    void anAttemptedSendThatFailedStillJustifiesACopyAndADistinctOneThatWasNeverAttemptedDoesNot() {
+        var failedAttempt = receipts(produced(1, ack(P0, null, "a", "request timed out"), unattempted(P0, null, "a")));
+
+        assertThat(DUPLICATES.evaluate(evidence(failedAttempt, log(P0, true, null, "a"))).passed()).isTrue();
+        assertThat(DUPLICATES.evaluate(evidence(failedAttempt, log(P0, true, null, "a", null, "a"))).passed()).as("the failed attempt may have reached the log, the unattempted one cannot").isFalse();
+    }
+
+    @Test
+    void aRecordThatWasNeverAttemptedIsNotAnAcknowledgedInputAndNothingAttemptedIsNoSendAtAll() {
+        assertThatThrownBy(() -> DUPLICATES.evaluate(evidence(receipts(produced(1, unattempted(P0, null, "a"))), log(P0, true))))
+                .isInstanceOf(AssertionEvidenceException.class).hasMessageContaining("no send");
+    }
+
+    @Test
+    void anAcknowledgementThatClaimsAnOffsetOrNoErrorWhileNeverAttemptedIsNotAnAcknowledgement() {
+        assertThatThrownBy(() -> new ClientOperationReport.Ack("orders", 0, 5, null, "a", "x", false)).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new ClientOperationReport.Ack("orders", 0, -1, null, "a", "", false)).isInstanceOf(IllegalArgumentException.class);
+    }
+
     @Test
     void theIdentityOfARecordIsItsKeyAndItsValueOnItsTopicPartition() {
         var sends = receipts(produced(1, ack(P0, "k", "a", ""), ack(P0, null, "a", "")));

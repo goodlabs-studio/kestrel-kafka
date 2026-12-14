@@ -5112,7 +5112,10 @@ message ActorAbandonReceipt {
 }
 
 // One record as the client sent it and what became of it: `offset` is set exactly when it was acknowledged, and `error` is empty exactly then. An unset
-// key is a null key, which is distinct from an empty key.
+// key is a null key, which is distinct from an empty key. `not_attempted` is set when the client was definitively never asked to send the record (an
+// earlier queued record failed first, or the transactional identity was never established): it needs a non-empty `error`, never an `offset`, and the
+// record is then no send of its identity, whereas an attempted send that failed or timed out is one, because it may have reached the log. Unset means
+// attempted. The distinction is this field, never the text of `error`.
 message ActorSentRecord {
   string topic = 1;
   uint32 partition = 2;
@@ -5120,6 +5123,7 @@ message ActorSentRecord {
   optional string key = 4;
   string value = 5;
   string error = 6;
+  bool not_attempted = 7;
 }
 
 enum ActorWireKind {

@@ -114,7 +114,8 @@ class ManagedDeferredInitFailureTest {
         assertThat(ack.topic()).isEqualTo("orders");
         assertThat(ack.value()).isEqualTo("a");
         assertThat(ack.acknowledged()).isFalse();
-        assertThat(ack.error()).startsWith("not-attempted: ");
+        assertThat(ack.attempted()).as("the record was never attempted, which the receipt states as a field").isFalse();
+        assertThat(ack.error()).isNotEmpty();
     }
 
     @Test void theSameRefusalIsTheExperimentsFailedVerdictNotAnExecutorFailureWhereTheDefinitionRequiredTheBeginToComplete() throws Exception {

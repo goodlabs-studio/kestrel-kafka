@@ -100,8 +100,8 @@ final class LogEvidence {
 
     /**
      * What the workload said it sent. Either the untyped report of a workload that counts its own sends, or the typed receipts of the
-     * operations that performed them: each send an operation reports (an acknowledgement of a {@code Produce}, of an await that drained a queue or of
-     * a seed, whether the client saw it succeed or fail) is one send of the record it carries, identified by its key and value on its topic-partition,
+     * operations that performed them: each send an operation reports and attempted (an acknowledgement of a {@code Produce}, of an await that drained a queue or of
+     * a seed, whether the client saw it succeed or fail, but not one that was definitively not attempted) is one send of the record it carries, identified by its key and value on its topic-partition,
      * and a send the client saw acknowledged is an acknowledged input. A retry inside the client is not a send the operation reports, so it justifies
      * no copy; a record an application sends again as an operation of its own is one more send. Two claims at once are never both believed.
      */
@@ -123,6 +123,9 @@ final class LogEvidence {
             List<ClientOperationReport.Ack> acks = receipt instanceof ClientOperationReport.Produced produced ? produced.acks()
                     : receipt instanceof ClientOperationReport.Seeded seeded ? List.of(seeded.ack()) : List.of();
             for (ClientOperationReport.Ack ack : acks) {
+                if (!ack.attempted()) {
+                    continue; // a record the client never tried to send cannot be in the log, so it justifies no copy
+                }
                 TopicPartition partition = new TopicPartition(ack.topic(), ack.partition());
                 String identity = typedIdentity(ack.key(), ack.value());
                 String id = partition.topic() + "/" + partition.partition() + " " + identity;

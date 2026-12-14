@@ -11376,6 +11376,9 @@ class HostContractTest {
         refused.accept(new RemoteProto.ActorClientOperationReceipt.Builder[] {producedReceipt(4, "writer", audit, orders)});
         refused.accept(new RemoteProto.ActorClientOperationReceipt.Builder[] {producedReceipt(4, "other", orders, audit)});
         refused.accept(new RemoteProto.ActorClientOperationReceipt.Builder[] {producedReceipt(4, "writer", orders, audit), producedReceipt(4, "writer", orders, audit)});
+        // a record that was never attempted cannot claim the offset it was acknowledged at, and cannot have failed with no error
+        refused.accept(new RemoteProto.ActorClientOperationReceipt.Builder[] {producedReceipt(4, "writer", orders, audit.clone().setNotAttempted(true))});
+        refused.accept(new RemoteProto.ActorClientOperationReceipt.Builder[] {producedReceipt(4, "writer", orders, sent("audit", 1, 0, null, "b").clearOffset().setNotAttempted(true))});
         assertThat(getRun(run).getState()).as("a refused report changes nothing").isNotEqualTo(RemoteProto.RunState.RUN_STATE_TERMINAL);
         // the drain of both topics, each record on its own topic, is admitted and the run passes
         reportActorCompletion(run, complete.apply(new RemoteProto.ActorClientOperationReceipt.Builder[] {producedReceipt(4, "writer", orders, audit)}));
@@ -11383,7 +11386,7 @@ class HostContractTest {
         // a record the client saw refused is an honest observation: admitted, and judged by the statement the definition made (it required the acknowledgement), so the run FAILS
         String failing = start.apply("c293-failed");
         var refusedSend = RemoteProto.ActorSentRecord.newBuilder().setTopic("t").setPartition(0).setValue("a").setError("org.apache.kafka.common.errors.TimeoutException");
-        var skipped = RemoteProto.ActorSentRecord.newBuilder().setTopic("audit").setPartition(1).setValue("b").setError("not-attempted: org.apache.kafka.common.errors.TimeoutException");
+        var skipped = RemoteProto.ActorSentRecord.newBuilder().setTopic("audit").setPartition(1).setValue("b").setError("org.apache.kafka.common.errors.TimeoutException").setNotAttempted(true);
         reportActorCompletion(failing, complete.apply(new RemoteProto.ActorClientOperationReceipt.Builder[] {producedReceipt(4, "writer", refusedSend, skipped)}));
         assertThat(awaitTerminal(failing).getOutcome().getKind()).isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_FAILED);
     }
