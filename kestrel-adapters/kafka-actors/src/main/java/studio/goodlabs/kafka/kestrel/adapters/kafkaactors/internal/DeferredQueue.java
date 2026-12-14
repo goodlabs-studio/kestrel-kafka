@@ -49,7 +49,15 @@ final class DeferredQueue<T> {
                 batch = List.copyOf(held);
                 held.clear();
             }
-            for (var item : batch) send.send(item);
+            for (int i = 0; i < batch.size(); i++) {
+                try {
+                    send.send(batch.get(i));
+                } catch (Exception | Error failure) {
+                    // the item whose send failed and every item after it were not sent: they stay held, in order and ahead of anything offered since, for the caller to account for
+                    synchronized (this) { held.addAll(0, batch.subList(i, batch.size())); }
+                    throw failure;
+                }
+            }
         }
     }
 }

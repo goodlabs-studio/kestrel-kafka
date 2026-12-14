@@ -240,6 +240,8 @@ public final class KafkaActorSession implements OperationBinding.Session {
         final DeferredQueue<ActorWorkload.Record> deferral = new DeferredQueue<>();
         /** An owned initialization has been started and its outcome not yet taken by an action that needs the identity. */
         boolean initPending;
+        /** Set by the worker once initTransactions and beginTransaction both returned: a later failure is a failure of dispatching the queued work, never of the begin. */
+        volatile boolean identityEstablished;
         ActionId initOrdinal;
         /** The one budget of the initialization and of sending the work queued beside it, counted from when it began. */
         Deadline initBudget;
@@ -262,10 +264,20 @@ public final class KafkaActorSession implements OperationBinding.Session {
                 }
             });
         }
-        /** A queued record the client never accepted: its acknowledgement is the refusal, so the settlement of the queue does not wait for a callback that cannot come. */
-        synchronized void refuse(ActorWorkload.Record record, Throwable cause) {
-            callbacks.add(new ControlLaneReport.Ack(fixed(record), -1, record.value(), cause.getClass().getName()));
+        /**
+         * A queued record the client never accepted: its acknowledgement is the refusal, so the settlement of the queue does not wait for a callback that cannot come.
+         * {@code notAttempted} marks a record whose dispatch was never tried (an earlier one failed first, or the identity was never established) as against the one
+         * whose dispatch threw.
+         */
+        synchronized void refuse(ActorWorkload.Record record, String error) {
+            callbacks.add(new ControlLaneReport.Ack(fixed(record), -1, record.value(), error));
             notifyAll();
+        }
+        synchronized int submittedCount() { return submitted.size(); }
+        /** Waits for the callbacks of the records that were dispatched, so that a refusal recorded after them keeps the order the queue was submitted in. */
+        synchronized void awaitCallbacks(int count, int millis) throws Exception {
+            var deadline = new Deadline(millis);
+            while (callbacks.size() < count) TimeUnit.NANOSECONDS.timedWait(this, deadline.remaining().toNanos());
         }
         synchronized List<ControlLaneReport.Ack> await(int millis) throws Exception {
             require(pending > 0, "no queued operations");
@@ -1314,10 +1326,20 @@ public final class KafkaActorSession implements OperationBinding.Session {
             // sent because the identity exists, not because a later action asks; every step is held to the one budget
             establishAndFlush(new IdentitySteps() {
                 @Override public void initTransactions() { w.producer.initTransactions(); }
-                @Override public void beginTransaction() { w.producer.beginTransaction(); }
+                @Override public void beginTransaction() { w.producer.beginTransaction(); w.identityEstablished = true; }
             }, w.deferral, w.initBudget, record -> w.dispatch(plan.topic(), record));
             return null;
         }, () -> { /* cancellation interrupts the thread; the client's own wait is interruptible */ }, submissionBound(actor));
+    }
+    /**
+     * The failed acknowledgement of each record the deferred work left unsent, in order. When the identity was established the first record is the one whose dispatch
+     * threw (its error is the exception) and every later one was never attempted; when initTransactions or beginTransaction failed none was ever attempted. A record
+     * that was never attempted says so, so that it is not mistaken for one the client tried and refused.
+     */
+    static List<String> unsentErrors(boolean identityEstablished, int unsent, Throwable cause) {
+        var errors = new ArrayList<String>();
+        for (int i = 0; i < unsent; i++) errors.add((identityEstablished && i == 0 ? "" : "not-attempted: ") + cause.getClass().getName());
+        return errors;
     }
     /** The two client calls that establish a native transactional identity. */
     interface IdentitySteps {
@@ -1354,10 +1376,24 @@ public final class KafkaActorSession implements OperationBinding.Session {
                 if (localOutcome(refusal)) throw refusal;
                 operations.release(w.initOrdinal);
                 w.initPending = false;
-                w.failed = true;
-                // The records queued beside the identity were never submitted to the client: each is reported refused, in order, as a failed acknowledgement.
-                for (var unsent : w.deferral.abandon()) w.refuse(unsent, refusal);
-                sends.add(new ClientOperationReport.Began(w.initOrdinal, id, Optional.empty(), String.valueOf(refusal)));
+                // Three outcomes stay apart. (1) initTransactions or beginTransaction failed: the Began receipt is the failure and nothing queued was submitted. (2) Both succeeded and
+                // dispatching the queued work failed: the transaction began, so Began is the success it was, the record whose dispatch threw failed, and (3) every record after it was
+                // never attempted. The flush keeps the failed record and the rest held, in order, so none is lost.
+                var unsent = w.deferral.abandon();
+                if (w.identityEstablished) {
+                    w.identified = true;
+                    w.inTransaction = true;
+                    w.used = true;
+                    sends.add(new ClientOperationReport.Began(w.initOrdinal, id, heldIdentity(w), ""));
+                    w.awaitCallbacks(w.submittedCount() - unsent.size(), 30_000);
+                    var errors = unsentErrors(true, unsent.size(), refusal);
+                    for (int i = 0; i < unsent.size(); i++) w.refuse(unsent.get(i), errors.get(i));
+                } else {
+                    w.failed = true;
+                    var errors = unsentErrors(false, unsent.size(), refusal);
+                    for (int i = 0; i < unsent.size(); i++) w.refuse(unsent.get(i), errors.get(i));
+                    sends.add(new ClientOperationReport.Began(w.initOrdinal, id, Optional.empty(), String.valueOf(refusal)));
+                }
                 return w;
             }
             operations.release(w.initOrdinal);
