@@ -48,6 +48,10 @@ const (
 	ClaimsEveryPartition
 	// HidesTheRevocations reports that no partition was ever revoked from a member.
 	HidesTheRevocations
+	// ReportsAWrongProbeAnswer reports an ApiVersions range or a throttle other than the one the broker answered.
+	ReportsAWrongProbeAnswer
+	// ProbesNothing sends no probe and reports a plausible answer for it.
+	ProbesNothing
 )
 
 // ConsumerClient is a team's consumer application: the order publisher (a publisher on franz-go), a directly assigned consumer that resets by a policy, a
@@ -85,6 +89,8 @@ func (c *ConsumerClient) Binding() *bs.Binding {
 	binding.Operations["wire_connect"] = c.wireConnect
 	binding.Operations["wire_list_offset"] = c.wireListOffset
 	binding.Operations["wire_produce"] = c.wireProduce
+	binding.Operations["probe_api_versions"] = c.probeApiVersions
+	binding.Operations["wire_throttle_probe"] = c.wireThrottleProbe
 	binding.Operations["wire_partition_read"] = c.wirePartitionRead
 	binding.Operations["create_topics"] = c.createTopics
 	binding.Operations["topic_admin"] = c.topicAdmin
