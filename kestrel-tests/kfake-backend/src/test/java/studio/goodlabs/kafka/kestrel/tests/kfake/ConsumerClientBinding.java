@@ -42,6 +42,8 @@ import org.apache.kafka.common.requests.ProduceRequest;
 import org.apache.kafka.common.requests.ProduceResponse;
 import org.apache.kafka.common.protocol.ApiKeys;
 import org.apache.kafka.common.protocol.Errors;
+import org.apache.kafka.common.requests.ApiVersionsRequest;
+import org.apache.kafka.common.requests.ApiVersionsResponse;
 import org.apache.kafka.common.requests.ListOffsetsRequest;
 import org.apache.kafka.common.requests.ListOffsetsResponse;
 import org.apache.kafka.common.requests.MetadataRequest;
@@ -51,6 +53,7 @@ import org.apache.kafka.common.serialization.ByteArrayDeserializer;
 import org.apache.kafka.common.serialization.ByteArraySerializer;
 import studio.goodlabs.kafka.kestrel.api.OperationBinding;
 import studio.goodlabs.kafka.kestrel.domain.assertion.ActorReadReport;
+import studio.goodlabs.kafka.kestrel.domain.assertion.ApiVersionReport;
 import studio.goodlabs.kafka.kestrel.domain.assertion.ActorWireReport;
 import studio.goodlabs.kafka.kestrel.domain.assertion.ClientOperationReport;
 import studio.goodlabs.kafka.kestrel.domain.assertion.ControlLaneReport;
@@ -75,7 +78,7 @@ import studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload;
  * by one, and one that says every exact Produce was accepted although the broker answered another code, never pass. A consumer that reports nothing is the {@link UnreportingBinding} around it.
  */
 final class ConsumerClientBinding implements OperationBinding {
-    enum Defect { NONE, SKIPS_THE_POLL, REPORTS_SHIFTED_OFFSETS, ACCEPTS_EVERY_PRODUCE, ACCEPTS_EVERY_READ, ACCEPTS_EVERY_ADMIN_REQUEST, SKIPS_THE_ADMIN_REQUEST, ACCEPTS_EVERY_TRANSACTION_REQUEST, SKIPS_THE_TRANSACTION_REQUEST, CLAIMS_EVERY_PARTITION, HIDES_THE_REVOCATIONS }
+    enum Defect { NONE, SKIPS_THE_POLL, REPORTS_SHIFTED_OFFSETS, ACCEPTS_EVERY_PRODUCE, ACCEPTS_EVERY_READ, ACCEPTS_EVERY_ADMIN_REQUEST, SKIPS_THE_ADMIN_REQUEST, ACCEPTS_EVERY_TRANSACTION_REQUEST, SKIPS_THE_TRANSACTION_REQUEST, CLAIMS_EVERY_PARTITION, HIDES_THE_REVOCATIONS, REPORTS_A_WRONG_PROBE_ANSWER, PROBES_NOTHING }
 
     private final Defect defect;
 
@@ -89,7 +92,8 @@ final class ConsumerClientBinding implements OperationBinding {
                 ActorWorkload.WireConnect.class, ActorWorkload.WireListOffset.class, ActorWorkload.WireProduce.class, ActorWorkload.ProduceAttempt.class,
                 ActorWorkload.ReadValuesWindow.class, ActorWorkload.Readback.class, ActorWorkload.WirePartitionRead.class,
                 ActorWorkload.CreateTopics.class, ActorWorkload.TopicAdmin.class, ActorWorkload.TransactionExchange.class,
-                ActorWorkload.AwaitAssignment.class, ActorWorkload.BindPartition.class, ActorWorkload.CheckRevocations.class);
+                ActorWorkload.AwaitAssignment.class, ActorWorkload.BindPartition.class, ActorWorkload.CheckRevocations.class,
+                ActorWorkload.ProbeApiVersions.class, ActorWorkload.WireThrottleProbe.class);
     }
 
     /** The Java client has no setting for a minimum interval between metadata refreshes: a plan that declares one is not performed faithfully, so it is refused and never run. */
@@ -121,6 +125,9 @@ final class ConsumerClientBinding implements OperationBinding {
                 return java.util.Optional.of("the controller-routed creation goes through the Java Admin client, which cannot decode what kfake answers a creation with: a null configuration list, a NullPointerException decoding it (#379)");
         }
         for (var operation : request.plan().operations())
+            if (operation instanceof ActorWorkload.WireThrottleProbe throttle && throttle.api() != ActorWorkload.ThrottleApi.PRODUCE)
+                return java.util.Optional.of("the consumer client performs the exact throttle probe for Produce only: the " + throttle.api() + " probe is not an operation of this application");
+        for (var operation : request.plan().operations())
             if (operation instanceof ActorWorkload.WirePartitionRead read && (read.version() == 13 || read.version() == 16))
                 return java.util.Optional.of("the consumer client sends name-addressed partition reads only: a Fetch addressed by topic id (v" + read.version() + ") is not performed by this application");
         return OperationBinding.super.unsupported(request, target);
@@ -146,6 +153,7 @@ final class ConsumerClientBinding implements OperationBinding {
         private final Map<String, Admin> admins = new HashMap<>();
         private final Map<String, TransactionWireClient> transactions = new HashMap<>();
         private final List<ProtocolExchangeReport.Receipt> exchanges = new ArrayList<>();
+        private final List<ApiVersionReport.Probe> versions = new ArrayList<>();
 
         Run(ActorWorkload plan, String bootstrap) { this.plan = plan; this.bootstrap = bootstrap; }
 
@@ -164,6 +172,8 @@ final class ConsumerClientBinding implements OperationBinding {
             else if (inputs instanceof ActorWorkload.WireConnect connect) connect(connect);
             else if (inputs instanceof ActorWorkload.WireListOffset ask) listOffset(id, ask);
             else if (inputs instanceof ActorWorkload.WireProduce produce) wireProduce(id, produce);
+            else if (inputs instanceof ActorWorkload.ProbeApiVersions probe) probeApiVersions(id, probe);
+            else if (inputs instanceof ActorWorkload.WireThrottleProbe probe) throttleProbe(id, probe);
             else if (inputs instanceof ActorWorkload.WirePartitionRead read) partitionRead(id, read);
             else if (inputs instanceof ActorWorkload.CreateTopics create) createTopics(id, create);
             else if (inputs instanceof ActorWorkload.TopicAdmin admin) topicAdmin(id, admin);
@@ -500,6 +510,40 @@ final class ConsumerClientBinding implements OperationBinding {
         }
 
         /** One Produce request at the version it was handed, with one record, on the connection to the leader of the partition: the error the broker answered for the partition. */
+        /** One ApiVersions request on the actor's own connection: the range the broker advertised for each API asked about, exactly as received. */
+        private void probeApiVersions(ActionId id, ActorWorkload.ProbeApiVersions request) throws IOException {
+            var ranges = new ArrayList<ApiVersionReport.Range>();
+            if (defect == Defect.PROBES_NOTHING) {
+                // nothing is sent: a range that looks plausible is reported for every API asked about
+                for (int api : request.apis()) ranges.add(new ApiVersionReport.Range(api, 0, 3));
+            } else {
+                var response = wires.get(request.actor()).call(ApiVersionsResponse.class, ApiKeys.API_VERSIONS, (short) 3, new ApiVersionsRequest.Builder(), request.timeoutMillis());
+                if (response.data().errorCode() != 0) throw new IOException("the ApiVersions response is an error: " + response.data().errorCode());
+                for (int api : request.apis()) {
+                    var advertised = response.data().apiKeys().stream().filter(k -> k.apiKey() == api).findFirst()
+                            .orElseThrow(() -> new IOException("the ApiVersions response does not advertise API " + api));
+                    ranges.add(defect == Defect.REPORTS_A_WRONG_PROBE_ANSWER ? new ApiVersionReport.Range(api, 0, 0) : new ApiVersionReport.Range(api, advertised.minVersion(), advertised.maxVersion()));
+                }
+            }
+            versions.add(new ApiVersionReport.Probe(request.actor(), id, ranges));
+        }
+
+        /** One exact Produce v7 on the connection to the leader: the throttle the response carried, exactly as received. */
+        private void throttleProbe(ActionId id, ActorWorkload.WireThrottleProbe request) throws IOException {
+            int millis;
+            if (defect == Defect.PROBES_NOTHING) millis = 1234; // nothing is sent: the throttle the application assumes
+            else {
+                var partition = new ProduceRequestData.PartitionProduceData().setIndex(request.partition())
+                        .setRecords(MemoryRecords.withRecords(org.apache.kafka.common.compress.Compression.NONE, new SimpleRecord(request.value().getBytes(StandardCharsets.UTF_8))));
+                var topic = new ProduceRequestData.TopicProduceData().setName(plan.topic()).setPartitionData(List.of(partition));
+                var data = new ProduceRequestData().setAcks((short) -1).setTimeoutMs(request.timeoutMillis()).setTopicData(new ProduceRequestData.TopicProduceDataCollection(List.of(topic).iterator()));
+                var response = wires.get(request.actor()).call(ProduceResponse.class, ApiKeys.PRODUCE, (short) request.version(),
+                        new ProduceRequest.Builder((short) request.version(), (short) request.version(), data), request.timeoutMillis());
+                millis = defect == Defect.REPORTS_A_WRONG_PROBE_ANSWER ? 0 : response.data().throttleTimeMs();
+            }
+            exchanges.add(new ProtocolExchangeReport.Throttle(request.actor(), id, millis));
+        }
+
         private void wireProduce(ActionId id, ActorWorkload.WireProduce request) throws IOException {
             var partition = new ProduceRequestData.PartitionProduceData().setIndex(request.partition())
                     .setRecords(MemoryRecords.withRecords(org.apache.kafka.common.compress.Compression.NONE, new SimpleRecord(request.value().getBytes(StandardCharsets.UTF_8))));
@@ -585,6 +629,7 @@ final class ConsumerClientBinding implements OperationBinding {
             if (!windows.isEmpty()) reports.add(new NamedLogReadReport(windows));
             if (!reads.isEmpty()) reports.add(new ActorReadReport(reads));
             if (!exchanges.isEmpty()) reports.add(new ProtocolExchangeReport(exchanges));
+            if (!versions.isEmpty()) reports.add(new ApiVersionReport(versions));
             return reports;
         }
 
