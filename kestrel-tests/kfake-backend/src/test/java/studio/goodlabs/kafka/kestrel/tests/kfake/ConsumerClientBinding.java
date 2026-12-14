@@ -61,6 +61,7 @@ import studio.goodlabs.kafka.kestrel.domain.assertion.NamedLogReadReport;
 import studio.goodlabs.kafka.kestrel.domain.assertion.NativeConsumerReport;
 import studio.goodlabs.kafka.kestrel.domain.assertion.ProducerOutcomeReport;
 import studio.goodlabs.kafka.kestrel.domain.assertion.ProtocolExchangeReport;
+import studio.goodlabs.kafka.kestrel.domain.assertion.ProtocolProbeReport;
 import studio.goodlabs.kafka.kestrel.domain.assertion.WorkloadObservations;
 import studio.goodlabs.kafka.kestrel.domain.cluster.BootstrapEndpoints;
 import studio.goodlabs.kafka.kestrel.domain.compatibility.ClientProfile;
@@ -93,7 +94,7 @@ final class ConsumerClientBinding implements OperationBinding {
                 ActorWorkload.ReadValuesWindow.class, ActorWorkload.Readback.class, ActorWorkload.WirePartitionRead.class,
                 ActorWorkload.CreateTopics.class, ActorWorkload.TopicAdmin.class, ActorWorkload.TransactionExchange.class,
                 ActorWorkload.AwaitAssignment.class, ActorWorkload.BindPartition.class, ActorWorkload.CheckRevocations.class,
-                ActorWorkload.ProbeApiVersions.class, ActorWorkload.WireThrottleProbe.class);
+                ActorWorkload.ProbeApiVersions.class, ActorWorkload.WireThrottleProbe.class, ActorWorkload.ProtocolProbePair.class);
     }
 
     /** The Java client has no setting for a minimum interval between metadata refreshes: a plan that declares one is not performed faithfully, so it is refused and never run. */
@@ -125,12 +126,47 @@ final class ConsumerClientBinding implements OperationBinding {
                 return java.util.Optional.of("the controller-routed creation goes through the Java Admin client, which cannot decode what kfake answers a creation with: a null configuration list, a NullPointerException decoding it (#379)");
         }
         for (var operation : request.plan().operations())
+            if (operation instanceof ActorWorkload.ProtocolProbePair pair && probeCellProblem(pair).isPresent()) return probeCellProblem(pair);
+        for (var operation : request.plan().operations())
             if (operation instanceof ActorWorkload.WireThrottleProbe throttle && throttle.api() != ActorWorkload.ThrottleApi.PRODUCE)
                 return java.util.Optional.of("the consumer client performs the exact throttle probe for Produce only: the " + throttle.api() + " probe is not an operation of this application");
         for (var operation : request.plan().operations())
             if (operation instanceof ActorWorkload.WirePartitionRead read && (read.version() == 13 || read.version() == 16))
                 return java.util.Optional.of("the consumer client sends name-addressed partition reads only: a Fetch addressed by topic id (v" + read.version() + ") is not performed by this application");
         return OperationBinding.super.unsupported(request, target);
+    }
+
+    /**
+     * Why this application cannot perform a paired protocol probe cell faithfully, empty when it can. Only the cells it builds are performed: Produce v9 to v12 on the partition leader
+     * and ApiVersions v3 to v4 on a fresh connection, with a tag the request schema does not define; no other cell is approximated and none is run as another operation.
+     */
+    static java.util.Optional<String> probeCellProblem(ActorWorkload.ProtocolProbePair a) {
+        boolean built = a.api() == 0 && a.version() >= 9 && a.version() <= 12 && a.route() == ActorWorkload.ProbeRoute.LEADER
+                || a.api() == 18 && a.version() >= 3 && a.version() <= 4 && a.route() == ActorWorkload.ProbeRoute.CONNECTION_LOCAL;
+        if (!built)
+            return java.util.Optional.of("the consumer client performs the ProtocolProbePair cells Produce v9 to v12 on the leader and ApiVersions v3 to v4 on a fresh connection only: API " + a.api() + " v" + a.version()
+                    + " via " + a.route() + " is not performed, and is never run as another operation");
+        if (!tagIsUnknown(org.apache.kafka.common.protocol.ApiKeys.forId(a.api()), (short) a.version(), a.tag()))
+            return java.util.Optional.of("the ProtocolProbePair tag " + a.tag().id() + " is not carried as an unknown extension of API " + a.api() + " v" + a.version()
+                    + " by the Kafka Java client: the codec cannot carry its id or payload exactly");
+        return java.util.Optional.empty();
+    }
+
+    private static boolean tagIsUnknown(org.apache.kafka.common.protocol.ApiKeys api, short version, studio.goodlabs.kafka.kestrel.domain.kafka.UnknownBodyTag tag) {
+        try {
+            var sent = api.messageType.newRequest();
+            sent.unknownTaggedFields().add(new org.apache.kafka.common.protocol.types.RawTaggedField((int) tag.id(), tag.payload()));
+            var cache = new org.apache.kafka.common.protocol.ObjectSerializationCache();
+            var buffer = java.nio.ByteBuffer.allocate(sent.size(cache, version));
+            sent.write(new org.apache.kafka.common.protocol.ByteBufferAccessor(buffer), cache, version);
+            buffer.flip();
+            var received = api.messageType.newRequest();
+            received.read(new org.apache.kafka.common.protocol.ByteBufferAccessor(buffer), version);
+            var unknown = received.unknownTaggedFields();
+            return buffer.remaining() == 0 && unknown.size() == 1 && unknown.get(0).tag() == (int) tag.id() && java.util.Arrays.equals(unknown.get(0).data(), tag.payload());
+        } catch (RuntimeException notCarried) {
+            return false;
+        }
     }
 
     @Override public Session open(ActorWorkload plan, BootstrapEndpoints endpoints, BindingContext context) { return new Run(plan, endpoints.asBootstrapServers()); }
@@ -154,6 +190,7 @@ final class ConsumerClientBinding implements OperationBinding {
         private final Map<String, TransactionWireClient> transactions = new HashMap<>();
         private final List<ProtocolExchangeReport.Receipt> exchanges = new ArrayList<>();
         private final List<ApiVersionReport.Probe> versions = new ArrayList<>();
+        private final List<ProtocolProbeReport.Receipt> probePairs = new ArrayList<>();
 
         Run(ActorWorkload plan, String bootstrap) { this.plan = plan; this.bootstrap = bootstrap; }
 
@@ -174,6 +211,7 @@ final class ConsumerClientBinding implements OperationBinding {
             else if (inputs instanceof ActorWorkload.WireProduce produce) wireProduce(id, produce);
             else if (inputs instanceof ActorWorkload.ProbeApiVersions probe) probeApiVersions(id, probe);
             else if (inputs instanceof ActorWorkload.WireThrottleProbe probe) throttleProbe(id, probe);
+            else if (inputs instanceof ActorWorkload.ProtocolProbePair pair) protocolProbe(id, pair);
             else if (inputs instanceof ActorWorkload.WirePartitionRead read) partitionRead(id, read);
             else if (inputs instanceof ActorWorkload.CreateTopics create) createTopics(id, create);
             else if (inputs instanceof ActorWorkload.TopicAdmin admin) topicAdmin(id, admin);
@@ -528,6 +566,89 @@ final class ConsumerClientBinding implements OperationBinding {
             versions.add(new ApiVersionReport.Probe(request.actor(), id, ranges));
         }
 
+        /**
+         * The paired exact-version probe: the same operation twice, on two independent namespaces, once with an unknown flexible-version body tag. Each leg establishes its own
+         * transactional identity and group enrolment (FindCoordinator, InitProducerId, AddPartitionsToTxn, AddOffsetsToTxn) on sockets of its own, sends the measured request once on a
+         * fresh connection that has made the ordinary ApiVersions handshake (ApiVersions itself needs none), and ends the transaction. It reports what it observed on each leg.
+         */
+        private void protocolProbe(ActionId id, ActorWorkload.ProtocolProbePair pair) throws Exception {
+            // a cell this application does not build is refused, never run as another operation (the engine's admission asks first; this is the invariant when it is not asked)
+            var problem = probeCellProblem(pair);
+            if (problem.isPresent()) throw new UnsupportedOperationException(problem.get());
+            var plain = probeLeg(pair, pair.plainTopic(), false);
+            var tagged = probeLeg(pair, pair.taggedTopic(), true);
+            if (defect == Defect.REPORTS_A_WRONG_PROBE_ANSWER)
+                // the application claims that the tag changed the outcome of the measured request
+                tagged = new ProtocolProbeReport.Leg(tagged.api(), tagged.version(), tagged.topic(), tagged.topicId(), tagged.producerId(), tagged.producerEpoch(), tagged.broker(), tagged.endpoint(),
+                        tagged.tag(), tagged.requestDigest(), tagged.commitCodes(), tagged.enrolCodes(), List.of(42));
+            probePairs.add(new ProtocolProbeReport.Receipt(pair.actor(), id, plain, tagged));
+        }
+
+        private ProtocolProbeReport.Leg probeLeg(ActorWorkload.ProtocolProbePair pair, String topic, boolean tagged) throws Exception {
+            int timeout = pair.timeoutMillis();
+            var tag = tagged ? java.util.Optional.of(pair.tag()) : java.util.Optional.<studio.goodlabs.kafka.kestrel.domain.kafka.UnknownBodyTag>empty();
+            if (defect == Defect.PROBES_NOTHING) {
+                // nothing is sent: a leg that looks plausible is reported for each side
+                var digest = sha256(("assumed-" + topic).getBytes(StandardCharsets.UTF_8));
+                return new ProtocolProbeReport.Leg(pair.api(), pair.version(), topic, digest.substring(0, 32), tagged ? 1001 : 1000, 0, pair.api() == 0 ? 0 : -1, bootstrap.split(",")[0], tag, digest, List.of(0), List.of(0, 0), List.of(0));
+            }
+            try (var identity = new TransactionWireClient(topic + "-transaction", topic, ProtocolWire.open(bootstrap, timeout))) {
+                var route = identity.route(timeout);
+                if (identity.discover(timeout) != 0) throw new IOException("the transaction coordinator was not found for " + topic);
+                if (identity.init(3, 60_000, timeout) != 0) throw new IOException("no producer identity was issued for " + topic);
+                var enrol = List.of(identity.enrol(timeout), identity.addOffsets(topic + "-group", timeout));
+                org.apache.kafka.common.requests.AbstractRequest request;
+                int response;
+                String endpoint;
+                int broker;
+                if (pair.api() == 0) {
+                    try (var wire = ProtocolWire.open(route.address(), timeout)) {
+                        // a fresh connection that has made the ordinary handshake, as a client does before its first request
+                        if (wire.call(ApiVersionsResponse.class, ApiKeys.API_VERSIONS, (short) 3, new ApiVersionsRequest.Builder(), timeout).data().errorCode() != 0) throw new IOException("the handshake was refused");
+                        var records = MemoryRecords.withTransactionalRecords(org.apache.kafka.common.record.RecordBatch.CURRENT_MAGIC_VALUE, 0L, org.apache.kafka.common.compress.Compression.NONE,
+                                identity.producerId(), identity.epoch(), 0, org.apache.kafka.common.record.RecordBatch.NO_PARTITION_LEADER_EPOCH, new SimpleRecord(("probe-" + topic).getBytes(StandardCharsets.UTF_8)));
+                        var data = new ProduceRequestData().setTransactionalId(topic + "-transaction").setAcks((short) -1).setTimeoutMs(timeout);
+                        data.topicData().add(new ProduceRequestData.TopicProduceData().setName(topic).setPartitionData(List.of(new ProduceRequestData.PartitionProduceData().setIndex(0).setRecords(records))));
+                        var built = ProduceRequest.forMagic(org.apache.kafka.common.record.RecordBatch.CURRENT_MAGIC_VALUE, data).build((short) pair.version());
+                        if (tagged) built.data().unknownTaggedFields().add(new org.apache.kafka.common.protocol.types.RawTaggedField((int) pair.tag().id(), pair.tag().payload()));
+                        request = built;
+                        var answered = wire.call(ProduceResponse.class, ApiKeys.PRODUCE, (short) pair.version(), prebuilt(ApiKeys.PRODUCE, built), timeout);
+                        response = answered.data().responses().stream().filter(t -> topic.equals(t.name())).flatMap(t -> t.partitionResponses().stream()).filter(p -> p.index() == 0)
+                                .findFirst().orElseThrow(() -> new IOException("the Produce response does not name partition 0")).errorCode();
+                    }
+                    broker = route.broker();
+                    endpoint = route.address();
+                } else {
+                    try (var wire = ProtocolWire.open(bootstrap, timeout)) {
+                        var built = new ApiVersionsRequest.Builder().build((short) pair.version());
+                        if (tagged) built.data().unknownTaggedFields().add(new org.apache.kafka.common.protocol.types.RawTaggedField((int) pair.tag().id(), pair.tag().payload()));
+                        request = built;
+                        response = wire.call(ApiVersionsResponse.class, ApiKeys.API_VERSIONS, (short) pair.version(), prebuilt(ApiKeys.API_VERSIONS, built), timeout).data().errorCode();
+                    }
+                    broker = -1;
+                    endpoint = bootstrap.split(",")[0];
+                }
+                var body = request.serialize();
+                var bytes = new byte[body.remaining()];
+                body.duplicate().get(bytes);
+                var commit = List.of(identity.end(true, 0, 3, timeout));
+                return new ProtocolProbeReport.Leg(pair.api(), pair.version(), topic, route.topicId(), identity.producerId(), identity.epoch(), broker, endpoint, tag, sha256(bytes), commit, enrol, List.of(response));
+            }
+        }
+
+        /** A builder that hands the request exactly as built, with the tag the probe added, so the connection serializes it and nothing else. */
+        private <R extends org.apache.kafka.common.requests.AbstractRequest> org.apache.kafka.common.requests.AbstractRequest.Builder<R> prebuilt(ApiKeys api, R request) {
+            return new org.apache.kafka.common.requests.AbstractRequest.Builder<R>(api) {
+                @Override public R build(short version) { return request; }
+                @Override public String toString() { return "prebuilt " + api; }
+            };
+        }
+
+        private String sha256(byte[] bytes) {
+            try { return java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(bytes)); }
+            catch (java.security.NoSuchAlgorithmException impossible) { throw new IllegalStateException(impossible); }
+        }
+
         /** One exact Produce v7 on the connection to the leader: the throttle the response carried, exactly as received. */
         private void throttleProbe(ActionId id, ActorWorkload.WireThrottleProbe request) throws IOException {
             int millis;
@@ -630,6 +751,7 @@ final class ConsumerClientBinding implements OperationBinding {
             if (!reads.isEmpty()) reports.add(new ActorReadReport(reads));
             if (!exchanges.isEmpty()) reports.add(new ProtocolExchangeReport(exchanges));
             if (!versions.isEmpty()) reports.add(new ApiVersionReport(versions));
+            if (!probePairs.isEmpty()) reports.add(new ProtocolProbeReport(probePairs));
             return reports;
         }
 

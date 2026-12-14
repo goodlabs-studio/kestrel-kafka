@@ -102,7 +102,8 @@ class SuccessorQualificationTest {
             // operation-family qualification (not catalogue-recipe qualification): hand-authored experiments held in tests, claiming nothing for any recipe that also uses the family
             new Recorded(ProbeFamilyEquivalenceTest.API_VERSIONS, ProbeFamilyEquivalenceTest.HAND_AUTHORED), "the ApiVersions probe (operation family)",
             new Recorded(ProbeFamilyEquivalenceTest.THROTTLE, ProbeFamilyEquivalenceTest.HAND_AUTHORED), "the exact throttle probe (operation family)",
-            new Recorded(ProbeFamilyEquivalenceTest.THROTTLE, ProbeFamilyEquivalenceTest.HAND_AUTHORED + ", every answer observed only"), "the exact throttle probe, observed only with its receipt removed (operation family)");
+            new Recorded(ProbeFamilyEquivalenceTest.THROTTLE, ProbeFamilyEquivalenceTest.HAND_AUTHORED + ", every answer observed only"), "the exact throttle probe, observed only with its receipt removed (operation family)",
+            new Recorded(ProbeFamilyEquivalenceTest.PROBE_PAIR, ProbeFamilyEquivalenceTest.HAND_AUTHORED), "the paired protocol probe (operation family)");
 
     /** The experiments the team's order publisher performs beside the successors of the retired phase recipes (the first catalogue the equivalence fixtures were recorded for). */
     private static final List<Catalogue.Reference> PUBLISHER_BOUND = List.of(new Catalogue.Reference("produce.before-apply-disconnect-idempotent", "4"),
@@ -153,7 +154,7 @@ class SuccessorQualificationTest {
                 var name = fixture.getFileName().toString();
                 var outcome = Files.readAllLines(fixture).stream().filter(l -> l.startsWith("outcome ")).findFirst().orElseThrow();
                 if (name.contains("defective") || name.contains("unreported") || name.contains("another-offset") || name.contains("wrong-coordinator") || name.contains("accepts-every")
-                        || name.contains("begins-lazily") || name.contains("impatient") || name.contains("skips-the-poll") || name.contains("shifted-offsets") || name.contains("sends-nothing") || name.contains("wrong-range") || name.contains("wrong-throttle"))
+                        || name.contains("begins-lazily") || name.contains("impatient") || name.contains("skips-the-poll") || name.contains("shifted-offsets") || name.contains("sends-nothing") || name.contains("wrong-range") || name.contains("wrong-throttle") || name.contains("wrong-outcome"))
                     assertThat(outcome).as("the run of a defective consumer, %s, is never a pass", name).isNotEqualTo("outcome PASSED");
             }
         }

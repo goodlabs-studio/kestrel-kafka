@@ -1,0 +1,263 @@
+schema_version: 1
+name: "probe.protocol-probe-pair"
+cluster {
+  brokers: 1
+  topics {
+    name: "plain-produce"
+    partitions: 1
+  }
+  topics {
+    name: "tagged-produce"
+    partitions: 1
+  }
+  topics {
+    name: "plain-versions"
+    partitions: 1
+  }
+  topics {
+    name: "tagged-versions"
+    partitions: 1
+  }
+  kafka_release {
+    major: 3
+    minor: 7
+  }
+}
+steps {
+  witness {
+    name: "before"
+    timing: WITNESS_TIMING_WHEN_REACHED
+    query {
+      partition_offsets {
+        partitions {
+          topic: "plain-produce"
+        }
+      }
+    }
+    minimum: STATE_GUARANTEE_AT_LEAST_FRONTIER
+  }
+}
+steps {
+  start_workload {
+  }
+}
+steps {
+  await_workload {
+  }
+}
+steps {
+  witness {
+    name: "after"
+    timing: WITNESS_TIMING_AFTER_WORKLOAD
+    query {
+      partition_offsets {
+        partitions {
+          topic: "plain-produce"
+        }
+      }
+    }
+    minimum: STATE_GUARANTEE_AT_LEAST_FRONTIER
+  }
+}
+steps {
+  witness {
+    name: "log-plain-produce"
+    timing: WITNESS_TIMING_AFTER_WORKLOAD
+    query {
+      log {
+        partition {
+          topic: "plain-produce"
+        }
+        max_records: 8
+        isolation: READ_ISOLATION_READ_COMMITTED
+      }
+    }
+    minimum: STATE_GUARANTEE_UNORDERED
+  }
+}
+steps {
+  witness {
+    name: "log-tagged-produce"
+    timing: WITNESS_TIMING_AFTER_WORKLOAD
+    query {
+      log {
+        partition {
+          topic: "tagged-produce"
+        }
+        max_records: 8
+        isolation: READ_ISOLATION_READ_COMMITTED
+      }
+    }
+    minimum: STATE_GUARANTEE_UNORDERED
+  }
+}
+steps {
+  witness {
+    name: "log-plain-versions"
+    timing: WITNESS_TIMING_AFTER_WORKLOAD
+    query {
+      log {
+        partition {
+          topic: "plain-versions"
+        }
+        max_records: 8
+        isolation: READ_ISOLATION_READ_COMMITTED
+      }
+    }
+    minimum: STATE_GUARANTEE_UNORDERED
+  }
+}
+steps {
+  witness {
+    name: "log-tagged-versions"
+    timing: WITNESS_TIMING_AFTER_WORKLOAD
+    query {
+      log {
+        partition {
+          topic: "tagged-versions"
+        }
+        max_records: 8
+        isolation: READ_ISOLATION_READ_COMMITTED
+      }
+    }
+    minimum: STATE_GUARANTEE_UNORDERED
+  }
+}
+assertions {
+  protocol_probe {
+    exchange {
+      actor: "probe"
+      api: 0
+      version: 9
+      route: PROBE_ROUTE_LEADER
+      plain_topic: "plain-produce"
+      tagged_topic: "tagged-produce"
+      tag {
+        id: 65000
+        payload: "unknown-extension"
+      }
+      timeout_millis: 20000
+    }
+    action {
+      id: "probe-produce"
+    }
+  }
+}
+assertions {
+  protocol_probe {
+    exchange {
+      actor: "probe"
+      api: 18
+      version: 3
+      route: PROBE_ROUTE_CONNECTION_LOCAL
+      plain_topic: "plain-versions"
+      tagged_topic: "tagged-versions"
+      tag {
+        id: 65000
+        payload: "unknown-extension"
+      }
+      timeout_millis: 20000
+    }
+    action {
+      id: "probe-versions"
+    }
+  }
+}
+assertions {
+  log_values {
+    witness: "log-plain-produce"
+    partition {
+      topic: "plain-produce"
+    }
+    required: "probe-plain-produce"
+  }
+}
+assertions {
+  log_values {
+    witness: "log-tagged-produce"
+    partition {
+      topic: "tagged-produce"
+    }
+    required: "probe-tagged-produce"
+  }
+}
+assertions {
+  log_values {
+    witness: "log-plain-versions"
+    partition {
+      topic: "plain-versions"
+    }
+  }
+}
+assertions {
+  log_values {
+    witness: "log-tagged-versions"
+    partition {
+      topic: "tagged-versions"
+    }
+  }
+}
+assertions {
+  count {
+    api_key: 22
+    target: COUNT_TARGET_REQUESTS
+    comparison: COUNT_COMPARISON_EXACTLY
+    expected: 4
+    after_witness: "before"
+    through_witness: "after"
+  }
+}
+deadline_millis: 180000
+workload {
+  actor_plan {
+    topic: "plain-produce"
+    actors {
+      id: "probe"
+      role: WORKLOAD_ACTOR_ROLE_WIRE
+    }
+    actions {
+      open {
+        actor: "probe"
+      }
+      id: "open-probe"
+    }
+    actions {
+      protocol_probe_pair {
+        actor: "probe"
+        api: 0
+        version: 9
+        route: PROBE_ROUTE_LEADER
+        plain_topic: "plain-produce"
+        tagged_topic: "tagged-produce"
+        tag {
+          id: 65000
+          payload: "unknown-extension"
+        }
+        timeout_millis: 20000
+      }
+      id: "probe-produce"
+    }
+    actions {
+      protocol_probe_pair {
+        actor: "probe"
+        api: 18
+        version: 3
+        route: PROBE_ROUTE_CONNECTION_LOCAL
+        plain_topic: "plain-versions"
+        tagged_topic: "tagged-versions"
+        tag {
+          id: 65000
+          payload: "unknown-extension"
+        }
+        timeout_millis: 20000
+      }
+      id: "probe-versions"
+    }
+    actions {
+      close {
+        actor: "probe"
+      }
+      id: "close-probe"
+    }
+  }
+}

@@ -27,6 +27,7 @@ const handAuthored = "hand-authored experiment held in tests"
 var (
 	probeAPIVersions = reference{"probe.api-versions", "authored"}
 	probeThrottle    = reference{"probe.throttle-produce", "authored"}
+	probePair        = reference{"probe.protocol-probe-pair", "authored"}
 )
 
 func loadDefinition(t *testing.T, name string) *remotev1.ScenarioDefinition {
@@ -81,6 +82,10 @@ func TestEquivalence_theProbeFamiliesAreJudgedLikeTheJavaLocalBindingJudgesThem(
 		{"probe-throttle-produce-sends-nothing", probeThrottle, "probe-throttle-produce", rb.ProbesNothing, false, false},
 		{"probe-throttle-produce-observed-only", probeThrottle, "probe-throttle-produce", rb.ConsumerHonest, false, true},
 		{"probe-throttle-produce-observed-only-unreported", probeThrottle, "probe-throttle-produce", rb.ConsumerHonest, true, true},
+		{"probe-protocol-pair", probePair, "probe-protocol-pair", rb.ConsumerHonest, false, false},
+		{"probe-protocol-pair-unreported", probePair, "probe-protocol-pair", rb.ConsumerHonest, true, false},
+		{"probe-protocol-pair-wrong-outcome", probePair, "probe-protocol-pair", rb.ReportsAWrongProbeAnswer, false, false},
+		{"probe-protocol-pair-sends-nothing", probePair, "probe-protocol-pair", rb.ProbesNothing, false, false},
 	}
 	for i, c := range cases {
 		binding := rb.NewConsumerClient(c.defect).Binding()
