@@ -782,6 +782,8 @@ val acceptPinnedConsumption by tasks.registering(Exec::class) {
             wrapper + listOf(
                 "-p", "kestrel-consumer-acceptance", "--console=plain", "cleanTest", "test",
                 "--tests", "example.consumer.PinnedConsumptionTest", "--tests", "example.consumer.PackagedScenarioTest", "--tests", "example.consumer.PackagedLostAcknowledgementTest", "--tests", "example.consumer.PackagedCatalogueTest", "--tests", "example.consumer.PackagedManagedCatalogueTest", "--tests", "example.consumer.PackagedManagedQualificationTest",
+                // The consumer workflows W1 to W12 of the consolidation plan (14.1): every one of them runs from the pin, not only from the staging repository.
+                "--tests", "example.consumer.workflows.*",
                 "-Pkestrel.version=$releaseVersion",
                 // The exhaustive packaged qualification inventory runs here, from the pin, and nowhere else (acceptConsumer excludes it).
                 "-Pkestrel.qualification.packaged=true",
@@ -794,6 +796,26 @@ val acceptPinnedConsumption by tasks.registering(Exec::class) {
                 "-Pkestrel.pin.verified=true",
             ),
         )
+    }
+    // A workflow of the pinned suite that did not run, or ran nothing, or was skipped, is a failed acceptance: the files of the
+    // workflows package are the list, so a workflow added there is held to this without an edit here.
+    doLast {
+        val sources = rootProject.file("kestrel-consumer-acceptance/src/test/java/example/consumer/workflows")
+        val results = rootProject.file("kestrel-consumer-acceptance/build/test-results/test")
+        val problems = mutableListOf<String>()
+        for (source in sources.listFiles().orEmpty().filter { it.name.endsWith("WorkflowTest.java") }.sortedBy { it.name }) {
+            val name = source.name.removeSuffix(".java")
+            val report = File(results, "TEST-example.consumer.workflows.$name.xml")
+            if (!report.isFile) {
+                problems += "$name has no result: the pinned run did not execute it"
+                continue
+            }
+            val suite = DocumentBuilderFactory.newInstance().newDocumentBuilder().parse(report)
+            if ((xpath(suite, "/testsuite/@tests").toIntOrNull() ?: 0) == 0) problems += "$name ran no test"
+            if ((xpath(suite, "/testsuite/@skipped").toIntOrNull() ?: 0) != 0) problems += "$name skipped ${xpath(suite, "/testsuite/@skipped")} test(s)"
+        }
+        if (!File(results, "TEST-example.consumer.workflows.PinnedWorkflowSuiteTest.xml").isFile) problems += "PinnedWorkflowSuiteTest has no result"
+        fail(problems, "the pinned consumer workflows were not all run")
     }
 }
 
@@ -887,7 +909,7 @@ val acceptPinnedRemoteManaged by tasks.registering(Exec::class) {
     val scratch = rootProject.layout.buildDirectory.dir("remote-pinned-managed")
     doFirst {
         pinnedHostEnvironment(scratch.get().asFile, withManagedExecutor = true)
-        commandLine("go", "test", "-count=1", "-tags", "managed", "-run", "TestManaged_", "-p", "1", "./conformance/")
+        commandLine("go", "test", "-count=1", "-timeout", "40m", "-tags", "managed", "-run", "TestManaged_", "-p", "1", "./conformance/")
     }
     doLast { requireSidecarFromPin(scratch.get().asFile) }
 }

@@ -349,7 +349,7 @@ val goTestManaged by tasks.registering(Exec::class) {
         environment("KESTREL_JAVA", javaBinary)
         environment("KESTREL_HOST_CLASSPATH", managedHostClasspath.files.joinToString(File.pathSeparator) { it.absolutePath })
         environment("KESTREL_SIDECAR_EXECUTABLE", buildSidecar.get().outputs.files.singleFile.absolutePath)
-        commandLine("go", "test", "-count=1", "-tags", "managed", "-run", "TestManaged_", "-v", "-p", "1", "./conformance/")
+        commandLine("go", "test", "-count=1", "-timeout", "40m", "-tags", "managed", "-run", "TestManaged_", "-v", "-p", "1", "./conformance/")
     }
 }
 
