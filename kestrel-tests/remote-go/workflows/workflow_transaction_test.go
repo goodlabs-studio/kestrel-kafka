@@ -8,6 +8,7 @@ package workflows
 import (
 	"testing"
 
+	bs "github.com/goodlabs-studio/kestrel-kafka/kestrel-tests/remote-go/bindingsession"
 	rb "github.com/goodlabs-studio/kestrel-kafka/kestrel-tests/remote-go/reference-binding"
 	"github.com/goodlabs-studio/kestrel-kafka/kestrel-tests/remote-go/remotev1"
 )
@@ -27,7 +28,7 @@ func TestWorkflowBind_ALedgerPerformsTheTransactionRecipeAndReportsTheTransition
 		t.Fatalf("the registered transaction operations perform the plan: %v", pre)
 	}
 	run := s.createBound(t, "bind-transaction", d, declaration)
-	ended := s.serve(s.scenarios, run, binding, rb.NewJournal())
+	ended := s.serve(s.scenarios, run, binding, bs.NewJournal())
 	result, _ := s.finish(t, run.ID)
 	if !passed(result) {
 		t.Fatalf("a ledger that commits what it is told to commit and aborts what it is told to abort passes on the broker's own evidence: %v", result.GetOutcome())
@@ -43,7 +44,7 @@ func TestWorkflowBind_ALedgerThatBeginsItsTransactionWithoutSayingSoIsInvalidAnd
 	declaration := binding.Declaration("ledger-writer", "1.0.0")
 	d := s.instantiate(t, transactionRecipe)
 	run := s.createBound(t, "bind-transaction-lazy", d, declaration)
-	_ = s.serve(s.scenarios, run, binding, rb.NewJournal())
+	_ = s.serve(s.scenarios, run, binding, bs.NewJournal())
 	result, _ := s.finish(t, run.ID)
 	if passed(result) {
 		t.Fatalf("a begin that was performed and never reported is a skipped operation, never a pass: %v", result.GetOutcome())

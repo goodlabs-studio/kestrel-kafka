@@ -19,6 +19,7 @@ import (
 	"github.com/twmb/franz-go/pkg/kgo"
 	"github.com/twmb/franz-go/pkg/kmsg"
 
+	bs "github.com/goodlabs-studio/kestrel-kafka/kestrel-tests/remote-go/bindingsession"
 	"github.com/goodlabs-studio/kestrel-kafka/kestrel-tests/remote-go/remotev1"
 )
 
@@ -76,7 +77,7 @@ func NewConsumerClient(defect ConsumerDefect) *ConsumerClient {
 }
 
 // Binding registers the publisher's operations and the consumer's.
-func (c *ConsumerClient) Binding() *Binding {
+func (c *ConsumerClient) Binding() *bs.Binding {
 	binding := c.publisher.Binding()
 	binding.Product = c
 	binding.Operations["open"] = c.open
@@ -103,7 +104,7 @@ func (c *ConsumerClient) Binding() *Binding {
 }
 
 // Open remembers where the cluster is.
-func (c *ConsumerClient) Open(ctx context.Context, opened Opened) error {
+func (c *ConsumerClient) Open(ctx context.Context, opened bs.Opened) error {
 	c.releaseClients()
 	return c.publisher.Open(ctx, opened)
 }
@@ -139,7 +140,7 @@ func (c *ConsumerClient) releaseClients() {
 	}
 }
 
-func (c *ConsumerClient) open(ctx context.Context, call *Call) (*remotev1.ActorCompletionReport, error) {
+func (c *ConsumerClient) open(ctx context.Context, call *bs.Call) (*remotev1.ActorCompletionReport, error) {
 	actor := call.Action.GetOpen().GetActor()
 	switch call.Opened.Role(actor) {
 	case remotev1.WorkloadActorRole_WORKLOAD_ACTOR_ROLE_CONSUMER:
@@ -180,7 +181,7 @@ func (c *ConsumerClient) open(ctx context.Context, call *Call) (*remotev1.ActorC
 	}
 }
 
-func (c *ConsumerClient) close(ctx context.Context, call *Call) (*remotev1.ActorCompletionReport, error) {
+func (c *ConsumerClient) close(ctx context.Context, call *bs.Call) (*remotev1.ActorCompletionReport, error) {
 	actor := call.Action.GetClose().GetActor()
 	c.mu.Lock()
 	if client, ok := c.consumers[actor]; ok {
@@ -204,7 +205,7 @@ func (c *ConsumerClient) close(ctx context.Context, call *Call) (*remotev1.Actor
 	return c.publisher.closePublisher(ctx, call)
 }
 
-func (c *ConsumerClient) openDirect(_ context.Context, call *Call) (*remotev1.ActorCompletionReport, error) {
+func (c *ConsumerClient) openDirect(_ context.Context, call *bs.Call) (*remotev1.ActorCompletionReport, error) {
 	action := call.Action.GetOpenDirectConsumer()
 	partitions := map[int32]kgo.Offset{}
 	for _, p := range action.GetPartitions() {
@@ -262,7 +263,7 @@ func kafkaCode(err error) (int32, bool) {
 }
 
 // pollRecords polls until the request's stop condition (a number of records, or an error) or its deadline and reports what it received and the errors it raised.
-func (c *ConsumerClient) pollRecords(ctx context.Context, call *Call) (*remotev1.ActorCompletionReport, error) {
+func (c *ConsumerClient) pollRecords(ctx context.Context, call *bs.Call) (*remotev1.ActorCompletionReport, error) {
 	action := call.Action.GetPollRecords()
 	client, err := c.consumerOf(action.GetActor())
 	if err != nil {
@@ -306,7 +307,7 @@ func (c *ConsumerClient) pollRecords(ctx context.Context, call *Call) (*remotev1
 }
 
 // awaitValues polls until every value has been received or the deadline passes, and reports every value the member has received so far and the errors it saw.
-func (c *ConsumerClient) awaitValues(ctx context.Context, call *Call) (*remotev1.ActorCompletionReport, error) {
+func (c *ConsumerClient) awaitValues(ctx context.Context, call *bs.Call) (*remotev1.ActorCompletionReport, error) {
 	action := call.Action.GetAwaitValues()
 	member, err := c.memberOf(action.GetActor())
 	if err != nil {
@@ -351,7 +352,7 @@ func (c *ConsumerClient) hasAll(actor string, values []string) bool {
 }
 
 // commitConsumed commits the position of everything the member has consumed, and reports that it did.
-func (c *ConsumerClient) commitConsumed(ctx context.Context, call *Call) (*remotev1.ActorCompletionReport, error) {
+func (c *ConsumerClient) commitConsumed(ctx context.Context, call *bs.Call) (*remotev1.ActorCompletionReport, error) {
 	action := call.Action.GetCommitConsumed()
 	member, err := c.memberOf(action.GetActor())
 	if err != nil {
@@ -377,7 +378,7 @@ func (c *ConsumerClient) wireOfActor(actor string) (*groupWire, error) {
 }
 
 // wireConnect moves the connection of a wire actor to the broker that leads the partition: Metadata asked on any broker, then the leader's own address.
-func (c *ConsumerClient) wireConnect(_ context.Context, call *Call) (*remotev1.ActorCompletionReport, error) {
+func (c *ConsumerClient) wireConnect(_ context.Context, call *bs.Call) (*remotev1.ActorCompletionReport, error) {
 	action := call.Action.GetWireConnect()
 	w, err := c.wireOfActor(action.GetActor())
 	if err != nil {
@@ -424,7 +425,7 @@ func (c *ConsumerClient) wireConnect(_ context.Context, call *Call) (*remotev1.A
 }
 
 // wireListOffset sends one ListOffsets request at the version it was handed and reports the error the broker answered and the offset it gave.
-func (c *ConsumerClient) wireListOffset(_ context.Context, call *Call) (*remotev1.ActorCompletionReport, error) {
+func (c *ConsumerClient) wireListOffset(_ context.Context, call *bs.Call) (*remotev1.ActorCompletionReport, error) {
 	action := call.Action.GetWireListOffset()
 	w, err := c.wireOfActor(action.GetActor())
 	if err != nil {
@@ -468,7 +469,7 @@ func (c *ConsumerClient) wireListOffset(_ context.Context, call *Call) (*remotev
 
 // wireProduce sends one Produce request at the version it was handed, with one record, on the connection to the leader of the partition, and reports the error the
 // broker answered for the partition.
-func (c *ConsumerClient) wireProduce(_ context.Context, call *Call) (*remotev1.ActorCompletionReport, error) {
+func (c *ConsumerClient) wireProduce(_ context.Context, call *bs.Call) (*remotev1.ActorCompletionReport, error) {
 	action := call.Action.GetWireProduce()
 	w, err := c.wireOfActor(action.GetActor())
 	if err != nil {
@@ -504,7 +505,7 @@ func (c *ConsumerClient) wireProduce(_ context.Context, call *Call) (*remotev1.A
 
 // wirePartitionRead sends one name-addressed partition read at the version and leader epoch it was handed: a Fetch from offset zero, or a ListOffsets for the latest
 // offset. The error the broker answered for the partition is the whole observation; an epoch the version has no field for is refused, never sent without it.
-func (c *ConsumerClient) wirePartitionRead(_ context.Context, call *Call) (*remotev1.ActorCompletionReport, error) {
+func (c *ConsumerClient) wirePartitionRead(_ context.Context, call *bs.Call) (*remotev1.ActorCompletionReport, error) {
 	action := call.Action.GetWirePartitionRead()
 	w, err := c.wireOfActor(action.GetActor())
 	if err != nil {

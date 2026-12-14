@@ -3,19 +3,21 @@
 // SPDX-License-Identifier: Apache-2.0
 // -- END LICENSE HEADER --------------------------------------
 
-// Package referencebinding is a REFERENCE for a consumer that binds its own implementation to a reusable experiment without reproducing the
-// experiment (consolidation design 8.9, #525 S7b). It is test code on the generated bindings alone: not a Go SDK, with no published API.
+// Package bindingsession is the reusable session machinery of a consumer that binds its own implementation to a reusable experiment (consolidation
+// design 8.8.1 and 8.9, #525 S7b and S11): the transport duties of the host-driven binding session, and nothing of any product. It is on the generated
+// bindings alone, travels in the pinned distribution as the Go module of its own, version-aligned with the host that serves it, and is not a Go SDK: it
+// has no published API and no promise beyond the protocol it implements.
 //
-// KESTREL owns the experiment: its sequence, its synchronization, its faults and its verdict. This package is what a consumer owns: it
-// registers the operations it can perform, is handed ONE invocation at a time (the inputs of an operation, never what is expected of it),
-// performs it with its own client and answers with what it ACTUALLY observed. It never sees a recipe, a catalogue id, a checkpoint list, a next
-// action or an expectation, and it does not decide a verdict.
+// KESTREL owns the experiment: its sequence, its synchronization, its faults and its verdict. A consumer owns its operations: it registers them, is
+// handed ONE invocation at a time (the inputs of an operation, never what is expected of it), performs it with its own client and answers with what it
+// ACTUALLY observed. This package never sees a recipe, a catalogue id, a checkpoint list, a next action or an expectation, and it does not decide a verdict.
 //
-// What it does correctly, and is the point of keeping it whole: it journals each delivery BEFORE it acknowledges it and acknowledges it BEFORE it
-// acts; it never performs an operation twice because a delivery was repeated (it reports what it did); it answers pings while an operation runs;
-// on a lost stream it reattaches at a higher epoch and says, from its own journal, where it stands (and says UNKNOWN when it is a fresh process
-// and holds no journal); on Cancel it aborts what is in flight and releases its clients; on Finish it releases them and says so.
-package referencebinding
+// What it does for every consumer, and is the point of keeping it whole: it journals each delivery BEFORE it acknowledges it and acknowledges it BEFORE
+// the consumer acts; it never performs an operation twice because a delivery was repeated (it reports what was done); it answers pings while an operation
+// runs; on a lost stream it reattaches at a higher epoch and says, from its journal, where it stands (and says UNKNOWN when it is a fresh process and
+// holds no journal); a session of a higher epoch fences it; on Cancel it aborts what is in flight and releases the consumer's clients; on Finish it releases
+// them and says so.
+package bindingsession
 
 import (
 	"context"

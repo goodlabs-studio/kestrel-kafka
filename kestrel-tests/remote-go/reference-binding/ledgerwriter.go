@@ -13,6 +13,7 @@ import (
 
 	"github.com/twmb/franz-go/pkg/kgo"
 
+	bs "github.com/goodlabs-studio/kestrel-kafka/kestrel-tests/remote-go/bindingsession"
 	"github.com/goodlabs-studio/kestrel-kafka/kestrel-tests/remote-go/remotev1"
 )
 
@@ -43,17 +44,17 @@ func (l *LedgerWriter) BeginsLazily() *LedgerWriter {
 }
 
 // Binding registers what the ledger can perform.
-func (l *LedgerWriter) Binding() *Binding {
-	return &Binding{
+func (l *LedgerWriter) Binding() *bs.Binding {
+	return &bs.Binding{
 		Product: l,
-		Operations: map[string]Operation{
+		Operations: map[string]bs.Operation{
 			"open": l.open, "close": l.closeLedger, "begin_transaction": l.begin, "produce": l.produce, "end_transaction": l.end, "readback": l.readback,
 		},
 	}
 }
 
 // Open has nothing to remember: a ledger is opened when an action asks for one.
-func (l *LedgerWriter) Open(context.Context, Opened) error { return nil }
+func (l *LedgerWriter) Open(context.Context, bs.Opened) error { return nil }
 
 // Release closes every client the ledger opened.
 func (l *LedgerWriter) Release(context.Context) error {
@@ -76,7 +77,7 @@ func (l *LedgerWriter) ledgerOf(actor string) (*ledger, error) {
 	return held, nil
 }
 
-func (l *LedgerWriter) open(_ context.Context, call *Call) (*remotev1.ActorCompletionReport, error) {
+func (l *LedgerWriter) open(_ context.Context, call *bs.Call) (*remotev1.ActorCompletionReport, error) {
 	actor := call.Action.GetOpen().GetActor()
 	client, err := kgo.NewClient(kgo.SeedBrokers(call.Opened.BootstrapServers...), kgo.ClientID(call.Opened.ClientIDPrefix+"."+actor),
 		kgo.TransactionalID(call.Opened.ClientIDPrefix+"."+actor+".ledger"), kgo.RecordPartitioner(kgo.ManualPartitioner()),
@@ -93,7 +94,7 @@ func (l *LedgerWriter) open(_ context.Context, call *Call) (*remotev1.ActorCompl
 	return nil, nil
 }
 
-func (l *LedgerWriter) closeLedger(_ context.Context, call *Call) (*remotev1.ActorCompletionReport, error) {
+func (l *LedgerWriter) closeLedger(_ context.Context, call *bs.Call) (*remotev1.ActorCompletionReport, error) {
 	actor := call.Action.GetClose().GetActor()
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -113,13 +114,13 @@ func heldIdentity(ctx context.Context, client *kgo.Client) *remotev1.ActorHeldId
 	return &remotev1.ActorHeldIdentity{ProducerId: producer, Epoch: uint32(epoch)}
 }
 
-func ledgerReceipt(call *Call, operation *remotev1.ActorClientOperationReceipt) *remotev1.ActorCompletionReport {
+func ledgerReceipt(call *bs.Call, operation *remotev1.ActorClientOperationReceipt) *remotev1.ActorCompletionReport {
 	operation.Action = call.Ref
 	return &remotev1.ActorCompletionReport{OperationReceipts: []*remotev1.ActorClientOperationReceipt{operation}}
 }
 
 // begin opens a transaction and reports whether it began and the identity the client then held.
-func (l *LedgerWriter) begin(ctx context.Context, call *Call) (*remotev1.ActorCompletionReport, error) {
+func (l *LedgerWriter) begin(ctx context.Context, call *bs.Call) (*remotev1.ActorCompletionReport, error) {
 	actor := call.Action.GetBeginTransaction().GetActor()
 	held, err := l.ledgerOf(actor)
 	if err != nil {
@@ -139,7 +140,7 @@ func (l *LedgerWriter) begin(ctx context.Context, call *Call) (*remotev1.ActorCo
 }
 
 // produce writes each record inside the open transaction and reports what the client saw for it.
-func (l *LedgerWriter) produce(ctx context.Context, call *Call) (*remotev1.ActorCompletionReport, error) {
+func (l *LedgerWriter) produce(ctx context.Context, call *bs.Call) (*remotev1.ActorCompletionReport, error) {
 	action := call.Action.GetProduce()
 	held, err := l.ledgerOf(action.GetActor())
 	if err != nil {
@@ -167,7 +168,7 @@ func (l *LedgerWriter) produce(ctx context.Context, call *Call) (*remotev1.Actor
 }
 
 // end commits or aborts the transaction as the action says and reports the resolution it performed, the identity it then held and the error it saw.
-func (l *LedgerWriter) end(ctx context.Context, call *Call) (*remotev1.ActorCompletionReport, error) {
+func (l *LedgerWriter) end(ctx context.Context, call *bs.Call) (*remotev1.ActorCompletionReport, error) {
 	action := call.Action.GetEndTransaction()
 	held, err := l.ledgerOf(action.GetActor())
 	if err != nil {
@@ -191,6 +192,6 @@ func (l *LedgerWriter) end(ctx context.Context, call *Call) (*remotev1.ActorComp
 }
 
 // readback reads what the ledger's own consumer receives, under the isolation it was asked to read at.
-func (l *LedgerWriter) readback(ctx context.Context, call *Call) (*remotev1.ActorCompletionReport, error) {
+func (l *LedgerWriter) readback(ctx context.Context, call *bs.Call) (*remotev1.ActorCompletionReport, error) {
 	return readTopic(ctx, call)
 }
