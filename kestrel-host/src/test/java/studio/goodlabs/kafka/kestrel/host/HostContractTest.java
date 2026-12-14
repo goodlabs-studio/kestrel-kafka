@@ -11518,6 +11518,77 @@ class HostContractTest {
         assertThat(run.apply(invoke -> invoke.getRequest().hasProbeApiVersions() ? null : observed.apply(invoke, null)).getOutcome().getKind()).isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_INVALID);
     }
 
+    /** One exact throttle probe on a retained wire route: Produce v7 sends a record, Fetch v12 and Metadata v12 send none. */
+    private static RemoteProto.ActorWireThrottleProbe.Builder throttleProbe(RemoteProto.ThrottleApi api, int version, String value) {
+        return RemoteProto.ActorWireThrottleProbe.newBuilder().setActor("probe").setApi(api).setPartition(0).setVersion(version).setValue(value).setTimeoutMillis(30000);
+    }
+
+    private static RemoteProto.ActorWorkload.Builder throttleProbePlan(RemoteProto.ActorWireThrottleProbe.Builder probe) {
+        return RemoteProto.ActorWorkload.newBuilder().setTopic("t")
+                .addActors(RemoteProto.WorkloadActor.newBuilder().setId("probe").setRole(RemoteProto.WorkloadActorRole.WORKLOAD_ACTOR_ROLE_WIRE))
+                .addActions(RemoteProto.ActorAction.newBuilder().setId("#1").setOpen(RemoteProto.ActorRef.newBuilder().setActor("probe")))
+                .addActions(RemoteProto.ActorAction.newBuilder().setId("#2").setWireConnect(RemoteProto.ActorWireConnect.newBuilder().setActor("probe").setPartition(0).setTimeoutMillis(30000)))
+                .addActions(RemoteProto.ActorAction.newBuilder().setId("#3").setWireThrottleProbe(probe))
+                .addActions(RemoteProto.ActorAction.newBuilder().setId("#4").setClose(RemoteProto.ActorRef.newBuilder().setActor("probe")));
+    }
+
+    /**
+     * #525, S24a: the exact throttle probe is stated at one version per API (Produce v7, Fetch v12, Metadata v12), and the receipt of each is judged from the throttle the response
+     * carried. A definition at another version, or one that gives Fetch or Metadata a record to send, is refused before any run; at the exact versions the receipt that states the
+     * throttle stated passes, another throttle is FAILED, a receipt for another action and none at all are INVALID.
+     */
+    @Test
+    void c303_theExactThrottleProbeIsOneVersionPerApiAndItsReceiptIsJudgedFromTheThrottleTheResponseCarried() {
+        var apis = java.util.Map.of(RemoteProto.ThrottleApi.THROTTLE_API_PRODUCE, 7, RemoteProto.ThrottleApi.THROTTLE_API_FETCH, 12, RemoteProto.ThrottleApi.THROTTLE_API_METADATA, 12);
+        var answered = RemoteProto.ScenarioAssertion.newBuilder().setActionAnswer(RemoteProto.ActionAnswerAssertion.newBuilder().addAnswers(RemoteProto.ActionAnswer.newBuilder()
+                .setAction(ordinalRef(3)).setThrottle(RemoteProto.ThrottleAnswer.newBuilder().setMillis(1234)))).build();
+        java.util.function.BiFunction<String, RemoteProto.ActorWireThrottleProbe.Builder, RemoteProto.ScenarioDefinition> defined = (name, probe) ->
+                definition(name).addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep()).setWorkload(RemoteProto.WorkloadContract.newBuilder().setActorPlan(throttleProbePlan(probe))).addAssertions(answered).build();
+        for (var api : apis.entrySet()) {
+            String value = api.getKey() == RemoteProto.ThrottleApi.THROTTLE_API_PRODUCE ? "v" : "";
+            var valid = RemoteProto.ValidateScenarioRequest.newBuilder().setDefinition(defined.apply("c303-valid", throttleProbe(api.getKey(), api.getValue(), value))).addAllRequiredFeatures(hostFeatures()).build();
+            principal.scenarios.validateScenario(valid);
+            for (int wrong : new int[] {api.getValue() - 1, api.getValue() + 1, 19 - api.getValue()}) {
+                var refused = RemoteProto.ValidateScenarioRequest.newBuilder().setDefinition(defined.apply("c303-version", throttleProbe(api.getKey(), wrong, value))).addAllRequiredFeatures(hostFeatures()).build();
+                assertThat(refusedWith(() -> principal.scenarios.validateScenario(refused))).as("%s at version %d", api.getKey(), wrong).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+            }
+            if (api.getKey() != RemoteProto.ThrottleApi.THROTTLE_API_PRODUCE) {
+                var record = RemoteProto.ValidateScenarioRequest.newBuilder().setDefinition(defined.apply("c303-record", throttleProbe(api.getKey(), api.getValue(), "a record"))).addAllRequiredFeatures(hostFeatures()).build();
+                assertThat(refusedWith(() -> principal.scenarios.validateScenario(record))).as("%s sends no record", api.getKey()).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+            }
+        }
+        var declaration = RemoteProto.BindingDeclaration.newBuilder().addOperations("open").addOperations("wire_connect").addOperations("wire_throttle_probe").addOperations("close")
+                .setImplementationName("throttle-probe").setImplementationVersion("1.0.0");
+        for (var api : List.of(RemoteProto.ThrottleApi.THROTTLE_API_FETCH, RemoteProto.ThrottleApi.THROTTLE_API_METADATA)) {
+            var definition = defined.apply("c303-run", throttleProbe(api, 12, ""));
+            java.util.function.Function<java.util.function.Function<RemoteProto.BindingInvoke, RemoteProto.ActorCompletionReport>, RemoteProto.Run> run = observe -> {
+                String id = createBound("throttle-" + java.util.UUID.randomUUID(), definition, declaration);
+                serve(attach(id, 1, "process-1"), new java.util.HashMap<>(), observe);
+                return awaitTerminal(id);
+            };
+            // millis and receiptFor: the throttle the response carried and the action the receipt answers (null is the invoked action itself)
+            java.util.function.BiFunction<Integer, Integer, java.util.function.Function<RemoteProto.BindingInvoke, RemoteProto.ActorCompletionReport>> receipt = (millis, receiptFor) -> invoke -> {
+                if (!invoke.getRequest().hasWireThrottleProbe()) return null;
+                var named = receiptFor == null ? invoke.getAction() : ordinalRef(receiptFor);
+                return RemoteProto.ActorCompletionReport.newBuilder().addActors(RemoteProto.ActorObservation.newBuilder().setActor("probe")
+                        .addThrottleProbes(RemoteProto.ActorThrottleObservation.newBuilder().setAction(named).setMillis(millis))).build();
+            };
+            var handed = new ArrayList<RemoteProto.BindingInvoke>();
+            var passed = run.apply(invoke -> { handed.add(invoke); return receipt.apply(1234, null).apply(invoke); });
+            assertThat(RUNS.isRunPass(passed)).as("%s: %s", api, passed).isTrue();
+            var request = handed.stream().filter(i -> i.getRequest().hasWireThrottleProbe()).findFirst().orElseThrow().getRequest().getWireThrottleProbe();
+            assertThat(request.getApi()).isEqualTo(api);
+            assertThat(request.getVersion()).isEqualTo(12);
+            assertThat(RemoteProto.ActorWireThrottleProbe.getDescriptor().getFields()).extracting(com.google.protobuf.Descriptors.FieldDescriptor::getName)
+                    .as("the request holds no throttle it must answer").doesNotContain("expected_millis", "millis");
+            // another throttle than the one the definition states is a failed claim, never invalid and never a pass
+            assertThat(run.apply(receipt.apply(0, null)).getOutcome().getKind()).as(api.toString()).isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_FAILED);
+            // a receipt that answers another action is misattributed, and none at all is a probe that was skipped: both are Invalid
+            assertThat(run.apply(receipt.apply(1234, 2)).getOutcome().getKind()).as(api.toString()).isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_INVALID);
+            assertThat(run.apply(invoke -> null).getOutcome().getKind()).as(api.toString()).isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_INVALID);
+        }
+    }
+
     @Test
     void c276_aRemoteBindingIsToldTheConfigurationOfTheActorsItPerformsForAsInputsAndNeverWhatTheExperimentExpects() {
         var declaration = RemoteProto.BindingDeclaration.newBuilder().addOperations("open").addOperations("produce").addOperations("close")
