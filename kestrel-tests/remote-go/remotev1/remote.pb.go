@@ -41588,8 +41588,10 @@ func (x *OffsetsNeverRegressedInvariant) GetPartition() *TopicPartitionRef {
 	return nil
 }
 
-// Reads the workload's report (WorkloadReport, a client claim) and complete log witnesses taken by witness steps. Needs an
-// external workload and a backend that serves the log witness; on one that does not a run that needs it is UNSUPPORTED.
+// Reads what the workload says it sent and saw acknowledged (a client claim) and complete log witnesses taken by witness steps:
+// the receipts of the operations that sent the records (ActorClientOperationReceipt, where each acknowledgement is one send of the
+// record it carries, identified by key and value on its topic partition) or, for a workload with no typed plan, its WorkloadReport.
+// Needs an external workload and a backend that serves the log witness; on one that does not a run that needs it is UNSUPPORTED.
 type NoLossAssertion struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	LogWitnesses  []string               `protobuf:"bytes,1,rep,name=log_witnesses,json=logWitnesses,proto3" json:"log_witnesses,omitempty"`
@@ -41634,6 +41636,10 @@ func (x *NoLossAssertion) GetLogWitnesses() []string {
 	return nil
 }
 
+// No record is in the log of its partition more often than the sends justify: each send an operation reports (successful or not as
+// the client saw it) is one copy, a retry inside the client is not reported and justifies none, and a record the application sends
+// again as an operation of its own is one more send. The receipts that carry it are the sends of the plan, so a run whose
+// operations reported no send, or reported both a receipt set and a WorkloadReport, ends INVALID.
 type NoUnjustifiedDuplicatesAssertion struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	LogWitnesses  []string               `protobuf:"bytes,1,rep,name=log_witnesses,json=logWitnesses,proto3" json:"log_witnesses,omitempty"`

@@ -426,6 +426,10 @@ public final class DefinitionEncoder {
             b.setActionAnswer(AssertionWireCodec.actionAnswerAssertion(answers));
         } else if(a instanceof TransactionVisibilityOracle v) {
             b.setTransactionVisibility(TransactionVisibilityAssertion.newBuilder().setDuring(v.during()).setAfter(v.after()).setPartition(partition(v.partition())));
+        } else if(a instanceof NoLossOracle loss) {
+            var x=NoLossAssertion.newBuilder(); loss.logWitnesses().forEach(x::addLogWitnesses); b.setNoLoss(x);
+        } else if(a instanceof NoUnjustifiedDuplicatesOracle duplicates) {
+            var x=NoUnjustifiedDuplicatesAssertion.newBuilder(); duplicates.logWitnesses().forEach(x::addLogWitnesses); b.setNoUnjustifiedDuplicates(x);
         } else throw new IllegalStateException("unsupported catalogue assertion "+a);
         return b.build();
     }

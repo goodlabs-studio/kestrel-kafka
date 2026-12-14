@@ -11589,6 +11589,29 @@ class HostContractTest {
         }
     }
 
+    /**
+     * #525, S23g: the duplicate and loss obligations read the typed receipts of the operations that sent the records and a complete log witness, so a typed catalogue entry can
+     * state them by composition. The composed definition holds each with the witnesses it names and the entry's own obligations unchanged; an empty witness list is refused.
+     */
+    @Test
+    void c305_theDuplicateAndLossObligationsAreStatedOverTheTypedReceiptsOfTheSendsAndALogWitnessAndComposeLosslessly() {
+        var base = lostResponse().getDefinition();
+        var witness = base.getAssertionsList().stream().filter(RemoteProto.ScenarioAssertion::hasExactLog).map(a -> a.getExactLog().getWitness()).findFirst().orElseThrow();
+        var duplicates = RemoteProto.ScenarioAssertion.newBuilder().setNoUnjustifiedDuplicates(RemoteProto.NoUnjustifiedDuplicatesAssertion.newBuilder().addLogWitnesses(witness)).build();
+        var loss = RemoteProto.ScenarioAssertion.newBuilder().setNoLoss(RemoteProto.NoLossAssertion.newBuilder().addLogWitnesses(witness)).build();
+        var composed = principal.scenarios.composeScenario(RemoteProto.ComposeScenarioRequest.newBuilder().setBase(base).addAllRequiredFeatures(composeFeatures())
+                .setExtension(RemoteProto.ScenarioExtension.newBuilder().setName("duplicates-and-loss").addAssertions(duplicates).addAssertions(loss)).build()).getDefinition();
+        assertThat(composed.getAssertionsList()).as("the entry's own obligations are kept, in order, and the two are added").startsWith(base.getAssertionsList().toArray(RemoteProto.ScenarioAssertion[]::new))
+                .endsWith(duplicates, loss);
+        for (var empty : List.of(RemoteProto.ScenarioAssertion.newBuilder().setNoUnjustifiedDuplicates(RemoteProto.NoUnjustifiedDuplicatesAssertion.getDefaultInstance()).build(),
+                RemoteProto.ScenarioAssertion.newBuilder().setNoLoss(RemoteProto.NoLossAssertion.getDefaultInstance()).build())) {
+            assertThat(refusedWith(() -> principal.scenarios.composeScenario(RemoteProto.ComposeScenarioRequest.newBuilder().setBase(base).addAllRequiredFeatures(composeFeatures())
+                    .setExtension(RemoteProto.ScenarioExtension.newBuilder().setName("empty").addAssertions(empty)).build())))
+                    .as("an oracle that reads no log witness reads nothing").isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        }
+        assertThat(backend.sessions).isEmpty();
+    }
+
     @Test
     void c276_aRemoteBindingIsToldTheConfigurationOfTheActorsItPerformsForAsInputsAndNeverWhatTheExperimentExpects() {
         var declaration = RemoteProto.BindingDeclaration.newBuilder().addOperations("open").addOperations("produce").addOperations("close")
