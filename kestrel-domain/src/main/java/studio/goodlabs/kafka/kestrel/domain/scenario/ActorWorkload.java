@@ -468,10 +468,10 @@ public record ActorWorkload(String topic, List<Actor> actors, List<PlannedAction
     }
     /** A fresh, declared actor reuses the original transaction ID only on the uncommitted branch.
      * A successful original transaction is explicitly skipped, never replayed. */
-    public record RecoverTransaction(String actor,String priorActor,ActionRef prior,Optional<Record> record,String input,String output,int timeoutMillis) implements Action {
+    public record RecoverTransaction(String actor,String priorActor,ActionRef prior,Optional<Record> record,String output,int timeoutMillis) implements Action {
         @Override public List<Reference> references(){return List.of(new Reference(prior,ResolveTransaction.class));}
-        public RecoverTransaction {name(actor);name(priorActor);timeout(timeoutMillis);Objects.requireNonNull(record);Objects.requireNonNull(input);Objects.requireNonNull(output);
-            Objects.requireNonNull(prior);if(actor.equals(priorActor) || record.isPresent()==!input.isEmpty() || input.isEmpty()!=output.isEmpty() || record.isPresent() && (!(record.get().partition() instanceof Fixed) || record.get().key()!=null))throw new IllegalArgumentException("invalid conditional transaction recovery");
+        public RecoverTransaction {name(actor);name(priorActor);timeout(timeoutMillis);Objects.requireNonNull(record);Objects.requireNonNull(output);
+            Objects.requireNonNull(prior);if(actor.equals(priorActor) || record.isPresent()!=output.isEmpty() || record.isPresent() && (!(record.get().partition() instanceof Fixed) || record.get().key()!=null))throw new IllegalArgumentException("invalid conditional transaction recovery");
         }
     }
     public record BeginTransaction(String actor) implements Action {}

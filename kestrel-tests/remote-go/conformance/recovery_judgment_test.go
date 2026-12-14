@@ -68,7 +68,7 @@ func TestC285_aRecoveryThatReprocessesTheInputIsJudgedByTheRecordItConsumedAndAn
 			{Kind: &remotev1.ActorAction_BeginTransaction{BeginTransaction: &remotev1.ActorRef{Actor: "writer"}}},
 			{Kind: &remotev1.ActorAction_ResolveTransaction{ResolveTransaction: &remotev1.ActorResolveTransaction{Actor: "writer", CommitMillis: 30000, RetryCommit: proto.Bool(false)}}},
 			{Kind: &remotev1.ActorAction_Close{Close: &remotev1.ActorRef{Actor: "writer"}}},
-			{Kind: &remotev1.ActorAction_RecoverTransaction{RecoverTransaction: &remotev1.ActorRecoverTransaction{Actor: "next", PriorActor: "writer", Prior: ord(3), Input: "to-process", Output: "processed", TimeoutMillis: 30000}}},
+			{Kind: &remotev1.ActorAction_RecoverTransaction{RecoverTransaction: &remotev1.ActorRecoverTransaction{Actor: "next", PriorActor: "writer", Prior: ord(3), Output: "processed", TimeoutMillis: 30000}}},
 		}})
 	statement := func(answers ...*remotev1.ActionAnswer) *remotev1.ScenarioAssertion {
 		return &remotev1.ScenarioAssertion{Kind: &remotev1.ScenarioAssertion_ActionAnswer{ActionAnswer: &remotev1.ActionAnswerAssertion{Answers: answers}}}
@@ -90,7 +90,7 @@ func TestC285_aRecoveryThatReprocessesTheInputIsJudgedByTheRecordItConsumedAndAn
 		mustBeRefusedWith(t, err, remotev1.ErrorKind_ERROR_KIND_INVALID_ARGUMENT)
 	}
 
-	run := func(key string, consumed *string) *remotev1.Run {
+	run := func(key string, report bool, consumed *string) *remotev1.Run {
 		id := f.createBound(t, key, d, declaration)
 		consumer := f.attachBound(t, id, 1, "process-1")
 		consumer.openAndServe(t, true)
@@ -102,19 +102,23 @@ func TestC285_aRecoveryThatReprocessesTheInputIsJudgedByTheRecordItConsumedAndAn
 				return &remotev1.ActorCompletionReport{Actors: []*remotev1.ActorObservation{{Actor: "writer", TransactionResolutions: []*remotev1.ActorTransactionResolutionObservation{{
 					Action: i.GetAction(), Produced: proto.Bool(false), CommitAttempted: proto.Bool(true), Committed: proto.Bool(false), CommitError: "refused", AbortAttempted: proto.Bool(false)}}}}}
 			}
-			if i.GetRequest().GetRecoverTransaction() != nil && consumed != nil {
+			if i.GetRequest().GetRecoverTransaction() != nil && report {
 				return &remotev1.ActorCompletionReport{Actors: []*remotev1.ActorObservation{{Actor: "next", TransactionRecoveries: []*remotev1.ActorTransactionRecoveryObservation{{
-					Action: i.GetAction(), Prior: ord(3), Skipped: proto.Bool(false), Committed: proto.Bool(true), Consumed: *consumed}}}}}
+					Action: i.GetAction(), Prior: ord(3), Skipped: proto.Bool(false), Committed: proto.Bool(true), Consumed: consumed}}}}}
 			}
 			return nil
 		})
 		return f.awaitTerminal(t, id)
 	}
-	required, other, none := "to-process", "another-record", ""
-	if passed := run("c285-required", &required); !isRunPass(passed) {
+	required, other, empty, blank := "to-process", "another-record", "", "   "
+	if passed := run("c285-required", true, &required); !isRunPass(passed) {
 		t.Fatalf("a recovery that consumed the required record passes: %v", passed.GetOutcome())
 	}
-	hasOutcome(t, run("c285-another", &other), remotev1.RunOutcomeKind_RUN_OUTCOME_KIND_FAILED)
-	hasOutcome(t, run("c285-no-record", &none), remotev1.RunOutcomeKind_RUN_OUTCOME_KIND_INVALID)
-	hasOutcome(t, run("c285-unreported", nil), remotev1.RunOutcomeKind_RUN_OUTCOME_KIND_INVALID)
+	hasOutcome(t, run("c285-another", true, &other), remotev1.RunOutcomeKind_RUN_OUTCOME_KIND_FAILED)
+	// an empty and a whitespace-only value are observations, and not the required one: failed, never read as an omitted observation
+	hasOutcome(t, run("c285-empty", true, &empty), remotev1.RunOutcomeKind_RUN_OUTCOME_KIND_FAILED)
+	hasOutcome(t, run("c285-blank", true, &blank), remotev1.RunOutcomeKind_RUN_OUTCOME_KIND_FAILED)
+	// the receipt without the observation (the field absent), and no receipt at all, are omitted observations
+	hasOutcome(t, run("c285-no-observation", true, nil), remotev1.RunOutcomeKind_RUN_OUTCOME_KIND_INVALID)
+	hasOutcome(t, run("c285-unreported", false, nil), remotev1.RunOutcomeKind_RUN_OUTCOME_KIND_INVALID)
 }

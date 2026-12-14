@@ -280,7 +280,6 @@ Record.key	INPUT
 Record.partition	INPUT	
 Record.value	INPUT	
 RecoverTransaction.actor	INPUT	
-RecoverTransaction.input	INPUT	
 RecoverTransaction.output	INPUT	
 RecoverTransaction.prior	COORDINATION	the resolution recovered
 RecoverTransaction.priorActor	INPUT	

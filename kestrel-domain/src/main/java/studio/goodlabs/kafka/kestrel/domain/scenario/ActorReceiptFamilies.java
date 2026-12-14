@@ -205,7 +205,7 @@ public final class ActorReceiptFamilies {
             var p=prior.get(r.prior());require(r.prior().equals(a.prior().id()) && p!=null && a.priorActor().equals(p.actor()) && r.skipped()==p.committed(),"recovery branch disagrees with prior resolution");
             // the record a reprocessing recovery consumed is reported and never compared here: whether it is the request's input is the definition's judgment (ActionAnswerOracle.ProcessedInput),
             // so a validly attributed receipt for another record is Failed; admission refuses only a recovery that reports no observation where one is due, or one where none can exist
-            require(r.skipped() || !a.record().isEmpty() ? r.consumed().isEmpty() : !r.consumed().isBlank(),"recovery observation does not belong to its branch");
+            require(r.skipped() || !a.record().isEmpty() ? r.consumed().isEmpty() : r.consumed().isPresent(),"recovery observation does not belong to its branch");
         });
     }
 }

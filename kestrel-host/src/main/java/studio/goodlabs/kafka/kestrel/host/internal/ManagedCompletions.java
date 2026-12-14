@@ -202,8 +202,12 @@ final class ManagedCompletions {
                 for (var r : resolution.resolutions()) actor(actors, r.actor()).addTransactionResolutions(ActorTransactionResolutionObservation.newBuilder()
                         .setAction(ActionRefs.encode(r.action())).setProduced(r.produced()).setProduceError(r.produceError()).setCommitAttempted(r.commitAttempted())
                         .setCommitted(r.committed()).setCommitError(r.commitError()).setAbortAttempted(r.abortAttempted()).setAbortError(r.abortError()));
-                for (var r : resolution.recoveries()) actor(actors, r.actor()).addTransactionRecoveries(ActorTransactionRecoveryObservation.newBuilder()
-                        .setAction(ActionRefs.encode(r.action())).setPrior(ActionRefs.encode(r.prior())).setSkipped(r.skipped()).setCommitted(r.committed()).setConsumed(r.consumed()));
+                for (var r : resolution.recoveries()) {
+                    var recovery = ActorTransactionRecoveryObservation.newBuilder()
+                            .setAction(ActionRefs.encode(r.action())).setPrior(ActionRefs.encode(r.prior())).setSkipped(r.skipped()).setCommitted(r.committed());
+                    r.consumed().ifPresent(recovery::setConsumed);
+                    actor(actors, r.actor()).addTransactionRecoveries(recovery);
+                }
             } else if (claim instanceof studio.goodlabs.kafka.kestrel.domain.assertion.PartitionedOffsetReport partitioned) {
                 for (var receipt : partitioned.receipts()) {
                     var wire = ActorPartitionedOffsetObservation.newBuilder().setAction(ActionRefs.encode(receipt.action()));

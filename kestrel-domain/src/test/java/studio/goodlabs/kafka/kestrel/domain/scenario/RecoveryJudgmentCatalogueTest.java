@@ -33,8 +33,8 @@ class RecoveryJudgmentCatalogueTest {
             var plan = entry.actorWorkload().orElseThrow();
             var recover = plan.operations().stream().filter(a -> a instanceof ActorWorkload.RecoverTransaction r && r.record().isEmpty()).map(ActorWorkload.RecoverTransaction.class::cast).findFirst().orElseThrow();
             var stated = entry.scenario().assertions().stream().filter(ActionAnswerOracle.class::isInstance).map(ActionAnswerOracle.class::cast)
-                    .flatMap(o -> o.answers().stream()).filter(a -> a instanceof ActionAnswerOracle.ProcessedInput p && p.input().equals(recover.input())).count();
-            assertEquals(2, stated, entry.id() + " states the input its member consumed and the input its recovery must consume");
+                    .flatMap(o -> o.answers().stream()).filter(a -> a instanceof ActionAnswerOracle.ProcessedInput p && p.action().equals(new studio.goodlabs.kafka.kestrel.domain.identity.ActionRef(plan.actions().stream().filter(x -> x.action().equals(recover)).findFirst().orElseThrow().id()))).count();
+            assertEquals(1, stated, entry.id() + " states, in the definition and only there, the record its recovery must consume");
         }
         assertEquals(Set.of("transaction.group-coordinator-move-atomicity"), reprocessing);
     }
@@ -43,6 +43,8 @@ class RecoveryJudgmentCatalogueTest {
     void theRevisionThatLeftTheComparisonToAdmissionIsRetired() {
         var id = "transaction.group-coordinator-move-atomicity";
         assertFalse(Catalogue.contains(id, "6"), "revision 6 compared the consumed record in admission");
-        assertTrue(Catalogue.contains(id, "7"));
+        // revision 7 stated the judgment in the definition but its recovery request still carried the record it must have consumed; revision 8 states it once, in the definition
+        assertFalse(Catalogue.contains(id, "7"), "revision 7 still carried the consumed record in the request");
+        assertTrue(Catalogue.contains(id, "8"));
     }
 }

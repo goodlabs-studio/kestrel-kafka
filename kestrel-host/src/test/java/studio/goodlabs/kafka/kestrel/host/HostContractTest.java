@@ -11521,6 +11521,8 @@ class HostContractTest {
      * #525, S21, owner review of the ninth tranche: the record a recovery that reprocesses the input consumed is the definition's judgment (processed_input) and no longer an
      * admission rule. The definition must state it; a receipt that honestly reports another record is Failed, none where one is due is Invalid, the required record passes.
      */
+    private static final String ABSENT = "\u0000absent";
+
     @Test
     void c285_aRecoveryThatReprocessesTheInputIsJudgedByTheRecordItConsumedAndAnotherRecordIsFailedNeverInvalid() {
         var declaration = RemoteProto.BindingDeclaration.newBuilder().addOperations("open").addOperations("begin_transaction").addOperations("resolve_transaction").addOperations("recover_transaction").addOperations("close")
@@ -11533,7 +11535,7 @@ class HostContractTest {
                 .addActions(RemoteProto.ActorAction.newBuilder().setId("#3").setResolveTransaction(RemoteProto.ActorResolveTransaction.newBuilder().setActor("writer").setCommitMillis(30000).setRetryCommit(false)))
                 .addActions(RemoteProto.ActorAction.newBuilder().setId("#4").setClose(RemoteProto.ActorRef.newBuilder().setActor("writer")))
                 .addActions(RemoteProto.ActorAction.newBuilder().setId("#5").setRecoverTransaction(RemoteProto.ActorRecoverTransaction.newBuilder().setActor("next").setPriorActor("writer").setPrior(ordinalRef(3))
-                        .setInput("to-process").setOutput("processed").setTimeoutMillis(30000)));
+                        .setOutput("processed").setTimeoutMillis(30000)));
         var begin = RemoteProto.ActionAnswer.newBuilder().setAction(ordinalRef(2)).setObservedOnly(RemoteProto.ObservedOnlyAnswer.getDefaultInstance());
         var resolution = RemoteProto.ActionAnswer.newBuilder().setAction(ordinalRef(3)).setResolutionAbort(RemoteProto.ResolutionAbortAnswer.getDefaultInstance());
         var recovery = RemoteProto.ActionAnswer.newBuilder().setAction(ordinalRef(5)).setProcessedInput(RemoteProto.ProcessedInputAnswer.newBuilder().setInput("to-process"));
@@ -11564,15 +11566,21 @@ class HostContractTest {
                 return RemoteProto.ActorCompletionReport.newBuilder().addActors(RemoteProto.ActorObservation.newBuilder().setActor("writer").addTransactionResolutions(
                         RemoteProto.ActorTransactionResolutionObservation.newBuilder().setAction(invoke.getAction()).setProduced(false).setCommitAttempted(true).setCommitted(false)
                                 .setCommitError("refused").setAbortAttempted(false))).build();
-            if (invoke.getRequest().hasRecoverTransaction() && consumed != null)
-                return RemoteProto.ActorCompletionReport.newBuilder().addActors(RemoteProto.ActorObservation.newBuilder().setActor("next").addTransactionRecoveries(
-                        RemoteProto.ActorTransactionRecoveryObservation.newBuilder().setAction(invoke.getAction()).setPrior(ordinalRef(3)).setSkipped(false).setCommitted(true).setConsumed(consumed))).build();
+            if (invoke.getRequest().hasRecoverTransaction() && consumed != null) {
+                var observation = RemoteProto.ActorTransactionRecoveryObservation.newBuilder().setAction(invoke.getAction()).setPrior(ordinalRef(3)).setSkipped(false).setCommitted(true);
+                if (!consumed.equals(ABSENT)) observation.setConsumed(consumed);
+                return RemoteProto.ActorCompletionReport.newBuilder().addActors(RemoteProto.ActorObservation.newBuilder().setActor("next").addTransactionRecoveries(observation)).build();
+            }
             return null;
         };
         var passed = run.apply(consuming.apply("to-process"));
         assertThat(RUNS.isRunPass(passed)).as(passed.toString()).isTrue();
         assertThat(run.apply(consuming.apply("another-record")).getOutcome().getKind()).isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_FAILED);
-        assertThat(run.apply(consuming.apply("")).getOutcome().getKind()).isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_INVALID);
+        // an empty and a whitespace-only value are observations, and not the required one: FAILED, never read as an omitted observation
+        assertThat(run.apply(consuming.apply("")).getOutcome().getKind()).isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_FAILED);
+        assertThat(run.apply(consuming.apply("   ")).getOutcome().getKind()).isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_FAILED);
+        // the receipt without the observation (the field absent) is an omitted observation
+        assertThat(run.apply(consuming.apply(ABSENT)).getOutcome().getKind()).isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_INVALID);
         assertThat(run.apply(consuming.apply(null)).getOutcome().getKind()).isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_INVALID);
     }
 
