@@ -56,6 +56,8 @@ final class ConsumerPeer {
     private volatile Errors fetchError = Errors.NONE;
     private volatile Errors commitError = Errors.NONE;
     private volatile boolean assignNothing;
+    private final AtomicInteger unstableFetches = new AtomicInteger();
+    private final Map<String, Errors> groupFetchErrors = new ConcurrentHashMap<>();
 
     ConsumerPeer(FakeBroker broker, String topic) {
         this.broker = broker;
@@ -110,6 +112,12 @@ final class ConsumerPeer {
 
     /** Makes every OffsetCommit answer with this error. */
     void refuseCommitsWith(Errors error) { commitError = error; }
+
+    /** The next {@code count} RequireStable OffsetFetch requests answer that the partition has a pending transactional commit (UNSTABLE_OFFSET_COMMIT). */
+    void unstableOffsetsFor(int count) { unstableFetches.set(count); }
+
+    /** Every OffsetFetch that names this group answers the group-level error, as a coordinator that refuses one group of a batch does. */
+    void failFetchesOfGroup(String group, Errors error) { groupFetchErrors.put(group, error); }
 
     List<Commit> commits() { synchronized (commits) { return List.copyOf(commits); } }
 
@@ -186,8 +194,23 @@ final class ConsumerPeer {
     private OffsetFetchResponseData offsetFetch(FakeBroker.Received received) {
         var request = (OffsetFetchRequestData) received.body();
         var data = new OffsetFetchResponseData();
+        if (received.version() < 8) {
+            // The single-group form: the request names one group and the response lists topics directly.
+            var error = request.requireStable() && unstableFetches.getAndUpdate(n -> Math.max(0, n - 1)) > 0 ? Errors.UNSTABLE_OFFSET_COMMIT : Errors.NONE;
+            for (var t : request.topics()) {
+                var topicAnswer = new OffsetFetchResponseData.OffsetFetchResponseTopic().setName(t.name());
+                for (int partition : t.partitionIndexes())
+                    topicAnswer.partitions().add(new OffsetFetchResponseData.OffsetFetchResponsePartition().setPartitionIndex(partition)
+                            .setCommittedOffset(error == Errors.NONE ? stored.getOrDefault(request.groupId() + "/" + partition, -1L) : -1L)
+                            .setCommittedLeaderEpoch(-1).setMetadata("").setErrorCode(error.code()));
+                data.topics().add(topicAnswer);
+            }
+            return data;
+        }
         for (var group : request.groups()) {
             var answer = new OffsetFetchResponseData.OffsetFetchResponseGroup().setGroupId(group.groupId());
+            var refused = groupFetchErrors.get(group.groupId());
+            if (refused != null) { answer.setErrorCode(refused.code()); data.groups().add(answer); continue; }
             for (var t : group.topics()) {
                 var topicAnswer = new OffsetFetchResponseData.OffsetFetchResponseTopics().setName(t.name());
                 for (int partition : t.partitionIndexes())

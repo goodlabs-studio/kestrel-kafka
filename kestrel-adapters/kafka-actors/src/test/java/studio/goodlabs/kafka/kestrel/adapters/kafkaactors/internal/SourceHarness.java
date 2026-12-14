@@ -71,6 +71,18 @@ final class SourceHarness implements AutoCloseable {
             }
             return data;
         });
+        broker.on(ApiKeys.ADD_OFFSETS_TO_TXN, received -> new org.apache.kafka.common.message.AddOffsetsToTxnResponseData());
+        broker.on(ApiKeys.TXN_OFFSET_COMMIT, received -> {
+            var request = (org.apache.kafka.common.message.TxnOffsetCommitRequestData) received.body();
+            var data = new org.apache.kafka.common.message.TxnOffsetCommitResponseData();
+            for (var topic : request.topics()) {
+                var answer = new org.apache.kafka.common.message.TxnOffsetCommitResponseData.TxnOffsetCommitResponseTopic().setName(topic.name());
+                for (var partition : topic.partitions())
+                    answer.partitions().add(new org.apache.kafka.common.message.TxnOffsetCommitResponseData.TxnOffsetCommitResponsePartition().setPartitionIndex(partition.partitionIndex()));
+                data.topics().add(answer);
+            }
+            return data;
+        });
         return endTxn(org.apache.kafka.common.protocol.Errors.NONE);
     }
 

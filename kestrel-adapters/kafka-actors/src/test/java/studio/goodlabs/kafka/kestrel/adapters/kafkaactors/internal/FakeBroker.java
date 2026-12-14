@@ -59,6 +59,21 @@ final class FakeBroker implements AutoCloseable {
     String address() { return "127.0.0.1:" + server.getLocalPort(); }
     Uuid topicId() { return topicId; }
 
+    /** How many connections the peer has accepted so far: a client that moves to another route shows as one more. */
+    int connections() { synchronized (sockets) { return sockets.size(); } }
+
+    /** Waits until the peer has accepted at least {@code count} connections: a client's connect returns before the peer's accept does, so a count is only meaningful after this. */
+    void awaitConnections(int count) throws InterruptedException {
+        long end = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(ControlledPeer.WATCHDOG_SECONDS);
+        synchronized (sockets) {
+            while (sockets.size() < count) {
+                long left = end - System.nanoTime();
+                if (left <= 0) throw new IllegalStateException("the fake broker never accepted " + count + " connections");
+                java.util.concurrent.TimeUnit.NANOSECONDS.timedWait(sockets, left);
+            }
+        }
+    }
+
     /** Installs the answer for an API: it is computed from the request, so a test can echo what the executor asked for. */
     FakeBroker on(ApiKeys api, Function<Received, ApiMessage> handler) { handlers.put(api, handler); return this; }
 
@@ -82,7 +97,7 @@ final class FakeBroker implements AutoCloseable {
         try {
             while (!server.isClosed()) {
                 var socket = server.accept();
-                sockets.add(socket);
+                synchronized (sockets) { sockets.add(socket); sockets.notifyAll(); }
                 var serving = new Thread(() -> serve(socket), "fake-broker-connection");
                 serving.setDaemon(true);
                 serving.start();
