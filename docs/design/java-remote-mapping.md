@@ -322,7 +322,7 @@ A signal is exactly one variant of a `oneof`; none set is `INVALID_ARGUMENT`. It
 | `signalBarrier(name)` | `barrier` | `name` is nonempty and one the definition awaits; allowed before the workload is active; given once and for good (a repeat is `REPLAYED`). |
 | `arrive(checkpoint)`, `arriveAndAwaitResume(checkpoint, bound)` | `checkpoint_arrival` without `receipt` | The next selected checkpoint with the workload active; refused when the binding bound an intervention there. `await_resume_millis` is a field of the arrival. |
 | `arrive(checkpoint, receipt)`, `arriveAndAwaitResume(checkpoint, receipt, bound)` | `checkpoint_arrival` with `receipt` | The receipt must equal the binding's explicit choice for that checkpoint and rides only with its arrival (it has no meaning alone); needs `scenario.actor-report.v1`. |
-| `complete(ExternalRun.Legacy)` | `legacy_completion` | A definition with no typed plan and an assertion that reads the workload report; the report holds a record or a readback. A different report after the first is `ALREADY_EXISTS`. |
+| `complete(ExternalRun.Untyped)` | `untyped_completion` | A definition with no typed plan and an assertion that reads the workload report; the report holds a record or a readback. A different report after the first is `ALREADY_EXISTS`. |
 | `complete(ExternalRun.Actors)` | `actor_completion` | A definition with a typed plan and a bound actor binding; the receipts are validated against the plan; needs `scenario.actor-report.v1`. |
 | `complete(ExternalRun.Bare)` | `bare_completion` | Accepted as a claim even when the definition requires a report: the run then ends `Invalid` at judgment, it is not refused at signal time. |
 

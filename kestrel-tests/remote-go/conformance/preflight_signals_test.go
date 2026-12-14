@@ -201,9 +201,9 @@ func TestC230_aSignalIsExactlyOneVariantAndNoneIsNeverTheWorkloadHavingFinishedA
 		barrierSignal(id, ""),
 		arrivalSignal(id, "", nil, 0),
 		arrivalSignal(id, "unknown", nil, 0),
-		{RunId: id, RequiredFeatures: []string{signalsFeature}, Signal: &remotev1.SignalRunRequest_LegacyCompletion{LegacyCompletion: &remotev1.LegacyCompletion{}}},
-		legacySignal(id, &remotev1.WorkloadReport{}),
-		legacySignal(id, workloadReport("a", 1)),
+		{RunId: id, RequiredFeatures: []string{signalsFeature}, Signal: &remotev1.SignalRunRequest_UntypedCompletion{UntypedCompletion: &remotev1.UntypedCompletion{}}},
+		untypedSignal(id, &remotev1.WorkloadReport{}),
+		untypedSignal(id, workloadReport("a", 1)),
 		actorSignal(id, &remotev1.ActorCompletionReport{Completed: ords(1)}, "scenario.actor-report.v1"),
 		{RunId: id, RequiredFeatures: []string{signalsFeature, "scenario.actor-report.v1"}, Signal: &remotev1.SignalRunRequest_ActorCompletion{ActorCompletion: &remotev1.ActorCompletion{}}},
 	}
@@ -263,18 +263,18 @@ func TestC231_aSignalSaysWhetherItChangedTheRunAndEveryVariantIsAdmittedOnceAndA
 		}
 	}
 
-	// A legacy completion: the first report is admitted, the same one is a replay and a different one already exists.
+	// An untyped completion: the first report is admitted, the same one is a replay and a different one already exists.
 	reading := scenarioDefinition("c231b")
 	reading.Steps = []*remotev1.ScenarioStep{{Kind: &remotev1.ScenarioStep_Arm{Arm: &remotev1.ArmStep{Rule: returnsError("r1")}}}, startWorkloadStep(), awaitWorkloadStep()}
 	reading.Assertions = []*remotev1.ScenarioAssertion{{Kind: &remotev1.ScenarioAssertion_FaultEffectiveness{FaultEffectiveness: &remotev1.FaultEffectivenessAssertion{Rules: []string{"r1"}}}}}
 	reported := f.createRun(t, "k2", reading)
 	f.awaitPublished(t, reported)
-	legacy := legacySignal(reported, workloadReport("a", 2))
-	if f.signalDisposition(t, legacy) != admitted || f.signalDisposition(t, legacy) != replayed {
-		t.Fatalf("a legacy completion is admitted once and replayed after")
+	untyped := untypedSignal(reported, workloadReport("a", 2))
+	if f.signalDisposition(t, untyped) != admitted || f.signalDisposition(t, untyped) != replayed {
+		t.Fatalf("an untyped completion is admitted once and replayed after")
 	}
 	f.awaitTerminal(t, reported)
-	_, err = f.signal(legacySignal(reported, workloadReport("a", 3)))
+	_, err = f.signal(untypedSignal(reported, workloadReport("a", 3)))
 	mustBeRefusedWith(t, err, remotev1.ErrorKind_ERROR_KIND_ALREADY_EXISTS)
 }
 

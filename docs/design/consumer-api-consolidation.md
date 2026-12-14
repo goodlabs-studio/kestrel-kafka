@@ -89,7 +89,7 @@ Dispositions: **retain**, **consolidate** (several things become one), **replace
 | `Kestrel.assertPassed(ScenarioResult)` | Throws `AssertionError` unless `Passed` | **retain** | Add overload for `RunHandle.Result<?>`. |
 | `KestrelBootstrap` (`executeScenarioOn` x3, `openCluster`) | Static composition root, used by host and JUnit; also by `PackagedClusterTest` | **reclassify -> SPI** | Consumer docs and tests stop using it (`PackagedClusterTest` uses `KestrelBootstrap.openCluster`; it moves to `Kestrel.clusters()`). |
 | `BackendRegistry` (`discover`, `of`, `names`, `create`, `close`, `isClosed`, ownership helpers) | Owns sidecar processes | **reclassify (split)** | `discover/of/names/close/isClosed` stay consumer-level (registry sharing is a real consumer need, ADR-0014); `create/track/own` become SPI. |
-| `ExternalRun` (`State`, `Completion` = `Bare`/`Legacy`/`Actors`, `awaitChange`, `arrive` x2, `signalBarrier`, `complete`, `steps`, `outcome`, `await`, `cancel`, `close`) | Control lane handle | **retain + extend** | Adds `awaitEndpoints`, `arriveAndAwaitResume`, `awaitCondition`, `events()`, `checkpoints()`, `readbackObligations()` (section 7). `awaitChange` stays as the low-level primitive. |
+| `ExternalRun` (`State`, `Completion` = `Bare`/`Untyped`/`Actors`, `awaitChange`, `arrive` x2, `signalBarrier`, `complete`, `steps`, `outcome`, `await`, `cancel`, `close`) | Control lane handle | **retain + extend** | Adds `awaitEndpoints`, `arriveAndAwaitResume`, `awaitCondition`, `events()`, `checkpoints()`, `readbackObligations()` (section 7). `awaitChange` stays as the low-level primitive. |
 | `ExternalWorkloadBinding` (`untyped`, `actors`) | Client profile + intervention choices | **retain** | Becomes the payload of `ExecutionRequest.External`. |
 | `RunHandle<R>` (`State`, `Result`, `steps`, `outcome`, `await`, `cancel`, `close`, `provenance`) | Hosted run handle | **retain + extend** | Implements new `Run<R>` interface; adds `events()`, `await(RunCondition, Duration)`. |
 | `RunOptions` (`target`, `evidenceRetention`) | Per-call options | **replace** | Split into `ExecutionTarget` (retained) and `RunPolicy` (**new**: evidence retention, cleanup bound). |
@@ -1186,7 +1186,7 @@ message SignalRunRequest {
   oneof signal {                             // exactly one; none set is INVALID_ARGUMENT, never "finished"
     BarrierSignal       barrier            = 10;
     CheckpointArrival   checkpoint_arrival = 11;
-    LegacyCompletion    legacy_completion  = 12;
+    UntypedCompletion   untyped_completion = 12;
     ActorCompletion     actor_completion   = 13;
     BareCompletion      bare_completion    = 14;
   }
@@ -1197,7 +1197,7 @@ message CheckpointArrival {
   InterventionReceipt receipt = 2;           // present exactly when the binding bound an EXTERNAL intervention at this checkpoint
   uint32 await_resume_millis = 3;            // 0 = return at once; otherwise wait up to this (<= Limits.max_await_millis) for resume, state-based
 }
-message LegacyCompletion  { WorkloadReport report = 1; }   // records and/or readbacks; at least one present
+message UntypedCompletion { WorkloadReport report = 1; }   // records and/or readbacks; at least one present
 message ActorCompletion   { ActorCompletionReport report = 1; }
 message BareCompletion    {}
 message SignalRunResponse { Run run = 1; SignalDisposition disposition = 2; }
@@ -1213,7 +1213,7 @@ Every existing signal is covered:
 | `signalBarrier(name)` | `barrier` | `name` nonempty, declared by the definition (`externalBarriers`); allowed before the workload is active; refused after terminal or cancel admission | repeat of a given barrier: `REPLAYED`, no change |
 | `arrive(checkpoint)` | `checkpoint_arrival` without `receipt` | `name` is the next selected checkpoint and the workload is active; refused if the binding bound an intervention at it (receipt required) | repeat of an admitted arrival: `REPLAYED` |
 | `arrive(checkpoint, receipt)` (intervention receipt) | `checkpoint_arrival` with `receipt` | receipt must equal the binding's explicit choice for that checkpoint; refused if none bound; carried **only** with arrival (a receipt without arrival has no meaning) | exact replay `REPLAYED`; changed receipt `ALREADY_EXISTS` |
-| `complete(Legacy)` | `legacy_completion` | definition has no typed plan; some assertion reads the workload report (`readsReport`); the report holds at least one record or readback (mirrors `ExternalRun.Legacy`); after every checkpoint has resumed | identical report `REPLAYED`; different `ALREADY_EXISTS` |
+| `complete(Untyped)` | `untyped_completion` | definition has no typed plan; some assertion reads the workload report (`readsReport`); the report holds at least one record or readback (mirrors `ExternalRun.Legacy`); after every checkpoint has resumed | identical report `REPLAYED`; different `ALREADY_EXISTS` |
 | `complete(Actors)` | `actor_completion` | definition has a typed plan and a bound actor binding; validated by `ActorReportContract.validateJava` against the plan; actions keyed by `ActionRef` | identical `REPLAYED`; different `ALREADY_EXISTS` |
 | `complete(Bare)` | `bare_completion` | allowed for a definition without typed plan; accepted as a claim even when the definition requires a report: the run then ends `Invalid` at judgment (the runner contract), it is not refused at signal time | repeat `REPLAYED` |
 
@@ -1321,7 +1321,7 @@ Rules: exactly one `body` is set (none is `INVALID_ARGUMENT`); the first client 
 | Binding transport faults (session loss, redelivery, fencing) | n/a (in process) | yes (8.8) | intentional | A stream can drop; a JVM call cannot. Equivalence is asserted on evidence and verdicts, not on transport events. |
 | Binding receipts: cumulative snapshot vs one receipt per invocation | `Session.reports()` is an immutable snapshot of every claim so far, admitted with the same function as the host's (`ActorReportContract.admit`) after each invocation; a later snapshot may add claims and never withdraw or change an admitted one (`AdmittedClaims`) | a receipt is sent once for its invocation and admitted for that action alone | intentional | A JVM call returns a value and a stream carries messages; the admission rule and the verdict are one. |
 | `IntervalReport` (requested and measured milliseconds of an observation interval) | in the run's evidence and in `Completion.observations()` | no wire form: nothing a consumer sends or reads names it | unsupported by design | It is the engine's own measurement (S16), never a performer's claim, so a consumer has nothing to send or read. |
-| Untyped external workload completion (`ExternalRun.Legacy`, `LegacyCompletion`, `WorkloadReport`) | yes | yes | intentional, name under review | The completion of a workload with no typed plan; it has no remote binding. Whether the form stays, and what it is called, is a decision of the review pack. |
+| Untyped external workload completion (`ExternalRun.Untyped`, `UntypedCompletion`, `WorkloadReport`) | yes | yes | intentional | The completion of an external workload that runs outside any plan KESTREL holds, so there is no action to attribute a receipt to and its one claim is the report of the records it sent (S23: renamed from `Legacy`; the canonical observation model is keyed by action and cannot express it, and the external-control workflow it serves is kept). It has no remote binding. |
 | Synchronous `run(request, bound)` | yes | no | intentional | Remote runs are resources with a stream. |
 | `Preflight.Depth.STRUCTURAL` vs `TARGET` | both | target depth when a target is sent | intentional | Host owns the registry. |
 | `RunPolicy.cleanupBound` | settable | host constant | intentional | Remote cleanup is host policy. |
