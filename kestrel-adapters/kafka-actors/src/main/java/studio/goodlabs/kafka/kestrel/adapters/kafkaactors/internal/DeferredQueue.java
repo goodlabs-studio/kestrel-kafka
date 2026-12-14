@@ -27,6 +27,17 @@ final class DeferredQueue<T> {
         return true;
     }
 
+    /**
+     * Ends the deferral without sending: what was still held when the identity could not be established, in submission order. Nothing held here was ever
+     * submitted to the client, so the caller reports each as refused, and an item offered afterwards is sent directly (there is no identity to wait for).
+     */
+    synchronized List<T> abandon() {
+        var unsent = List.copyOf(held);
+        held.clear();
+        deferring = false;
+        return unsent;
+    }
+
     /** What sends one held item; it may fail, and a failure stops the flush with the rest still held. */
     interface Sender<T> { void send(T item) throws Exception; }
 
@@ -38,7 +49,15 @@ final class DeferredQueue<T> {
                 batch = List.copyOf(held);
                 held.clear();
             }
-            for (var item : batch) send.send(item);
+            for (int i = 0; i < batch.size(); i++) {
+                try {
+                    send.send(batch.get(i));
+                } catch (Exception | Error failure) {
+                    // the item whose send failed and every item after it were not sent: they stay held, in order and ahead of anything offered since, for the caller to account for
+                    synchronized (this) { held.addAll(0, batch.subList(i, batch.size())); }
+                    throw failure;
+                }
+            }
         }
     }
 }
