@@ -140,8 +140,11 @@ fires on the second matching request, change the request counts and order that t
 or add a connection to attribute. A wait changes timing, which is what absence evidence measures. So the effect of an action is only a first filter, and an insertion is
 accepted only when its interference footprint (the API keys it may send, the topics and partitions it touches, whether it uses an existing client, opens a connection or
 consumes time) is empty or covered by a slot that the experiment's author declared at that anchor. A slot is a contract its author states and an executable fixture
-exercises. It is not a proof that an arbitrary implementation, product code or timing cannot interfere, and KESTREL builds no interference analyser. No catalogue revision
-declares a slot today; the author of a revision does, in a new revision of their own:
+exercises. It is not a proof that an arbitrary implementation, product code or timing cannot interfere, and KESTREL builds no interference analyser. A consumer inserts
+*at a slot by its descriptive id* (for example `after-retry`) and never names a position inside the recipe's plan. A catalogue revision declares the insertion points its author
+offers: `Catalogue.Descriptor.slots()` lists them before anything is instantiated (remotely, `CatalogueDescriptor.slots`), and the instantiated entry carries them with the footprint
+each covers. The revisions of the lost acknowledgement of an idempotent Produce, the lost commit response of a transaction and the cooperative member churn of a group declare some;
+an insertion at a name that is not declared is refused, naming the ones that are:
 
 ```java
 --8<-- "kestrel-tests/kfake-backend/src/test/java/studio/goodlabs/kafka/kestrel/tests/kfake/ComposeWorkflowTest.java:compose-slot"
@@ -154,6 +157,10 @@ The reusable fragment is the ordinary Java function that builds an insertion, us
 ```
 
 A read inserted where no slot covers it is refused even though it is read-only, with "cannot be established as experiment-neutral for this definition; use a derived definition".
+
+A derived definition may also declare extra cluster topics (`Derivation.Builder.withTopic`, remotely `DeriveScenario.extra_topics` under `scenario.derivation-topics.v1`): a
+multi-topic experiment changes the topology, and a changed topology is a changed experiment, so it belongs to a derivation (new identity, explicit lineage, nothing inherited) and
+never to an extension. A derivation adds topics and never redefines one the base holds.
 
 **A derived definition** is the way to change what the experiment does: an effectful action, a fault, a product intervention, an extra witness or wait. It is a new experiment with
 recorded lineage and no inherited promise: it must be renamed, it judges only the base assertions you restate, it inherits no slot, and it is never presented as the original exact
@@ -169,7 +176,7 @@ occurred, and KESTREL cannot show that what the product does there leaves the ex
 Remotely, `ComposeScenario` takes either an `extension` or a `derive` and returns a new concrete definition (new name, no catalogue revision, no recipe identity) whose `lineage`
 holds the digest of the base it was made from, so the Java and the remote composition of the same inputs have the same definition and the same digest. Stated capability
 requirements, variants, premises, compatibility requirements and a declared client are all carried (`stated_capability_ids` needs the `scenario.stated-requirements.v1` feature);
-a definition the encoding cannot carry losslessly is refused, never approximated. Inserted actions need `scenario.insertion-slots.v1` and a derivation `scenario.derivation.v1`,
+a definition the encoding cannot carry losslessly is refused, never approximated. Inserted actions need `scenario.insertion-slots.v2` and a derivation `scenario.derivation.v1`,
 which the request lists.
 
 ## Author a new experiment

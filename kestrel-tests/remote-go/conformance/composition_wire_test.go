@@ -7,6 +7,7 @@ package conformance
 
 import (
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -15,7 +16,7 @@ import (
 	"github.com/goodlabs-studio/kestrel-kafka/kestrel-tests/remote-go/remotev1"
 )
 
-// Composition (#525, S6; features scenario.insertion-slots.v1 and scenario.derivation.v1): rows C240 to C243 of the shared contract,
+// Composition (#525, S6; features scenario.insertion-slots.v2 and scenario.derivation.v1): rows C240 to C243 of the shared contract,
 // implemented by this suite and by HostContractTest. An insertion slot is a contract the base's author declares and fixtures exercise,
 // never a proof of noninterference; an extension may add only what a slot covers, and anything else is a derived definition.
 
@@ -24,7 +25,7 @@ func wireFootprint(time, connection bool, keys ...uint32) *remotev1.Interference
 }
 
 func ordinalSlot(ordinal uint32, covers *remotev1.InterferenceFootprint) *remotev1.InsertionSlot {
-	return &remotev1.InsertionSlot{Fixture: "neutrality/contract-row", Covers: covers, Anchor: &remotev1.InsertionSlot_Action{Action: &remotev1.ActionSlotAnchor{
+	return &remotev1.InsertionSlot{Id: "before-" + strconv.Itoa(int(ordinal)), Fixture: "neutrality/contract-row", Covers: covers, Anchor: &remotev1.InsertionSlot_Action{Action: &remotev1.ActionSlotAnchor{
 		Action: ord(ordinal), Position: remotev1.InsertionPosition_INSERTION_POSITION_BEFORE}}}
 }
 
@@ -40,14 +41,18 @@ func waitAction(id string, millis uint32) *remotev1.ActorAction {
 	return &remotev1.ActorAction{Id: id, Kind: &remotev1.ActorAction_WaitInterval{WaitInterval: &remotev1.ActorWaitInterval{DurationMillis: millis}}}
 }
 
-func beforeClose(actions ...*remotev1.ActorAction) *remotev1.ActionInsertion {
+func beforeClose(actions ...*remotev1.ActorAction) *remotev1.SlotInsertion {
+	return insertAtSlot("before-2", actions...)
+}
+
+func actionBeforeClose(actions ...*remotev1.ActorAction) *remotev1.ActionInsertion {
 	return insertBefore("#2", actions...)
 }
 
 func TestC240_anInsertionIsAcceptedOnlyWhereTheBaseDeclaresASlotThatCoversItsFootprintAndAReadOnlyReadWithoutOneIsRefused(t *testing.T) {
 	f := newFixture(t)
 	covering, features := f.slottedPlan(t, "c240", wireFootprint(true, false))
-	composed, err := f.extend(covering, &remotev1.ScenarioExtension{Name: "extended", Actions: []*remotev1.ActionInsertion{beforeClose(waitAction("settle", 50))}}, features)
+	composed, err := f.extend(covering, &remotev1.ScenarioExtension{Name: "extended", SlotInsertions: []*remotev1.SlotInsertion{beforeClose(waitAction("settle", 50))}}, features)
 	if err != nil {
 		t.Fatalf("a neutral wait under a slot that covers it: %v", err)
 	}
@@ -60,19 +65,19 @@ func TestC240_anInsertionIsAcceptedOnlyWhereTheBaseDeclaresASlotThatCoversItsFoo
 
 	// READ_ONLY is not enough: a read is refused without a slot, and says to derive.
 	plain, _ := f.typedDefinition(t, "c240-plain")
-	_, err = f.extend(plain, &remotev1.ScenarioExtension{Name: "extended", Actions: []*remotev1.ActionInsertion{beforeClose(readbackAction("visible"))}}, features)
-	mustBeRefusedBecause(t, err, "action 'visible' "+notNeutral)
+	_, err = f.extend(plain, &remotev1.ScenarioExtension{Name: "extended", SlotInsertions: []*remotev1.SlotInsertion{beforeClose(readbackAction("visible"))}}, features)
+	mustBeRefusedBecause(t, err, "slot 'before-2' "+notNeutral)
 	// Each kind of interference is a dimension the slot must state: time, an API key, a connection.
 	noTime, _ := f.slottedPlan(t, "c240-time", wireFootprint(false, false))
-	_, err = f.extend(noTime, &remotev1.ScenarioExtension{Name: "extended", Actions: []*remotev1.ActionInsertion{beforeClose(waitAction("settle", 50))}}, features)
+	_, err = f.extend(noTime, &remotev1.ScenarioExtension{Name: "extended", SlotInsertions: []*remotev1.SlotInsertion{beforeClose(waitAction("settle", 50))}}, features)
 	mustBeRefusedBecause(t, err, notNeutral)
 	for _, covers := range []*remotev1.InterferenceFootprint{wireFootprint(true, true, 3), wireFootprint(true, false, 1, 2, 3)} {
 		narrow, _ := f.slottedPlan(t, "c240-narrow", covers)
-		_, err = f.extend(narrow, &remotev1.ScenarioExtension{Name: "extended", Actions: []*remotev1.ActionInsertion{beforeClose(readbackAction("visible"))}}, features)
+		_, err = f.extend(narrow, &remotev1.ScenarioExtension{Name: "extended", SlotInsertions: []*remotev1.SlotInsertion{beforeClose(readbackAction("visible"))}}, features)
 		mustBeRefusedBecause(t, err, notNeutral)
 	}
 	// An effectful action is never inserted by an extension, whatever the slot.
-	_, err = f.extend(covering, &remotev1.ScenarioExtension{Name: "extended", Actions: []*remotev1.ActionInsertion{beforeClose(produceAction("extra-write"))}}, features)
+	_, err = f.extend(covering, &remotev1.ScenarioExtension{Name: "extended", SlotInsertions: []*remotev1.SlotInsertion{beforeClose(produceAction("extra-write"))}}, features)
 	mustBeRefusedBecause(t, err, "WRITES_LOG")
 	// A step is held to the same rule: a witness needs a slot at its pause and a product intervention is never neutral.
 	base := f.workflowBase(t, features)
@@ -86,7 +91,7 @@ func TestC240_anInsertionIsAcceptedOnlyWhereTheBaseDeclaresASlotThatCoversItsFoo
 func TestC241_aCompositionStatesExactlyOneKindListsTheFeaturesItNeedsAndADerivedDefinitionRecordsItsLineageAndInheritsNothing(t *testing.T) {
 	f := newFixture(t)
 	base, features := f.slottedPlan(t, "c241", wireFootprint(true, false))
-	derive := &remotev1.DeriveScenario{Name: "derived", RestateAllAssertions: true, Actions: []*remotev1.ActionInsertion{beforeClose(produceAction("extra-write"))}}
+	derive := &remotev1.DeriveScenario{Name: "derived", RestateAllAssertions: true, Actions: []*remotev1.ActionInsertion{actionBeforeClose(produceAction("extra-write"))}}
 	derived, err := f.derive(base, derive, features)
 	if err != nil {
 		t.Fatalf("a deliberate change is a derived definition: %v", err)
@@ -111,7 +116,7 @@ func TestC241_aCompositionStatesExactlyOneKindListsTheFeaturesItNeedsAndADerived
 	}
 	_, err = f.derive(base, derive, without(derivationFeature))
 	mustBeRefusedWith(t, err, remotev1.ErrorKind_ERROR_KIND_UNSUPPORTED)
-	_, err = f.extend(base, &remotev1.ScenarioExtension{Name: "extended", Actions: []*remotev1.ActionInsertion{beforeClose(waitAction("settle", 50))}}, without(slotsFeature))
+	_, err = f.extend(base, &remotev1.ScenarioExtension{Name: "extended", SlotInsertions: []*remotev1.SlotInsertion{beforeClose(waitAction("settle", 50))}}, without(slotsFeature))
 	mustBeRefusedWith(t, err, remotev1.ErrorKind_ERROR_KIND_UNSUPPORTED)
 	// The definition itself needs the features that state its slots: a host without them would misread it.
 	_, err = f.validate2(base, without(slotsFeature))
@@ -127,7 +132,7 @@ func TestC241_aCompositionStatesExactlyOneKindListsTheFeaturesItNeedsAndADerived
 func TestC242_aPlanOfFrozenIdsWithAnInsertedNamedActionIsOneCanonicalDefinitionWithAStableDigestAndItsSlotsFollowThePlan(t *testing.T) {
 	f := newFixture(t)
 	base, features := f.slottedPlan(t, "c242", wireFootprint(true, false))
-	extension := &remotev1.ScenarioExtension{Name: "extended", Actions: []*remotev1.ActionInsertion{beforeClose(waitAction("settle", 50))}}
+	extension := &remotev1.ScenarioExtension{Name: "extended", SlotInsertions: []*remotev1.SlotInsertion{beforeClose(waitAction("settle", 50))}}
 	first, err := f.extend(base, extension, features)
 	if err != nil {
 		t.Fatal(err)
@@ -144,7 +149,7 @@ func TestC242_aPlanOfFrozenIdsWithAnInsertedNamedActionIsOneCanonicalDefinitionW
 	if slot.GetId() != "#2" {
 		t.Fatalf("the slot anchor still names the id it was anchored at: %v", slot)
 	}
-	second, err := f.extend(first.GetDefinition(), &remotev1.ScenarioExtension{Name: "extended-again", Actions: []*remotev1.ActionInsertion{beforeClose(waitAction("settle-more", 20))}}, features)
+	second, err := f.extend(first.GetDefinition(), &remotev1.ScenarioExtension{Name: "extended-again", SlotInsertions: []*remotev1.SlotInsertion{beforeClose(waitAction("settle-more", 20))}}, features)
 	if err != nil || second.GetDefinition().GetLineage().GetBaseDigest() != first.GetInspection().GetDefinitionDigest() ||
 		!slices.Equal(ids(second.GetDefinition()), []string{"#1", "settle", "settle-more", "#2"}) {
 		t.Fatalf("each lineage names the definition before it: %v %v", second, err)
@@ -166,6 +171,8 @@ func TestC243_aSlotIsADeclarationThatMustNotContradictTheDefinitionItIsPartOf(t 
 	}
 	unnamed := proto.Clone(good).(*remotev1.InsertionSlot)
 	unnamed.Fixture = ""
+	noId := proto.Clone(good).(*remotev1.InsertionSlot)
+	noId.Id = ""
 	noPosition := proto.Clone(good).(*remotev1.InsertionSlot)
 	noPosition.GetAction().Position = remotev1.InsertionPosition_INSERTION_POSITION_UNSPECIFIED
 	lineage := func(kind remotev1.LineageKind, digest string) *remotev1.ScenarioDefinition {
@@ -177,7 +184,8 @@ func TestC243_aSlotIsADeclarationThatMustNotContradictTheDefinitionItIsPartOf(t 
 		"an anchor that is no action":    with(ordinalSlot(9, wireFootprint(true, false))),
 		"a slot declared twice":          with(good, good),
 		"a fixture that names nothing":   with(unnamed),
-		"a slot with no anchor":          with(&remotev1.InsertionSlot{Fixture: "neutrality/x", Covers: wireFootprint(true, false)}),
+		"a slot with no id":              with(noId),
+		"a slot with no anchor":          with(&remotev1.InsertionSlot{Id: "no-anchor", Fixture: "neutrality/x", Covers: wireFootprint(true, false)}),
 		"a slot with no position":        with(noPosition),
 		"a lineage that states no kind":  lineage(remotev1.LineageKind_LINEAGE_KIND_UNSPECIFIED, "sha-256:"+strings.Repeat("a", 64)),
 		"a lineage that names no digest": lineage(remotev1.LineageKind_LINEAGE_KIND_EXTENSION, "not a digest"),

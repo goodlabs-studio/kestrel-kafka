@@ -32,7 +32,7 @@ import studio.goodlabs.kafka.kestrel.domain.scenario.Catalogue;
  * the independent evidence and the provenance. No scenario interpreter, oracle or client is written by the consumer.
  */
 class ManagedReuseWorkflowTest {
-    private static final Catalogue.Reference LOST_RESPONSE = new Catalogue.Reference("produce.before-apply-disconnect-idempotent", "4");
+    private static final Catalogue.Reference LOST_RESPONSE = new Catalogue.Reference("produce.before-apply-disconnect-idempotent", "5");
 
     @Test void reuseACatalogueScenarioThroughTheManagedProvider() throws Exception {
         var provider = new KafkaActorExecutorProvider();

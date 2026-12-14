@@ -52,7 +52,7 @@ class CompositionContractTest {
     }
 
     private static Catalogue.Entry entry() {
-        return Catalogue.instantiate("produce.before-apply-disconnect-idempotent", "4", Map.of("topic", "orders"));
+        return Catalogue.instantiate("produce.before-apply-disconnect-idempotent", "5", Map.of("topic", "orders"));
     }
 
     private static PortableScenario base() { return entry().definition(); }
@@ -60,7 +60,7 @@ class CompositionContractTest {
     /** The base as its author may revise it: a slot at its "baseline" pause for an independent witness of the topic. */
     private static PortableScenario slotted(PortableScenario base) {
         return new PortableScenario(base.scenario(), base.workload(),
-                List.of(InsertionSlot.atCheckpoint(CheckpointRef.of("baseline"), WITNESS, "neutrality/lost-response-witness")), Optional.empty());
+                List.of(InsertionSlot.atCheckpoint("at-baseline", CheckpointRef.of("baseline"), WITNESS, "neutrality/lost-response-witness")), Optional.empty());
     }
 
     private static Step.Witness extraWitness(String name) {
@@ -196,7 +196,7 @@ class CompositionContractTest {
                     .deadline(Duration.ofSeconds(30))
                     .variants(new ScenarioVariant("a", CompatibilityRequirements.none(), paused),
                             new ScenarioVariant("b", CompatibilityRequirements.none(), paused)).buildExternalPortable();
-            var slot = InsertionSlot.atCheckpoint(CheckpointRef.of("pause"), WITNESS, "neutrality/variants");
+            var slot = InsertionSlot.atCheckpoint("at-pause", CheckpointRef.of("pause"), WITNESS, "neutrality/variants");
             var slottedBoth = new PortableScenario(both.scenario(), both.workload(), List.of(slot), Optional.empty());
             var extended = k.scenarios().compose(slottedBoth, new ScenarioExtension("both-extended",
                     List.of(new ScenarioExtension.Checkpoint(CheckpointRef.of("pause"), List.of(extraWitness("check")), false)), List.of(), List.of()));
