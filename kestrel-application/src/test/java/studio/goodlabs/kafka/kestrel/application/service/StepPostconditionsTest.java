@@ -180,6 +180,19 @@ class StepPostconditionsTest {
     }
 
     @Test
+    void aGroupWhoseWitnessedMemberWasReplacedByAnotherThatLaterLeavesIsStillOnlyAWaitAndTheRunProceeds() throws Exception {
+        // The wait judges nothing about who is in the group between its start and its end: the experiment that uses it
+        // (the coordinator outage) states initial and terminal membership and the heartbeat traffic in its own assertions.
+        ScriptedCluster cluster = groupAs(read -> read == 0 ? group("m1") : read < 3 ? group("m2") : group());
+        long start = time.nanoTime();
+        var running = start(cluster, groupSteps(), liveWorkload());
+
+        passPolls(running, start, 2);
+
+        assertThat(VirtualWaits.get(running)).isInstanceOf(ScenarioOutcome.Passed.class);
+    }
+
+    @Test
     void aGroupThatNeverEmptiesWithAnotherMemberEndsAtTheStepsDeclaredDeadlineNotAsAnAssertionFailure() throws Exception {
         ScriptedCluster cluster = groupAs(read -> read == 0 ? group("m1") : group("m1", "m2"));
         long start = time.nanoTime();
