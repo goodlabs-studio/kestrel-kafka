@@ -1,0 +1,6 @@
+experiment probe.throttle-fetch authored
+derived hand-authored experiment held in tests, every answer observed only
+digest sha-256:29c9a0a3da3e728222eb124c0a8d5d5c7e3e913a6c0261c6c4e28ef1dc31bec0
+outcome INVALID
+lane arrived:armed
+lane resumed:armed

@@ -29,6 +29,9 @@ var (
 	probeAPIVersions = reference{"probe.api-versions", "authored"}
 	probeThrottle    = reference{"probe.throttle-produce", "authored"}
 	probePair        = reference{"probe.protocol-probe-pair", "authored"}
+
+	probeThrottleFetch    = reference{"probe.throttle-fetch", "authored"}
+	probeThrottleMetadata = reference{"probe.throttle-metadata", "authored"}
 )
 
 func loadDefinition(t *testing.T, name string) *remotev1.ScenarioDefinition {
@@ -83,6 +86,18 @@ func TestEquivalence_theProbeFamiliesAreJudgedLikeTheJavaLocalBindingJudgesThem(
 		{"probe-throttle-produce-sends-nothing", probeThrottle, "probe-throttle-produce", rb.ProbesNothing, false, false},
 		{"probe-throttle-produce-observed-only", probeThrottle, "probe-throttle-produce", rb.ConsumerHonest, false, true},
 		{"probe-throttle-produce-observed-only-unreported", probeThrottle, "probe-throttle-produce", rb.ConsumerHonest, true, true},
+		{"probe-throttle-fetch", probeThrottleFetch, "probe-throttle-fetch", rb.ConsumerHonest, false, false},
+		{"probe-throttle-fetch-unreported", probeThrottleFetch, "probe-throttle-fetch", rb.ConsumerHonest, true, false},
+		{"probe-throttle-fetch-wrong-throttle", probeThrottleFetch, "probe-throttle-fetch", rb.ReportsAWrongProbeAnswer, false, false},
+		{"probe-throttle-fetch-sends-nothing", probeThrottleFetch, "probe-throttle-fetch", rb.ProbesNothing, false, false},
+		{"probe-throttle-fetch-observed-only", probeThrottleFetch, "probe-throttle-fetch", rb.ConsumerHonest, false, true},
+		{"probe-throttle-fetch-observed-only-unreported", probeThrottleFetch, "probe-throttle-fetch", rb.ConsumerHonest, true, true},
+		{"probe-throttle-metadata", probeThrottleMetadata, "probe-throttle-metadata", rb.ConsumerHonest, false, false},
+		{"probe-throttle-metadata-unreported", probeThrottleMetadata, "probe-throttle-metadata", rb.ConsumerHonest, true, false},
+		{"probe-throttle-metadata-wrong-throttle", probeThrottleMetadata, "probe-throttle-metadata", rb.ReportsAWrongProbeAnswer, false, false},
+		{"probe-throttle-metadata-sends-nothing", probeThrottleMetadata, "probe-throttle-metadata", rb.ProbesNothing, false, false},
+		{"probe-throttle-metadata-observed-only", probeThrottleMetadata, "probe-throttle-metadata", rb.ConsumerHonest, false, true},
+		{"probe-throttle-metadata-observed-only-unreported", probeThrottleMetadata, "probe-throttle-metadata", rb.ConsumerHonest, true, true},
 		{"probe-protocol-pair", probePair, "probe-protocol-pair", rb.ConsumerHonest, false, false},
 		{"probe-protocol-pair-unreported", probePair, "probe-protocol-pair", rb.ConsumerHonest, true, false},
 		{"probe-protocol-pair-wrong-outcome", probePair, "probe-protocol-pair", rb.ReportsAWrongProbeAnswer, false, false},
