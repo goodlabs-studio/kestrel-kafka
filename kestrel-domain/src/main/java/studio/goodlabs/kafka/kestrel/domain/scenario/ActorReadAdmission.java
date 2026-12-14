@@ -17,8 +17,8 @@ import static studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload.*;
  * records must be is the definition's {@link ActorReadOracle}, stated once for every read ({@link OperationJudgment}); admission checks that a receipt is
  * for exactly such an action, of its kind, in its topics and partition and (for a window) read for its duration, and that a statement agrees with the
  * request it judges ({@link #shape}). Whether the records are the stated ones is judged by {@link ActorReadOracle}, and a receipt that is absent is not an
- * admission failure: the oracle finds the evidence missing and the run is invalid. A ReadValuesWindow that names a log witness is answered by
- * {@link NamedLogReadAdmission} instead and is not an actor read.
+ * admission failure: the oracle finds the evidence missing and the run is invalid. A ReadValuesWindow that names a log witness is answered by the same
+ * receipt and is judged by the {@link ActorReadOracle.Log} statement the request requires: the comparison with the independent witness is the definition's.
  */
 public final class ActorReadAdmission {
     private ActorReadAdmission() {}
@@ -26,14 +26,14 @@ public final class ActorReadAdmission {
     private static void require(boolean ok, String why) { if (!ok) throw new IllegalArgumentException(why); }
 
     /** Whether the action is one this family answers or one that is not a data read at all and needs no such receipt. */
-    public static boolean supports(Action a) { return kind(a) != null || a instanceof ReadValuesWindow; }
+    public static boolean supports(Action a) { return kind(a) != null; }
 
-    /** The receipt kind that answers the action, or null when it is not an actor read. */
+    /** The receipt kind that answers the action, or null when it is not an actor read. A window has one receipt whether or not it names a log witness. */
     public static ActorReadReport.Kind kind(Action a) {
         if (a instanceof Readback) return ActorReadReport.Kind.READBACK;
         if (a instanceof ReadTopics) return ActorReadReport.Kind.READ_TOPICS;
         if (a instanceof NoCommittedRecords) return ActorReadReport.Kind.NO_COMMITTED_RECORDS;
-        if (a instanceof ReadValuesWindow w && w.logWitness().isEmpty()) return ActorReadReport.Kind.READ_WINDOW;
+        if (a instanceof ReadValuesWindow) return ActorReadReport.Kind.READ_WINDOW;
         return null;
     }
 
@@ -80,8 +80,14 @@ public final class ActorReadAdmission {
             if (action instanceof Readback r) require(counts(prefix.topics().get(0)).equals(counts(r.extent())), "the read statement for action '" + id + "' states other records per partition than the read asks for");
             else for (int i = 0; i < prefix.topics().size(); i++)
                 require(counts(prefix.topics().get(i)).equals(counts(((ReadTopics) action).topics().get(i).extent())), "the read statement for action '" + id + "' states other records per partition than the read of topic " + prefix.topics().get(i).topic() + " asks for");
+        } else if (stated instanceof ActorReadOracle.Log agreement) {
+            var window = action instanceof ReadValuesWindow w ? w : null;
+            require(window != null && !window.logWitness().isEmpty(), "the read statement for action '" + id + "' compares the window with a log witness, but the window names none");
+            require(agreement.witness().equals(window.logWitness()), "the read statement for action '" + id + "' compares the window with witness '" + agreement.witness() + "', not the witness '" + window.logWitness() + "' the request names");
+            require(agreement.topic().equals(topics(topic, action).get(0)) && agreement.partition() == window.partition(), "the read statement for action '" + id + "' judges another topic or partition than the window reads");
         } else {
             var window = (ActorReadOracle.Window) stated;
+            if (action instanceof ReadValuesWindow named) require(named.logWitness().isEmpty(), "the read statement for action '" + id + "' states values for a window that names log witness '" + named.logWitness() + "': the comparison with that witness is what the request requires");
             int partition = action instanceof NoCommittedRecords n ? n.partition() : ((ReadValuesWindow) action).partition();
             require(window.topic().equals(topics(topic, action).get(0)) && window.partition() == partition, "the read statement for action '" + id + "' judges another topic or partition than the window reads");
         }

@@ -57,7 +57,6 @@ import studio.goodlabs.kafka.kestrel.domain.assertion.ApiVersionReport;
 import studio.goodlabs.kafka.kestrel.domain.assertion.ActorWireReport;
 import studio.goodlabs.kafka.kestrel.domain.assertion.ClientOperationReport;
 import studio.goodlabs.kafka.kestrel.domain.assertion.ControlLaneReport;
-import studio.goodlabs.kafka.kestrel.domain.assertion.NamedLogReadReport;
 import studio.goodlabs.kafka.kestrel.domain.assertion.NativeConsumerReport;
 import studio.goodlabs.kafka.kestrel.domain.assertion.ProducerOutcomeReport;
 import studio.goodlabs.kafka.kestrel.domain.assertion.ProtocolExchangeReport;
@@ -181,7 +180,6 @@ final class ConsumerClientBinding implements OperationBinding {
         private final List<ControlLaneReport.Receipt> control = new ArrayList<>();
         private final List<ActorWireReport.Response> responses = new ArrayList<>();
         private final List<ProducerOutcomeReport.Receipt> outcomes = new ArrayList<>();
-        private final List<NamedLogReadReport.Read> windows = new ArrayList<>();
         private final List<ActorReadReport.Read> reads = new ArrayList<>();
         private final Map<String, Admin> admins = new HashMap<>();
         private final Map<String, TransactionWireClient> transactions = new HashMap<>();
@@ -722,7 +720,6 @@ final class ConsumerClientBinding implements OperationBinding {
             var config = common("window");
             config.put(ConsumerConfig.ENABLE_AUTO_COMMIT_CONFIG, false);
             config.put(ConsumerConfig.ISOLATION_LEVEL_CONFIG, request.isolation() == studio.goodlabs.kafka.kestrel.domain.state.ReadIsolation.READ_COMMITTED ? "read_committed" : "read_uncommitted");
-            var values = new ArrayList<String>();
             var seen = new ArrayList<ActorReadReport.ObservedRecord>();
             long started = System.nanoTime();
             try (var consumer = new KafkaConsumer<byte[], byte[]>(config, new ByteArrayDeserializer(), new ByteArrayDeserializer())) {
@@ -731,16 +728,11 @@ final class ConsumerClientBinding implements OperationBinding {
                 long end = started + TimeUnit.MILLISECONDS.toNanos(request.durationMillis());
                 while (System.nanoTime() < end)
                     for (var record : consumer.poll(Duration.ofNanos(Math.max(1, Math.min(end - System.nanoTime(), TimeUnit.MILLISECONDS.toNanos(200)))))) {
-                        values.add(new String(record.value(), StandardCharsets.UTF_8));
                         seen.add(new ActorReadReport.ObservedRecord(record.topic(), record.partition(), record.offset(), record.key() == null ? null : new String(record.key(), StandardCharsets.UTF_8), new String(record.value(), StandardCharsets.UTF_8)));
                     }
             }
-            // a window that names no log witness is the client's own read of the partition; one that names a witness is compared with the engine's
-            if (request.logWitness().isEmpty()) {
-                reads.add(new ActorReadReport.Read(id, ActorReadReport.Kind.READ_WINDOW, request.isolation(), TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started), seen));
-                return;
-            }
-            windows.add(new NamedLogReadReport.Read(request.logWitness(), new studio.goodlabs.kafka.kestrel.domain.kafka.TopicPartition(topic, request.partition()), request.isolation(), TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started), values));
+            // a window is the client's own read of the partition whether or not it names an independent witness: the definition compares it with the witness
+            reads.add(new ActorReadReport.Read(id, ActorReadReport.Kind.READ_WINDOW, request.isolation(), TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started), seen));
         }
 
         /** What the application's own consumer receives from the start of every partition up to where the log ended when it looked. */
@@ -769,7 +761,6 @@ final class ConsumerClientBinding implements OperationBinding {
             if (!control.isEmpty()) reports.add(new ControlLaneReport(control));
             if (!responses.isEmpty()) reports.add(new ActorWireReport(responses));
             if (!outcomes.isEmpty()) reports.add(new ProducerOutcomeReport(outcomes));
-            if (!windows.isEmpty()) reports.add(new NamedLogReadReport(windows));
             if (!reads.isEmpty()) reports.add(new ActorReadReport(reads));
             if (!exchanges.isEmpty()) reports.add(new ProtocolExchangeReport(exchanges));
             if (!versions.isEmpty()) reports.add(new ApiVersionReport(versions));

@@ -70,7 +70,7 @@ final class OutcomeCatalogue {
             attempt("writer",0,"hit-by-fault",EITHER,Set.of(),45000,0);at("rejected",offsets("rejected",p0));
             attempt("writer",0,"after",SUCCESS,Set.of(),15000,60000); actions.add(new Close("writer"));
             at("final",log("visible",p0,READ_UNCOMMITTED));
-            actions.add(new ReadValuesWindow(0,READ_UNCOMMITTED,10000,"visible"));
+            actions.add(new ReadValuesWindow(0,READ_UNCOMMITTED,10000,"visible"));reads.agreesWithLog(ActionRef.generated(actions.size()),READ_UNCOMMITTED,"",0,"visible");
             assertions.add(new FaultAppliedAssertion(rule,1));assertions.add(CountOracle.between(KafkaApiKey.of(0),CountOracle.Target.REQUESTS,1,4,"before","rejected").onPartition(p0));
             assertions.add(new LogValuesOracle("visible",p0,List.of("before","after"),Set.of("hit-by-fault")));
             description="An idempotent producer hits INVALID_PRODUCER_EPOCH; the original operation may succeed or fail, but attempts are bounded, later writes succeed and no stored record is duplicated.";

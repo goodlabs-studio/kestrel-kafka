@@ -161,17 +161,18 @@ public record PortableScenario(Scenario scenario, WorkloadContract workload, Lis
                 previous = at;
             }
         }
-        var indexed=actorWorkload.index();
-        for(var entry:NamedLogReadAdmission.expected(indexed).entrySet()){
-            var w=entry.getValue();
-            var witnesses=Steps.flatten(scenario.steps()).stream().filter(s->s instanceof Step.Witness v && v.name().equals(entry.getKey())).map(s->(Step.Witness)s).toList();
-            if(witnesses.size()!=1 || !(witnesses.get(0).request().query() instanceof studio.goodlabs.kafka.kestrel.domain.state.StateQuery.LogRead q) || !q.partition().equals(NamedLogReadAdmission.partition(actorWorkload.topic(),w)) || q.isolation()!=w.isolation())throw new IllegalArgumentException("named read has no matching log witness: "+entry.getKey());
-        }
         actorWorkload.validateTopics(scenario.cluster().topics());
         actorWorkload.validateAgainst(scenario.steps(), actorWorkload.partitionCount(scenario.cluster().topics()));
         // Every verdict-bearing operation is judged by exactly one statement of what its observation must show, or is explicitly observed only (#455, S21):
         // the one contract of every family, so that an omitted assertion can never let the run pass without the observation.
         OperationJudgment.require(actorWorkload, assertions);
+        // A window compared with an independent log witness needs that witness to be a log of the very partition and isolation it reads (#525, S23).
+        for (var assertion : assertions) if (assertion instanceof studio.goodlabs.kafka.kestrel.domain.assertion.ActorReadOracle oracle) for (var read : oracle.reads()) if (read instanceof studio.goodlabs.kafka.kestrel.domain.assertion.ActorReadOracle.Log agreement) {
+            var witnesses = Steps.flatten(scenario.steps()).stream().filter(s -> s instanceof Step.Witness v && v.name().equals(agreement.witness())).map(s -> (Step.Witness) s).toList();
+            if (witnesses.size() != 1 || !(witnesses.get(0).request().query() instanceof studio.goodlabs.kafka.kestrel.domain.state.StateQuery.LogRead q)
+                    || !q.partition().equals(new studio.goodlabs.kafka.kestrel.domain.kafka.TopicPartition(agreement.topic(), agreement.partition())) || q.isolation() != agreement.isolation())
+                throw new IllegalArgumentException("the window read " + agreement.action() + " has no matching log witness: " + agreement.witness());
+        }
         ActionAnswerAdmission.topology(actorWorkload, topicPartitions(scenario, actorWorkload), actorWorkload.partitionCount(scenario.cluster().topics()), assertions);
         for(var assertion:assertions) if(assertion instanceof ProtocolProbeOracle x){if(!(actorWorkload.find(x.action()).orElse(null) instanceof ActorWorkload.ProtocolProbePair pair)||!x.exchange().equals(pair.expectation()))throw new IllegalArgumentException("protocol probe oracle must reference exact paired action");}
         for(var assertion:assertions) if(assertion instanceof ScopedTopicOracle x){if(!(actorWorkload.find(x.action()).orElse(null) instanceof ActorWorkload.ScopedTopicExchange a)||!a.actor().equals(x.actor())||!a.values().keySet().equals(x.expected().keySet()))throw new IllegalArgumentException("scoped assertion requires matching typed exchange");}

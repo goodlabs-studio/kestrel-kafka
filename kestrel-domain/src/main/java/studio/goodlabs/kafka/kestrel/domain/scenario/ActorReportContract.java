@@ -66,7 +66,9 @@ public final class ActorReportContract {
                 || a instanceof MemberRequest || a instanceof AwaitMemberRequest || a instanceof OpenRawProducer
                 || a instanceof StartRawProduce || a instanceof AwaitRawProduce || a instanceof CheckRawConnection
                 || a instanceof ResolveTransaction || a instanceof SettleTransaction || a instanceof RecoverTransaction
-                || a instanceof WirePartitionRead || ActorReadAdmission.supports(a) || ActorWireAdmission.supports(a) || ControlLaneAdmission.supports(a) || NativeConsumerAdmission.supports(a) || ProtocolExchangeAdmission.supports(a) || ProducerOutcomeAdmission.supports(a) || ClientOperationAdmission.supports(a) || ordinalOnly(a);
+                || a instanceof WirePartitionRead || ActorReadAdmission.supports(a) || ActorWireAdmission.supports(a) || ControlLaneAdmission.supports(a) || NativeConsumerAdmission.supports(a) || ProtocolExchangeAdmission.supports(a) || ProducerOutcomeAdmission.supports(a) || ClientOperationAdmission.supports(a) || ordinalOnly(a)
+                // a queued send reports nothing where it stands: the acknowledgement of its records is the receipt of the AwaitAcks that drains the queue
+                || a instanceof QueueProduce;
     }
     /** {@code WaitInterval} needs no receipt of a performer: the engine performs it and measures its time ({@link ElapsedIntervals}). Remote admission has no dedicated action receipt for these operations. Actual native execution is still required;
      * independent scenario oracles are not replaced by a completion ordinal. Data reads, named read witnesses and exact-wire responses have their own receipts (#455). */
@@ -83,7 +85,7 @@ public final class ActorReportContract {
         return a instanceof Metadata;
     }
     private static boolean additionalReport(WorkloadObservations report) {
-        return report instanceof PartitionedOffsetReport || report instanceof ClientOperationReport || report instanceof ControlLaneReport || report instanceof NamedLogReadReport || report instanceof ActorReadReport || report instanceof ActorWireReport || report instanceof TopicIdFetchReport || report instanceof ProducerOutcomeReport || report instanceof NativeProducerIdentityReport || report instanceof ProtocolExchangeReport || report instanceof NativeConsumerReport || report instanceof BatchOffsetFetchReport || report instanceof OffsetDepartureReport || report instanceof OverlappingInitReport
+        return report instanceof PartitionedOffsetReport || report instanceof ClientOperationReport || report instanceof ControlLaneReport || report instanceof ActorReadReport || report instanceof ActorWireReport || report instanceof TopicIdFetchReport || report instanceof ProducerOutcomeReport || report instanceof NativeProducerIdentityReport || report instanceof ProtocolExchangeReport || report instanceof NativeConsumerReport || report instanceof BatchOffsetFetchReport || report instanceof OffsetDepartureReport || report instanceof OverlappingInitReport
                 || report instanceof KeyedBatchReport || report instanceof CoordinatorDiscoveryReport || report instanceof ExternalNativeReport
                 || report instanceof ApiVersionReport || report instanceof LeaderEpochReport || report instanceof OutstandingRequestReport || report instanceof TransactionResolutionReport;
     }
@@ -103,8 +105,8 @@ public final class ActorReportContract {
         TopicIdFetchAdmission.validate(plan.topic(),actions,values(reports,TopicIdFetchReport.class,TopicIdFetchReport::receipts),values(reports,ProtocolExchangeReport.class,ProtocolExchangeReport::receipts).stream().filter(ProtocolExchangeReport.Metadata.class::isInstance).map(ProtocolExchangeReport.Metadata.class::cast).toList());
         var inputs=new HashMap<String,String>();for(var actor:plan.actors())inputs.put(actor.id(),actor.inputTopic());
         var control=values(reports,ControlLaneReport.class,ControlLaneReport::receipts);
-        var resolved=ControlLaneAdmission.validate(plan.topic(),inputs,actions,control,complete);
-        ClientOperationAdmission.validate(plan.topic(),actions,control,values(reports,ClientOperationReport.class,ClientOperationReport::receipts));
+        var resolved=ControlLaneAdmission.validate(plan.topic(),inputs,actions,control);
+        ClientOperationAdmission.validate(plan.topic(),actions,control,values(reports,ClientOperationReport.class,ClientOperationReport::receipts),complete);
         ProducerOutcomeAdmission.validate(plan.topic(),actions,first(reports,ProducerOutcomeReport.class),values(reports,NativeProducerIdentityReport.class,NativeProducerIdentityReport::observations),resolved);
         ProtocolExchangeAdmission.validate(actions,first(reports,ProtocolExchangeReport.class),complete);
         NativeConsumerAdmission.validate(actions,first(reports,NativeConsumerReport.class),complete);
@@ -121,7 +123,6 @@ public final class ActorReportContract {
         ActorReceiptFamilies.leaderEpoch(actions,values(reports,LeaderEpochReport.class,LeaderEpochReport::captures),values(reports,LeaderEpochReport.class,LeaderEpochReport::queries));
         ActorReceiptFamilies.outstanding(actions,values(reports,OutstandingRequestReport.class,OutstandingRequestReport::members),values(reports,OutstandingRequestReport.class,OutstandingRequestReport::raw),complete);
         ActorReceiptFamilies.transactionResolution(actions,values(reports,TransactionResolutionReport.class,TransactionResolutionReport::resolutions),values(reports,TransactionResolutionReport.class,TransactionResolutionReport::recoveries),complete);
-        NamedLogReadAdmission.validate(plan.topic(),actions,values(reports,NamedLogReadReport.class,NamedLogReadReport::reads));
         ActorReadAdmission.validate(plan.topic(),actions,values(reports,ActorReadReport.class,ActorReadReport::reads));
         ActorWireAdmission.validate(actions,values(reports,ActorWireReport.class,ActorWireReport::responses));
         // The families whose receipt is checked against the one request alone.
@@ -166,11 +167,6 @@ public final class ActorReportContract {
         return !(a instanceof Checkpoint) && !ElapsedIntervals.enginePerformed(a);
     }
 
-    /** A values window that is compared with an independent witness of the log (named by the request); its receipt is the values the client read, keyed by that witness. */
-    private static boolean loggedWindow(Action a) {
-        return a instanceof ReadValuesWindow w && !w.logWitness().isEmpty();
-    }
-
     /** The native consumer's polls and commits, and the control-lane observations of a group member, whose receipts can be admitted on a prefix of the plan. */
     private static boolean incrementalConsumer(Action a) {
         return a instanceof PollRecords || a instanceof PollNative || a instanceof PollTopicRecords || a instanceof CommitConsumed || a instanceof CommitRecord || a instanceof NativeListOffset
@@ -186,7 +182,7 @@ public final class ActorReportContract {
     private static boolean ownReceipt(Action a) {
         return a instanceof AwaitAcks || incrementalConsumer(a) || ActorReadAdmission.supports(a) || a instanceof NoAcks || a instanceof Readback || a instanceof WireMetadata || ClientOperationAdmission.supports(a)
                 || ActorWireAdmission.supports(a) || a instanceof PartitionedOffsetCommit || a instanceof PartitionedOffsetFetch
-                || a instanceof LookupCoordinator || a instanceof InitAtCoordinator || a instanceof BindGroupCoordinator || a instanceof BatchOffsetFetch || ProducerOutcomeAdmission.supports(a) || loggedWindow(a)
+                || a instanceof LookupCoordinator || a instanceof InitAtCoordinator || a instanceof BindGroupCoordinator || a instanceof BatchOffsetFetch || ProducerOutcomeAdmission.supports(a)
                 || ProtocolExchangeAdmission.supports(a) || TopicIdFetchAdmission.typed(a)
                 || a instanceof AwaitTransactionInit || a instanceof ProbeSupersededTransaction || a instanceof OffsetRequest o && o.mode() != OffsetMode.START_COMMIT || a instanceof ProduceKeyed || a instanceof PollProduced
                 || a instanceof ExternalOpen || a instanceof ExternalSend || a instanceof ExternalFinish || a instanceof ProbeApiVersions || a instanceof CaptureLeaderEpoch || a instanceof EpochEndOffset
@@ -234,8 +230,7 @@ public final class ActorReportContract {
             }
         validateReceipts(plan, prefix, merged, false);
         var subject = receiptSubject(action, current.action());
-        boolean has = subject.map(named::contains).orElse(false)
-                || current.action() instanceof ReadValuesWindow w && !w.logWitness().isEmpty() && values(merged, NamedLogReadReport.class, NamedLogReadReport::reads).stream().anyMatch(r -> r.witness().equals(w.logWitness()));
+        boolean has = subject.map(named::contains).orElse(false);
         if (subject.isPresent() && !has) throw new IllegalArgumentException("missing receipt for action '" + action + "'" + (subject.get().equals(action) ? "" : " (the receipt of '" + subject.get() + "')"));
         if (named.contains(action) && !subject.equals(Optional.of(action)))
             throw new IllegalArgumentException("action '" + action + "' has no receipt to report where it stands, yet a receipt was reported for it");

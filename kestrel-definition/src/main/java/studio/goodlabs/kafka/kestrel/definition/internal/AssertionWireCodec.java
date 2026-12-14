@@ -51,6 +51,8 @@ public final class AssertionWireCodec {
                     }
                     e.addTopics(t);
                 }
+            } else if (read instanceof ActorReadOracle.Log agreement) {
+                e.setTopic(agreement.topic()).setPartition(agreement.partition()).setLogWitness(agreement.witness());
             } else if (read instanceof ActorReadOracle.Window window) {
                 e.setTopic(window.topic()).setPartition(window.partition()).addAllValues(window.values());
             }
@@ -218,8 +220,6 @@ public final class AssertionWireCodec {
                 var c = RemoteProto.BatchProduceAnswer.newBuilder();
                 for (var e : x.entities()) c.addEntities(RemoteProto.BatchProduceEntityAnswer.newBuilder().setEntity(partitionRef(e.entity())).addAllErrors(e.errors().stream().sorted().toList()));
                 a.setBatchProduce(c);
-            } else if (answer instanceof ActionAnswerOracle.AllAcknowledged) {
-                a.setAllAcknowledged(RemoteProto.ActionOutcomeAnswer.getDefaultInstance());
             } else if (answer instanceof ActionAnswerOracle.NoCompletion) {
                 a.setNoCompletion(RemoteProto.ActionOutcomeAnswer.getDefaultInstance());
             } else if (answer instanceof ActionAnswerOracle.OffsetStaged) {
@@ -333,7 +333,6 @@ public final class AssertionWireCodec {
                 case EXTERNAL_VALUES -> new ActionAnswerOracle.ExternalValues(action, a.getExternalValues().getValuesList());
                 case PROCESSED_INPUT -> new ActionAnswerOracle.ProcessedInput(action, a.getProcessedInput().getInput());
                 case OBSERVED_ONLY -> new ActionAnswerOracle.Observed(action);
-                case ALL_ACKNOWLEDGED -> new ActionAnswerOracle.AllAcknowledged(action);
                 case NO_COMPLETION -> new ActionAnswerOracle.NoCompletion(action);
                 case OFFSET_STAGED -> new ActionAnswerOracle.OffsetStaged(action);
                 case PIPELINE_QUIET -> new ActionAnswerOracle.PipelineQuiet(action);

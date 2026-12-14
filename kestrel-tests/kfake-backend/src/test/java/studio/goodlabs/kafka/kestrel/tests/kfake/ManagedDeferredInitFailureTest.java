@@ -74,18 +74,22 @@ class ManagedDeferredInitFailureTest {
         return ScenarioBuilder.named("authored.deferred-init-failure")
                 .cluster(new ClusterSpecification(1, List.of(new TopicSpec("orders", 1)), KafkaTarget.of(3, 7)))
                 .steps(refuse, new Step.StartWorkload(), new Step.AwaitWorkloadCheckpoint("held", Step.CheckpointMode.LIVE_CONTROL_LANE), new Step.ResumeWorkload("held"), new Step.AwaitWorkload())
-                .assertions(new FaultAppliedAssertion(REFUSE, 1), new studio.goodlabs.kafka.kestrel.domain.assertion.ActionAnswerOracle(List.of(new studio.goodlabs.kafka.kestrel.domain.assertion.ActionAnswerOracle.Observed(settled))), new ClientOperationOracle(List.of(new ClientOperationOracle.Expected(began, begin),
+                .assertions(new FaultAppliedAssertion(REFUSE, 1), new ClientOperationOracle(List.of(new ClientOperationOracle.Expected(began, begin), new ClientOperationOracle.Expected(settled, Outcome.FAILED),
                         new ClientOperationOracle.Expected(abandon, Outcome.ACKNOWLEDGED))))
                 .deadline(Duration.ofMinutes(5)).buildPortable(workload);
     }
 
     private static ScenarioOutcome run(PortableScenario definition) throws Exception {
+        return perform(definition).scenario().outcome();
+    }
+
+    private static studio.goodlabs.kafka.kestrel.api.RunHandle.Result<?> perform(PortableScenario definition) throws Exception {
         try (var registry = BackendRegistry.of(List.of(new KfakeBackendProvider()));
                 var kestrel = Kestrel.builder().sharedRegistry(registry).actorExecutor(new KafkaActorExecutorProvider()).build()) {
             var request = ExecutionRequest.of(definition).on(new ExecutionTarget("kfake", Map.of("address", sidecar.address())))
                     .policy(RunPolicy.defaults().withEvidence(RunPolicy.EvidenceRetention.RETAIN_JUDGED_EVIDENCE)).managed(KafkaActorExecutorProvider.REFERENCE);
             assertThat(kestrel.scenarios().preflight(request).refusal()).isEmpty();
-            return kestrel.scenarios().run(request, Duration.ofMinutes(5)).scenario().outcome();
+            return kestrel.scenarios().run(request, Duration.ofMinutes(5));
         }
     }
 
@@ -96,6 +100,21 @@ class ManagedDeferredInitFailureTest {
     @Test void aDeferredInitializationTheClusterRefusedIsAFailedBeganReceiptAndPassesWhereTheDefinitionExpectedItToFail() throws Exception {
         var outcome = run(experiment(Outcome.FAILED));
         assertThat(outcome).as("an observed client failure is typed evidence judged against the definition, not an infrastructure failure: %s", outcome).isInstanceOf(ScenarioOutcome.Passed.class);
+    }
+
+    @Test void theRecordQueuedBesideAnInitializationTheClusterRefusedIsAFailedAcknowledgementOfTheAwaitThatNeverAttemptedIt() throws Exception {
+        var result = perform(experiment(Outcome.FAILED));
+        assertThat(result.scenario().outcome()).as("%s", result.scenario().outcome()).isInstanceOf(ScenarioOutcome.Passed.class);
+        var receipts = result.judgedEvidence().orElseThrow().workload(studio.goodlabs.kafka.kestrel.domain.assertion.ClientOperationReport.class).receipts();
+        // one receipt for the await, the one every send has (S23): the record it drained, with its topic, and the error that says it was never attempted
+        var drained = receipts.stream().filter(r -> r instanceof studio.goodlabs.kafka.kestrel.domain.assertion.ClientOperationReport.Produced).map(r -> (studio.goodlabs.kafka.kestrel.domain.assertion.ClientOperationReport.Produced) r).toList();
+        assertThat(drained).hasSize(1);
+        assertThat(drained.get(0).acks()).hasSize(1);
+        var ack = drained.get(0).acks().get(0);
+        assertThat(ack.topic()).isEqualTo("orders");
+        assertThat(ack.value()).isEqualTo("a");
+        assertThat(ack.acknowledged()).isFalse();
+        assertThat(ack.error()).startsWith("not-attempted: ");
     }
 
     @Test void theSameRefusalIsTheExperimentsFailedVerdictNotAnExecutorFailureWhereTheDefinitionRequiredTheBeginToComplete() throws Exception {

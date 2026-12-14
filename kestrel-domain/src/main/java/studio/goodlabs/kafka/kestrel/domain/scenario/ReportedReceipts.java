@@ -109,7 +109,6 @@ public final class ReportedReceipts {
         if (type == ExternalNativeReport.class) return new ExternalNativeReport(all(parts, type, p -> ((ExternalNativeReport) p).receipts()));
         if (type == KeyedBatchReport.class) return new KeyedBatchReport(all(parts, type, p -> ((KeyedBatchReport) p).receipts()));
         if (type == LeaderEpochReport.class) return new LeaderEpochReport(all(parts, type, p -> ((LeaderEpochReport) p).captures()), all(parts, type, p -> ((LeaderEpochReport) p).queries()));
-        if (type == NamedLogReadReport.class) return new NamedLogReadReport(all(parts, type, p -> ((NamedLogReadReport) p).reads()));
         if (type == NativeConsumerReport.class) return new NativeConsumerReport(all(parts, type, p -> ((NativeConsumerReport) p).receipts()));
         if (type == NativeProducerIdentityReport.class) return new NativeProducerIdentityReport(all(parts, type, p -> ((NativeProducerIdentityReport) p).observations()));
         if (type == OffsetDepartureReport.class) return new OffsetDepartureReport(all(parts, type, p -> ((OffsetDepartureReport) p).receipts()));

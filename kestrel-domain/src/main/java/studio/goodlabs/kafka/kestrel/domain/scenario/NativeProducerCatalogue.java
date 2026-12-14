@@ -92,7 +92,7 @@ final class NativeProducerCatalogue {
     }
     private static ActorWorkload.Record record(String value) {return new ActorWorkload.Record(new Fixed(0),value);}
     private void write(String target,String value,int timeout,int retry) {actions.add(new ProduceAttempt("writer",record(value),timeout,retry,target));answers.outcome(ActionRef.generated(actions.size()),ActionAnswerOracle.AttemptOutcome.SUCCESS,Set.of());}
-    private void read(String target,String witness,List<String> values) {actions.add(new ReadValuesWindow(0,ReadIsolation.READ_UNCOMMITTED,30000,witness,target));}
+    private void read(String target,String witness,List<String> values) {actions.add(new ReadValuesWindow(0,ReadIsolation.READ_UNCOMMITTED,30000,witness,target));reads.agreesWithLog(ActionRef.generated(actions.size()),ReadIsolation.READ_UNCOMMITTED,target,0,witness);}
     private void boundary(String name,Step... work) {actions.add(new Checkpoint(name));steps.add(new Step.AwaitWorkloadCheckpoint(name));steps.addAll(List.of(work));steps.add(new Step.ResumeWorkload(name));}
     private Step.Witness topology(String name) {return new Step.Witness(name,new StateRequest(new StateQuery.Topology(Set.of(topic),Set.of()),ConsistencyGuarantee.AT_LEAST_FRONTIER),Step.WitnessTiming.WHEN_REACHED);}
     private Step.Witness offsets(String name) {return new Step.Witness(name,new StateRequest(new StateQuery.PartitionOffsets(Set.of(primary)),ConsistencyGuarantee.AT_LEAST_FRONTIER),Step.WitnessTiming.WHEN_REACHED);}

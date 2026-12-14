@@ -14,7 +14,7 @@ import java.util.ArrayList;
 import java.util.List;
 import org.junit.jupiter.api.Test;
 import studio.goodlabs.kafka.kestrel.domain.assertion.ActorReadReport;
-import studio.goodlabs.kafka.kestrel.domain.assertion.ControlLaneReport;
+import studio.goodlabs.kafka.kestrel.domain.assertion.ClientOperationReport;
 import studio.goodlabs.kafka.kestrel.domain.assertion.WorkloadObservations;
 import studio.goodlabs.kafka.kestrel.domain.identity.ActionId;
 import studio.goodlabs.kafka.kestrel.domain.state.ReadIsolation;
@@ -38,8 +38,9 @@ class ActorReportAdmitTest {
                 new ActorWorkload.Close("w")));
     }
 
-    private static ControlLaneReport acknowledged(String value, String error) {
-        return new ControlLaneReport(List.of(new ControlLaneReport.Acknowledged(ACKS, "w", List.of(new ControlLaneReport.Ack(0, 0, value, error)))));
+    private static ClientOperationReport acknowledged(String value, String error) {
+        return new ClientOperationReport(List.of(new ClientOperationReport.Produced(ACKS, "w",
+                List.of(new ClientOperationReport.Ack("t", 0, error.isEmpty() ? 0 : -1, null, value, error)))));
     }
 
     private static ActorReadReport read(ReadIsolation isolation, String... values) {
@@ -75,7 +76,7 @@ class ActorReportAdmitTest {
         assertThrows(IllegalArgumentException.class, () -> ActorReportContract.admit(plan, ACKS, List.of(acknowledged("not-what-was-queued", ""))),
                 "an acknowledgment of a value that was never queued");
         assertDoesNotThrow(() -> ActorReportContract.admit(plan, ACKS, List.of(acknowledged("a", "boom"))),
-                "a callback that failed is an honest observation of the send: admitted, and judged by the definition (ActionAnswerOracle.AllAcknowledged)");
+                "a callback that failed is an honest observation of the send: admitted, and judged by the definition (the ClientOperationOracle the definition states for the await)");
         // A read at another isolation than the action's is another action's receipt shape: still a read for this action
         assertDoesNotThrow(() -> ActorReportContract.admit(plan, READ, List.of(acknowledged("a", ""), read(ReadIsolation.READ_COMMITTED, "a"))),
                 "the isolation of a read is judged by the oracle on its records, not by admission");
@@ -176,18 +177,19 @@ class ActorReportAdmitTest {
         assertThrows(IllegalArgumentException.class, () -> ActorReportContract.admit(plan, join, List.of(window.apply(start, 3999L))), "a window shorter than the interval it was started for");
         assertThrows(IllegalArgumentException.class, () -> ActorReportContract.admit(plan, join, List.of(window.apply(ActionId.generated(1), 4000L))), "a window that names another action as its start");
     }
-    /** A window compared with a named witness of the log reports the values it read for that witness; it is admitted when it is read for its whole interval, whatever it saw (#525, S21). */
-    @Test void aWindowAgainstANamedLogWitnessIsAdmittedForItsOwnWitnessAndItsWholeIntervalWhateverItSawAndRefusedOtherwise() {
+    /** A window compared with a named witness of the log has the receipt every read has, keyed by its action: admitted when it is read for its whole interval, whatever it saw (#525, S23). */
+    @Test void aWindowAgainstANamedLogWitnessHasTheOrdinaryReadReceiptAndIsAdmittedForItsWholeIntervalWhateverItSawAndRefusedOtherwise() {
         var window = new ActorWorkload.ReadValuesWindow(0, ReadIsolation.READ_UNCOMMITTED, 4000, "durable");
         var plan = PlanBuilder.generated("t", List.of(ActorWorkload.Actor.producer("w", 1)), List.of(new ActorWorkload.Open("w"), window, new ActorWorkload.Close("w")));
         var read = ActionId.generated(2);
         assertTrue(ActorReportContract.admitsIncrementally(window));
-        java.util.function.BiFunction<String, Long, WorkloadObservations> report = (witness, elapsed) -> new studio.goodlabs.kafka.kestrel.domain.assertion.NamedLogReadReport(List.of(
-                new studio.goodlabs.kafka.kestrel.domain.assertion.NamedLogReadReport.Read(witness, new studio.goodlabs.kafka.kestrel.domain.kafka.TopicPartition("t", 0), ReadIsolation.READ_UNCOMMITTED, elapsed, List.of("a"))));
-        assertDoesNotThrow(() -> ActorReportContract.admit(plan, read, List.of(report.apply("durable", 4000L))));
+        java.util.function.BiFunction<String, Long, WorkloadObservations> report = (topic, elapsed) -> new studio.goodlabs.kafka.kestrel.domain.assertion.ActorReadReport(List.of(
+                new studio.goodlabs.kafka.kestrel.domain.assertion.ActorReadReport.Read(read, studio.goodlabs.kafka.kestrel.domain.assertion.ActorReadReport.Kind.READ_WINDOW, ReadIsolation.READ_UNCOMMITTED, elapsed,
+                        List.of(new studio.goodlabs.kafka.kestrel.domain.assertion.ActorReadReport.ObservedRecord(topic, 0, 0, null, "a")))));
+        assertDoesNotThrow(() -> ActorReportContract.admit(plan, read, List.of(report.apply("t", 4000L))));
         assertThrows(IllegalArgumentException.class, () -> ActorReportContract.admit(plan, read, List.of()), "a window that was never reported");
-        assertThrows(IllegalArgumentException.class, () -> ActorReportContract.admit(plan, read, List.of(report.apply("durable", 3999L))), "a window read for less than its interval");
-        assertThrows(IllegalArgumentException.class, () -> ActorReportContract.admit(plan, read, List.of(report.apply("another", 4000L))), "a read for a witness the plan does not name");
+        assertThrows(IllegalArgumentException.class, () -> ActorReportContract.admit(plan, read, List.of(report.apply("t", 3999L))), "a window read for less than its interval");
+        assertThrows(IllegalArgumentException.class, () -> ActorReportContract.admit(plan, read, List.of(report.apply("another", 4000L))), "a read of a topic the window does not address");
     }
 
     /**

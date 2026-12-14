@@ -6,10 +6,16 @@
 package studio.goodlabs.kafka.kestrel.domain.assertion;
 
 import studio.goodlabs.kafka.kestrel.domain.identity.ActionRef;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Objects;
+import studio.goodlabs.kafka.kestrel.domain.kafka.TopicPartition;
 import studio.goodlabs.kafka.kestrel.domain.state.ReadIsolation;
+import studio.goodlabs.kafka.kestrel.domain.state.StateAnswer;
+import studio.goodlabs.kafka.kestrel.domain.state.StateQuery;
+import studio.goodlabs.kafka.kestrel.domain.state.StateValue;
 
 /**
  * The reads a typed actor plan declares, judged from what the client reports it read (#455). A prefix read
@@ -23,10 +29,29 @@ public record ActorReadOracle(List<Expected> reads) implements EvidenceAssertion
     @Override public List<ActionRef> references(){return reads.stream().map(Expected::action).toList();}
 
     /** One declared read, by the 1-based action of its action. */
-    public sealed interface Expected permits Prefix, Window {
+    public sealed interface Expected permits Prefix, Window, Log {
         ActionRef action();
         ActorReadReport.Kind kind();
         ReadIsolation isolation();
+    }
+
+    /**
+     * A window read beside an independent log witness (#525, S23): the values the client read from the one declared partition are exactly the values of the
+     * complete log the witness {@code witness} took of the same partition at the same isolation. It is the definition's statement of the comparison that the
+     * request which names the witness requires ({@code ReadValuesWindow.logWitness}), and the only statement such a window can have.
+     */
+    public record Log(ActionRef action, ReadIsolation isolation, String topic, int partition, String witness) implements Expected {
+        public Log {
+            Objects.requireNonNull(action, "action");
+            Objects.requireNonNull(isolation, "isolation");
+            Objects.requireNonNull(topic, "topic");
+            Objects.requireNonNull(witness, "witness");
+            if (topic.isEmpty() || witness.isBlank() || partition < 0) {
+                throw new IllegalArgumentException("invalid window agreement");
+            }
+        }
+
+        @Override public ActorReadReport.Kind kind() { return ActorReadReport.Kind.READ_WINDOW; }
     }
 
     /** One record that must be read at its actual offset, with exactly its key (null is not empty) and value. */
@@ -102,7 +127,30 @@ public record ActorReadOracle(List<Expected> reads) implements EvidenceAssertion
 
     @Override
     public List<WitnessRequirement> witnesses() {
-        return List.of();
+        return reads.stream().filter(Log.class::isInstance).map(r -> WitnessRequirement.unordered(((Log) r).witness(), "log")).toList();
+    }
+
+    /** The values of the complete, scoped log a witness took, or the evidence is unusable. */
+    private static List<String> witnessed(Evidence evidence, Log read) {
+        var snapshot = evidence.witness(read.witness());
+        if (!(snapshot.query() instanceof StateQuery.LogRead query) || !query.partition().equals(new TopicPartition(read.topic(), read.partition())) || query.isolation() != read.isolation()
+                || !(snapshot.answer() instanceof StateAnswer.Present p) || !(p.value() instanceof StateValue.LogValue log) || !log.complete() || log.records().size() > query.maxRecords()) {
+            throw new AssertionEvidenceException("missing complete scoped log witness " + read.witness());
+        }
+        var values = new ArrayList<String>();
+        long offset = log.logStart() - 1;
+        for (var record : log.records()) {
+            if (record.offset() <= offset || record.offset() >= log.end() || record.value() == null) {
+                throw new AssertionEvidenceException("invalid record in witness " + read.witness());
+            }
+            offset = record.offset();
+            var value = new String(record.value(), StandardCharsets.UTF_8);
+            if (!Arrays.equals(record.value(), value.getBytes(StandardCharsets.UTF_8))) {
+                throw new AssertionEvidenceException("invalid UTF-8 in witness " + read.witness());
+            }
+            values.add(value);
+        }
+        return values;
     }
 
     @Override
@@ -122,6 +170,21 @@ public record ActorReadOracle(List<Expected> reads) implements EvidenceAssertion
                     if (mismatch.isPresent()) {
                         return AssertionResult.fail(name(), mismatch.get());
                     }
+                }
+            } else if (expected instanceof Log agreement) {
+                var values = new ArrayList<String>();
+                for (var record : seen.records()) {
+                    if (!record.topic().equals(agreement.topic()) || record.partition() != agreement.partition()) {
+                        return AssertionResult.fail(name(), label + " read a record of " + record.topic() + "-" + record.partition()
+                                + ", outside the window of " + agreement.topic() + "-" + agreement.partition() + " that witness " + agreement.witness() + " took");
+                    }
+                    if (record.value() == null) {
+                        return AssertionResult.fail(name(), label + " read a record with no value, which the independent log never holds");
+                    }
+                    values.add(record.value());
+                }
+                if (!values.equals(witnessed(evidence, agreement))) {
+                    return AssertionResult.fail(name(), label + " read values that differ from the independent complete log " + agreement.witness());
                 }
             } else if (expected instanceof Window window) {
                 var values = new ArrayList<String>();

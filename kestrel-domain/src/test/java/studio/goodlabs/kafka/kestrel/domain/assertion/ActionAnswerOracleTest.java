@@ -69,13 +69,6 @@ class ActionAnswerOracleTest {
         assertFalse(passes(new ActionAnswerOracle.ProduceAttempt(A, ActionAnswerOracle.AttemptOutcome.ERROR_CODES, Set.of(90)), coded));
     }
 
-    @Test void everyCallbackOfAnAwaitedSendMustHaveBeenAnAcknowledgment() {
-        var answer = new ActionAnswerOracle.AllAcknowledged(A);
-        assertTrue(passes(answer, new ControlLaneReport(List.of(new ControlLaneReport.Acknowledged(ID, "w", List.of(new ControlLaneReport.Ack(0, 1, "v", "")))))));
-        assertFalse(passes(answer, new ControlLaneReport(List.of(new ControlLaneReport.Acknowledged(ID, "w", List.of(new ControlLaneReport.Ack(0, -1, "v", "TimeoutException")))))), "a failed callback is judged, not admitted as an acknowledgment");
-        assertThrows(AssertionEvidenceException.class, () -> passes(answer, new ControlLaneReport(List.of(new ControlLaneReport.Quiet(ActionId.generated(2), "w", 1, 0)))), "a missing receipt is missing evidence");
-    }
-
     @Test void aQuietIntervalMustHaveSeenNoCompletion() {
         var answer = new ActionAnswerOracle.NoCompletion(A);
         assertTrue(passes(answer, new ControlLaneReport(List.of(new ControlLaneReport.Quiet(ID, "w", 100_000_000, 0)))));
