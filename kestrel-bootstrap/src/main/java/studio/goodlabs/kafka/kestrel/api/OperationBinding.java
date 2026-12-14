@@ -86,13 +86,18 @@ public interface OperationBinding {
      * binds a checkpoint to. A plan that awaits an external barrier is never bindable: no action of a plan signals a barrier, so a
      * binding could only signal it from knowledge of the recipe, which it must not have; such a plan runs on the external lane.
      */
-    record Capabilities(Set<Class<? extends ActorWorkload.Action>> operations, Set<String> interventions) {
+    record Capabilities(Set<Class<? extends ActorWorkload.Action>> operations, Set<String> interventions, boolean controllerEndpoint) {
         /** No operation and no intervention: for a binding that overrides {@link OperationBinding#unsupported} entirely. */
-        public static final Capabilities OPERATIONS_ONLY = new Capabilities(Set.of(), Set.of());
+        public static final Capabilities OPERATIONS_ONLY = new Capabilities(Set.of(), Set.of(), false);
 
         public Capabilities {
             operations = Set.copyOf(operations);
             interventions = Set.copyOf(interventions);
+        }
+
+        /** A binding that declares these kinds of operation and these interventions and does not use a controller endpoint. */
+        public Capabilities(Set<Class<? extends ActorWorkload.Action>> operations, Set<String> interventions) {
+            this(operations, interventions, false);
         }
 
         /** A binding that performs these kinds of operation and nothing else. */
@@ -100,12 +105,20 @@ public interface OperationBinding {
         public static Capabilities performing(Class<? extends ActorWorkload.Action>... kinds) {
             var declared = new java.util.HashSet<Class<? extends ActorWorkload.Action>>();
             for (var kind : kinds) declared.add(kind);
-            return new Capabilities(declared, Set.of());
+            return new Capabilities(declared, Set.of(), false);
         }
 
         /** The same declaration, also able to perform these product interventions. */
         public Capabilities intervening(String... actions) {
-            return new Capabilities(operations, Set.of(actions));
+            return new Capabilities(operations, Set.of(actions), controllerEndpoint);
+        }
+
+        /**
+         * The same declaration, also able to use the controller endpoint the engine hands it ({@link BindingContext#controllerEndpoints()}) for an exchange that addresses the
+         * controller directly. Without it a plan with such an exchange ({@code PerformerRequirement.ControllerEndpoint}) is refused at preflight.
+         */
+        public Capabilities withControllerEndpoint() {
+            return new Capabilities(operations, interventions, true);
         }
     }
 
@@ -148,6 +161,13 @@ public interface OperationBinding {
 
         /** The clock the run's own bounds are measured on. */
         Clock clock();
+
+        /**
+         * Where an exchange that addresses the cluster's controller directly connects: the controller endpoint the target presents, handed over only to a binding that declared
+         * {@link Capabilities#controllerEndpoint()} for a plan that needs it ({@code PerformerRequirement.ControllerEndpoint}), and empty otherwise. It is never one of the
+         * bootstrap addresses unless the cluster has nothing between the two. The managed executor is handed exactly this, by the same path.
+         */
+        default Optional<BootstrapEndpoints> controllerEndpoints() { return Optional.empty(); }
     }
 
     /**

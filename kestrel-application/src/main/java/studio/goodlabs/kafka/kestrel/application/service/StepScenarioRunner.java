@@ -1465,6 +1465,9 @@ public final class StepScenarioRunner implements ScenarioRunner {
             /** The run's own time source: an interval the engine performs or measures passes on the clock the run's deadline is measured on. */
             @Override public WorkloadDriver.RunTime time() { return runTime; }
 
+            /** What the run's cluster presents for an exchange that addresses the controller directly: the session's own, never a guess. */
+            @Override public java.util.Optional<studio.goodlabs.kafka.kestrel.domain.cluster.BootstrapEndpoints> controllerEndpoints() { return session.controllerEndpoints(); }
+
             @Override public void checkpoint(String name) throws InterruptedException {
                 signal.lock.lockInterruptibly();
                 try {

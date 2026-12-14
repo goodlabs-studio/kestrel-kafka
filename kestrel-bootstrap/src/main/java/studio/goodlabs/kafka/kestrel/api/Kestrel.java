@@ -385,7 +385,7 @@ public final class Kestrel implements AutoCloseable {
             return submit(new RunHandle<>(provenance, version, progress -> {
                 var refusal = RequestAdmission.refusal(request, Optional.of(executor));
                 if (refusal.isPresent()) return new ScenarioResult(refusal.orElseThrow(), Optional.empty());
-                var bound = definition.bindTarget(target.bind(definition.scenario().cluster()));
+                var bound = ManagedActorExecution.bindTarget(definition, target);
                 var driver = ManagedActorExecution.driver(definition.actorPlan().orElseThrow(), executor, hosting,
                         ManagedActorExecution.RunContext.of(definition, new ManagedActorExecution.Lane() {
                             @Override public void arrived(String checkpoint) { log.checkpointArrived(checkpoint); }

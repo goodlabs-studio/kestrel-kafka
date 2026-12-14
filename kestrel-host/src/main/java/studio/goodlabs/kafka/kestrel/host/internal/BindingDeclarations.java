@@ -38,6 +38,20 @@ final class BindingDeclarations {
     static final String FEATURE = studio.goodlabs.kafka.kestrel.definition.ScenarioFeatureRequirements.BINDING_SESSION;
 
     /**
+     * The feature of a binding that uses the controller endpoint the host hands it ({@code BindingDeclaration.controller_endpoint}, {@code BindingOpen.controller_bootstrap_servers}). A
+     * consumer that declares it must list the feature in {@code required_features}: a host that does not know the field would otherwise read the declaration as one that does not use it.
+     */
+    static final String CONTROLLER_FEATURE = "binding.controller-endpoint.v1";
+
+    /** The features a creation or a preflight with this declaration requires: the session's, and the controller endpoint's when the consumer declared that it uses it, which it must have listed. */
+    static java.util.List<String> featuresOf(java.util.List<String> required, RemoteProto.BindingDeclaration declaration) {
+        var all = new ArrayList<>(required);
+        if (declaration.getControllerEndpoint() && !all.contains(CONTROLLER_FEATURE)) throw RemoteErrors.unsupportedFeatures(List.of(CONTROLLER_FEATURE));
+        if (!all.contains(FEATURE)) all.add(FEATURE);
+        return all;
+    }
+
+    /**
      * The operation kinds a binding can be handed, by the name of the {@code ActorAction.kind} field: every kind of the closed vocabulary that a binding
      * performs (a checkpoint and a bare wait are the engine's). No request holds an expectation of what its operation must observe, so no kind is withheld
      * for that reason; whether the receipt of a kind can be admitted as it is reported is the plan's admission, which refuses a plan that needs one that cannot.
@@ -137,7 +151,7 @@ final class BindingDeclarations {
             for (var name : declaration.operations()) { var kind = BINDABLE.get(name); if (kind != null) kinds.add(kind); }
             var interventions = new HashSet<String>();
             for (var choice : declaration.interventions()) if (!choice.actionId().isEmpty()) interventions.add(choice.actionId());
-            return new Capabilities(kinds, interventions);
+            return new Capabilities(kinds, interventions, declaration.wire().getControllerEndpoint());
         }
 
         @Override public Session open(ActorWorkload plan, BootstrapEndpoints endpoints, BindingContext context) {

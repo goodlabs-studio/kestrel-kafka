@@ -17,6 +17,7 @@ import studio.goodlabs.kafka.kestrel.definition.ScenarioFeatureRequirements;
 import java.util.TreeSet;
 import studio.goodlabs.kafka.kestrel.definition.DefinitionDigest;
 import studio.goodlabs.kafka.kestrel.domain.assertion.WorkloadObservations;
+import studio.goodlabs.kafka.kestrel.domain.capability.CoreCapabilities;
 import studio.goodlabs.kafka.kestrel.domain.outcome.ScenarioOutcome;
 import studio.goodlabs.kafka.kestrel.domain.outcome.UnsupportedStage;
 import studio.goodlabs.kafka.kestrel.domain.scenario.ElapsedIntervals;
@@ -99,6 +100,7 @@ final class RequestAdmission {
             var outcome = result.refusal().get();
             var code = outcome instanceof ScenarioOutcome.Inapplicable ? "target.kafka-inapplicable"
                     : outcome instanceof ScenarioOutcome.Invalid ? "target.variant-ambiguous"
+                    : outcome instanceof ScenarioOutcome.Unsupported unsupported && unsupported.missing().contains(CoreCapabilities.CONTROLLER_ENDPOINT) ? "target.controller-endpoint-unavailable"
                     : outcome instanceof ScenarioOutcome.Unsupported unsupported && !unsupported.missing().isEmpty() ? "target.capability-missing"
                     : "target.unsupported";
             return new Asked(Optional.of(new Refusal(Preflight.Part.TARGET, code, outcome, passed)), Optional.empty());
@@ -108,6 +110,9 @@ final class RequestAdmission {
 
     /** The scenario a start would hand the backend: the definition's, bound to the target's cluster settings. */
     private static Scenario boundScenario(ExecutionRequest request) {
+        if (request instanceof ExecutionRequest.Hosted<?> hosted && hosted.definition() instanceof DefinitionSource.Portable portable
+                && (hosted.binding() instanceof HostedBinding.Managed || hosted.binding() instanceof HostedBinding.Operations))
+            return ManagedActorExecution.bindTarget(portable.definition(), request.target());
         Scenario scenario = request.definition() instanceof DefinitionSource.Portable portable ? portable.definition().scenario()
                 : ((DefinitionSource.Native<?>) request.definition()).definition().scenario();
         return scenario.withCluster(request.target().bind(scenario.cluster()));

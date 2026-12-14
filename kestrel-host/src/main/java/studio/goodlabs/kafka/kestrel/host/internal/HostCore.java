@@ -144,6 +144,8 @@ public final class HostCore {
     static final String FEATURE_PREFLIGHT = "scenario.preflight.v1";
     /** CreateBoundRun and OpenBindingSession: a run executed by the consumer's own registered operations, invoked by the host (#525, S7b). */
     static final String FEATURE_BINDING_SESSION = BindingDeclarations.FEATURE;
+    /** The controller endpoint of the target, handed to a binding that declared it (BindingOpen.controller_bootstrap_servers; #525, S21). */
+    static final String FEATURE_BINDING_CONTROLLER_ENDPOINT = BindingDeclarations.CONTROLLER_FEATURE;
     /** Variants selected on compatibility, runtime premises and the client profile (D8-15). */
     static final String FEATURE_VARIANTS = "scenario.variants.v1";
     static final String FEATURE_STATED_REQUIREMENTS = studio.goodlabs.kafka.kestrel.definition.ScenarioFeatureRequirements.STATED_REQUIREMENTS;
@@ -258,6 +260,7 @@ public final class HostCore {
             all.add(FEATURE_SIGNALS);
             all.add(FEATURE_PREFLIGHT);
             all.add(FEATURE_BINDING_SESSION);
+            all.add(FEATURE_BINDING_CONTROLLER_ENDPOINT);
             all.add(FEATURE_WORKLOAD_CONTRACT);
             all.add(FEATURE_ACTION_IDS);
             all.add(FEATURE_VARIANTS);

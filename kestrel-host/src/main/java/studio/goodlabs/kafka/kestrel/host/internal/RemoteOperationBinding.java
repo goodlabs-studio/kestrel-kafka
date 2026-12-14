@@ -53,9 +53,11 @@ final class RemoteOperationBinding implements OperationBinding {
                 .setClientIdPrefix("kestrel-" + context.runId()).setTopic(actors.topic())
                 .addAllActors(actors.actors().stream().map(a -> RemoteProto.BindingActor.newBuilder().setId(a.id()).setGroup(a.group()).setTransactionalId(a.transactionalId())
                         .setInputTopic(a.inputTopic()).setInstanceId(a.instanceId()).setCooperative(a.cooperative())
-                        .setRole(RemoteProto.WorkloadActorRole.valueOf("WORKLOAD_ACTOR_ROLE_" + a.role().name())).build()).toList()).build();
+                        .setRole(RemoteProto.WorkloadActorRole.valueOf("WORKLOAD_ACTOR_ROLE_" + a.role().name())).build()).toList());
+        // The controller endpoint of the target, only to a consumer that declared it for a plan that needs it (the engine decides: it hands none otherwise)
+        context.controllerEndpoints().ifPresent(controller -> open.addAllControllerBootstrapServers(List.of(controller.asBootstrapServers().split(","))));
         try {
-            var resolved = call(new BindingMachine.In.OpenCommand(context.runId() + "/open", open, session.limits().openMillis()));
+            var resolved = call(new BindingMachine.In.OpenCommand(context.runId() + "/open", open.build(), session.limits().openMillis()));
             if (!(resolved instanceof BindingMachine.Resolved.Opened)) throw unexpected(resolved);
         } catch (Throwable notOpened) {
             // The consumer may have opened clients the host never heard of: no session exists to close, so the consumer is released here, within its bound.

@@ -98,8 +98,8 @@ final class NativeActorSupportCases {
         if (exactReasons.stream().anyMatch(r -> r.contains("native CreateTopics"))) throw new AssertionError("an exact controller route is not a native CreateTopics: " + exactReasons);
         if (exactReasons.stream().noneMatch(r -> r.startsWith("[not implemented] exact controller administration route (CONTROLLER)")))
             throw new AssertionError("the exact CONTROLLER route is an unimplemented operation: " + exactReasons);
-        if (exactReasons.stream().noneMatch(r -> r.startsWith("[not implemented] exact controller administration route (DIRECT_CONTROLLER)") && r.contains("control endpoint")))
-            throw new AssertionError("DIRECT_CONTROLLER needs a control endpoint the executor is not given: " + exactReasons);
+        if (exactReasons.stream().noneMatch(r -> r.startsWith("[not implemented] exact controller administration route (DIRECT_CONTROLLER)") && r.contains("controller endpoint a target presents")))
+            throw new AssertionError("DIRECT_CONTROLLER needs a socket to the controller the executor has no client over: " + exactReasons);
     }
     /**
      * The native identity is established beside queued work only for the plans that declare that shape, so the change cannot reach any

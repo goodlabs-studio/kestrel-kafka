@@ -149,7 +149,20 @@ class ObservationJudgmentTest {
                 assertTrue(!Assertion.class.isAssignableFrom(component.getType()) && !ActionAnswerOracle.Answer.class.isAssignableFrom(component.getType()) && !ActionRef.class.isAssignableFrom(component.getType()),
                         type.getSimpleName() + "." + component.getName());
         }
-        assertEquals(7, seen, "the vocabulary of what the experiment needs of its performer");
+        assertEquals(8, seen, "the vocabulary of what the experiment needs of its performer");
+    }
+
+    /** A plan whose exchange addresses the controller directly, bypassing the target the performer's own clients use, needs the endpoint of the controller: derived from the operation, never stated by the definition. */
+    @Test void aPlanThatAddressesTheControllerDirectlyNeedsAControllerEndpointAndNoOtherPlanDoes() {
+        var listed = Catalogue.list().stream().filter(e -> e.id().equals("admin.validate-only")).reduce((first, second) -> second).orElseThrow();
+        var definition = Catalogue.instantiate(listed.id(), listed.revision(), Map.of()).definition();
+        var direct = definition.actorPlan().orElseThrow().actions().stream()
+                .filter(a -> a.action() instanceof ActorWorkload.TopicAdmin t && t.route() == ActorWorkload.AdminRoute.DIRECT_CONTROLLER).map(PlannedAction::id).toList();
+        assertEquals(1, direct.size());
+        var requirements = PerformerRequirement.of(definition);
+        assertEquals(List.of(new PerformerRequirement.ControllerEndpoint(direct.get(0))), requirements.stream().filter(PerformerRequirement.ControllerEndpoint.class::isInstance).toList());
+        assertTrue(PerformerRequirement.of(Catalogue.instantiate("admin.not-controller-recovery", "3", Map.of()).definition()).stream().noneMatch(PerformerRequirement.ControllerEndpoint.class::isInstance));
+        assertTrue(PerformerRequirement.of(Catalogue.instantiate("fetch.live-fenced-epoch", "5", Map.of()).definition()).stream().noneMatch(PerformerRequirement.ControllerEndpoint.class::isInstance));
     }
 
     @Test void theRequirementsTheEngineDerivesAreWhatTheManagedExecutorOnceReadFromTheDefinition() {

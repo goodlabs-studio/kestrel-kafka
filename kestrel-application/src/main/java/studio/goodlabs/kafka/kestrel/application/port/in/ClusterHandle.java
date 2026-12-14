@@ -48,6 +48,14 @@ public interface ClusterHandle extends AutoCloseable {
         return Optional.empty();
     }
 
+    /**
+     * Where an exchange that addresses the controller directly connects (see {@code ClusterSession#controllerEndpoints()}): empty when the session presents none. Fixed when the
+     * cluster opened, so it stays readable after {@link #close()}.
+     */
+    default Optional<BootstrapEndpoints> controllerEndpoints() {
+        return Optional.empty();
+    }
+
     /** What this session supports. */
     BackendCapabilities capabilities();
 

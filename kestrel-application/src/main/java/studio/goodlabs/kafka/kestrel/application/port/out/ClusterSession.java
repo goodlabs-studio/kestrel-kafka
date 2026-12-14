@@ -36,6 +36,16 @@ public interface ClusterSession extends AutoCloseable {
         return Optional.empty();
     }
 
+    /**
+     * Where an exchange that addresses the cluster's controller directly connects (#525, S21; {@code CoreCapabilities.CONTROLLER_ENDPOINT}): an address reachable without passing
+     * through the target the system under test uses, and which serves the controller's requests. Empty means the session presents none, and a backend that presents none must not
+     * advertise the capability; never a guess. It may be an address that is also in {@link #bootstrapEndpoints()} when nothing sits between the two (the session then says so by
+     * advertising the capability), unlike {@link #witnessEndpoints()}, which is never one.
+     */
+    default Optional<BootstrapEndpoints> controllerEndpoints() {
+        return Optional.empty();
+    }
+
     /** What this session actually supports. Always a subset of its backend's {@code capabilities()}. */
     BackendCapabilities runtimeCapabilities();
 

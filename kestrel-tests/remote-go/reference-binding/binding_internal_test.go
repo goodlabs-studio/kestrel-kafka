@@ -226,3 +226,30 @@ func TestServingEndsReleasingOnCancellationAndOnFencing(t *testing.T) {
 		t.Fatalf("the failed release is reported beside the reason serving ended: %v", err)
 	}
 }
+
+// The controller endpoint the host hands in the open request reaches the product that opens the clients (BindingOpen.controller_bootstrap_servers), beside the bootstrap addresses and never
+// instead of them; a declaration states whether the consumer uses it.
+type recordingProduct struct {
+	countingProduct
+	opened chan Opened
+}
+
+func (p *recordingProduct) Open(_ context.Context, o Opened) error { p.opened <- o; return nil }
+
+func TestTheControllerEndpointOfTheOpenRequestIsHandedToTheProductAndTheDeclarationStatesWhetherItIsUsed(t *testing.T) {
+	product := &recordingProduct{opened: make(chan Opened, 1)}
+	binding := &Binding{Product: product, ControllerEndpoint: true}
+	open := &remotev1.BindingHostMessage{Epoch: 2, Body: &remotev1.BindingHostMessage_Open{Open: &remotev1.BindingOpen{OpenId: "run/open", Delivery: 1,
+		BootstrapServers: []string{"broker:9092"}, ControllerBootstrapServers: []string{"controller:9093"}}}}
+	stream := newFakeStream(attached(false), open, finish())
+	if err := binding.Serve(context.Background(), &fakeClient{stream: stream}, Run{ID: "run"}, NewJournal()); err != nil {
+		t.Fatalf("serving: %v", err)
+	}
+	opened := <-product.opened
+	if len(opened.ControllerServers) != 1 || opened.ControllerServers[0] != "controller:9093" || len(opened.BootstrapServers) != 1 || opened.BootstrapServers[0] != "broker:9092" {
+		t.Fatalf("the product is handed the controller endpoint beside the bootstrap addresses: %+v", opened)
+	}
+	if !binding.Declaration("controller-client", "1.0.0").GetControllerEndpoint() || (&Binding{Product: product}).Declaration("c", "1").GetControllerEndpoint() {
+		t.Fatalf("the declaration states whether the consumer uses the controller endpoint")
+	}
+}

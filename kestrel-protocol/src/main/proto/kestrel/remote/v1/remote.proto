@@ -4502,6 +4502,11 @@ message BindingDeclaration {
   // Self-reported, recorded as such in the run's provenance.
   string implementation_name = 6;
   string implementation_version = 7;
+  // The consumer uses the controller endpoint the host hands it in `BindingOpen.controller_bootstrap_servers` (feature `binding.controller-endpoint.v1`, which a consumer
+  // that sets this must list in `required_features`, or the run is UNSUPPORTED naming the feature). A plan that has an exchange that addresses the controller directly
+  // is UNSUPPORTED at PREFLIGHT (`executor.controller-endpoint-unsupported`) when this is not set, and on a target that presents no controller endpoint
+  // (`target.controller-endpoint-unavailable`) whatever is declared here.
+  bool controller_endpoint = 8;
 }
 
 message CreateBoundRunRequest {
@@ -4597,6 +4602,11 @@ message BindingOpen {
   // them: which group an actor commits for, which transactional identity it holds, which topic it reads. Inputs only, never an expectation: a consumer that
   // commits or fetches for a group other than the actor's own leaves the experiment's witnesses without it, and the run ends INVALID or FAILED, never PASSED.
   repeated BindingActor actors = 7;
+  // The controller endpoint of the cluster (feature `binding.controller-endpoint.v1`; #525, S21): where an exchange that addresses the controller directly (an
+  // administration exchange routed DIRECT_CONTROLLER) connects, reachable without passing through `bootstrap_servers`. Present only when the consumer declared
+  // `BindingDeclaration.controller_endpoint`, the plan needs it and the target presents one; a plan that needs it against a target that presents none is UNSUPPORTED at
+  // PREFLIGHT and never opened. Never an address the host guessed, and an address that is also in `bootstrap_servers` only when nothing sits between the two.
+  repeated string controller_bootstrap_servers = 8;
 }
 
 // The configuration of one actor of the plan, as the definition declares it. An empty string is the absence of the setting.

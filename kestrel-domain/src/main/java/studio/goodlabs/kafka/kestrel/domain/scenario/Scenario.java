@@ -130,6 +130,11 @@ public record Scenario(
                 compatibility, variants, premises, resolvedFrom);
     }
 
+    /** The same scenario with these stated capability requirements (the derived ones are not part of them). */
+    public Scenario withRequirements(Set<CapabilityRequirement> stated) {
+        return new Scenario(name, cluster, stated, steps, assertions, deadline, compatibility, variants, premises, resolvedFrom);
+    }
+
     /** The same scenario with {@code versions} as the protocol versions its typed plan exchanges (see {@link ExactWireVersions}). */
     public Scenario withExactWire(List<studio.goodlabs.kafka.kestrel.domain.compatibility.CompatibilityRequirement.ApiVersions> versions) {
         return new Scenario(name, cluster, requirements, steps, assertions, deadline,

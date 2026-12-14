@@ -100,6 +100,8 @@ class OperationBindingTest {
         final List<ActorWorkload.Action> handed = new CopyOnWriteArrayList<>();
         final List<OperationBinding.InterventionContext> interventions = new CopyOnWriteArrayList<>();
         final AtomicInteger opened = new AtomicInteger(), closed = new AtomicInteger();
+        /** The controller endpoint each open was handed. */
+        final List<Optional<BootstrapEndpoints>> controllers = new CopyOnWriteArrayList<>();
         final CountDownLatch entered = new CountDownLatch(1);
         Behaviour operation = Behaviour.NORMAL, intervention = Behaviour.NORMAL;
         Capabilities capabilities = Capabilities.performing(ActorWorkload.Open.class, ActorWorkload.Produce.class, ActorWorkload.Readback.class,
@@ -119,6 +121,7 @@ class OperationBindingTest {
         @Override public Capabilities capabilities() { return capabilities; }
         @Override public Session open(ActorWorkload plan, BootstrapEndpoints endpoints, BindingContext context) {
             opened.incrementAndGet();
+            controllers.add(context.controllerEndpoints());
             assertNotEquals("", context.runId());
             return new Session() {
                 ActionId readId;
@@ -305,6 +308,85 @@ class OperationBindingTest {
             assertInstanceOf(ScenarioOutcome.Unsupported.class, run(kestrel, target, definition(), binding));
             assertEquals(0, backend.created.get());
             assertEquals(0, binding.opened.get());
+        });
+    }
+
+    /** One administration exchange that addresses the controller directly, bypassing the target the binding's own clients use: the only operation the plan has. */
+    private static PortableScenario directController() {
+        var plan = new PlanBuilder();
+        plan.add("open", new ActorWorkload.Open("admin"));
+        var create = plan.add("create", new ActorWorkload.TopicAdmin("admin", ActorWorkload.TopicAdminKind.CREATE, List.of(new ActorWorkload.TopicAdminResource("fresh", 1, "", "")), 20_000, true,
+                ActorWorkload.AdminRoute.DIRECT_CONTROLLER, java.util.OptionalInt.of(7)));
+        plan.add("close", new ActorWorkload.Close("admin"));
+        var workload = plan.build("plain", List.of(ActorWorkload.Actor.wire("admin")));
+        return ScenarioBuilder.named("direct-controller").cluster(new ClusterSpecification(1, List.of(new TopicSpec("plain", 1)), KafkaTarget.of(4, 1)))
+                .steps(new Step.StartWorkload(), new Step.AwaitWorkload())
+                .assertions(new studio.goodlabs.kafka.kestrel.domain.assertion.ActionAnswerOracle(List.of(new studio.goodlabs.kafka.kestrel.domain.assertion.ActionAnswerOracle.TopicVerdicts(create,
+                        List.of(new studio.goodlabs.kafka.kestrel.domain.assertion.ActionAnswerOracle.TopicVerdict("fresh", 0, Optional.empty()))))))
+                .deadline(Duration.ofSeconds(20)).buildPortable(workload);
+    }
+
+    private static final Capabilities ADMINISTERING = Capabilities.performing(ActorWorkload.Open.class, ActorWorkload.TopicAdmin.class, ActorWorkload.Close.class);
+
+    @Test void aPlanThatNeedsTheControllerIsRefusedAtPreflightWhenTheBindingDoesNotDeclareTheRouteBeforeAnythingIsProvisioned() throws Exception {
+        withKestrel((kestrel, backend, target) -> {
+            backend.controller = Optional.of(new BootstrapEndpoints(List.of("controller:9093")));
+            var binding = new Script();
+            binding.capabilities = ADMINISTERING;
+            var preflight = kestrel.scenarios().preflight(ExecutionRequest.of(directController()).on(target).operations(binding), Preflight.Depth.STRUCTURAL);
+            var refusal = assertInstanceOf(ScenarioOutcome.Unsupported.class, preflight.refusal().orElseThrow());
+            assertEquals(UnsupportedStage.PREFLIGHT, refusal.stage());
+            var diagnostic = preflight.executor().diagnostics().get(0);
+            assertEquals("executor.controller-endpoint-unsupported", diagnostic.code());
+            assertTrue(diagnostic.message().contains("create"), "the refusal names the action that needs the controller: " + diagnostic.message());
+            assertInstanceOf(ScenarioOutcome.Unsupported.class, run(kestrel, target, directController(), binding));
+            assertEquals(0, backend.started.get());
+            assertEquals(0, binding.opened.get());
+        });
+    }
+
+    @Test void aPlanThatNeedsTheControllerIsRefusedAtPreflightOnATargetThatPresentsNoneBeforeAnySessionIsStarted() throws Exception {
+        withKestrel((kestrel, backend, target) -> {
+            var binding = new Script();
+            binding.capabilities = ADMINISTERING.withControllerEndpoint();
+            var request = ExecutionRequest.of(directController()).on(target).operations(binding);
+            assertTrue(kestrel.scenarios().preflight(request, Preflight.Depth.STRUCTURAL).refusal().isEmpty(), "the binding declares the route: only the target can refuse");
+            var preflight = kestrel.scenarios().preflight(request, Preflight.Depth.TARGET);
+            var refusal = assertInstanceOf(ScenarioOutcome.Unsupported.class, preflight.refusal().orElseThrow());
+            assertEquals(UnsupportedStage.PREFLIGHT, refusal.stage());
+            assertEquals(Set.of(studio.goodlabs.kafka.kestrel.domain.capability.CoreCapabilities.CONTROLLER_ENDPOINT), refusal.missing());
+            assertEquals("target.controller-endpoint-unavailable", preflight.target().diagnostics().get(0).code());
+            assertInstanceOf(ScenarioOutcome.Unsupported.class, run(kestrel, target, directController(), binding));
+            assertEquals(0, backend.started.get(), "no session was started for a plan the target cannot serve");
+            assertEquals(0, binding.opened.get());
+        });
+    }
+
+    @Test void aTargetThatPresentsAControllerEndpointHandsItToTheBindingThroughTheOpenAndOnlyWhenThePlanNeedsIt() throws Exception {
+        withKestrel((kestrel, backend, target) -> {
+            backend.controller = Optional.of(new BootstrapEndpoints(List.of("controller:9093")));
+            var binding = new Script();
+            binding.capabilities = ADMINISTERING.withControllerEndpoint();
+            var request = ExecutionRequest.of(directController()).on(target).operations(binding);
+            assertTrue(kestrel.scenarios().preflight(request, Preflight.Depth.TARGET).refusal().isEmpty());
+            run(kestrel, target, directController(), binding); // the script reports nothing, so the run ends Invalid: what matters here is what the open was handed
+            assertEquals(List.of(Optional.of(new BootstrapEndpoints(List.of("controller:9093")))), binding.controllers);
+            // a plan that does not need it is handed none, whatever the target presents
+            var plain = new Script();
+            assertInstanceOf(ScenarioOutcome.Passed.class, run(kestrel, target, definition(), plain));
+            assertEquals(List.of(Optional.empty()), plain.controllers);
+        });
+    }
+
+    @Test void aBackendThatAdvertisesTheControllerEndpointAndPresentsNoneIsAnInfrastructureErrorAndTheBindingIsNeverOpened() throws Exception {
+        withKestrel((kestrel, backend, target) -> {
+            backend.advertisesControllerWithoutOne = true;
+            var binding = new Script();
+            binding.capabilities = ADMINISTERING.withControllerEndpoint();
+            var outcome = run(kestrel, target, directController(), binding);
+            assertInstanceOf(ScenarioOutcome.InfrastructureError.class, outcome);
+            assertEquals(0, binding.opened.get(), "a binding is never invoked with an unsatisfied connection requirement");
+            assertTrue(binding.calls.isEmpty());
         });
     }
 
