@@ -43,7 +43,7 @@ final class NativeConsumerCatalogue {
         String description;
         if(multi) {
             write(0,"p0");write(1,"p1");at("seeded",false,offsets("seeded",2));
-            plan.operation(new Open("reader"));plan.operation(new PollRecords("reader",2,45000)).expecting(Expect.delivered(List.of(ActionAnswers.at(0,0,"p0"),ActionAnswers.at(1,0,"p1"))));plan.operation(new Close("reader"));
+            plan.operation(new Open("reader"));plan.operation(new PollRecords("reader",2,45000)).expecting(Expect.delivered(List.of(Expect.at(0,0,"p0"),Expect.at(1,0,"p1"))));plan.operation(new Close("reader"));
             assertions.add(new CountOracle(KafkaApiKey.of(1),CountOracle.Target.REQUESTS,Comparison.AT_LEAST,1,"seeded"));
             description="A native ungrouped topic subscription (not a fixed partition assignment) discovers and consumes both partitions; independent Fetch traffic follows seeding.";
         } else if(id.equals(CONCURRENT)) {
@@ -57,7 +57,7 @@ final class NativeConsumerCatalogue {
         } else if(Set.of(PRODUCER_OUTAGE,CONSUMER_OUTAGE,ALL_OUTAGE).contains(id)) {
             boolean consuming=id.equals(CONSUMER_OUTAGE), all=id.equals(ALL_OUTAGE);
             write(0,"before-outage");
-            if(consuming) {plan.operation(new Open("reader"));plan.operation(new PollRecords("reader",1,45000)).expecting(Expect.delivered(List.of(ActionAnswers.at(0,0,"before-outage"))));}
+            if(consuming) {plan.operation(new Open("reader"));plan.operation(new PollRecords("reader",1,45000)).expecting(Expect.delivered(List.of(Expect.at(0,0,"before-outage"))));}
             var down=new ArrayList<Step>(); var up=new ArrayList<Step>();
             for(int broker=0;broker<(all?2:1);broker++) {
                 var timing=consuming?Step.MutationTiming.DURING_WORKLOAD:Step.MutationTiming.QUIESCENT;
@@ -71,7 +71,7 @@ final class NativeConsumerCatalogue {
             plan.operation(new ProduceAttempt("writer",new ActorWorkload.Record(new Fixed(0),"after-recovery"),15000,all?90000:60000)).expecting(Expect.outcome(ActionAnswerOracle.AttemptOutcome.SUCCESS,Set.of()));
             if(!consuming) plan.operation(new Open("reader"));
             if(consuming) {plan.operation(new PollNative("reader",PollMode.CONTAINS_VALUE,"after-recovery",true,60000)).expecting(Expect.pollContains("after-recovery"));}
-            else if(all) {plan.operation(new PollRecords("reader",2,60000)).expecting(Expect.delivered(List.of(ActionAnswers.at(0,0,"before-outage"),ActionAnswers.at(0,1,"after-recovery"))));}
+            else if(all) {plan.operation(new PollRecords("reader",2,60000)).expecting(Expect.delivered(List.of(Expect.at(0,0,"before-outage"),Expect.at(0,1,"after-recovery"))));}
             else {plan.operation(new PollNative("reader",PollMode.NONEMPTY,"",false,45000)).expecting(Expect.pollNonEmpty());}
             plan.operation(new Close("reader"));
             at("recovered",false,offsets("recovered",1));

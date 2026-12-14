@@ -88,7 +88,7 @@ final class MetadataContinuationCatalogue {
             probe("wire",0,0,List.of(7),List.of(7),List.of(7));
             for(int i=0;i<3;i++)write("writer","during-"+i,0);
             actors.add(Actor.directConsumer("reader")); plan.operation(new OpenDirectConsumer("reader",List.of(new DirectPartition(0,0)),ResetPolicy.EARLIEST,0));
-            plan.operation(new PollRecords("reader",4,30000)).expecting(Expect.delivered(List.of(ActionAnswers.at(0,0,"before"),ActionAnswers.at(0,1,"during-0"),ActionAnswers.at(0,2,"during-1"),ActionAnswers.at(0,3,"during-2"))));
+            plan.operation(new PollRecords("reader",4,30000)).expecting(Expect.delivered(List.of(Expect.at(0,0,"before"),Expect.at(0,1,"during-0"),Expect.at(0,2,"during-1"),Expect.at(0,3,"during-2"))));
             plan.operation(new Close("reader"));plan.operation(new Close("wire"));
             steps.add(new Step.AwaitFaultApplied(md,Duration.ofSeconds(10)));
             boundary("done",false,topology("actual-after"),offsets("done"));
@@ -102,9 +102,9 @@ final class MetadataContinuationCatalogue {
             plan.operation(new AwaitDirectFetch("reader",45000));
             boundary("first-fetch-written",true,new Step.AwaitFaultApplied(new RuleId("offset-unavailable"),Duration.ofSeconds(30)),new Step.AwaitObservation(new RuleId("first-fetch"),Optional.of(Duration.ofSeconds(45))),offsets("ready"));
             write("writer","new",20000);
-            plan.operation(new PollRecords("reader",1,30000)).expecting(Expect.delivered(List.of(ActionAnswers.at(0,3,"new"))));plan.operation(new Close("reader"));
+            plan.operation(new PollRecords("reader",1,30000)).expecting(Expect.delivered(List.of(Expect.at(0,3,"new"))));plan.operation(new Close("reader"));
             actors.add(Actor.directConsumer("check"));plan.operation(new OpenDirectConsumer("check",List.of(new DirectPartition(0,3)),ResetPolicy.EARLIEST,0));
-            plan.operation(new PollRecords("check",1,20000)).expecting(Expect.delivered(List.of(ActionAnswers.at(0,3,"new"))));plan.operation(new Close("check"));
+            plan.operation(new PollRecords("check",1,20000)).expecting(Expect.delivered(List.of(Expect.at(0,3,"new"))));plan.operation(new Close("check"));
             boundary("done",false,offsets("done"));
             assertions.add(new FaultAppliedAssertion(new RuleId("offset-unavailable"),2));
             assertions.add(new StateInvariantOracle("end position before and after new record",List.of(new StateInvariant.EndOffset("ready",p,Comparison.EXACTLY,3),new StateInvariant.EndOffset("done",p,Comparison.EXACTLY,4))));
@@ -131,12 +131,12 @@ final class MetadataContinuationCatalogue {
         } else if(id.equals(UNAVAILABLE)) {
             write("writer","r0",0);
             actors.add(Actor.directConsumer("reader")); plan.operation(new OpenDirectConsumer("reader",List.of(new DirectPartition(0,0)),ResetPolicy.EARLIEST,0));
-            plan.operation(new PollRecords("reader",1,30000)).expecting(Expect.delivered(List.of(ActionAnswers.at(0,0,"r0"))));
+            plan.operation(new PollRecords("reader",1,30000)).expecting(Expect.delivered(List.of(Expect.at(0,0,"r0"))));
             var prod=new RuleId("produce-unavailable");var fetch=new RuleId("fetch-unavailable");
             boundary("faults",true,offsets("before"),patch(md,2,new ResponsePatch.SetPartitionLeader(topic,0,-1),new ResponsePatch.SetPartitionError(topic,0,KafkaErrorCode.of(5))),error(prod,0),error(fetch,1));
             actors.add(Actor.producer("fresh",1)); plan.operation(new Open("fresh"));
             write("fresh","r1",60000);
-            plan.operation(new PollRecords("reader",1,45000)).expecting(Expect.delivered(List.of(ActionAnswers.at(0,1,"r1"))));
+            plan.operation(new PollRecords("reader",1,45000)).expecting(Expect.delivered(List.of(Expect.at(0,1,"r1"))));
             boundary("recovered",true,new Step.AwaitFaultApplied(md,Duration.ofSeconds(5)),new Step.AwaitFaultApplied(prod,Duration.ofSeconds(5)),new Step.AwaitFaultApplied(fetch,Duration.ofSeconds(5)),offsets("after"));
             plan.operation(new Close("fresh"));plan.operation(new Close("reader"));
             assertions.add(new FaultAppliedAssertion(md,2));assertions.add(new FaultAppliedAssertion(prod,1));assertions.add(new FaultAppliedAssertion(fetch,1));

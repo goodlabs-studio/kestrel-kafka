@@ -61,5 +61,5 @@ final class FetchSessionCatalogue {
         String description=code==0?"One native subscriber establishes and reuses a Fetch session on the partition leader, consumes both ordered record batches, and agrees with the independent log.":"One native subscriber establishes an incremental Fetch session before arming a single pending-eligible top-level error "+code+". A correlated applied error and fresh session on the same leader precede the successful verdict; the same consumer receives the post-error record and the independent log is exact.";
         return new Catalogue.Entry(id,"1",description,scenario,List.of(TOPIC),Map.of("topic",topic),topic,"",List.of(description),Optional.of(plan.build(topic,List.of(Actor.idempotentProducer("writer"),Actor.subscribedConsumer("reader")))));
     }
-    private static List<ActionAnswerOracle.DeliveredRecord> records(List<String> values,int start){return ActionAnswers.run(0,start,values);}
+    private static List<ActionAnswerOracle.DeliveredRecord> records(List<String> values,int start){return Expect.run(0,start,values);}
 }

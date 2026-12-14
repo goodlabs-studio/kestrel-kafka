@@ -54,11 +54,13 @@ class OperationAuthoringTest {
 
         var compiled = plan.assertions(TOPIC);
 
-        var byHandAnswers = new ActionAnswers().noCompletion(ActionRef.generated(3));
-        var byHandReads = new ReadExpectations().window(ActionRef.generated(4), READ_COMMITTED, "", 0, List.of("a"))
-                .nothingCommitted(ActionRef.generated(5), TopicRef.primary(), 1);
-        assertEquals(byHandAnswers.oracle(), compiled.answers());
-        assertEquals(byHandReads.oracle(TOPIC), compiled.reads());
+        // the canonical data an author would write by hand, keyed by the identities the plan generated
+        var byHandAnswers = new ActionAnswerOracle(List.of(new ActionAnswerOracle.NoCompletion(ActionRef.generated(3))));
+        var byHandReads = new ActorReadOracle(List.of(
+                new ActorReadOracle.Window(ActionRef.generated(4), studio.goodlabs.kafka.kestrel.domain.assertion.ActorReadReport.Kind.READ_WINDOW, READ_COMMITTED, TOPIC, 0, List.of("a")),
+                new ActorReadOracle.Window(ActionRef.generated(5), studio.goodlabs.kafka.kestrel.domain.assertion.ActorReadReport.Kind.NO_COMMITTED_RECORDS, READ_COMMITTED, TOPIC, 1, List.of())));
+        assertEquals(java.util.Optional.of(byHandAnswers), compiled.answers());
+        assertEquals(java.util.Optional.of(byHandReads), compiled.reads());
         assertTrue(compiled.clientOperations().isEmpty(), "a plan that states no outcome leaves the sends to the definition's derived acknowledgement");
         assertEquals(List.of(compiled.reads().orElseThrow(), compiled.answers().orElseThrow()), compiled.all());
     }
@@ -185,9 +187,13 @@ class OperationAuthoringTest {
         var first = plan.operation(rawProduce()).expecting(Expect.wireError(studio.goodlabs.kafka.kestrel.domain.assertion.ActorWireReport.Kind.PRODUCE, 20));
         var second = plan.operation(rawProduce()).expecting(Expect.wireObserved(studio.goodlabs.kafka.kestrel.domain.assertion.ActorWireReport.Kind.PRODUCE));
         plan.distinctIdentity(second, first);
-        var byHand = new WireExpectations().produce(ActionRef.generated(2), 20).observed(ActionRef.generated(3), studio.goodlabs.kafka.kestrel.domain.assertion.ActorWireReport.Kind.PRODUCE)
-                .distinctIdentity(ActionRef.generated(3), ActionRef.generated(2));
-        assertEquals(byHand.oracle(), plan.assertions(TOPIC).wire());
+        var byHand = new studio.goodlabs.kafka.kestrel.domain.assertion.ActorWireOracle(List.of(
+                new studio.goodlabs.kafka.kestrel.domain.assertion.ActorWireOracle.Expected(ActionRef.generated(2), studio.goodlabs.kafka.kestrel.domain.assertion.ActorWireReport.Kind.PRODUCE,
+                        studio.goodlabs.kafka.kestrel.domain.assertion.ActorWireOracle.Match.EXACT, List.of(20), java.util.OptionalLong.empty()),
+                new studio.goodlabs.kafka.kestrel.domain.assertion.ActorWireOracle.Expected(ActionRef.generated(3), studio.goodlabs.kafka.kestrel.domain.assertion.ActorWireReport.Kind.PRODUCE,
+                        studio.goodlabs.kafka.kestrel.domain.assertion.ActorWireOracle.Match.ANY, List.of(), java.util.OptionalLong.empty())),
+                List.of(new studio.goodlabs.kafka.kestrel.domain.assertion.ActorWireOracle.Distinct(ActionRef.generated(3), ActionRef.generated(2))));
+        assertEquals(java.util.Optional.of(byHand), plan.assertions(TOPIC).wire());
     }
 
     @Test void anExactWireRequestThatStatesNoResponseOrTheWrongKindIsRefusedAndCannotBeObservedOnly() {
@@ -234,11 +240,11 @@ class OperationAuthoringTest {
         assertThrows(IllegalArgumentException.class, () -> plan.assertions(TOPIC));
     }
 
-    @Test void everyAnswerFactoryOfTheCollectorHasAnEntryFormThatStatesTheSameAnswer() {
+    @Test void anAnswerFactoryStatesTheCanonicalAnswerWrittenByHand() {
         var plan = new PlanBuilder();
         plan.operation(new ActorWorkload.PollNative("r", ActorWorkload.PollMode.ONE_CALL, "", true, 1000)).expecting(Expect.pollContains("x"));
-        var byHand = new ActionAnswers().pollContains(ActionRef.generated(1), "x");
-        assertEquals(byHand.oracle(), plan.assertions(TOPIC).answers());
+        var byHand = new ActionAnswerOracle(List.of(new ActionAnswerOracle.Polled(ActionRef.generated(1), new ActionAnswerOracle.Contains("x"), ActionAnswerOracle.PollErrors.ANY)));
+        assertEquals(java.util.Optional.of(byHand), plan.assertions(TOPIC).answers());
     }
 
     @Test void theStatementsAreCanonicalDataSoTwoAuthoringsOfOneIdeaAreEqual() {

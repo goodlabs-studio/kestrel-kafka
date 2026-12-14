@@ -10193,9 +10193,12 @@ class HostContractTest {
 
         var read = RemoteProto.ActorAction.newBuilder().setId("diagnostic-read").setReadback(RemoteProto.CatalogueReadback.newBuilder()
                 .setIsolation(RemoteProto.ReadIsolation.READ_ISOLATION_READ_UNCOMMITTED).addExtent(RemoteProto.ReadExtent.newBuilder().setPartition(0).setRecords(2)));
-        var statement = new studio.goodlabs.kafka.kestrel.domain.scenario.ReadExpectations().readback(studio.goodlabs.kafka.kestrel.domain.identity.ActionRef.of("diagnostic-read"),
-                studio.goodlabs.kafka.kestrel.domain.state.ReadIsolation.READ_UNCOMMITTED, List.of(new studio.goodlabs.kafka.kestrel.domain.scenario.Catalogue.ExpectedRecord(0, 0, null, "before"),
-                        new studio.goodlabs.kafka.kestrel.domain.scenario.Catalogue.ExpectedRecord(0, 1, null, "retried"))).oracle("orders").orElseThrow();
+        var expectedRecords = List.of(new studio.goodlabs.kafka.kestrel.domain.scenario.Catalogue.ExpectedRecord(0, 0, null, "before"),
+                new studio.goodlabs.kafka.kestrel.domain.scenario.Catalogue.ExpectedRecord(0, 1, null, "retried"));
+        var statementPlan = new studio.goodlabs.kafka.kestrel.domain.scenario.PlanBuilder();
+        statementPlan.operation("diagnostic-read", new studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload.Readback(studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload.ReadExtent.of(expectedRecords)))
+                .expecting(studio.goodlabs.kafka.kestrel.domain.scenario.Expect.readback(studio.goodlabs.kafka.kestrel.domain.state.ReadIsolation.READ_UNCOMMITTED, expectedRecords));
+        var statement = statementPlan.assertions("orders").reads().orElseThrow();
         var composed = principal.scenarios.composeScenario(RemoteProto.ComposeScenarioRequest.newBuilder().setBase(base.getDefinition()).addAllRequiredFeatures(composeFeatures())
                 .setExtension(RemoteProto.ScenarioExtension.newBuilder().setName("with-diagnostic-read").addSlotInsertions(slotInsert("after-retry", read))
                         .addAssertions(RemoteProto.ScenarioAssertion.newBuilder().setActorRead(studio.goodlabs.kafka.kestrel.definition.internal.AssertionWireCodec.actorReadAssertion(statement))))

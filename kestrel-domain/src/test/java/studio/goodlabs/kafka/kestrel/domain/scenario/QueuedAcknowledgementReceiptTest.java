@@ -43,12 +43,12 @@ class QueuedAcknowledgementReceiptTest {
     private static ActorWorkload.Record record(int partition, String value, String key) { return new ActorWorkload.Record(new ActorWorkload.Fixed(partition), value, key); }
 
     private static ActorWorkload plan() {
-        return PlanBuilder.generated("orders", List.of(ActorWorkload.Actor.idempotentProducer("w")), List.of(
+        return new PlanBuilder().operations(List.of(
                 new ActorWorkload.Open("w"),
                 new ActorWorkload.QueueProduce("w", List.of(record(0, "a", "k"), record(1, "b", null))),
                 new ActorWorkload.QueueProduce("w", List.of(record(1, "c", null)), TopicRef.named("audit")),
                 new ActorWorkload.AwaitAcks("w", 5000),
-                new ActorWorkload.Close("w")));
+                new ActorWorkload.Close("w"))).build("orders",List.of(ActorWorkload.Actor.idempotentProducer("w")));
     }
 
     private static Ack ack(String topic, int partition, long offset, String key, String value) { return new Ack(topic, partition, offset, key, value, ""); }
@@ -191,8 +191,8 @@ class QueuedAcknowledgementReceiptTest {
     // ---- addressing: the topic is a field of the request ------------------------------------------------------------------------------------------------
 
     private static ActorWorkload queued(TopicRef topic, ActorWorkload.Record... records) {
-        return PlanBuilder.generated("orders", List.of(ActorWorkload.Actor.idempotentProducer("w")), List.of(
-                new ActorWorkload.Open("w"), new ActorWorkload.QueueProduce("w", List.of(records), topic), new ActorWorkload.AwaitAcks("w", 5000), new ActorWorkload.Close("w")));
+        return new PlanBuilder().operations(List.of(
+                new ActorWorkload.Open("w"), new ActorWorkload.QueueProduce("w", List.of(records), topic), new ActorWorkload.AwaitAcks("w", 5000), new ActorWorkload.Close("w"))).build("orders",List.of(ActorWorkload.Actor.idempotentProducer("w")));
     }
 
     @Test void aQueueToANamedTopicNeedsThatTopicDeclaredAndItsPartitionsToFit() {
@@ -208,9 +208,8 @@ class QueuedAcknowledgementReceiptTest {
 
     @Test void aBoundPartitionNamesAPartitionOfThePrimaryTopicOnly() {
         var bound = new ActorWorkload.Record(new ActorWorkload.Bound("p"), "x");
-        assertThrows(IllegalArgumentException.class, () -> PlanBuilder.generated("orders", List.of(ActorWorkload.Actor.idempotentProducer("w"), ActorWorkload.Actor.consumer("c", "g", false)),
-                List.of(new ActorWorkload.Open("w"), new ActorWorkload.Open("c"), new ActorWorkload.AwaitAssignment(List.of("c"), 1, 5000), new ActorWorkload.BindPartition("c", "p"),
-                        new ActorWorkload.QueueProduce("w", List.of(bound), TopicRef.named("audit")), new ActorWorkload.AwaitAcks("w", 5000), new ActorWorkload.Close("w"), new ActorWorkload.Close("c")))
+        assertThrows(IllegalArgumentException.class, () -> new PlanBuilder().operations(List.of(new ActorWorkload.Open("w"), new ActorWorkload.Open("c"), new ActorWorkload.AwaitAssignment(List.of("c"), 1, 5000), new ActorWorkload.BindPartition("c", "p"),
+                        new ActorWorkload.QueueProduce("w", List.of(bound), TopicRef.named("audit")), new ActorWorkload.AwaitAcks("w", 5000), new ActorWorkload.Close("w"), new ActorWorkload.Close("c"))).build("orders",List.of(ActorWorkload.Actor.idempotentProducer("w"), ActorWorkload.Actor.consumer("c", "g", false)))
                 .validateTopics(TOPICS));
     }
 }

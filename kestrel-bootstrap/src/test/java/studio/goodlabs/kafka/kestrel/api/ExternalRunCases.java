@@ -37,8 +37,10 @@ final class ExternalRunCases {
     static PortableScenario definition(Duration deadline){
         var spec=new ClusterSpecification(1,List.of(new TopicSpec("plain",1),new TopicSpec("tagged",1)),KafkaTarget.of(4,1));
         var steps=List.<Step>of(new Step.StartWorkload(),new Step.AwaitSignal("ready"),new Step.AwaitWorkloadCheckpoint("cut"),new Step.ResumeWorkload("cut"),new Step.AwaitWorkload());
-        var scenario=new Scenario("external-control",spec,Set.of(),steps,List.of(new ProtocolProbeOracle(PAIR.expectation(),ActionRef.generated(3))),deadline);
-        var plan=PlanBuilder.generated("plain",List.of(Actor.wire("wire")),List.of(new Open("wire"),new Checkpoint("cut"),PAIR,new Close("wire")),List.of("cut"));
+        var authored=new PlanBuilder();
+        authored.operation(new Open("wire"));authored.operation(new Checkpoint("cut"));var pair=authored.operation(PAIR);authored.operation(new Close("wire"));
+        var scenario=new Scenario("external-control",spec,Set.of(),steps,List.of(new ProtocolProbeOracle(PAIR.expectation(),pair.ref())),deadline);
+        var plan=authored.build("plain",List.of(Actor.wire("wire")),List.of("cut"));
         return new PortableScenario(scenario, new WorkloadContract.ActorPlan(plan));
     }
     private static ProtocolProbeReport.Receipt receipt(boolean equivalent){
@@ -149,10 +151,12 @@ final class ExternalRunCases {
         System.out.println("Java typed report vocabulary covers "+supported.size()+" default catalogue actor plans: "+supported);
     }
     static PortableScenario managedDefinition(){
+        var authored=new PlanBuilder();
+        authored.operation(new Open("wire"));authored.operation(new Checkpoint("cut"));var pair=authored.operation(PAIR);authored.operation(new Close("wire"));
         var scenario=new Scenario("managed-control",definition().scenario().cluster(),Set.of(),
                 List.of(new Step.StartWorkload(),new Step.AwaitWorkloadCheckpoint("cut"),new Step.ResumeWorkload("cut"),new Step.AwaitWorkload()),
-                List.of(new ProtocolProbeOracle(PAIR.expectation(),ActionRef.generated(3))),Duration.ofSeconds(20));
-        var plan=PlanBuilder.generated("plain",List.of(Actor.wire("wire")),List.of(new Open("wire"),new Checkpoint("cut"),PAIR,new Close("wire")),List.of());
+                List.of(new ProtocolProbeOracle(PAIR.expectation(),pair.ref())),Duration.ofSeconds(20));
+        var plan=authored.build("plain",List.of(Actor.wire("wire")),List.of());
         return new PortableScenario(scenario, new WorkloadContract.ActorPlan(plan));
     }
     /** A provider that installs whichever executor a test last chose: a managed executor is registered with the facade, never handed to a run. */
@@ -227,12 +231,14 @@ final class ExternalRunCases {
     static PortableScenario readsDefinition(){
         var spec=new ClusterSpecification(1,List.of(new TopicSpec("plain",2)),KafkaTarget.of(4,1));
         var steps=List.<Step>of(new Step.StartWorkload(),new Step.AwaitWorkload());
-        var plan=PlanBuilder.generated("plain",List.of(Actor.wire("wire")),List.of(new Open("wire"),
-                new Readback(studio.goodlabs.kafka.kestrel.domain.state.ReadIsolation.READ_COMMITTED,List.of(new ActorWorkload.ReadExtent(0,1),new ActorWorkload.ReadExtent(1,1))),
-                new NoCommittedRecords(1,50),new Close("wire")));
-        var scenario=new Scenario("external-reads",spec,Set.of(),steps,List.of(new studio.goodlabs.kafka.kestrel.domain.scenario.ReadExpectations()
-                .readback(ActionRef.generated(2),studio.goodlabs.kafka.kestrel.domain.state.ReadIsolation.READ_COMMITTED,List.of(new Catalogue.ExpectedRecord(0,0,null,"a"),new Catalogue.ExpectedRecord(1,0,"","")))
-                .nothingCommitted(ActionRef.generated(3),studio.goodlabs.kafka.kestrel.domain.identity.TopicRef.primary(),1).oracle("plain").orElseThrow()),Duration.ofSeconds(20));
+        var authored=new PlanBuilder();
+        authored.operation(new Open("wire"));
+        authored.operation(new Readback(studio.goodlabs.kafka.kestrel.domain.state.ReadIsolation.READ_COMMITTED,List.of(new ActorWorkload.ReadExtent(0,1),new ActorWorkload.ReadExtent(1,1))))
+                .expecting(Expect.readback(studio.goodlabs.kafka.kestrel.domain.state.ReadIsolation.READ_COMMITTED,List.of(new Catalogue.ExpectedRecord(0,0,null,"a"),new Catalogue.ExpectedRecord(1,0,"",""))));
+        authored.operation(new NoCommittedRecords(1,50)).expecting(Expect.nothingCommitted(studio.goodlabs.kafka.kestrel.domain.identity.TopicRef.primary(),1));
+        authored.operation(new Close("wire"));
+        var plan=authored.build("plain",List.of(Actor.wire("wire")));
+        var scenario=new Scenario("external-reads",spec,Set.of(),steps,List.of(authored.assertions("plain").reads().orElseThrow()),Duration.ofSeconds(20));
         return new PortableScenario(scenario, new WorkloadContract.ActorPlan(plan));
     }
     private static ExternalRun.Actors reads(ActorReadReport.Read... reads){
@@ -306,11 +312,15 @@ final class ExternalRunCases {
         var ordinary=new ProtocolProbeOracle(PAIR.expectation(),ActionRef.generated(3));
         var omitting=new Scenario("omits-reads",spec,Set.of(),reads.scenario().steps(),List.of(ordinary),Duration.ofSeconds(20));
         reject(()->new PortableScenario(omitting, new WorkloadContract.ActorPlan(plan)));
-        var wirePlan=PlanBuilder.generated("plain",List.of(Actor.wire("wire")),List.of(new Open("wire"),new WireConnect("wire",0,1000,""),new WireListOffset("wire",0,7,-1,1000),new Close("wire")));
+        var wireAuthored=new PlanBuilder();
+        wireAuthored.operation(new Open("wire"));wireAuthored.operation(new WireConnect("wire",0,1000,""));
+        wireAuthored.operation(new WireListOffset("wire",0,7,-1,1000)).expecting(Expect.wireAnswers(ActorWireReport.Kind.LIST_OFFSET,1));
+        wireAuthored.operation(new Close("wire"));
+        var wirePlan=wireAuthored.build("plain",List.of(Actor.wire("wire")));
         check(wirePlan.operations().stream().anyMatch(ActorWireAdmission::supports),"the wire plan declares an exact-wire response");
         var omittingWire=new Scenario("omits-wire",spec,Set.of(),reads.scenario().steps(),List.of(ordinary),Duration.ofSeconds(20));
         reject(()->new PortableScenario(omittingWire, new WorkloadContract.ActorPlan(wirePlan)));
-        var stated=new Scenario("states-wire",spec,Set.of(),reads.scenario().steps(),List.of(new WireExpectations().listOffset(ActionRef.generated(3),1).oracle().orElseThrow()),Duration.ofSeconds(20));
+        var stated=new Scenario("states-wire",spec,Set.of(),reads.scenario().steps(),List.of(wireAuthored.assertions("plain").wire().orElseThrow()),Duration.ofSeconds(20));
         check(new PortableScenario(stated, new WorkloadContract.ActorPlan(wirePlan)).actorPlan().isPresent(),"a definition stating its wire assertion is valid");
         // the accepted form never passes without the observation
         var provider=new Provider();

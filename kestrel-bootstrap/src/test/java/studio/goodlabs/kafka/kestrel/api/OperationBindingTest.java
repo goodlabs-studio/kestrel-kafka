@@ -73,20 +73,19 @@ class OperationBindingTest {
     private static PortableScenario definition(Duration deadline, List<String> interventions, studio.goodlabs.kafka.kestrel.domain.assertion.ClientOperationOracle.Outcome sendOutcome,
             List<ActorWorkload.Action> between) {
         var spec = new ClusterSpecification(1, List.of(new TopicSpec("plain", 1)), KafkaTarget.of(4, 1));
-        var actions = new java.util.ArrayList<ActorWorkload.Action>(List.of(
-                new ActorWorkload.Open("writer"),
-                new ActorWorkload.Produce("writer", List.of(new ActorWorkload.Record(new ActorWorkload.Fixed(0), "v")))));
-        actions.addAll(between);
-        actions.addAll(List.of(
-                new ActorWorkload.Checkpoint("cut"),
-                new ActorWorkload.Readback(ReadIsolation.READ_UNCOMMITTED, List.of(new ActorWorkload.ReadExtent(0, 1))),
-                new ActorWorkload.Close("writer")));
-        var plan = PlanBuilder.generated("plain", List.of(ActorWorkload.Actor.producer("writer", 1)), actions, interventions);
+        var authored = new PlanBuilder();
+        authored.operation(new ActorWorkload.Open("writer"));
+        authored.operation(new ActorWorkload.Produce("writer", List.of(new ActorWorkload.Record(new ActorWorkload.Fixed(0), "v"))))
+                .expecting(sendOutcome == studio.goodlabs.kafka.kestrel.domain.assertion.ClientOperationOracle.Outcome.FAILED
+                        ? studio.goodlabs.kafka.kestrel.domain.scenario.Expect.failed() : studio.goodlabs.kafka.kestrel.domain.scenario.Expect.acknowledged());
+        authored.operations(between);
+        authored.operation(new ActorWorkload.Checkpoint("cut"));
+        authored.operation(new ActorWorkload.Readback(ReadIsolation.READ_UNCOMMITTED, List.of(new ActorWorkload.ReadExtent(0, 1))))
+                .expecting(studio.goodlabs.kafka.kestrel.domain.scenario.Expect.readback(ReadIsolation.READ_UNCOMMITTED, List.of(new Catalogue.ExpectedRecord(0, 0, null, "v"))));
+        authored.operation(new ActorWorkload.Close("writer"));
+        var plan = authored.build("plain", List.of(ActorWorkload.Actor.producer("writer", 1)), interventions);
         var steps = List.<Step>of(new Step.StartWorkload(), new Step.AwaitWorkloadCheckpoint("cut"), new Step.ResumeWorkload("cut"), new Step.AwaitWorkload());
-        var scenario = new Scenario("operation-binding", spec, Set.of(), steps, List.of(new studio.goodlabs.kafka.kestrel.domain.scenario.ReadExpectations()
-                        .readback(studio.goodlabs.kafka.kestrel.domain.identity.ActionRef.generated(4 + between.size()), ReadIsolation.READ_UNCOMMITTED, List.of(new Catalogue.ExpectedRecord(0, 0, null, "v"))).oracle("plain").orElseThrow(),
-                new studio.goodlabs.kafka.kestrel.domain.assertion.ClientOperationOracle(List.of(new studio.goodlabs.kafka.kestrel.domain.assertion.ClientOperationOracle.Expected(
-                        studio.goodlabs.kafka.kestrel.domain.identity.ActionRef.generated(2), sendOutcome)))), deadline);
+        var scenario = new Scenario("operation-binding", spec, Set.of(), steps, authored.assertions("plain").all(), deadline);
         return new PortableScenario(scenario, new WorkloadContract.ActorPlan(plan));
     }
 
@@ -334,15 +333,14 @@ class OperationBindingTest {
     /** One administration exchange that addresses the controller directly, bypassing the target the binding's own clients use: the only operation the plan has. */
     private static PortableScenario directController() {
         var plan = new PlanBuilder();
-        plan.add("open", new ActorWorkload.Open("admin"));
-        var create = plan.add("create", new ActorWorkload.TopicAdmin("admin", ActorWorkload.TopicAdminKind.CREATE, List.of(new ActorWorkload.TopicAdminResource("fresh", 1, "", "")), 20_000, true,
-                ActorWorkload.AdminRoute.DIRECT_CONTROLLER, java.util.OptionalInt.of(7)));
-        plan.add("close", new ActorWorkload.Close("admin"));
+        plan.operation("open", new ActorWorkload.Open("admin"));
+        plan.operation("create", new ActorWorkload.TopicAdmin("admin", ActorWorkload.TopicAdminKind.CREATE, List.of(new ActorWorkload.TopicAdminResource("fresh", 1, "", "")), 20_000, true,
+                ActorWorkload.AdminRoute.DIRECT_CONTROLLER, java.util.OptionalInt.of(7))).expecting(studio.goodlabs.kafka.kestrel.domain.scenario.Expect.topics(studio.goodlabs.kafka.kestrel.domain.scenario.Expect.verdict("fresh", 0)));
+        plan.operation("close", new ActorWorkload.Close("admin"));
         var workload = plan.build("plain", List.of(ActorWorkload.Actor.wire("admin")));
         return ScenarioBuilder.named("direct-controller").cluster(new ClusterSpecification(1, List.of(new TopicSpec("plain", 1)), KafkaTarget.of(4, 1)))
                 .steps(new Step.StartWorkload(), new Step.AwaitWorkload())
-                .assertions(new studio.goodlabs.kafka.kestrel.domain.assertion.ActionAnswerOracle(List.of(new studio.goodlabs.kafka.kestrel.domain.assertion.ActionAnswerOracle.TopicVerdicts(create,
-                        List.of(new studio.goodlabs.kafka.kestrel.domain.assertion.ActionAnswerOracle.TopicVerdict("fresh", 0, Optional.empty()))))))
+                .assertions(plan.assertions("plain").answers().orElseThrow())
                 .deadline(Duration.ofSeconds(20)).buildPortable(workload);
     }
 

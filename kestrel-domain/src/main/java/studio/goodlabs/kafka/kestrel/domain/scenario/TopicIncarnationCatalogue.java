@@ -39,7 +39,7 @@ final class TopicIncarnationCatalogue {
         fetch("new",fresh,0,0,OptionalLong.of(2),true,"","new-topology","new-topology","retired-end","current-end");
         fetch("new",fresh,3,1,OptionalLong.empty(),false,"","new-topology","new-topology","current-end","range-end");
         plan.operation(new Close("new"));plan.operation(new OpenDirectConsumer("reader",List.of(new DirectPartition(0,0)),ResetPolicy.EARLIEST,0));
-        plan.operation(new PollRecords("reader",2,45000)).expecting(Expect.deliveredPositions(List.of(ActionAnswers.at(0,0,""),ActionAnswers.at(0,1,""))));
+        plan.operation(new PollRecords("reader",2,45000)).expecting(Expect.deliveredPositions(List.of(Expect.at(0,0,""),Expect.at(0,1,""))));
         plan.operation(new NativeListOffset("reader",0,-2,10000)).expecting(Expect.listOffset(0));plan.operation(new NativeListOffset("reader",0,-1,10000)).expecting(Expect.listOffset(2));plan.operation(new Close("reader"));
         at("new-pointer",layout("final-topology"),offset("final-offset"));steps.add(new Step.AwaitWorkload());
         assertions.add(new LogValuesOracle("old-log",p,List.of("old0","old1","old2"),Set.of()));

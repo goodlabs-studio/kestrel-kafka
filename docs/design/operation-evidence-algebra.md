@@ -420,11 +420,11 @@ Each fixture is specified against the **proposed** abstractions (`PlanBuilder`/`
 var rule = new RuleId("lose-second-ack");
 var p    = new TopicPartition("orders", 0);
 var plan = new PlanBuilder();
-var open = plan.add("open",   new Open("writer"));
-var a    = plan.add("send-a", new ProduceAttempt("writer", rec("a"), AttemptOutcome.SUCCESS, Set.of(), 30_000, 0));
-var b    = plan.add("send-b", new ProduceAttempt("writer", rec("b"), AttemptOutcome.SUCCESS, Set.of(), 60_000, 0));
-var c    = plan.add("send-c", new ProduceAttempt("writer", rec("c"), AttemptOutcome.SUCCESS, Set.of(), 30_000, 0));
-plan.add("close", new Close("writer"));
+plan.operation("open",   new Open("writer"));
+plan.operation("send-a", new ProduceAttempt("writer", rec("a"), AttemptOutcome.SUCCESS, Set.of(), 30_000, 0));
+plan.operation("send-b", new ProduceAttempt("writer", rec("b"), AttemptOutcome.SUCCESS, Set.of(), 60_000, 0));
+plan.operation("send-c", new ProduceAttempt("writer", rec("c"), AttemptOutcome.SUCCESS, Set.of(), 30_000, 0));
+plan.operation("close", new Close("writer"));
 var end = Step.Witness.of("end-offset", new StateQuery.PartitionOffsets(Set.of(p)), AT_LEAST_FRONTIER, AFTER_WORKLOAD);   // returns WitnessRef
 var log = Step.Witness.of("log", new StateQuery.LogRead(p, 32, READ_UNCOMMITTED), UNORDERED, AFTER_WORKLOAD);
 var definition = ScenarioBuilder.named("lose-the-second-acknowledgement")
@@ -450,12 +450,12 @@ var definition = ScenarioBuilder.named("lose-the-second-acknowledgement")
 ```java
 // helpers elided: rec(Fixed(0), v) builds an ActorWorkload.Record; topicRecords(...) builds the expected TopicOffsetValue list
 var plan = new PlanBuilder();
-plan.add("open-p", new Open("p"));
-plan.add("p-orders", new Produce("p", List.of(rec(Fixed(0), "o-1")), 30_000, TopicRef.primary()));
-plan.add("p-audit",  new Produce("p", List.of(rec(Fixed(0), "a-1")), 30_000, TopicRef.named("audit")));   // new: topic on Produce
-plan.add("open-c",   new OpenSubscription("c", List.of("orders", "audit"), 0, 0, 500));
-plan.add("read-c",   new PollTopicRecords("c", topicRecords("orders", 0, 0, "o-1", "audit", 0, 0, "a-1"), false, 30_000));
-plan.add("close-p",  new Close("p")); plan.add("close-c", new Close("c"));
+plan.operation("open-p", new Open("p"));
+plan.operation("p-orders", new Produce("p", List.of(rec(Fixed(0), "o-1")), 30_000, TopicRef.primary()));
+plan.operation("p-audit",  new Produce("p", List.of(rec(Fixed(0), "a-1")), 30_000, TopicRef.named("audit")));   // new: topic on Produce
+plan.operation("open-c",   new OpenSubscription("c", List.of("orders", "audit"), 0, 0, 500));
+plan.operation("read-c",   new PollTopicRecords("c", topicRecords("orders", 0, 0, "o-1", "audit", 0, 0, "a-1"), false, 30_000));
+plan.operation("close-p",  new Close("p")); plan.operation("close-c", new Close("c"));
 // witnesses: LogRead for orders/0 and audit/0 -> ExactLogOracle for each; NoLossOracle(List.of(ordersLog.ref(), auditLog.ref()));
 // consumer independence: Actor.subscribedConsumer("c") has no group sharing with p; CountOracle(FETCH, ..., namedTopic = "audit")
 ```
@@ -532,7 +532,7 @@ var extended = kestrel.scenarios().compose(base, new ScenarioExtension("with-vis
 *Intent.* The base exchanges Produce v7; author the same experiment at Produce v10 and make it apply only to targets that support v10.
 
 ```java
-var send = plan.add("wire-produce", new WireProduce("raw", 0, /*version*/ 10, "value", /*expectedError*/ 0, 20_000));
+var send = plan.operation("wire-produce", new WireProduce("raw", 0, /*version*/ 10, "value", /*expectedError*/ 0, 20_000));
 ...
 .compatibility(new ScenarioCompatibility(
         CompatibilityRequirements.of(new CompatibilityRequirement.ApiVersions(KnownKafkaIds.PRODUCE, ApiVersionRange.exactly(10))),

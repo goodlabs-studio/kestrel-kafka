@@ -36,7 +36,7 @@ final class OutageCatalogue {
         var hold=new RuleId("applied-answer");
         actors.add(Actor.idempotentProducer("writer"));actors.add(Actor.subscribedConsumer("reader"));
         steps.add(new Step.Mutate(new ClusterMutation.MoveLeader(p,new BrokerId(1))));steps.add(new Step.StartWorkload());
-        plan.operation(new Open("writer"));plan.operation(new Open("reader"));plan.operation(new Produce("writer",List.of(record("before")),45000));plan.operation(new PollRecords("reader",1,45000)).expecting(Expect.delivered(List.of(ActionAnswers.at(0,0,"before"))));
+        plan.operation(new Open("writer"));plan.operation(new Open("reader"));plan.operation(new Produce("writer",List.of(record("before")),45000));plan.operation(new PollRecords("reader",1,45000)).expecting(Expect.delivered(List.of(Expect.at(0,0,"before"))));
         at("arm",true,topology("before"),new Step.Inject(new FaultRule(hold,RequestSelector.of(KafkaApiKey.of(0),topic,0,new Occurrence(1,OccurrenceScope.CLUSTER)),RequestPhase.BEFORE_SEND,new RuleAction.WithholdResponse())));
         plan.operation(new QueueProduce("writer",List.of(record("ambiguous"))));
         at("applied",true,new Step.AwaitHold(hold,Optional.of(Duration.ofSeconds(30))),offset("applied"),stats("before-crash"));
@@ -44,7 +44,7 @@ final class OutageCatalogue {
         at("crash",true,new Step.Mutate(new ClusterMutation.SetBrokerAvailability(new BrokerId(1),BrokerAvailability.CRASHED),Step.MutationTiming.DURING_WORKLOAD),new Step.ReleaseHold(hold),new Step.AwaitConnectionRejection("refused","before-crash",1,1,Duration.ofSeconds(30)),offset("before-election"));
         plan.operation(new NoAcks("writer",100)).expecting(Expect.noCompletion());
         at("elect",true,new Step.Mutate(new ClusterMutation.MoveLeader(p,new BrokerId(0)),Step.MutationTiming.DURING_WORKLOAD),topology("elected"));
-        plan.operation(new AwaitAcks("writer",90000));plan.operation(new PollRecords("reader",1,false,true,60000)).expecting(Expect.delivered(List.of(ActionAnswers.at(0,1,"ambiguous")),ActionAnswerOracle.PollErrors.ANY));
+        plan.operation(new AwaitAcks("writer",90000));plan.operation(new PollRecords("reader",1,false,true,60000)).expecting(Expect.delivered(List.of(Expect.at(0,1,"ambiguous")),ActionAnswerOracle.PollErrors.ANY));
         at("recovered",true,topology("recovered"),offset("end"),new Step.Witness("log",StateRequest.unordered(new StateQuery.LogRead(p,3,ReadIsolation.READ_UNCOMMITTED)),Step.WitnessTiming.WHEN_REACHED),new Step.Mutate(new ClusterMutation.SetBrokerAvailability(new BrokerId(1),BrokerAvailability.AVAILABLE),Step.MutationTiming.DURING_WORKLOAD));
         plan.operation(new Close("reader"));plan.operation(new Close("writer"));steps.add(new Step.AwaitWorkload());
         assertions.add(new ConnectionRejectionOracle("before-crash","refused",1,1));assertions.add(new FaultResultOracle(hold,KafkaApiKey.of(0),RequestPhase.BEFORE_SEND,Optional.empty(),OptionalInt.empty()));
@@ -87,7 +87,7 @@ final class OutageCatalogue {
         at("parked",true,new Step.AwaitObservation(parked,Optional.of(Duration.ofSeconds(30))),offset("parked"));
         plan.operation(new ResetAbandonablePoll("abandoned",15000));at("resource-released",false,offset("released"));
         plan.operation(new Open("writer"));plan.operation(new Produce("writer",List.of(record("after-abandon")),45000));plan.operation(new Close("writer"));
-        plan.operation(new Open("fresh"));plan.operation(new PollRecords("fresh",1,45000)).expecting(Expect.delivered(List.of(ActionAnswers.at(0,0,"after-abandon"))));plan.operation(new Close("fresh"));
+        plan.operation(new Open("fresh"));plan.operation(new PollRecords("fresh",1,45000)).expecting(Expect.delivered(List.of(Expect.at(0,0,"after-abandon"))));plan.operation(new Close("fresh"));
         steps.add(new Step.AwaitWorkload());steps.add(new Step.Witness("final",new StateRequest(new StateQuery.PartitionOffsets(Set.of(p)),ConsistencyGuarantee.AT_LEAST_FRONTIER),Step.WitnessTiming.AFTER_WORKLOAD));steps.add(new Step.Witness("log",StateRequest.unordered(new StateQuery.LogRead(p,2,ReadIsolation.READ_UNCOMMITTED)),Step.WitnessTiming.AFTER_WORKLOAD));
         assertions.add(new CountOracle(KafkaApiKey.of(1),CountOracle.Target.REQUESTS,Comparison.AT_LEAST,1,"before","parked").onPartition(p));assertions.add(new CountOracle(KafkaApiKey.of(1),CountOracle.Target.REQUESTS,Comparison.AT_LEAST,1,"released","final").onPartition(p));
         assertions.add(new StateInvariantOracle("empty until abandoned client releases",List.of(new StateInvariant.EndOffset("before",p,Comparison.EXACTLY,0),new StateInvariant.EndOffset("parked",p,Comparison.EXACTLY,0),new StateInvariant.EndOffset("released",p,Comparison.EXACTLY,0),new StateInvariant.EndOffset("final",p,Comparison.EXACTLY,1))));assertions.add(new LogValuesOracle("log",p,List.of("after-abandon"),Set.of()));
@@ -144,11 +144,11 @@ final class OutageCatalogue {
         for(var q:List.of(p,moved,transientP))steps.add(new Step.Mutate(new ClusterMutation.MoveLeader(q,new BrokerId(0))));
         steps.add(new Step.StartWorkload());plan.operation(new Open("retained"));plan.operation(new WireConnect("retained",0,20000));
         for(var q:List.of(p,moved,transientP)){plan.operation(new WireMetadata("retained",q.topic(),9,20000,false)).expecting(Expect.metadata(0,List.of(new ActionAnswerOracle.MetadataPartition(0,0,OptionalInt.of(0),List.of(),List.of())),List.of()));}
-        for(var q:List.of(p,moved,transientP)){plan.operation(new WireBatchProduce("retained",7,-1,List.of(new ProduceEntity(q,"warm")),20000)).expecting(Expect.batch(ActionAnswers.entity(q,Set.of(0))));}
+        for(var q:List.of(p,moved,transientP)){plan.operation(new WireBatchProduce("retained",7,-1,List.of(new ProduceEntity(q,"warm")),20000)).expecting(Expect.batch(Expect.entity(q,Set.of(0))));}
         at("arm",false,offsets("before",all),new Step.Mutate(new ClusterMutation.MoveLeader(moved,new BrokerId(1))),new Step.Inject(new FaultRule(rule,RequestSelector.of(KafkaApiKey.of(0),transientP.topic(),0,new Occurrence(1,OccurrenceScope.CLUSTER)),RequestPhase.BEFORE_SEND,new RuleAction.PatchResponse(List.of(new ResponsePatch.SetPartitionError(transientP.topic(),0,KafkaErrorCode.of(19)))))));
-        var ordinal=plan.operation(new WireBatchProduce("retained",7,-1,List.of(new ProduceEntity(p,"mixed"),new ProduceEntity(moved,"mixed"),new ProduceEntity(transientP,"mixed")),30000)).expecting(Expect.batch(ActionAnswers.entity(p,Set.of(0)),ActionAnswers.entity(moved,Set.of(5,6)),ActionAnswers.entity(transientP,Set.of(19))));
+        var ordinal=plan.operation(new WireBatchProduce("retained",7,-1,List.of(new ProduceEntity(p,"mixed"),new ProduceEntity(moved,"mixed"),new ProduceEntity(transientP,"mixed")),30000)).expecting(Expect.batch(Expect.entity(p,Set.of(0)),Expect.entity(moved,Set.of(5,6)),Expect.entity(transientP,Set.of(19))));
         at("mixed",false,offsets("mixed",all));
-        plan.operation(new Open("retry"));plan.operation(new WireConnect("retry",0,20000,moved.topic()));var retryOrdinal=plan.operation(new WireBatchProduce("retry",7,-1,List.of(new ProduceEntity(moved,"retried")),10000)).expecting(Expect.batch(ActionAnswers.entity(moved,Set.of(0))));
+        plan.operation(new Open("retry"));plan.operation(new WireConnect("retry",0,20000,moved.topic()));var retryOrdinal=plan.operation(new WireBatchProduce("retry",7,-1,List.of(new ProduceEntity(moved,"retried")),10000)).expecting(Expect.batch(Expect.entity(moved,Set.of(0))));
         plan.operation(new Close("retry"));plan.operation(new Close("retained"));steps.add(new Step.AwaitWorkload());steps.add(new Step.Witness("final",new StateRequest(new StateQuery.PartitionOffsets(all),ConsistencyGuarantee.AT_LEAST_FRONTIER),Step.WitnessTiming.AFTER_WORKLOAD));
         assertions.add(new BatchProduceOracle("retained",ordinal.ref(),"before","mixed",0,7,-1,all));assertions.add(new BatchProduceOracle("retry",retryOrdinal.ref(),"mixed","final",1,7,-1,Set.of(moved)));
         assertions.add(new CountOracle(KafkaApiKey.of(0),CountOracle.Target.REQUESTS,Comparison.EXACTLY,1,"before","final").onPartition(p));assertions.add(new FaultResultOracle(rule,KafkaApiKey.of(0),RequestPhase.BEFORE_SEND,Optional.of(transientP),OptionalInt.of(19)));

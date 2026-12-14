@@ -32,6 +32,7 @@ import studio.goodlabs.kafka.kestrel.domain.identity.ActionId;
 import studio.goodlabs.kafka.kestrel.domain.identity.ActionRef;
 import studio.goodlabs.kafka.kestrel.domain.identity.ActorRef;
 import studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload;
+import studio.goodlabs.kafka.kestrel.domain.scenario.Expect;
 import studio.goodlabs.kafka.kestrel.domain.identity.CheckpointRef;
 import studio.goodlabs.kafka.kestrel.domain.scenario.PlanBuilder;
 import studio.goodlabs.kafka.kestrel.domain.scenario.PlannedAction;
@@ -64,7 +65,7 @@ class PortableModelAuthoringTest {
 
     /** A reusable behavioural sequence with parameters: capture the actor's view of the partition's leader epoch, optionally after a prior one. */
     private static ActionRef epochProbe(PlanBuilder.Scope scope, String actor, Optional<ActionRef> prior, int increment) {
-        return scope.add("capture", new CaptureLeaderEpoch(actor, 0, prior, increment, 20_000));
+        return scope.operation("capture", new CaptureLeaderEpoch(actor, 0, prior, increment, 20_000)).ref();
     }
 
     private static Produce write(String value) {
@@ -76,24 +77,25 @@ class PortableModelAuthoringTest {
 
     private static Authored experiment(boolean warmUp) {
         var plan = new PlanBuilder();
-        plan.add("open-writer", new Open("writer"));
-        if (warmUp) plan.add("warm-up-metadata", new Metadata("writer"));
-        plan.add("metadata", new Metadata("writer"));
-        plan.add("write-a", write("a"));
-        plan.add("write-b", write("b"));
-        plan.add("write-c", write("c"));
-        plan.add("open-probe", new Open("probe"));
+        plan.operation("open-writer", new Open("writer"));
+        if (warmUp) plan.operation("warm-up-metadata", new Metadata("writer"));
+        plan.operation("metadata", new Metadata("writer"));
+        plan.operation("write-a", write("a"));
+        plan.operation("write-b", write("b"));
+        plan.operation("write-c", write("c"));
+        plan.operation("open-probe", new Open("probe"));
         var captureOld = epochProbe(plan.scoped("old"), "probe", Optional.empty(), 0);
-        plan.add("pause-old", new Checkpoint("old-epoch"));
+        plan.operation("pause-old", new Checkpoint("old-epoch"));
         var captureNew = epochProbe(plan.scoped("new"), "probe", Optional.of(captureOld), 1);
-        plan.add("write-d", write("d"));
-        plan.add("write-e", write("e"));
-        plan.add("pause-new", new Checkpoint("new-epoch"));
-        plan.add("connect-probe", new WireConnect("probe", 0, 20_000));
-        var endCurrent = plan.add("end-offset-current", new EpochEndOffset("probe",0,captureNew,captureNew,20_000));
-        var endPrevious = plan.add("end-offset-previous", new EpochEndOffset("probe",0,captureNew,captureOld,20_000));
-        plan.add("close-probe", new Close("probe"));
-        plan.add("close-writer", new Close("writer"));
+        plan.operation("write-d", write("d"));
+        plan.operation("write-e", write("e"));
+        plan.operation("pause-new", new Checkpoint("new-epoch"));
+        plan.operation("connect-probe", new WireConnect("probe", 0, 20_000));
+        // what each epoch lookup must answer (on the retained route and on the direct one) is stated beside the lookup, never in the request
+        plan.operation("end-offset-current", new EpochEndOffset("probe",0,captureNew,captureNew,20_000)).expecting(Expect.epochEndOffset(5));
+        plan.operation("end-offset-previous", new EpochEndOffset("probe",0,captureNew,captureOld,20_000)).expecting(Expect.epochEndOffset(3));
+        plan.operation("close-probe", new Close("probe"));
+        plan.operation("close-writer", new Close("writer"));
         var workload = plan.build(TOPIC, List.of(Actor.producer("writer", 1), Actor.wire("probe")));
 
         var move = new ClusterMutation.MoveLeader(P, new BrokerId(0));
@@ -111,8 +113,7 @@ class PortableModelAuthoringTest {
                 new StateInvariantOracle("end offsets across epoch advance", List.of(
                         new StateInvariant.EndOffset("old-end", P, Comparison.EXACTLY, 3), new StateInvariant.EndOffset("new-end", P, Comparison.EXACTLY, 5))),
                 new LogValuesOracle("log", P, List.of("a", "b", "c", "d", "e"), Set.of()),
-                // what each epoch lookup must answer (on the retained route and on the direct one) is stated here, never in the request
-                new studio.goodlabs.kafka.kestrel.domain.scenario.ActionAnswers().epochEndOffset(endCurrent, 5).epochEndOffset(endPrevious, 3).oracle().orElseThrow(),
+                plan.assertions(TOPIC).answers().orElseThrow(),
                 // every send is required to be acknowledged: the definition states it, the contract refuses a definition that does not
                 studio.goodlabs.kafka.kestrel.domain.scenario.ClientOperationAdmission.oracle(workload).orElseThrow());
         var scenario = new Scenario("authored.leader-epoch-history", new ClusterSpecification(2, List.of(new TopicSpec(TOPIC, 1)), KafkaTarget.of(3, 7)),
@@ -162,7 +163,7 @@ class PortableModelAuthoringTest {
         actions.add(new CaptureLeaderEpoch("probe", 0, Optional.empty(), 0, 20_000));
         actions.add(new Close("probe"));
         actions.add(new Close("writer"));
-        return PlanBuilder.generated(TOPIC, List.of(Actor.producer("writer", 1), Actor.wire("probe")), actions);
+        return new PlanBuilder().operations(actions).build(TOPIC,List.of(Actor.producer("writer", 1), Actor.wire("probe")));
     }
 
     // ---- 2. a reference of the wrong kind is refused ---------------------------------------------------------------------------
@@ -222,14 +223,14 @@ class PortableModelAuthoringTest {
 
     @Test void aParameterisedSequenceIsReusedWithDifferentParametersWithoutIdsColliding() {
         var plan = new PlanBuilder();
-        plan.add("open-writer", new Open("writer"));
-        plan.add("open-probe", new Open("probe"));
+        plan.operation("open-writer", new Open("writer"));
+        plan.operation("open-probe", new Open("probe"));
         // the same sequence three times: first epoch, the epoch after a move, and the epoch after another move; each states its own parameters
         var first = epochProbe(plan.scoped("first"), "probe", Optional.empty(), 0);
         var second = epochProbe(plan.scoped("second"), "probe", Optional.of(first), 1);
         var third = epochProbe(plan.scoped("third"), "probe", Optional.of(second), 2);
-        plan.add("close-probe", new Close("probe"));
-        plan.add("close-writer", new Close("writer"));
+        plan.operation("close-probe", new Close("probe"));
+        plan.operation("close-writer", new Close("writer"));
         var built = plan.build(TOPIC, List.of(Actor.producer("writer", 1), Actor.wire("probe")));
 
         assertThat(List.of(first, second, third)).extracting(ref -> ref.id().value()).containsExactly("first-capture", "second-capture", "third-capture");

@@ -42,6 +42,7 @@ import studio.goodlabs.kafka.kestrel.domain.kafka.KafkaApiKey;
 import studio.goodlabs.kafka.kestrel.domain.kafka.KafkaErrorCode;
 import studio.goodlabs.kafka.kestrel.domain.outcome.ScenarioOutcome;
 import studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload;
+import studio.goodlabs.kafka.kestrel.domain.scenario.Expect;
 import studio.goodlabs.kafka.kestrel.domain.scenario.PlanBuilder;
 import studio.goodlabs.kafka.kestrel.domain.scenario.PortableScenario;
 import studio.goodlabs.kafka.kestrel.domain.scenario.Step;
@@ -64,13 +65,11 @@ class ManagedTransactionReceiptTest {
     /** open, begin, one Produce, commit, close. */
     private static PortableScenario experiment(boolean refuse, Outcome commit) {
         var plan = new PlanBuilder();
-        plan.add("open-writer", new ActorWorkload.Open("writer"));
-        var begin = plan.add("begin", new ActorWorkload.BeginTransaction("writer"));
-        var send = plan.add("send", new ActorWorkload.Produce("writer", List.of(new ActorWorkload.Record(new ActorWorkload.Fixed(0), "a")), 30_000));
-        var end = plan.add("commit", new ActorWorkload.EndTransaction("writer", true, 30_000, 0));
-        var expected = new java.util.ArrayList<>(List.of(new ClientOperationOracle.Expected(begin, Outcome.ACKNOWLEDGED), new ClientOperationOracle.Expected(send, Outcome.ACKNOWLEDGED),
-                new ClientOperationOracle.Expected(end, commit)));
-        plan.add("close-writer", new ActorWorkload.Close("writer"));
+        plan.operation("open-writer", new ActorWorkload.Open("writer"));
+        plan.operation("begin", new ActorWorkload.BeginTransaction("writer")).expecting(Expect.acknowledged());
+        plan.operation("send", new ActorWorkload.Produce("writer", List.of(new ActorWorkload.Record(new ActorWorkload.Fixed(0), "a")), 30_000)).expecting(Expect.acknowledged());
+        plan.operation("commit", new ActorWorkload.EndTransaction("writer", true, 30_000, 0)).expecting(commit == Outcome.FAILED ? Expect.failed() : Expect.acknowledged());
+        plan.operation("close-writer", new ActorWorkload.Close("writer"));
         var workload = plan.build("orders", List.of(ActorWorkload.Actor.transactionalProducer("writer", "tx-s14")));
         var steps = new java.util.ArrayList<Step>();
         var assertions = new java.util.ArrayList<studio.goodlabs.kafka.kestrel.domain.assertion.Assertion>();
@@ -82,7 +81,7 @@ class ManagedTransactionReceiptTest {
         }
         steps.add(new Step.StartWorkload());
         steps.add(new Step.AwaitWorkload());
-        assertions.add(new ClientOperationOracle(expected));
+        assertions.add(plan.assertions("orders").clientOperations().orElseThrow());
         return ScenarioBuilder.named("authored.transaction-receipts")
                 .cluster(new ClusterSpecification(1, List.of(new TopicSpec("orders", 1)), KafkaTarget.of(3, 7)))
                 .steps(steps.toArray(new Step[0])).assertions(assertions.toArray(new studio.goodlabs.kafka.kestrel.domain.assertion.Assertion[0]))
@@ -92,16 +91,15 @@ class ManagedTransactionReceiptTest {
     /** open, begin, one Produce, abandon the producer (attempting an abort first, or not). */
     private static PortableScenario abandonment(boolean attemptAbort) {
         var plan = new PlanBuilder();
-        plan.add("open-writer", new ActorWorkload.Open("writer"));
-        var begin = plan.add("begin", new ActorWorkload.BeginTransaction("writer"));
-        var send = plan.add("send", new ActorWorkload.Produce("writer", List.of(new ActorWorkload.Record(new ActorWorkload.Fixed(0), "a")), 30_000));
-        var abandon = plan.add("abandon", new ActorWorkload.AbandonTransaction("writer", attemptAbort, 30_000));
+        plan.operation("open-writer", new ActorWorkload.Open("writer"));
+        plan.operation("begin", new ActorWorkload.BeginTransaction("writer")).expecting(Expect.acknowledged());
+        plan.operation("send", new ActorWorkload.Produce("writer", List.of(new ActorWorkload.Record(new ActorWorkload.Fixed(0), "a")), 30_000)).expecting(Expect.acknowledged());
+        plan.operation("abandon", new ActorWorkload.AbandonTransaction("writer", attemptAbort, 30_000)).expecting(Expect.acknowledged());
         var workload = plan.build("orders", List.of(ActorWorkload.Actor.transactionalProducer("writer", "tx-s14")));
         return ScenarioBuilder.named("authored.transaction-abandonment")
                 .cluster(new ClusterSpecification(1, List.of(new TopicSpec("orders", 1)), KafkaTarget.of(3, 7)))
                 .steps(new Step.StartWorkload(), new Step.AwaitWorkload())
-                .assertions(new ClientOperationOracle(List.of(new ClientOperationOracle.Expected(begin, Outcome.ACKNOWLEDGED), new ClientOperationOracle.Expected(send, Outcome.ACKNOWLEDGED),
-                        new ClientOperationOracle.Expected(abandon, Outcome.ACKNOWLEDGED))))
+                .assertions(plan.assertions("orders").clientOperations().orElseThrow())
                 .deadline(Duration.ofMinutes(5)).buildPortable(workload);
     }
 

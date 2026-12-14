@@ -37,7 +37,7 @@ final class SourceHarness implements AutoCloseable {
     SourceHarness(List<Actor> actors, List<Action> actions) throws Exception {
         broker = new FakeBroker(TOPIC, 1);
         broker.on(ApiKeys.PRODUCE, this::acknowledgeProduce);
-        plan = PlanBuilder.generated(TOPIC, actors, actions);
+        plan = new PlanBuilder().operations(actions).build(TOPIC,actors);
         session = new KafkaActorSession(plan, new BootstrapEndpoints(List.of(broker.address())));
     }
 

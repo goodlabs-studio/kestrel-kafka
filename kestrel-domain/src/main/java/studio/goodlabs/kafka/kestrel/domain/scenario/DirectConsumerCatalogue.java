@@ -92,7 +92,7 @@ final class DirectConsumerCatalogue {
     }
     private void write(int i) { plan.operation(new Produce("writer",List.of(new ActorWorkload.Record(new Fixed(0),"r"+i)))); }
     private void open(String id,ResetPolicy reset,int bytes) { plan.operation(new OpenDirectConsumer(id,List.of(new DirectPartition(0,0)),reset,bytes)); }
-    private void poll(String id,int start,int end,int timeout) { plan.operation(new PollRecords(id,end-start,timeout)).expecting(Expect.delivered(ActionAnswers.run(0,start,end,i->"r"+i))); }
+    private void poll(String id,int start,int end,int timeout) { plan.operation(new PollRecords(id,end-start,timeout)).expecting(Expect.delivered(Expect.run(0,start,end,i->"r"+i))); }
     private void offsets(int earliest,int latest) {
         actors.add(Actor.wire("wire")); plan.operation(new Open("wire")); plan.operation(new WireConnect("wire",0,20000));
         plan.operation(new WireListOffset("wire",0,7,-2,20000)).expecting(Expect.wireAnswers(ActorWireReport.Kind.LIST_OFFSET,earliest)); plan.operation(new WireListOffset("wire",0,7,-1,20000)).expecting(Expect.wireAnswers(ActorWireReport.Kind.LIST_OFFSET,latest)); plan.operation(new Close("wire"));

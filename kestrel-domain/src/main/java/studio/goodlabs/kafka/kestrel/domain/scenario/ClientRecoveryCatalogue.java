@@ -59,7 +59,7 @@ final class ClientRecoveryCatalogue {
     }
     private ActorWorkload.Record record(String v){return new ActorWorkload.Record(new Fixed(0),v);}
     private void write(String v,int timeout){values.add(v);plan.operation(new Produce("writer",List.of(record(v)),timeout));}
-    private List<ActionAnswerOracle.DeliveredRecord> expected(int from,int through){return java.util.stream.IntStream.range(from,through).mapToObj(i->ActionAnswers.at(0,i,values.get(i))).toList();}
+    private List<ActionAnswerOracle.DeliveredRecord> expected(int from,int through){return java.util.stream.IntStream.range(from,through).mapToObj(i->Expect.at(0,i,values.get(i))).toList();}
     private void at(String name,boolean live,Step... body){plan.operation(new Checkpoint(name));steps.add(new Step.AwaitWorkloadCheckpoint(name,live?Step.CheckpointMode.LIVE_CONTROL_LANE:Step.CheckpointMode.QUIESCENT));steps.addAll(List.of(body));steps.add(new Step.ResumeWorkload(name));}
     private Step.Witness topology(String name){return new Step.Witness(name,new StateRequest(StateQuery.Topology.ofTopics(topic),ConsistencyGuarantee.AT_LEAST_FRONTIER),Step.WitnessTiming.WHEN_REACHED);}
     private Step.Witness offset(String name){return new Step.Witness(name,new StateRequest(new StateQuery.PartitionOffsets(Set.of(p)),ConsistencyGuarantee.AT_LEAST_FRONTIER),Step.WitnessTiming.WHEN_REACHED);}

@@ -30,9 +30,9 @@ class PlanBuilderTest {
 
     @Test void generatedAndNamedIdsMixInAnyOrderInOnePlan() {
         var plan = new PlanBuilder();
-        var open = plan.addGenerated(new Open("w"));
-        var sent = plan.add("send", send());
-        var close = plan.addGenerated(new Close("w"));
+        var open = plan.operation(new Open("w")).ref();
+        var sent = plan.operation("send", send()).ref();
+        var close = plan.operation(new Close("w")).ref();
         var built = plan.build("t", List.of(Actor.producer("w", 1)));
 
         assertEquals(List.of(ActionId.generated(1), ActionId.named("send"), ActionId.generated(3)), built.ids());
@@ -44,14 +44,13 @@ class PlanBuilderTest {
 
     @Test void aNamedActionMayPrecedeAGeneratedOneAndTheGeneratedIdNamesItsPosition() {
         var plan = new PlanBuilder();
-        plan.add("open", new Open("w"));
-        var sent = plan.addGenerated(send());
-        assertEquals(ActionRef.generated(2), sent);
-        assertEquals(sent, plan.last());
+        plan.operation("open", new Open("w"));
+        var sent = plan.operation(send());
+        assertEquals(ActionRef.generated(2), sent.ref());
     }
 
     @Test void aNameCanNeverSpellAGeneratedIdSoTheTwoNeverCollide() {
-        var refusal = assertThrows(IllegalArgumentException.class, () -> new PlanBuilder().add("#1", new Open("w")));
+        var refusal = assertThrows(IllegalArgumentException.class, () -> new PlanBuilder().operation("#1", new Open("w")));
         assertTrue(refusal.getMessage().contains("generated"), refusal.getMessage());
     }
 
@@ -65,13 +64,13 @@ class PlanBuilderTest {
 
     @Test void aDuplicateNameIsStillRefusedBesideGeneratedIds() {
         var plan = new PlanBuilder();
-        plan.addGenerated(new Open("w"));
-        plan.add("send", send());
-        assertThrows(IllegalArgumentException.class, () -> plan.add("send", send()));
+        plan.operation(new Open("w"));
+        plan.operation("send", send());
+        assertThrows(IllegalArgumentException.class, () -> plan.operation("send", send()));
     }
 
-    @Test void aWholePlanOfGeneratedIdsIsAStaticFactory() {
-        var built = PlanBuilder.generated("t", List.of(Actor.producer("w", 1)), List.of(new Open("w"), send(), new Close("w")));
+    @Test void aWholePlanOfGeneratedIdsIsAppendedInOrder() {
+        var built = new PlanBuilder().operations(List.of(new Open("w"), send(), new Close("w"))).build("t",List.of(Actor.producer("w", 1)));
         assertEquals(List.of(ActionId.generated(1), ActionId.generated(2), ActionId.generated(3)), built.ids());
     }
 }

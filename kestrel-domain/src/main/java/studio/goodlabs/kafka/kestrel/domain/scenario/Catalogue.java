@@ -512,9 +512,17 @@ public final class Catalogue {
             "transaction.enrol-response-loss",
             "transaction.init-response-loss",
             "transaction.leader-crash-atomicity");
+    /**
+     * The entries whose answer statements are now compiled from the operations they are stated beside (#525, S23h: unified operation and statement authoring), so the
+     * assertion lists them in the order of the plan's operations. The statements, their action identities and their number are those of the earlier revision; only the
+     * order of the list differs (the earlier revision listed the Produce attempts and the Metadata refusal before the two polls, the plan interleaves them), which is part of
+     * the digest. The earlier revision is retired.
+     */
+    private static final Set<String> ANSWER_ORDER_IDS = Set.of(
+            "metadata.deleted-subscription-topic");
     private static int enforcements(String id) {
         return (ACTOR_READ_IDS.contains(id) ? 1 : 0) + (ACTOR_WIRE_IDS.contains(id) ? 1 : 0) + (ACTOR_SEND_IDS.contains(id) ? 1 : 0) + (ACTOR_TRANSACTION_IDS.contains(id) ? 1 : 0)
-                + (STATE_FACT_IDS.contains(id) ? 1 : 0) + (EXPECTATION_IDS.contains(id) ? 1 : 0) + (ACTION_ANSWER_IDS.contains(id) ? 1 : 0) + (MANDATORY_JUDGMENT_IDS.contains(id) ? 1 : 0) + (READ_INPUT_IDS.contains(id) ? 1 : 0) + (OUTCOME_ANSWER_IDS.contains(id) ? 1 : 0) + (SEPARATED_OUTCOME_IDS.contains(id) ? 1 : 0) + (OBSERVATION_IDS.contains(id) ? 1 : 0) + (PARTITION_COUNT_IDS.contains(id) ? 1 : 0) + (RECOVERY_JUDGMENT_IDS.contains(id) ? 1 : 0) + (RECOVERY_REQUEST_INPUT_REMOVED_IDS.contains(id) ? 1 : 0) + (CatalogueSlots.IDS.contains(id) ? 1 : 0) + (WINDOW_AGREEMENT_IDS.contains(id) ? 1 : 0) + (QUEUED_ACKNOWLEDGEMENT_IDS.contains(id) ? 1 : 0);
+                + (STATE_FACT_IDS.contains(id) ? 1 : 0) + (EXPECTATION_IDS.contains(id) ? 1 : 0) + (ACTION_ANSWER_IDS.contains(id) ? 1 : 0) + (MANDATORY_JUDGMENT_IDS.contains(id) ? 1 : 0) + (READ_INPUT_IDS.contains(id) ? 1 : 0) + (OUTCOME_ANSWER_IDS.contains(id) ? 1 : 0) + (SEPARATED_OUTCOME_IDS.contains(id) ? 1 : 0) + (OBSERVATION_IDS.contains(id) ? 1 : 0) + (PARTITION_COUNT_IDS.contains(id) ? 1 : 0) + (RECOVERY_JUDGMENT_IDS.contains(id) ? 1 : 0) + (RECOVERY_REQUEST_INPUT_REMOVED_IDS.contains(id) ? 1 : 0) + (CatalogueSlots.IDS.contains(id) ? 1 : 0) + (WINDOW_AGREEMENT_IDS.contains(id) ? 1 : 0) + (QUEUED_ACKNOWLEDGEMENT_IDS.contains(id) ? 1 : 0) + (ANSWER_ORDER_IDS.contains(id) ? 1 : 0);
     }
     private static String enforcedRevision(String id, String recipeRevision) {
         return Integer.toString(Integer.parseInt(recipeRevision) + enforcements(id));

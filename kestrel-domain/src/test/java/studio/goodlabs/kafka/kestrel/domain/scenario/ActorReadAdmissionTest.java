@@ -57,14 +57,17 @@ class ActorReadAdmissionTest {
         throw new AssertionError("a misattributed or malformed read receipt was admitted");
     }
 
-    private static ReadExpectations authored() {
-        return new ReadExpectations()
-                .readback(ActionRef.generated(2), C, List.of(new Catalogue.ExpectedRecord(0, 0, null, "a")))
-                .topics(ActionRef.generated(3), U, List.of(
-                        new ActorReadOracle.TopicPrefix("x", List.of(new ActorReadOracle.ExpectedRecord(0, 0, "k", "x0"))),
-                        new ActorReadOracle.TopicPrefix("y", List.of(new ActorReadOracle.ExpectedRecord(1, 0, null, "y0")))))
-                .window(ActionRef.generated(4), C, "", 1, List.of("p"))
-                .nothingCommitted(ActionRef.generated(5), studio.goodlabs.kafka.kestrel.domain.identity.TopicRef.primary(), 0);
+    /** What an author states for the reads of {@link #ACTIONS} (the named window is judged by its witness, which this test does not use), beside each request. */
+    private static ActorReadOracle authored() {
+        var plan = new PlanBuilder();
+        plan.operation(ACTIONS.get(0));
+        plan.operation(ACTIONS.get(1)).expecting(Expect.readback(C, List.of(new Catalogue.ExpectedRecord(0, 0, null, "a"))));
+        plan.operation(ACTIONS.get(2)).expecting(Expect.topics(U, List.of(
+                new ActorReadOracle.TopicPrefix("x", List.of(new ActorReadOracle.ExpectedRecord(0, 0, "k", "x0"))),
+                new ActorReadOracle.TopicPrefix("y", List.of(new ActorReadOracle.ExpectedRecord(1, 0, null, "y0"))))));
+        plan.operation(ACTIONS.get(3)).expecting(Expect.window(C, "", 1, List.of("p")));
+        plan.operation(ACTIONS.get(4)).expecting(Expect.nothingCommitted(studio.goodlabs.kafka.kestrel.domain.identity.TopicRef.primary(), 0));
+        return plan.assertions("t").reads().orElseThrow();
     }
 
     private static void shapeOf(ActorReadOracle.Expected stated) {
@@ -73,7 +76,7 @@ class ActorReadAdmissionTest {
     }
 
     @Test void theDefinitionStatesWhatEachReadMustReturnAndTheRequestStatesNone() {
-        var expected = authored().oracle("t").orElseThrow().reads();
+        var expected = authored().reads();
         if (expected.size() != 4) throw new AssertionError(expected.toString());
         for (var stated : expected) shapeOf(stated);
         var readback = (ActorReadOracle.Prefix) expected.get(0);
@@ -90,7 +93,7 @@ class ActorReadAdmissionTest {
     }
 
     @Test void aStatementThatDisagreesWithItsRequestIsRefused() {
-        var good = authored().oracle("t").orElseThrow().reads();
+        var good = authored().reads();
         // another kind, another isolation, another topic, other records per partition, another partition: each is refused before any run
         var asWindow = new ActorReadOracle.Window(ActionRef.generated(2), Kind.READ_WINDOW, C, "t", 0, List.of("a"));
         var otherIsolation = new ActorReadOracle.Prefix(ActionRef.generated(2), Kind.READBACK, U, ((ActorReadOracle.Prefix) good.get(0)).topics());
@@ -114,7 +117,9 @@ class ActorReadAdmissionTest {
     }
 
     @Test void aPlanWithoutReadsDeclaresNoObligation() {
-        if (authored().isEmpty() || new ReadExpectations().oracle("t").isPresent()) throw new AssertionError();
+        var plan = new PlanBuilder();
+        plan.operation(new Open("w"));
+        if (plan.assertions("t").reads().isPresent()) throw new AssertionError();
     }
 
     @Test void exactlyTheDeclaredReceiptsAreAdmitted() {

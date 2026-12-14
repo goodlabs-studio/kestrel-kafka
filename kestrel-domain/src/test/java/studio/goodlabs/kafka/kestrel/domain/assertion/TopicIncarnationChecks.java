@@ -54,8 +54,8 @@ public final class TopicIncarnationChecks {
     private static void lifecycle(){
         var wire=Actor.wire("wire");var metadata=new WireMetadata("wire","t",12,10000);
         var fetch=new WirePartitionRead("wire",0,PartitionReadOperation.FETCH,13,-1,1000,Optional.of(ActionRef.generated(2)),0);
-        check(PlanBuilder.generated("t",List.of(wire),List.of(new Open("wire"),metadata,new WireConnect("wire",0,1000),fetch,new Close("wire"))).requiresTopicIncarnation());
-        reject(()->PlanBuilder.generated("t",List.of(wire),List.of(new Open("wire"),new WireConnect("wire",0,1000),fetch,new Close("wire"))));
+        check(new PlanBuilder().operations(List.of(new Open("wire"),metadata,new WireConnect("wire",0,1000),fetch,new Close("wire"))).build("t",List.of(wire)).requiresTopicIncarnation());
+        reject(()->new PlanBuilder().operations(List.of(new Open("wire"),new WireConnect("wire",0,1000),fetch,new Close("wire"))).build("t",List.of(wire)));
         reject(()->new WirePartitionRead("wire",0,PartitionReadOperation.FETCH,13,-1,1000,Optional.empty(),0));
         reject(()->new WirePartitionRead("wire",0,PartitionReadOperation.FETCH,16,-1,1000,Optional.of(ActionRef.generated(2)),0));
         // an extent claimed beside a refusal is the assertion's to refuse, not the request's (#525, S21)

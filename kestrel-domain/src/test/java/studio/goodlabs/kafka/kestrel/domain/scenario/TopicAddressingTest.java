@@ -32,11 +32,11 @@ class TopicAddressingTest {
     private static ActorWorkload.Record record(int partition, String value) { return new ActorWorkload.Record(new ActorWorkload.Fixed(partition), value); }
 
     private static ActorWorkload plan(TopicRef second, ActorWorkload.Record... auditRecords) {
-        return PlanBuilder.generated("orders", List.of(ActorWorkload.Actor.idempotentProducer("p")), List.of(
+        return new PlanBuilder().operations(List.of(
                 new ActorWorkload.Open("p"),
                 new ActorWorkload.Produce("p", List.of(record(0, "o-1")), 30_000, TopicRef.primary()),
                 new ActorWorkload.Produce("p", List.of(auditRecords), 30_000, second),
-                new ActorWorkload.Close("p")));
+                new ActorWorkload.Close("p"))).build("orders",List.of(ActorWorkload.Actor.idempotentProducer("p")));
     }
 
     @Test void aProduceToANamedTopicIsAdmittedWhenThatTopicIsDeclaredAndTheRecordsFitItsPartitions() {
@@ -86,11 +86,11 @@ class TopicAddressingTest {
     }
 
     private static ActorWorkload wirePlan(String routedTo, TopicRef addressed) {
-        return PlanBuilder.generated("orders", List.of(ActorWorkload.Actor.wire("w")), List.of(
+        return new PlanBuilder().operations(List.of(
                 new ActorWorkload.Open("w"),
                 new ActorWorkload.WireConnect("w", 1, 20_000, routedTo),
                 new ActorWorkload.WireProduce("w", 1, 7, "v", 20_000, addressed),
-                new ActorWorkload.Close("w")));
+                new ActorWorkload.Close("w"))).build("orders",List.of(ActorWorkload.Actor.wire("w")));
     }
 
     @Test void anExactWireActionAddressesTheTopicItsRetainedRouteLeadsToAndNoOther() {

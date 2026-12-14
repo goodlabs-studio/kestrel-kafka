@@ -84,7 +84,7 @@ class CatalogueProvenanceForgeryTest {
         var plan = e.actorWorkload().orElseThrow();
         var actors = new ArrayList<>(plan.actors());
         actors.set(0, actors.get(0).withMetadataMaxAge(actors.get(0).metadataMaxAgeMillis() + 1000));
-        forgeries.add(with(e, e.id(), e.revision(), new PortableScenario(e.scenario(), new WorkloadContract.ActorPlan(PlanBuilder.generated(plan.topic(), actors, plan.operations(), plan.interventionCheckpoints(), plan.initiallyAbsentPartitions()))),
+        forgeries.add(with(e, e.id(), e.revision(), new PortableScenario(e.scenario(), new WorkloadContract.ActorPlan(new PlanBuilder().operations(plan.operations()).build(plan.topic(),actors, plan.interventionCheckpoints(), plan.initiallyAbsentPartitions()))),
                 e.arguments()));
         return forgeries;
     }

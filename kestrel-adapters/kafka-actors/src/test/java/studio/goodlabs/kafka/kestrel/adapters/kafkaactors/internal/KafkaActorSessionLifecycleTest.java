@@ -31,7 +31,7 @@ class KafkaActorSessionLifecycleTest {
     private static final String TOPIC = "orders";
 
     private static ActorWorkload plan() {
-        return PlanBuilder.generated(TOPIC, List.of(Actor.consumer("reader", "orders-group", false)), List.of(new Open("reader"), new Close("reader")));
+        return new PlanBuilder().operations(List.of(new Open("reader"), new Close("reader"))).build(TOPIC,List.of(Actor.consumer("reader", "orders-group", false)));
     }
 
     private static KafkaActorSession session(FakeMemberConsumer consumer, int maxFaults) {

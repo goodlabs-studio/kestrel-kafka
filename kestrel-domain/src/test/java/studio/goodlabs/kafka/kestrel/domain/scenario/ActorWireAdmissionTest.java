@@ -58,16 +58,30 @@ class ActorWireAdmissionTest {
     }
 
     private static ActionRef ref(int ordinal) { return ActionRef.generated(ordinal); }
-    private static List<PlannedAction> plan() { return plannedLegacy(ACTIONS); }
-    private static List<PlannedAction> plannedLegacy(List<Action> actions) {
-        var all = new ArrayList<PlannedAction>();
-        for (int i = 0; i < actions.size(); i++) all.add(new PlannedAction(ActionId.generated(i + 1), actions.get(i)));
-        return all;
+    /** The actions as the plan identifies them, not validated as a runnable workload: this test is about what is stated for the requests. */
+    private static List<PlannedAction> plan() { return planned(new PlanBuilder(), ACTIONS, new ArrayList<>()); }
+    private static List<PlannedAction> planned(PlanBuilder plan, List<Action> actions, List<Operation> operations) {
+        for (var action : actions) operations.add(plan.operation(action));
+        return operations.stream().map(o -> new PlannedAction(o.id(), o.action())).toList();
     }
-    /** What an author states for every request of {@link #ACTIONS}: the request itself holds none of it (#525, S21). */
-    private static WireExpectations authored() {
-        return new WireExpectations().produce(ref(2), 10).listOffset(ref(3), 4).routing(ref(4), 0, 0).transactionRefused(ref(5)).groupOffset(ref(6), 3)
-                .partitionRead(ref(7), 74).partitionRead(ref(8), 0).transactionObserved(ref(9)).group(ref(10), 0);
+    /** What an author states for every request of {@link #ACTIONS}, beside the request: the request itself holds none of it (#525, S21, S23h). */
+    private static ActorWireOracle authored() {
+        var plan = new PlanBuilder();
+        var stated = new java.util.HashMap<Integer, Statement>();
+        stated.put(2, Expect.wireError(Kind.PRODUCE, 10));
+        stated.put(3, Expect.wireAnswers(Kind.LIST_OFFSET, 4));
+        stated.put(4, Expect.wireRouting(0, 0));
+        stated.put(5, Expect.wireRefused(Kind.TRANSACTION));
+        stated.put(6, Expect.wireAnswers(Kind.GROUP, 3));
+        stated.put(7, Expect.wireError(Kind.PARTITION_READ, 74));
+        stated.put(8, Expect.wireError(Kind.PARTITION_READ, 0));
+        stated.put(9, Expect.wireObserved(Kind.TRANSACTION));
+        stated.put(10, Expect.wireError(Kind.GROUP, 0));
+        for (int i = 0; i < ACTIONS.size(); i++) {
+            var operation = plan.operation(ACTIONS.get(i));
+            if (stated.containsKey(i + 1)) operation.expecting(stated.get(i + 1));
+        }
+        return plan.assertions("t").wire().orElseThrow();
     }
     private static void refused(List<ActorWireOracle> oracles, String reason) {
         try { OperationJudgment.require(plan(), oracles); } catch (IllegalArgumentException expected) { return; }
@@ -75,8 +89,8 @@ class ActorWireAdmissionTest {
     }
 
     @Test void theDefinitionStatesWhatEachExactWireRequestMustAnswer() {
-        OperationJudgment.require(plan(), List.of(authored().oracle().orElseThrow()));
-        var stated = authored().oracle().orElseThrow().responses();
+        OperationJudgment.require(plan(), List.of(authored()));
+        var stated = authored().responses();
         var byOrdinal = new java.util.HashMap<Integer, ActorWireOracle.Expected>();
         stated.forEach(e -> byOrdinal.put(e.action().id().generatedOrdinal(), e));
         if (!byOrdinal.containsKey(8)) throw new AssertionError("a Fetch v16 answers in its own receipt, but its error is stated like any partition read's");
@@ -85,14 +99,14 @@ class ActorWireAdmissionTest {
     }
 
     @Test void aRequestWithNoStatedExpectationIsRefusedNotJudgedAsSuccess() {
-        var all = new java.util.ArrayList<>(authored().oracle().orElseThrow().responses());
+        var all = new java.util.ArrayList<>(authored().responses());
         all.removeIf(e -> e.action().id().generatedOrdinal() == 2);
         refused(List.of(new ActorWireOracle(all)), "the Produce at 2 states no expectation, so the plan could pass without its response being judged");
         refused(List.of(), "a plan with exact-wire requests and no assertion was admitted");
     }
 
     @Test void anExpectationForAnotherKindOrAForeignActionIsRefused() {
-        var all = new java.util.ArrayList<>(authored().oracle().orElseThrow().responses());
+        var all = new java.util.ArrayList<>(authored().responses());
         var wrongKind = new java.util.ArrayList<>(all);
         wrongKind.set(0, new ActorWireOracle.Expected(ref(2), Kind.GROUP, Match.EXACT, List.of(10), OptionalLong.empty()));
         refused(List.of(new ActorWireOracle(wrongKind)), "a group expectation for a Produce was admitted");
@@ -105,7 +119,7 @@ class ActorWireAdmissionTest {
     }
 
     @Test void anOffsetIsStatedExactlyWhereTheResponseAnswersOneSuccessfully() {
-        var all = new java.util.ArrayList<>(authored().oracle().orElseThrow().responses());
+        var all = new java.util.ArrayList<>(authored().responses());
         var noOffset = new java.util.ArrayList<>(all);
         noOffset.set(1, new ActorWireOracle.Expected(ref(3), Kind.LIST_OFFSET, Match.EXACT, List.of(0), OptionalLong.empty()));
         refused(List.of(new ActorWireOracle(noOffset)), "a successful ListOffsets expectation without the offset was admitted");
@@ -115,19 +129,31 @@ class ActorWireAdmissionTest {
     }
 
     @Test void aDistinctIdentityNamesTwoInitsOfOneActorInOrder() {
-        var plan = plannedLegacy(List.of(
+        var actions = List.<Action>of(
                 new Open("a"), new Open("b"),
                 new TransactionExchange("a", TransactionOperation.DISCOVER, "", Optional.empty(), 0, 5000),                     // 3
                 new TransactionExchange("a", TransactionOperation.INIT, "", Optional.empty(), 0, 5000),                         // 4
-                new TransactionExchange("a", TransactionOperation.INIT, "", Optional.empty(), 0, 5000)));                       // 5
-        var base = new WireExpectations().transaction(ref(3), 0).transaction(ref(4), 0).transaction(ref(5), 0);
-        OperationJudgment.require(plan, List.of(base.distinctIdentity(ref(5), ref(4)).oracle().orElseThrow()));
-        var wrongOrder = new WireExpectations().transaction(ref(3), 0).transaction(ref(4), 0).transaction(ref(5), 0).distinctIdentity(ref(4), ref(5));
-        try { OperationJudgment.require(plan, List.of(wrongOrder.oracle().orElseThrow())); throw new AssertionError("an earlier init was claimed to differ from a later one"); }
+                new TransactionExchange("a", TransactionOperation.INIT, "", Optional.empty(), 0, 5000));                        // 5
+        var plan = distinct(actions, 5, 4);
+        OperationJudgment.require(plan.built(), List.of(plan.oracle()));
+        var wrongOrder = distinct(actions, 4, 5);
+        try { OperationJudgment.require(wrongOrder.built(), List.of(wrongOrder.oracle())); throw new AssertionError("an earlier init was claimed to differ from a later one"); }
         catch (IllegalArgumentException expected) { /* refused */ }
-        var notInit = new WireExpectations().transaction(ref(3), 0).transaction(ref(4), 0).transaction(ref(5), 0).distinctIdentity(ref(5), ref(3));
-        try { OperationJudgment.require(plan, List.of(notInit.oracle().orElseThrow())); throw new AssertionError("a discovery was claimed to issue an identity"); }
+        var notInit = distinct(actions, 5, 3);
+        try { OperationJudgment.require(notInit.built(), List.of(notInit.oracle())); throw new AssertionError("a discovery was claimed to issue an identity"); }
         catch (IllegalArgumentException expected) { /* refused */ }
+    }
+
+    private record Distinct(List<PlannedAction> built, ActorWireOracle oracle) {}
+
+    /** The plan of {@code actions} (every exchange stating success) and the statement that the identity of the {@code later}th differs from the {@code earlier}th (1-based). */
+    private static Distinct distinct(List<Action> actions, int later, int earlier) {
+        var plan = new PlanBuilder();
+        var operations = new ArrayList<Operation>();
+        var built = planned(plan, actions, operations);
+        for (var operation : operations) if (operation.action() instanceof TransactionExchange) operation.expecting(Expect.wireError(Kind.TRANSACTION, 0));
+        plan.distinctIdentity(operations.get(later - 1), operations.get(earlier - 1));
+        return new Distinct(built, plan.assertions("t").wire().orElseThrow());
     }
 
     @Test void exactlyTheDeclaredReceiptsAreAdmitted() {

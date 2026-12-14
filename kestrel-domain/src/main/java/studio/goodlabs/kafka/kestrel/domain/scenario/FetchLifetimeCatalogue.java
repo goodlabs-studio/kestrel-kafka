@@ -43,8 +43,8 @@ final class FetchLifetimeCatalogue {
         }else{
             values=List.of("seed","more","for-second","for-second-2");
             plan.operation(write("seed"));boundary(plan,steps,"first-start",topic,false);
-            plan.operation(new Open("first"));plan.operation(new PollRecords("first",1,45000)).expecting(Expect.delivered(List.of(ActionAnswers.at(0,0,"seed"))));
-            plan.operation(write("more"));plan.operation(new PollRecords("first",1,45000)).expecting(Expect.delivered(List.of(ActionAnswers.at(0,1,"more"))));
+            plan.operation(new Open("first"));plan.operation(new PollRecords("first",1,45000)).expecting(Expect.delivered(List.of(Expect.at(0,0,"seed"))));
+            plan.operation(write("more"));plan.operation(new PollRecords("first",1,45000)).expecting(Expect.delivered(List.of(Expect.at(0,1,"more"))));
             boundary(plan,steps,"first-end",topic,true);plan.operation(new Close("first"));
             plan.operation(write("for-second"));boundary(plan,steps,"second-start",topic,false);
             plan.operation(new Open("second"));plan.operation(new PollNative("second",PollMode.NONEMPTY,"",false,45000)).expecting(Expect.pollNonEmpty());
@@ -59,7 +59,7 @@ final class FetchLifetimeCatalogue {
         var scenario=new Scenario(id,new ClusterSpecification(2,List.of(new TopicSpec(topic,1)),KafkaTarget.of(3,7)),Set.of(),steps,assertions,Duration.ofMinutes(5));
         return new Catalogue.Entry(id,"1",description,scenario,List.of(TOPIC),Map.of("topic",topic),topic,"",List.of(description),Optional.of(plan.build(topic,List.of(Actor.idempotentProducer("writer"),Actor.subscribedConsumer("first"),Actor.subscribedConsumer("second")))));
     }
-    private static List<ActionAnswerOracle.DeliveredRecord> records(List<String> values,int offset){return ActionAnswers.run(0,offset,values);}
+    private static List<ActionAnswerOracle.DeliveredRecord> records(List<String> values,int offset){return Expect.run(0,offset,values);}
     private static Produce write(String value){return new Produce("writer",List.of(new ActorWorkload.Record(new Fixed(0),value)));}
     private static void boundary(PlanBuilder plan,List<Step> steps,String name,String topic,boolean active){boundary(plan,steps,name,topic,active?1:0);}
     private static void boundary(PlanBuilder plan,List<Step> steps,String name,String topic,int minimumConnections){

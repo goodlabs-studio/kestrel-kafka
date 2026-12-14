@@ -26,8 +26,8 @@ public class ControllerContractTest {
  static Evidence evidence(List<ScenarioEvent> trace,int broker,String topic,int attempts){return new Evidence(trace,Map.of("before",state(0),"after",state(trace.size())),Optional.of(new ControllerExchangeReport(List.of(new ControllerExchangeReport.Receipt("native",ActionId.generated(2),broker,topic,attempts)))));}
  public static void main(String[] args){
   var probe=new ControllerExchange("wire",false,0,"",0,false,1000); var create=new ControllerExchange("wire",true,1,"topic",2,true,1000);
-  check(PlanBuilder.generated("t",List.of(Actor.wire("wire")),List.of(new Open("wire"),probe,create,new Close("wire"))).operations().size()==4);
-  reject(()->new ControllerExchange("wire",false,0,"bad",0,false,1000));reject(()->new ControllerExchange("wire",true,1,"topic",2,false,1000));reject(()->new ControllerExchange("wire",true,-1,"topic",1,false,1000));reject(()->new ControllerExchange("wire",true,1,"bad prefix",1,false,1000));reject(()->PlanBuilder.generated("t",List.of(Actor.wire("wire")),List.of(probe)));
+  check(new PlanBuilder().operations(List.of(new Open("wire"),probe,create,new Close("wire"))).build("t",List.of(Actor.wire("wire"))).operations().size()==4);
+  reject(()->new ControllerExchange("wire",false,0,"bad",0,false,1000));reject(()->new ControllerExchange("wire",true,1,"topic",2,false,1000));reject(()->new ControllerExchange("wire",true,-1,"topic",1,false,1000));reject(()->new ControllerExchange("wire",true,1,"bad prefix",1,false,1000));reject(()->new PlanBuilder().operations(List.of(probe)).build("t",List.of(Actor.wire("wire"))));
   var direct=new ControllerCreateOracle("native",ActionRef.generated(2),"before","after",0,0);var follow=new ControllerCreateOracle("native",ActionRef.generated(2),"before","after",1,0);
   check(direct.evaluate(evidence(List.of(request(1,0,false),response(2,1,"topic-1",0,false)),0,"topic-1",1)).passed());
   var correct=List.<ScenarioEvent>of(request(1,1,false),delegate(2,1,1,0),response(3,1,"topic-2",0,false));

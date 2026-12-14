@@ -25,15 +25,15 @@ final class FetchContinuityCatalogue {
         for(var partition:List.of(p,q))steps.add(new Step.Mutate(new ClusterMutation.MoveLeader(partition,new BrokerId(0))));
         steps.add(new Step.StartWorkload());plan.operation(new Open("writer"));
         plan.operation(write(0,pause?"a0":"p0-before"));plan.operation(write(1,pause?"b0":"p1-before"));
-        plan.operation(new Open("reader"));plan.operation(new PollRecords("reader",2,45000)).expecting(Expect.delivered(List.of(ActionAnswers.at(0,0,pause?"a0":"p0-before"),ActionAnswers.at(1,0,pause?"b0":"p1-before"))));
+        plan.operation(new Open("reader"));plan.operation(new PollRecords("reader",2,45000)).expecting(Expect.delivered(List.of(Expect.at(0,0,pause?"a0":"p0-before"),Expect.at(1,0,pause?"b0":"p1-before"))));
         plan.operation(new Checkpoint("established"));steps.add(new Step.AwaitWorkloadCheckpoint("established",Step.CheckpointMode.LIVE_CONTROL_LANE));
         steps.add(new Step.AwaitIncrementalFetch(0,Duration.ofSeconds(45)));steps.add(topology("before",topic));
         if(pause){
             steps.add(new Step.ResumeWorkload("established"));plan.operation(new SetFetchPaused("reader",List.of(1),true));
             plan.operation(new Checkpoint("paused"));steps.add(new Step.AwaitWorkloadCheckpoint("paused",Step.CheckpointMode.LIVE_CONTROL_LANE));
             steps.add(new Step.AwaitIncrementalFetch(0,Duration.ofSeconds(30),1,1,Optional.of("before")));steps.add(topology("forgotten",topic));steps.add(new Step.ResumeWorkload("paused"));
-            plan.operation(write(1,"b1"));plan.operation(write(0,"a1"));plan.operation(new PollRecords("reader",1,30000)).expecting(Expect.delivered(List.of(ActionAnswers.at(0,1,"a1"))));
-            plan.operation(new SetFetchPaused("reader",List.of(1),false));plan.operation(new PollRecords("reader",1,30000)).expecting(Expect.delivered(List.of(ActionAnswers.at(1,1,"b1"))));
+            plan.operation(write(1,"b1"));plan.operation(write(0,"a1"));plan.operation(new PollRecords("reader",1,30000)).expecting(Expect.delivered(List.of(Expect.at(0,1,"a1"))));
+            plan.operation(new SetFetchPaused("reader",List.of(1),false));plan.operation(new PollRecords("reader",1,30000)).expecting(Expect.delivered(List.of(Expect.at(1,1,"b1"))));
             assertions.add(new FetchForgottenOracle(q,0,"before","forgotten",1));
         }else{
             var rule=new RuleId("stale-fetch");// An incremental Fetch names no partitions, so the rule scopes the established session by broker and may take the parked long poll; the oracle checks the correlated rule error and independently establishes partition 0 membership in the session.

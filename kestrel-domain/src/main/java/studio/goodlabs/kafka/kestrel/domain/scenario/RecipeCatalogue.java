@@ -12,7 +12,6 @@ import studio.goodlabs.kafka.kestrel.domain.assertion.*;
 import studio.goodlabs.kafka.kestrel.domain.cluster.*;
 import studio.goodlabs.kafka.kestrel.domain.compatibility.KafkaTarget;
 import studio.goodlabs.kafka.kestrel.domain.fault.*;
-import studio.goodlabs.kafka.kestrel.domain.identity.ActionRef;
 import studio.goodlabs.kafka.kestrel.domain.identity.WitnessRef;
 import studio.goodlabs.kafka.kestrel.domain.kafka.*;
 import studio.goodlabs.kafka.kestrel.domain.state.*;
@@ -80,19 +79,16 @@ final class RecipeCatalogue {
 
     private static final class Recipe {
         final PlanBuilder plan = new PlanBuilder();
-        final WireExpectations wire = new WireExpectations();
-        final ActionAnswers answers = new ActionAnswers();
-        final ReadExpectations reads = new ReadExpectations();
         final List<Step> steps = new ArrayList<>();
         final List<Assertion> assertions = new ArrayList<>();
         private final Map<String,Integer> counts = new HashMap<>();
 
-        ActionRef act(Action action) {
+        Operation act(Action action) {
             var base = action.getClass().getSimpleName().replaceAll("([a-z0-9])([A-Z])", "$1-$2").toLowerCase(Locale.ROOT);
-            return plan.add(base + "-" + counts.merge(base, 1, Integer::sum), action);
+            return plan.operation(base + "-" + counts.merge(base, 1, Integer::sum), action);
         }
         /** The records, at the offsets they are first written to in their partitions, as the readback of them: the request asks for as many records as the statement lists. */
-        ActionRef readback(ReadIsolation isolation, ActorWorkload.Record... records) {
+        Operation readback(ReadIsolation isolation, ActorWorkload.Record... records) {
             Map<Integer,Long> next = new HashMap<>();
             List<Catalogue.ExpectedRecord> expected = new ArrayList<>();
             for (var record : records) {
@@ -101,13 +97,11 @@ final class RecipeCatalogue {
                 expected.add(expected(partition, offset, record.key(), record.value()));
                 next.put(partition, offset + 1);
             }
-            var ref = act(new Readback(isolation, ActorWorkload.ReadExtent.of(expected)));
-            reads.readback(ref, isolation, expected);
-            return ref;
+            return act(new Readback(isolation, ActorWorkload.ReadExtent.of(expected))).expecting(Expect.readback(isolation, expected));
         }
         /** A checkpoint: the plan stops, the engine runs what is inside it, then resumes the plan. */
         void checkpoint(String name, Step... inside) {
-            plan.add("at-" + name, new Checkpoint(name));
+            plan.operation("at-" + name, new Checkpoint(name));
             steps.add(new Step.AwaitWorkloadCheckpoint(name)); steps.addAll(List.of(inside)); steps.add(new Step.ResumeWorkload(name));
         }
     }
@@ -121,9 +115,10 @@ final class RecipeCatalogue {
 
     private static Catalogue.Entry entry(String id, String revision, String description, List<Fragment.Parameter> params, Map<String,String> args, String topic, String group,
             int brokers, int partitions, Recipe recipe, List<Actor> actors) {
-        recipe.wire.oracle().ifPresent(recipe.assertions::add);
-        recipe.answers.oracle().ifPresent(recipe.assertions::add);
-        recipe.reads.oracle(topic).ifPresent(recipe.assertions::add);
+        var compiled = recipe.plan.assertions(topic);
+        compiled.wire().ifPresent(recipe.assertions::add);
+        compiled.answers().ifPresent(recipe.assertions::add);
+        compiled.reads().ifPresent(recipe.assertions::add);
         var scenario = new Scenario(id, new ClusterSpecification(brokers, List.of(new TopicSpec(topic, partitions)), KafkaTarget.of(3, 7)), Set.of(),
                 recipe.steps, recipe.assertions, Duration.ofMinutes(3));
         var plan = recipe.plan.build(topic, actors);
@@ -224,15 +219,15 @@ final class RecipeCatalogue {
         var r = new Recipe(); r.steps.add(new Step.StartWorkload());
         r.act(new Open("writer")); r.act(new Open("committer"));
         r.checkpoint("ready", witness("coordinator-start", topology, ConsistencyGuarantee.AT_LEAST_FRONTIER, Step.WitnessTiming.WHEN_REACHED));
-        r.wire.group(r.act(new GroupExchange("committer", GroupOperation.DISCOVER, OptionalLong.empty(), false, 20000, "coordinator-start")), 0);
+        r.act(new GroupExchange("committer", GroupOperation.DISCOVER, OptionalLong.empty(), false, 20000, "coordinator-start")).expecting(Expect.wireError(ActorWireReport.Kind.GROUP, 0));
         List<ActorWorkload.Record> seeded = new ArrayList<>(); List<StateValue.LogRecord> logged = new ArrayList<>();
         for (int i = 0; i < offset; i++) { String v = "record-" + i; seeded.add(record(0, v, v)); byte[] b = v.getBytes(StandardCharsets.UTF_8); logged.add(new StateValue.LogRecord(i, b, b)); }
         r.act(new Produce("writer", seeded));
-        r.wire.group(r.act(new GroupExchange("committer", GroupOperation.COMMIT, OptionalLong.of(0), true, 20000, "")), 0);
+        r.act(new GroupExchange("committer", GroupOperation.COMMIT, OptionalLong.of(0), true, 20000, "")).expecting(Expect.wireError(ActorWireReport.Kind.GROUP, 0));
         r.checkpoint("baseline", witness("baseline-commit", query, ConsistencyGuarantee.UNORDERED, Step.WitnessTiming.WHEN_REACHED), new Step.Inject(new FaultRule(COMMIT,
                 RequestSelector.ofGroup(KafkaApiKey.of(8), group, new Occurrence(1, OccurrenceScope.CLUSTER)),
                 RequestPhase.AFTER_APPLY_BEFORE_RESPONSE, new RuleAction.ReturnError(KafkaErrorCode.of(7)))));
-        r.wire.group(r.act(new GroupExchange("committer", GroupOperation.COMMIT, OptionalLong.of(offset), true, 20000, "")), 7);
+        r.act(new GroupExchange("committer", GroupOperation.COMMIT, OptionalLong.of(offset), true, 20000, "")).expecting(Expect.wireError(ActorWireReport.Kind.GROUP, 7));
         var inside = new ArrayList<Step>(); inside.add(witness("ambiguous-commit", query, ConsistencyGuarantee.AT_LEAST_FRONTIER, Step.WitnessTiming.WHEN_REACHED));
         if (move) {
             inside.add(witness("coordinator-before", topology, ConsistencyGuarantee.AT_LEAST_FRONTIER, Step.WitnessTiming.WHEN_REACHED));
@@ -241,8 +236,8 @@ final class RecipeCatalogue {
             inside.add(witness("moved-commit", query, ConsistencyGuarantee.AT_LEAST_FRONTIER, Step.WitnessTiming.WHEN_REACHED));
         }
         r.checkpoint("ambiguous", inside.toArray(Step[]::new));
-        if (move) r.wire.group(r.act(new GroupExchange("committer", GroupOperation.DISCOVER, OptionalLong.empty(), false, 20000, "coordinator-after")), 0);
-        r.wire.group(r.act(new GroupExchange("committer", GroupOperation.COMMIT, OptionalLong.of(offset), true, 20000, "")), 0);
+        if (move) r.act(new GroupExchange("committer", GroupOperation.DISCOVER, OptionalLong.empty(), false, 20000, "coordinator-after")).expecting(Expect.wireError(ActorWireReport.Kind.GROUP, 0));
+        r.act(new GroupExchange("committer", GroupOperation.COMMIT, OptionalLong.of(offset), true, 20000, "")).expecting(Expect.wireError(ActorWireReport.Kind.GROUP, 0));
         r.readback(ReadIsolation.READ_COMMITTED, seeded.toArray(ActorWorkload.Record[]::new));
         r.act(new Close("committer")); r.act(new Close("writer"));
         r.steps.add(new Step.AwaitWorkload()); r.steps.add(witness("final-commit", query, ConsistencyGuarantee.AT_LEAST_FRONTIER, Step.WitnessTiming.AFTER_WORKLOAD));
@@ -346,7 +341,7 @@ final class RecipeCatalogue {
         r.act(new Close("probe")); r.act(new Close("writer"));
         r.steps.add(new Step.AwaitWorkload());
         r.assertions.addAll(List.of(new RequestObservedAssertion(Optional.of(KafkaApiKey.of(10)), 1),
-                new CoordinatorLookupOracle("probe", lookup, "before", "lookup", CoordinatorKind.GROUP, 3, keys, Optional.empty())));
+                new CoordinatorLookupOracle("probe", lookup.ref(), "before", "lookup", CoordinatorKind.GROUP, 3, keys, Optional.empty())));
         return entry(Catalogue.DISCOVERY, "3", "After named-topic Metadata, group coordinator discovery succeeds; only load-in-progress may be retried, as a typed plan.",
                 params, args, topic, group, 2, 1, r, List.of(Actor.producer("writer", 1), Actor.wire("probe")));
     }
@@ -373,7 +368,7 @@ final class RecipeCatalogue {
 
     /** An exact Metadata request for a topic that exists, with the statement that it is answered without error and lists its one partition. */
     private static void known(Recipe r, String actor, String topic) {
-        r.answers.metadata(r.act(new WireMetadata(actor, topic, 12, 20000)), 0, List.of(new ActionAnswerOracle.MetadataPartition(0, 0, OptionalInt.empty(), List.of(), List.of())), List.of());
+        r.act(new WireMetadata(actor, topic, 12, 20000)).expecting(Expect.metadata(0, List.of(new ActionAnswerOracle.MetadataPartition(0, 0, OptionalInt.empty(), List.of(), List.of())), List.of()));
     }
 
     // ---- produce.request-triggered-leader-move ----
@@ -409,10 +404,10 @@ final class RecipeCatalogue {
         var r = new Recipe(); r.steps.add(new Step.StartWorkload());
         r.act(new Open("committer")); r.act(new Open("probe"));
         r.checkpoint("ready", witness("coordinator-start", topology, ConsistencyGuarantee.AT_LEAST_FRONTIER, Step.WitnessTiming.WHEN_REACHED));
-        r.wire.group(r.act(new GroupExchange("committer", GroupOperation.DISCOVER, OptionalLong.empty(), false, 20000, "coordinator-start")), 0);
+        r.act(new GroupExchange("committer", GroupOperation.DISCOVER, OptionalLong.empty(), false, 20000, "coordinator-start")).expecting(Expect.wireError(ActorWireReport.Kind.GROUP, 0));
         // The topic is discovered before the commit (the recipe's priming Metadata): both partitions exist and are answered without error.
-        r.answers.metadata(r.act(new WireMetadata("probe", topic, 12, 20000)), 0, List.of(new ActionAnswerOracle.MetadataPartition(0, 0, OptionalInt.empty(), List.of(), List.of()),
-                new ActionAnswerOracle.MetadataPartition(1, 0, OptionalInt.empty(), List.of(), List.of())), List.of());
+        r.act(new WireMetadata("probe", topic, 12, 20000)).expecting(Expect.metadata(0, List.of(new ActionAnswerOracle.MetadataPartition(0, 0, OptionalInt.empty(), List.of(), List.of()),
+                new ActionAnswerOracle.MetadataPartition(1, 0, OptionalInt.empty(), List.of(), List.of())), List.of()));
         r.act(new Close("probe"));
         r.checkpoint("primed", new Step.Inject(new FaultRule(PARTIAL, new RequestSelector(KafkaApiKey.of(8), Optional.of(topic), Optional.of(1), Optional.of(group),
                 new Occurrence(1, OccurrenceScope.CLUSTER)), RequestPhase.BEFORE_APPLY, new RuleAction.ReturnPartitionError(KafkaErrorCode.of(-1)))));
@@ -423,7 +418,7 @@ final class RecipeCatalogue {
         var fetch = r.act(new PartitionedOffsetFetch("committer", List.of(0, 1), 20000));
         r.act(new Close("committer"));
         r.steps.add(new Step.AwaitWorkload());
-        r.assertions.addAll(List.of(new PartitionedOffsetOracle("committer", commit, committed), new PartitionedOffsetOracle("committer", fetch, fetched)));
+        r.assertions.addAll(List.of(new PartitionedOffsetOracle("committer", commit.ref(), committed), new PartitionedOffsetOracle("committer", fetch.ref(), fetched)));
         r.assertions.addAll(List.of(new FaultAppliedAssertion(PARTIAL, 1), new StateInvariantOracle("only successful partition commit is stored", List.of(
                 new StateInvariant.CommittedOffset("committed-offsets", p, Comparison.EXACTLY, 100), new StateInvariant.CommittedAbsent("committed-offsets", rejected)))));
         return entry(Catalogue.PARTIAL_COMMIT, "4", "One two-partition OffsetCommit accepts partition zero and rejects partition one; only the accepted offset is stored and visible, as a typed plan.",

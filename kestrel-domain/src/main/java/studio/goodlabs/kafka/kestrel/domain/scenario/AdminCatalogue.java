@@ -26,13 +26,13 @@ final class AdminCatalogue {
         steps.add(new Step.StartWorkload());
         if(id.equals(CREATE)) {
             plan.operation(new Open("admin"));
-            plan.operation(new CreateTopics("admin",List.of(new TopicCreation(topic,1),new TopicCreation(topic+"-fresh",1)),false,60000)).expecting(Expect.topics(ActionAnswers.verdict(topic,36),ActionAnswers.verdict(topic+"-fresh",0)));
+            plan.operation(new CreateTopics("admin",List.of(new TopicCreation(topic,1),new TopicCreation(topic+"-fresh",1)),false,60000)).expecting(Expect.topics(Expect.verdict(topic,36),Expect.verdict(topic+"-fresh",0)));
             plan.operation(new Close("admin"));
             description="One native CreateTopics call returns TOPIC_ALREADY_EXISTS for an existing topic and success for a fresh topic, with distinct per-resource verdicts.";
             assertions.add(new RequestObservedAssertion(Optional.of(KafkaApiKey.of(19)),1));
         } else if(id.equals(DELETE)) {
             plan.operation(new Open("admin"));
-            plan.operation(new TopicAdmin("admin",TopicAdminKind.DELETE,List.of(new TopicAdminResource(topic,0,"",""),new TopicAdminResource(topic+"-missing",0,"","")),20000)).expecting(Expect.topics(ActionAnswers.verdict(topic,0),ActionAnswers.verdict(topic+"-missing",3)));
+            plan.operation(new TopicAdmin("admin",TopicAdminKind.DELETE,List.of(new TopicAdminResource(topic,0,"",""),new TopicAdminResource(topic+"-missing",0,"","")),20000)).expecting(Expect.topics(Expect.verdict(topic,0),Expect.verdict(topic+"-missing",3)));
             plan.operation(new Close("admin"));
             description="One native DeleteTopics call returns distinct success and UNKNOWN_TOPIC_OR_PARTITION outcomes; the independent backend confirms deletion.";
             steps.add(new Step.AwaitWorkload()); steps.add(layout("deleted",topic));
@@ -40,9 +40,9 @@ final class AdminCatalogue {
             assertions.add(new RequestObservedAssertion(Optional.of(KafkaApiKey.of(20)),1));
         } else if(id.equals(EXPAND)) {
             plan.operation(new Open("admin"));
-            plan.operation(new TopicAdmin("admin",TopicAdminKind.EXPAND,List.of(new TopicAdminResource(topic,3,"","")),60000)).expecting(Expect.topics(ActionAnswers.verdict(topic,0)));
+            plan.operation(new TopicAdmin("admin",TopicAdminKind.EXPAND,List.of(new TopicAdminResource(topic,3,"","")),60000)).expecting(Expect.topics(Expect.verdict(topic,0)));
             plan.operation(new Checkpoint("expanded"));
-            plan.operation(new TopicAdmin("admin",TopicAdminKind.SET_CONFIG,List.of(new TopicAdminResource(topic,0,"retention.ms","123456")),60000)).expecting(Expect.topics(ActionAnswers.verdict(topic,0)));
+            plan.operation(new TopicAdmin("admin",TopicAdminKind.SET_CONFIG,List.of(new TopicAdminResource(topic,0,"retention.ms","123456")),60000)).expecting(Expect.topics(Expect.verdict(topic,0)));
             plan.operation(new Close("admin"));
             description="CreatePartitions expands to three partitions, independently witnessed before IncrementalAlterConfigs succeeds on the same native client.";
             steps.add(new Step.AwaitWorkloadCheckpoint("expanded")); steps.add(layout("expanded",topic)); steps.add(new Step.ResumeWorkload("expanded"));

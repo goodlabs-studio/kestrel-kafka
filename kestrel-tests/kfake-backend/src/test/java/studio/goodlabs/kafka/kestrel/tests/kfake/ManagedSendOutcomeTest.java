@@ -43,6 +43,8 @@ import studio.goodlabs.kafka.kestrel.domain.kafka.KafkaErrorCode;
 import studio.goodlabs.kafka.kestrel.domain.kafka.TopicPartition;
 import studio.goodlabs.kafka.kestrel.domain.outcome.ScenarioOutcome;
 import studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload;
+import studio.goodlabs.kafka.kestrel.domain.scenario.Expect;
+import studio.goodlabs.kafka.kestrel.domain.scenario.Statement;
 import studio.goodlabs.kafka.kestrel.domain.scenario.PlanBuilder;
 import studio.goodlabs.kafka.kestrel.domain.scenario.PortableScenario;
 import studio.goodlabs.kafka.kestrel.domain.scenario.Step;
@@ -64,12 +66,14 @@ class ManagedSendOutcomeTest {
 
     @AfterAll static void stopSidecar() { if (sidecar != null) sidecar.close(); }
 
+    private static Statement ended(Outcome outcome) { return outcome == Outcome.FAILED ? Expect.failed() : Expect.acknowledged(); }
+
     private static PortableScenario experiment(Outcome first, Outcome second) {
         var plan = new PlanBuilder();
-        plan.add("open-writer", new ActorWorkload.Open("writer"));
-        var a = plan.add("send-a", new ActorWorkload.Produce("writer", List.of(new ActorWorkload.Record(new ActorWorkload.Fixed(0), "a")), 30_000));
-        var b = plan.add("send-b", new ActorWorkload.Produce("writer", List.of(new ActorWorkload.Record(new ActorWorkload.Fixed(0), "b")), 30_000));
-        plan.add("close-writer", new ActorWorkload.Close("writer"));
+        plan.operation("open-writer", new ActorWorkload.Open("writer"));
+        plan.operation("send-a", new ActorWorkload.Produce("writer", List.of(new ActorWorkload.Record(new ActorWorkload.Fixed(0), "a")), 30_000)).expecting(ended(first));
+        plan.operation("send-b", new ActorWorkload.Produce("writer", List.of(new ActorWorkload.Record(new ActorWorkload.Fixed(0), "b")), 30_000)).expecting(ended(second));
+        plan.operation("close-writer", new ActorWorkload.Close("writer"));
         var workload = plan.build("orders", List.of(ActorWorkload.Actor.producer("writer", 1)));
         // the broker refuses the first Produce with a non-retriable error (TOPIC_AUTHORIZATION_FAILED), so the client sees it fail and the second is acknowledged
         var refuse = new Step.Inject(new FaultRule(REFUSE, RequestSelector.of(KafkaApiKey.of(0), "orders", 0, new Occurrence(1, OccurrenceScope.CLUSTER)),
@@ -79,7 +83,7 @@ class ManagedSendOutcomeTest {
                 .steps(refuse, new Step.StartWorkload(), new Step.AwaitWorkload(),
                         Step.Witness.of("log", new StateQuery.LogRead(P, 16, studio.goodlabs.kafka.kestrel.domain.state.ReadIsolation.READ_UNCOMMITTED), Step.WitnessTiming.AFTER_WORKLOAD).step())
                 .assertions(new FaultAppliedAssertion(REFUSE, 1), new LogValuesOracle("log", P, List.of("b"), Set.of("a")),
-                        new ClientOperationOracle(List.of(new ClientOperationOracle.Expected(a, first), new ClientOperationOracle.Expected(b, second))))
+                        plan.assertions("orders").clientOperations().orElseThrow())
                 .deadline(Duration.ofMinutes(5))
                 .buildPortable(workload);
     }

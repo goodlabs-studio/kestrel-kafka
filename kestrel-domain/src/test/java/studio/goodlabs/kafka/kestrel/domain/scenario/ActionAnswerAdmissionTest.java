@@ -23,7 +23,7 @@ class ActionAnswerAdmissionTest {
         all.add(new Open("w"));
         all.addAll(List.of(actions));
         all.add(new Close("w"));
-        return PlanBuilder.generated("t", List.of(Actor.wire("w")), all);
+        return new PlanBuilder().operations(all).build("t",List.of(Actor.wire("w")));
     }
 
     private static List<ActionAnswerOracle> stated(ActionAnswerOracle.Answer... answers) {
@@ -58,7 +58,7 @@ class ActionAnswerAdmissionTest {
     @Test void aRetryBoundBelongsToAnAttemptThatMustBeAcknowledged() {
         var profile = Actor.profiledProducer("p", new ProducerProfile(4000, 2000, 2000, 1000));
         var rec = new ActorWorkload.Record(new Fixed(0), "v");
-        var plan = PlanBuilder.generated("t", List.of(profile), List.of(new Open("p"), new ProduceAttempt("p", rec, 10000, 20000), new Close("p")));
+        var plan = new PlanBuilder().operations(List.of(new Open("p"), new ProduceAttempt("p", rec, 10000, 20000), new Close("p"))).build("t",List.of(profile));
         var op = ActionRef.generated(2);
         assertDoesNotThrow(() -> OperationJudgment.require(plan, stated(new ActionAnswerOracle.ProduceAttempt(op, ActionAnswerOracle.AttemptOutcome.SUCCESS, Set.of()))));
         assertThrows(IllegalArgumentException.class, () -> OperationJudgment.require(plan, stated(new ActionAnswerOracle.ProduceAttempt(op, ActionAnswerOracle.AttemptOutcome.EITHER, Set.of()))));
@@ -66,7 +66,7 @@ class ActionAnswerAdmissionTest {
 
     @Test void aClientFailureNeedsADeliveryProfileAndALongerObservationDeadline() {
         var rec = new ActorWorkload.Record(new Fixed(0), "v");
-        var plain = PlanBuilder.generated("t", List.of(Actor.producer("p", 1)), List.of(new Open("p"), new ProduceAttempt("p", rec, 30000, 0), new Close("p")));
+        var plain = new PlanBuilder().operations(List.of(new Open("p"), new ProduceAttempt("p", rec, 30000, 0), new Close("p"))).build("t",List.of(Actor.producer("p", 1)));
         var op = ActionRef.generated(2);
         assertThrows(IllegalArgumentException.class, () -> OperationJudgment.require(plain, stated(new ActionAnswerOracle.ProduceAttempt(op, ActionAnswerOracle.AttemptOutcome.CLIENT_FAILURE, Set.of()))));
     }

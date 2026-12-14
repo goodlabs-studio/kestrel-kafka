@@ -46,7 +46,7 @@ final class TopicLifecycleCatalogue {
             states.add(new StateInvariant.TopicLayout("created",topic,OptionalInt.of(1)));states.add(new StateInvariant.EndOffset("stored",p,Comparison.EXACTLY,4));
             assertions.add(new LogValuesOracle("stored-log",p,values,Set.of(),true));
             actors.add(Actor.directConsumer("reader"));plan.operation(new OpenDirectConsumer("reader",List.of(new DirectPartition(0,0)),ResetPolicy.EARLIEST,0));
-            plan.operation(new PollRecords("reader",4,60000)).expecting(Expect.deliveredUnordered(ActionAnswers.run(0,0,4,values::get)));plan.operation(new Close("reader"));
+            plan.operation(new PollRecords("reader",4,60000)).expecting(Expect.deliveredUnordered(Expect.run(0,0,4,values::get)));plan.operation(new Close("reader"));
             mark("read",false,layout("after-read",topic));states.add(new StateInvariant.TopicIdentityUnchanged("created","after-read",topic));
             description="Four separate native producers queue writes to a missing auto-created topic before any acknowledgement wait. Every record is acknowledged, stored once and read back; independent topology proves one stable topic incarnation.";
         }else if(id.equals(LATE)){
@@ -56,7 +56,7 @@ final class TopicLifecycleCatalogue {
             plan.operation(new PollNative("reader",PollMode.ONE_CALL,"",true,1000)).expecting(Expect.pollEmpty());
             plan.operation(new AwaitDiscovery("reader",false,30000));plan.operation(new AwaitDiscovery("writer",true,30000));
             mark("missing",true,layout("still-absent",topic),new Step.Mutate(new ClusterMutation.CreateTopic(new TopicSpec(topic,1)),Step.MutationTiming.DURING_WORKLOAD));states.add(absent("still-absent",topic));
-            plan.operation(new AwaitAcks("writer",90000));plan.operation(new PollRecords("reader",1,60000)).expecting(Expect.delivered(List.of(ActionAnswers.at(0,0,"early"))));plan.operation(new Close("reader"));plan.operation(new Close("writer"));
+            plan.operation(new AwaitAcks("writer",90000));plan.operation(new PollRecords("reader",1,60000)).expecting(Expect.delivered(List.of(Expect.at(0,0,"early"))));plan.operation(new Close("reader"));plan.operation(new Close("writer"));
             mark("done",false,layout("created",topic),offsets("stored",p),log("stored-log"));states.add(new StateInvariant.TopicLayout("created",topic,OptionalInt.of(1)));states.add(new StateInvariant.EndOffset("stored",p,Comparison.EXACTLY,1));assertions.add(new LogValuesOracle("stored-log",p,List.of("early"),Set.of()));
             description="A producer and subscribed consumer each read Metadata while the primary topic is independently absent, the first consumer poll is empty and Produce has no callback. Explicit creation occurs with the producer outstanding; the same clients recover and independently witnessed storage contains one record.";
         }else if(id.equals(MISSING)){

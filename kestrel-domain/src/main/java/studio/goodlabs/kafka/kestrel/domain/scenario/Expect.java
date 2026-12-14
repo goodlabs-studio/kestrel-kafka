@@ -26,11 +26,42 @@ import studio.goodlabs.kafka.kestrel.domain.state.ReadIsolation;
 public final class Expect {
     private Expect() {}
 
+
+    // ---- the values a statement is built from ----------------------------------------------------------------------------------------------------------
+
+    /** The records, as an assertion states them. */
+    public static List<ActorReadOracle.ExpectedRecord> records(List<Catalogue.ExpectedRecord> records) {
+        return records.stream().map(r -> new ActorReadOracle.ExpectedRecord(r.partition(), r.offset(), r.key(), r.value())).toList();
+    }
+    /** A topic created, expanded, deleted or configured with this error. */
+    public static ActionAnswerOracle.TopicVerdict verdict(String topic, int error) { return new ActionAnswerOracle.TopicVerdict(topic, error, java.util.Optional.empty()); }
+    /** A topic whose configuration was described with this value. */
+    public static ActionAnswerOracle.TopicVerdict described(String topic, String value) { return new ActionAnswerOracle.TopicVerdict(topic, 0, java.util.Optional.of(value)); }
+    public static ActionAnswerOracle.EntityErrors entity(studio.goodlabs.kafka.kestrel.domain.kafka.TopicPartition entity, Set<Integer> errors) { return new ActionAnswerOracle.EntityErrors(entity, errors); }
+    /** The record a poll must have returned. */
+    public static ActionAnswerOracle.DeliveredRecord at(int partition, long offset, String value) { return new ActionAnswerOracle.DeliveredRecord(partition, offset, value); }
+    /** The records of one partition from offset {@code from} (inclusive) to {@code to} (exclusive), valued by {@code value}. */
+    public static List<ActionAnswerOracle.DeliveredRecord> run(int partition, int from, int to, java.util.function.IntFunction<String> value) {
+        var records = new java.util.ArrayList<ActionAnswerOracle.DeliveredRecord>();
+        for (int i = from; i < to; i++) records.add(at(partition, i, value.apply(i)));
+        return records;
+    }
+    /** The records of one partition carrying these values from offset {@code from}. */
+    public static List<ActionAnswerOracle.DeliveredRecord> run(int partition, int from, List<String> values) {
+        var records = new java.util.ArrayList<ActionAnswerOracle.DeliveredRecord>();
+        for (int i = 0; i < values.size(); i++) records.add(at(partition, from + i, values.get(i)));
+        return records;
+    }
+    public static ActionAnswerOracle.TopicDelivered topicAt(String topic, int partition, long offset, String value) { return new ActionAnswerOracle.TopicDelivered(topic, partition, offset, value); }
+    public static ActionAnswerOracle.RevokedPartition fixed(int partition) { return new ActionAnswerOracle.FixedPartition(partition); }
+    public static ActionAnswerOracle.RevokedPartition bound(String name) { return new ActionAnswerOracle.BoundPartition(name); }
+    public static ActionAnswerOracle.Share share(String actor, int count) { return new ActionAnswerOracle.Share(actor, count); }
+
     // ---- data reads -----------------------------------------------------------------------------------------------------------------------------------
 
     /** A readback of the plan topic must have returned these records, as a prefix of each partition. */
     public static Statement readback(ReadIsolation isolation, List<Catalogue.ExpectedRecord> records) {
-        var stated = ReadExpectations.records(records); // copied now: the list an author keeps appending to is not the statement
+        var stated = records(records); // copied now: the list an author keeps appending to is not the statement
         return new Statement.Read((action, topic) -> new ActorReadOracle.Prefix(action, ActorReadReport.Kind.READBACK, isolation, List.of(new ActorReadOracle.TopicPrefix(topic, stated))));
     }
 

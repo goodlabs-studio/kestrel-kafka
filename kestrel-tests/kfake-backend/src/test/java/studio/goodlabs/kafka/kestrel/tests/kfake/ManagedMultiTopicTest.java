@@ -33,6 +33,7 @@ import studio.goodlabs.kafka.kestrel.domain.scenario.ActorReadAdmission;
 import studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload;
 import studio.goodlabs.kafka.kestrel.domain.scenario.Catalogue;
 import studio.goodlabs.kafka.kestrel.domain.scenario.ClientOperationAdmission;
+import studio.goodlabs.kafka.kestrel.domain.scenario.Expect;
 import studio.goodlabs.kafka.kestrel.domain.scenario.PlanBuilder;
 import studio.goodlabs.kafka.kestrel.domain.scenario.PortableScenario;
 import studio.goodlabs.kafka.kestrel.domain.scenario.Step;
@@ -60,27 +61,26 @@ class ManagedMultiTopicTest {
     /** One producer writes {@code o-1} to the primary topic and {@code a-1} to {@code second}; an independent consumer reads both. */
     private static PortableScenario experiment(TopicRef second, String auditLogExpects, boolean consumer) {
         var plan = new PlanBuilder();
-        var reads = new studio.goodlabs.kafka.kestrel.domain.scenario.ReadExpectations();
-        plan.add("open-p", new ActorWorkload.Open("p"));
-        plan.add("send-orders", new ActorWorkload.Produce("p", List.of(record("o-1")), 30_000, TopicRef.primary()));
-        plan.add("send-audit", new ActorWorkload.Produce("p", List.of(record("a-1")), 30_000, second));
-        plan.add("close-p", new ActorWorkload.Close("p"));
+        plan.operation("open-p", new ActorWorkload.Open("p"));
+        plan.operation("send-orders", new ActorWorkload.Produce("p", List.of(record("o-1")), 30_000, TopicRef.primary()));
+        plan.operation("send-audit", new ActorWorkload.Produce("p", List.of(record("a-1")), 30_000, second));
+        plan.operation("close-p", new ActorWorkload.Close("p"));
         if (consumer) {
             // one independent reader per topic: each is a fresh native client of its own, in no group with the producer or with the other reader
-            var readOrders = plan.add("read-orders", new ActorWorkload.ReadTopics(ReadIsolation.READ_UNCOMMITTED,
-                    List.of(new ActorWorkload.TopicRead("orders", List.of(new ActorWorkload.ReadExtent(0, 1)))), 30_000));
-            var readAudit = plan.add("read-audit", new ActorWorkload.ReadTopics(ReadIsolation.READ_UNCOMMITTED,
-                    List.of(new ActorWorkload.TopicRead("audit", List.of(new ActorWorkload.ReadExtent(0, 1)))), 30_000));
-            // what each read must return is the definition's statement, beside the plan
-            reads.topics(readOrders, ReadIsolation.READ_UNCOMMITTED, List.of(new studio.goodlabs.kafka.kestrel.domain.assertion.ActorReadOracle.TopicPrefix("orders",
-                    List.of(new studio.goodlabs.kafka.kestrel.domain.assertion.ActorReadOracle.ExpectedRecord(0, 0, null, "o-1")))));
-            reads.topics(readAudit, ReadIsolation.READ_UNCOMMITTED, List.of(new studio.goodlabs.kafka.kestrel.domain.assertion.ActorReadOracle.TopicPrefix("audit",
-                    List.of(new studio.goodlabs.kafka.kestrel.domain.assertion.ActorReadOracle.ExpectedRecord(0, 0, null, "a-1")))));
+            // what each read must return is the definition's statement, stated beside the read
+            plan.operation("read-orders", new ActorWorkload.ReadTopics(ReadIsolation.READ_UNCOMMITTED,
+                    List.of(new ActorWorkload.TopicRead("orders", List.of(new ActorWorkload.ReadExtent(0, 1)))), 30_000))
+                    .expecting(Expect.topics(ReadIsolation.READ_UNCOMMITTED, List.of(new studio.goodlabs.kafka.kestrel.domain.assertion.ActorReadOracle.TopicPrefix("orders",
+                            List.of(new studio.goodlabs.kafka.kestrel.domain.assertion.ActorReadOracle.ExpectedRecord(0, 0, null, "o-1"))))));
+            plan.operation("read-audit", new ActorWorkload.ReadTopics(ReadIsolation.READ_UNCOMMITTED,
+                    List.of(new ActorWorkload.TopicRead("audit", List.of(new ActorWorkload.ReadExtent(0, 1)))), 30_000))
+                    .expecting(Expect.topics(ReadIsolation.READ_UNCOMMITTED, List.of(new studio.goodlabs.kafka.kestrel.domain.assertion.ActorReadOracle.TopicPrefix("audit",
+                            List.of(new studio.goodlabs.kafka.kestrel.domain.assertion.ActorReadOracle.ExpectedRecord(0, 0, null, "a-1"))))));
         }
         var workload = plan.build("orders", List.of(ActorWorkload.Actor.producer("p", 1)));
         var assertions = new java.util.ArrayList<studio.goodlabs.kafka.kestrel.domain.assertion.Assertion>();
         assertions.add(ClientOperationAdmission.oracle(workload).orElseThrow());
-        reads.oracle("orders").ifPresent(assertions::add);
+        plan.assertions("orders").reads().ifPresent(assertions::add);
         assertions.add(new LogValuesOracle("orders-log", ORDERS, List.of("o-1"), Set.of()));
         assertions.add(new LogValuesOracle("audit-log", AUDIT, List.of(auditLogExpects), Set.of()));
         var witness = ReadIsolation.READ_UNCOMMITTED;

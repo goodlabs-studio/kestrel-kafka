@@ -20,34 +20,19 @@ import studio.goodlabs.kafka.kestrel.domain.assertion.Assertion;
 import studio.goodlabs.kafka.kestrel.domain.assertion.ClientOperationOracle;
 
 /**
- * Assembles an {@link ActorWorkload} so that every action has a stable identity (consolidation design 5.2, #525 S5).
+ * Assembles an {@link ActorWorkload} so that every action has a stable identity (consolidation design 5.2, #525 S5, S23h).
  *
- * <p>{@link #add} takes a name the author chooses and returns the {@link ActionRef} that later actions and oracles hold; inserting an
- * action anywhere then never re-points a reference, because a reference never says where the action is. {@link #scoped} gives a
- * reusable sequence its own namespace, so the same sequence can be added twice with different parameters without its ids colliding.
- * {@link #addGenerated} generates the id {@code #<n>} of the current position, for a fixed sequence that nothing edits by position (the
- * catalogue's recipes). Named and generated actions are alternatives of one plan and may be added in any order: a name never spells a
- * generated id, so the two cannot collide.
+ * <p>{@link #operation(ActorWorkload.Action)} appends an action under the id {@code #<n>} of its position and hands back the {@link Operation}, to which
+ * the author attaches what its receipt must show ({@link Operation#expecting}); {@link #operation(String, ActorWorkload.Action)} appends it under a name the
+ * author chooses, so inserting an action anywhere never re-points a statement, because an identity never says where the action is. {@link #scoped} gives a
+ * reusable sequence its own namespace, so the same sequence can be added twice with different parameters without its ids colliding. Named and generated
+ * actions are alternatives of one plan and may be added in any order: a name never spells a generated id, so the two cannot collide. There is no other way
+ * to add an action: the pairing of a statement with a position is not expressible.
  */
 public final class PlanBuilder {
     private final List<PlannedAction> planned = new ArrayList<>();
     private final Set<String> names = new HashSet<>();
     private final List<Operation> operations = new ArrayList<>();
-
-    /** Adds a named action; the returned reference is what a later action or oracle holds. */
-    public ActionRef add(String id, ActorWorkload.Action action) {
-        var actionId = ActionId.named(id);
-        if (!names.add(id)) throw new IllegalArgumentException("duplicate action id '" + id + "'");
-        planned.add(new PlannedAction(actionId, Objects.requireNonNull(action, "action")));
-        return new ActionRef(actionId);
-    }
-
-    /** Adds an action under the id generated for its position, {@code #<n>}; the returned reference is what a later action or oracle holds. */
-    public ActionRef addGenerated(ActorWorkload.Action action) {
-        var id = ActionId.generated(planned.size() + 1);
-        planned.add(new PlannedAction(id, Objects.requireNonNull(action, "action")));
-        return new ActionRef(id);
-    }
 
     /**
      * Adds an action under the id generated for its position, {@code #<n>}, and returns the {@link Operation}: the action together with what the experiment
@@ -55,18 +40,25 @@ public final class PlanBuilder {
      * and never pairs a statement with a position.
      */
     public Operation operation(ActorWorkload.Action action) {
-        addGenerated(action);
-        return track();
+        return track(new PlannedAction(ActionId.generated(planned.size() + 1), Objects.requireNonNull(action, "action")));
     }
 
     /** As {@link #operation(ActorWorkload.Action)}, under a name the author chooses (a reusable fragment names its actions so no generated identity is needed inside it). */
     public Operation operation(String id, ActorWorkload.Action action) {
-        add(id, action);
-        return track();
+        var actionId = ActionId.named(id);
+        if (!names.add(id)) throw new IllegalArgumentException("duplicate action id '" + id + "'");
+        return track(new PlannedAction(actionId, Objects.requireNonNull(action, "action")));
     }
 
-    private Operation track() {
-        var operation = new Operation(this, planned.get(planned.size() - 1));
+    /** Appends each action, in order, under the ids generated for their positions, for a plan that judges nothing (the plan alone is the subject, as in a test of what a plan may hold). */
+    public PlanBuilder operations(java.util.Collection<? extends ActorWorkload.Action> actions) {
+        actions.forEach(this::operation);
+        return this;
+    }
+
+    private Operation track(PlannedAction action) {
+        planned.add(action);
+        var operation = new Operation(this, action);
         operations.add(operation);
         return operation;
     }
@@ -154,12 +146,6 @@ public final class PlanBuilder {
         }
     }
 
-    /** The reference to the action added last. */
-    public ActionRef last() {
-        if (planned.isEmpty()) throw new IllegalStateException("no action added yet");
-        return new ActionRef(planned.get(planned.size() - 1).id());
-    }
-
     public int size() { return planned.size(); }
 
     /** A namespace for a reusable sequence: its ids are {@code <prefix>-<local>}, so two uses with different parameters never collide. */
@@ -173,17 +159,6 @@ public final class PlanBuilder {
         return new ActorWorkload(topic, actors, List.copyOf(planned), interventionCheckpoints, initiallyAbsentPartitions);
     }
 
-    /** A fixed sequence's plan: every action under the id generated for its position, {@code #<n>}, in order. */
-    public static ActorWorkload generated(String topic, List<ActorWorkload.Actor> actors, List<ActorWorkload.Action> actions) { return generated(topic, actors, actions, List.of(), 0); }
-
-    public static ActorWorkload generated(String topic, List<ActorWorkload.Actor> actors, List<ActorWorkload.Action> actions, List<String> interventionCheckpoints) { return generated(topic, actors, actions, interventionCheckpoints, 0); }
-
-    public static ActorWorkload generated(String topic, List<ActorWorkload.Actor> actors, List<ActorWorkload.Action> actions, List<String> interventionCheckpoints, int initiallyAbsentPartitions) {
-        var plan = new PlanBuilder();
-        actions.forEach(plan::addGenerated);
-        return plan.build(topic, actors, interventionCheckpoints, initiallyAbsentPartitions);
-    }
-
     /** One use of a reusable sequence: ids it adds are prefixed, and it hands back the references it created. */
     public final class Scope {
         private final String prefix;
@@ -193,9 +168,7 @@ public final class PlanBuilder {
             ActionId.named(prefix);
         }
 
-        public ActionRef add(String local, ActorWorkload.Action action) { return PlanBuilder.this.add(prefix + "-" + local, action); }
-
-        /** The operation form of {@link #add}: the action under {@code <prefix>-<local>}, with what its receipt must show attached by the fragment itself. */
+        /** Adds the action under {@code <prefix>-<local>}, with what its receipt must show attached by the fragment itself. */
         public Operation operation(String local, ActorWorkload.Action action) { return PlanBuilder.this.operation(prefix + "-" + local, action); }
 
         /** The reference of an action this scope added earlier. */

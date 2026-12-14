@@ -196,9 +196,11 @@ class ComposeScenarioTest {
 
     /** What the inserted read must return: the extension states it (the request holds none of it, and the composition never derives it). */
     private static studio.goodlabs.kafka.kestrel.domain.assertion.ActorReadOracle readStatement(String id) {
-        return new studio.goodlabs.kafka.kestrel.domain.scenario.ReadExpectations().readback(ActionRef.of(id),
-                studio.goodlabs.kafka.kestrel.domain.state.ReadIsolation.READ_UNCOMMITTED,
-                List.of(new Catalogue.ExpectedRecord(0, 0, null, "before"), new Catalogue.ExpectedRecord(0, 1, null, "retried"))).oracle("orders").orElseThrow();
+        var expected = List.of(new Catalogue.ExpectedRecord(0, 0, null, "before"), new Catalogue.ExpectedRecord(0, 1, null, "retried"));
+        var plan = new studio.goodlabs.kafka.kestrel.domain.scenario.PlanBuilder();
+        plan.operation(id, new ActorWorkload.Readback(ActorWorkload.ReadExtent.of(expected)))
+                .expecting(studio.goodlabs.kafka.kestrel.domain.scenario.Expect.readback(studio.goodlabs.kafka.kestrel.domain.state.ReadIsolation.READ_UNCOMMITTED, expected));
+        return plan.assertions("orders").reads().orElseThrow();
     }
 
     private static RemoteProto.ScenarioAssertion wireReadStatement(String id) {

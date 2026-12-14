@@ -39,6 +39,7 @@ import studio.goodlabs.kafka.kestrel.domain.kafka.KafkaApiKey;
 import studio.goodlabs.kafka.kestrel.domain.kafka.KafkaErrorCode;
 import studio.goodlabs.kafka.kestrel.domain.outcome.ScenarioOutcome;
 import studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload;
+import studio.goodlabs.kafka.kestrel.domain.scenario.Expect;
 import studio.goodlabs.kafka.kestrel.domain.scenario.PlanBuilder;
 import studio.goodlabs.kafka.kestrel.domain.scenario.PortableScenario;
 import studio.goodlabs.kafka.kestrel.domain.scenario.Step;
@@ -61,12 +62,12 @@ class ManagedDeferredInitFailureTest {
     /** open, begin (deferred by the queued work and the checkpoint), queue, checkpoint, abandon, with the first InitProducerId refused with a fatal, non-retriable error. */
     private static PortableScenario experiment(Outcome begin) {
         var plan = new PlanBuilder();
-        plan.add("open-writer", new ActorWorkload.Open("writer"));
-        var began = plan.add("begin", new ActorWorkload.BeginTransaction("writer"));
-        plan.add("queue", new ActorWorkload.QueueProduce("writer", List.of(new ActorWorkload.Record(new ActorWorkload.Fixed(0), "a"))));
-        plan.add("held", new ActorWorkload.Checkpoint("held"));
-        var settled = plan.add("settle-queue", new ActorWorkload.AwaitAcks("writer", 30_000));
-        var abandon = plan.add("abandon", new ActorWorkload.AbandonTransaction("writer", false, 30_000));
+        plan.operation("open-writer", new ActorWorkload.Open("writer"));
+        plan.operation("begin", new ActorWorkload.BeginTransaction("writer")).expecting(begin == Outcome.FAILED ? Expect.failed() : Expect.acknowledged());
+        plan.operation("queue", new ActorWorkload.QueueProduce("writer", List.of(new ActorWorkload.Record(new ActorWorkload.Fixed(0), "a"))));
+        plan.operation("held", new ActorWorkload.Checkpoint("held"));
+        plan.operation("settle-queue", new ActorWorkload.AwaitAcks("writer", 30_000)).expecting(Expect.failed());
+        plan.operation("abandon", new ActorWorkload.AbandonTransaction("writer", false, 30_000)).expecting(Expect.acknowledged());
         var workload = plan.build("orders", List.of(ActorWorkload.Actor.transactionalProducer("writer", "tx-s23")));
         // the cluster refuses the first InitProducerId with TRANSACTIONAL_ID_AUTHORIZATION_FAILED, which the client surfaces as a fatal error of initTransactions
         var refuse = new Step.Inject(new FaultRule(REFUSE, new RequestSelector(KafkaApiKey.of(22), Optional.empty(), Optional.empty(), new Occurrence(1, OccurrenceScope.CLUSTER)),
@@ -74,8 +75,7 @@ class ManagedDeferredInitFailureTest {
         return ScenarioBuilder.named("authored.deferred-init-failure")
                 .cluster(new ClusterSpecification(1, List.of(new TopicSpec("orders", 1)), KafkaTarget.of(3, 7)))
                 .steps(refuse, new Step.StartWorkload(), new Step.AwaitWorkloadCheckpoint("held", Step.CheckpointMode.LIVE_CONTROL_LANE), new Step.ResumeWorkload("held"), new Step.AwaitWorkload())
-                .assertions(new FaultAppliedAssertion(REFUSE, 1), new ClientOperationOracle(List.of(new ClientOperationOracle.Expected(began, begin), new ClientOperationOracle.Expected(settled, Outcome.FAILED),
-                        new ClientOperationOracle.Expected(abandon, Outcome.ACKNOWLEDGED))))
+                .assertions(new FaultAppliedAssertion(REFUSE, 1), plan.assertions("orders").clientOperations().orElseThrow())
                 .deadline(Duration.ofMinutes(5)).buildPortable(workload);
     }
 

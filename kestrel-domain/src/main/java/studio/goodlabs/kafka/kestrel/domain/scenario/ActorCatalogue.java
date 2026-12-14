@@ -68,19 +68,19 @@ final class ActorCatalogue {
             at(plan,steps,"before-join",List.of(topology("routing-start",group)));
         }
         plan.operation(new Open("second"));
-        plan.operation(new AwaitAssignment(List.of("first","second"),2,45000)).expecting(Expect.assignment(List.of(ActionAnswers.share("first",1),ActionAnswers.share("second",1)),List.of(0,1)));
+        plan.operation(new AwaitAssignment(List.of("first","second"),2,45000)).expecting(Expect.assignment(List.of(Expect.share("first",1),Expect.share("second",1)),List.of(0,1)));
         // Capture the split before further traffic, so the no-rediscovery window starts at the split as in the source test.
         var split=new ArrayList<Step>(); if(!coop) split.add(topology("routing-start",group)); split.add(groupState("split",group));
         at(plan,steps,"split",split);
         if(coop) {
             plan.operation(new BindPartition("second","moved")); plan.operation(new BindPartition("first","kept"));
-            plan.operation(new CheckRevocations("first")).expecting(Expect.revocations(List.of(List.of(ActionAnswers.bound("moved")))));
+            plan.operation(new CheckRevocations("first")).expecting(Expect.revocations(List.of(List.of(Expect.bound("moved")))));
             plan.operation(send(new Bound("moved"),"post-moved",new Bound("kept"),"post-kept"));
             values(plan,"second","post-moved"); values(plan,"first","post-kept");
         }
         plan.operation(new Close("second")); assigned(plan,"first",2);
         if(coop) {
-            plan.operation(new CheckRevocations("first")).expecting(Expect.revocations(List.of(List.of(ActionAnswers.bound("moved")))));
+            plan.operation(new CheckRevocations("first")).expecting(Expect.revocations(List.of(List.of(Expect.bound("moved")))));
             plan.operation(send(new Bound("moved"),"post-leave-moved",new Bound("kept"),"post-leave-kept"));
             values(plan,"first","post-leave-moved","post-leave-kept");
         } else {
@@ -298,7 +298,7 @@ final class ActorCatalogue {
     }
     /** One member waits for the whole topic (two partitions) and is judged to hold all of it. */
     private static void assigned(PlanBuilder plan,String actor,int count) {
-        plan.operation(new AwaitAssignment(List.of(actor),count,45000)).expecting(Expect.assignment(List.of(ActionAnswers.share(actor,count)),List.of(0,1)));
+        plan.operation(new AwaitAssignment(List.of(actor),count,45000)).expecting(Expect.assignment(List.of(Expect.share(actor,count)),List.of(0,1)));
     }
     /** The member waits for these values and is judged to have received them. */
     private static void values(PlanBuilder plan,String actor,String... values) {

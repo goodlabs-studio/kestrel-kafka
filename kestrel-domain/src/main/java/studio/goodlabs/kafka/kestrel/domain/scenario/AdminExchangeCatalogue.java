@@ -97,9 +97,9 @@ final class AdminExchangeCatalogue {
     }
     /** A resource of an administration request together with the verdict the definition requires for it: the request and the answer are separate statements. */
     private record Res(TopicAdminResource request,ActionAnswerOracle.TopicVerdict verdict){}
-    private Res config(String value){return new Res(new TopicAdminResource(topic,0,"retention.ms",value),ActionAnswers.verdict(topic,0));}
-    private Res described(String value){return new Res(new TopicAdminResource(topic,0,"retention.ms",""),ActionAnswers.described(topic,value));}
-    private static Res resource(String topic,int partitions,int error){return new Res(new TopicAdminResource(topic,partitions,"",""),ActionAnswers.verdict(topic,error));}
+    private Res config(String value){return new Res(new TopicAdminResource(topic,0,"retention.ms",value),Expect.verdict(topic,0));}
+    private Res described(String value){return new Res(new TopicAdminResource(topic,0,"retention.ms",""),Expect.described(topic,value));}
+    private static Res resource(String topic,int partitions,int error){return new Res(new TopicAdminResource(topic,partitions,"",""),Expect.verdict(topic,error));}
     private void exact(String actor,TopicAdminKind kind,boolean validate,int version,AdminRoute route,Res... resources){states(plan.operation(new TopicAdmin(actor,kind,Arrays.stream(resources).map(Res::request).toList(),60000,validate,route,OptionalInt.of(version))),resources);}
     private void nativeAdmin(TopicAdminKind kind,Res... resources){states(plan.operation(new TopicAdmin("admin",kind,Arrays.stream(resources).map(Res::request).toList(),60000)),resources);}
     private void states(Operation operation,Res... resources){operation.expecting(Expect.topics(Arrays.stream(resources).map(Res::verdict).toArray(ActionAnswerOracle.TopicVerdict[]::new)));}

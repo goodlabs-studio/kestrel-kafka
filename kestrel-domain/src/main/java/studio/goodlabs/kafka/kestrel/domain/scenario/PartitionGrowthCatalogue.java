@@ -22,7 +22,7 @@ final class PartitionGrowthCatalogue {
         s.add(new Step.StartWorkload());a.operation(new OpenKeyedProducer("writer",200,2000));a.operation(new OpenGroupConsumer("reader",ResetPolicy.EARLIEST,200,2000));a.operation(new Open("admin"));a.operation(new Open("probe"));
         var before=a.operation(new ProduceKeyed("writer",records("before",20),20,2,List.of(),60000)).expecting(Expect.keyedDestinations(List.of()));a.operation(new PollProduced("reader","writer",before.ref(),60000));
         mark(a,s,"before",topology(topic,"old-layout"));
-        a.operation(new TopicAdmin("admin",TopicAdminKind.EXPAND,List.of(new TopicAdminResource(topic,4,"","")),30000,false,AdminRoute.DIRECT_CONTROLLER,OptionalInt.of(3))).expecting(Expect.topics(ActionAnswers.verdict(topic,0)));
+        a.operation(new TopicAdmin("admin",TopicAdminKind.EXPAND,List.of(new TopicAdminResource(topic,4,"","")),30000,false,AdminRoute.DIRECT_CONTROLLER,OptionalInt.of(3))).expecting(Expect.topics(Expect.verdict(topic,0)));
         var p2=new TopicPartition(topic,2);var p3=new TopicPartition(topic,3);
         mark(a,s,"expanded",topology(topic,"new-layout"),offsets("grown-offsets",p2,p3));
         var metadata=a.operation(new WireMetadata("probe",topic,12,10000)).expecting(Expect.metadata(0,IntStream.range(0,4).mapToObj(p->new ActionAnswerOracle.MetadataPartition(p,0,OptionalInt.empty(),List.of(),List.of())).toList(),List.of()));

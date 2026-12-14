@@ -56,7 +56,7 @@ final class RecoveryContinuationCatalogue {
             description="Two native group clients commit the actual fourth consumed record and disconnect before retention. A resetting replacement reads exactly offsets 7–9; a strict replacement receives OFFSET_OUT_OF_RANGE, independently attributed to a backend Fetch. The same resetting client queries earliest and latest using native ListOffsets.";
         } else if(id.equals(RESTART)) {
             actors.add(Actor.subscribedConsumer("reader"));steps.add(new Step.Mutate(new ClusterMutation.MoveLeader(p,new BrokerId(1))));steps.add(new Step.StartWorkload());plan.operation(new Open("writer"));plan.operation(new Open("reader"));
-            write("before");plan.operation(new PollRecords("reader",1,45000)).expecting(Expect.delivered(List.of(ActionAnswers.at(0,0,"before"))));
+            write("before");plan.operation(new PollRecords("reader",1,45000)).expecting(Expect.delivered(List.of(Expect.at(0,0,"before"))));
             at("handoff",true,connections("old-live"),offsets("handoff"),new Step.Mutate(new ClusterMutation.MoveLeader(p,new BrokerId(0)),Step.MutationTiming.DURING_WORKLOAD),new Step.Mutate(new ClusterMutation.SetBrokerAvailability(new BrokerId(1),BrokerAvailability.UNAVAILABLE),Step.MutationTiming.DURING_WORKLOAD),connections("old-down"));
             plan.operation(new ProduceAttempt("writer",new ActorWorkload.Record(new Fixed(0),"via-new-leader"),15000,60000)).expecting(Expect.outcome(ActionAnswerOracle.AttemptOutcome.SUCCESS,Set.of()));plan.operation(new PollNative("reader",PollMode.CONTAINS_VALUE,"via-new-leader",true,60000)).expecting(Expect.pollContains("via-new-leader"));
             at("return",true,offsets("moved"),new Step.Mutate(new ClusterMutation.SetBrokerAvailability(new BrokerId(1),BrokerAvailability.AVAILABLE),Step.MutationTiming.DURING_WORKLOAD),offsets("restored"));
@@ -118,7 +118,7 @@ final class RecoveryContinuationCatalogue {
         var scenario=new Scenario(id,new ClusterSpecification(2,List.of(new TopicSpec(topic,1)),KafkaTarget.of(3,7)),Set.of(),steps,assertions,Duration.ofMinutes(7));
         return new Catalogue.Entry(id,"1",description,scenario,params,bound,topic,"",List.of(description),Optional.of(plan.build(topic,actors)));
     }
-    private List<ActionAnswerOracle.DeliveredRecord> range(int start,int end){return ActionAnswers.run(0,start,end,i->"r"+i);}
+    private List<ActionAnswerOracle.DeliveredRecord> range(int start,int end){return Expect.run(0,start,end,i->"r"+i);}
     private void write(String value){plan.operation(new Produce("writer",List.of(new ActorWorkload.Record(new Fixed(0),value))));}
     private void at(String n,boolean live,Step... inside){plan.operation(new Checkpoint(n));steps.add(new Step.AwaitWorkloadCheckpoint(n,live?Step.CheckpointMode.LIVE_CONTROL_LANE:Step.CheckpointMode.QUIESCENT));steps.addAll(List.of(inside));steps.add(new Step.ResumeWorkload(n));}
     private Step.Witness offsets(String n){return witness(n,new StateQuery.PartitionOffsets(Set.of(p)));}

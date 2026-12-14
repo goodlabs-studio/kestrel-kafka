@@ -36,14 +36,14 @@ class TransactionReceiptTest {
     private static final List<String> ACTORS = List.of("w");
 
     private static ActorWorkload plan() {
-        return PlanBuilder.generated("t", List.of(ActorWorkload.Actor.transactionalProducer("w", "tx")), List.of(
+        return new PlanBuilder().operations(List.of(
                 new ActorWorkload.Open("w"),
                 new ActorWorkload.BeginTransaction("w"),
                 new ActorWorkload.Produce("w", List.of(new ActorWorkload.Record(new ActorWorkload.Fixed(0), "a"))),
                 new ActorWorkload.EndTransaction("w", true, 5000, 0),
                 new ActorWorkload.BeginTransaction("w"),
                 new ActorWorkload.Produce("w", List.of(new ActorWorkload.Record(new ActorWorkload.Fixed(0), "b"))),
-                new ActorWorkload.AbandonTransaction("w", true, 5000)));
+                new ActorWorkload.AbandonTransaction("w", true, 5000))).build("t",List.of(ActorWorkload.Actor.transactionalProducer("w", "tx")));
     }
 
     private static Optional<Identity> id(long producer, int epoch) { return Optional.of(new Identity(producer, epoch)); }

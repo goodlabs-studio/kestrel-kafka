@@ -28,8 +28,8 @@ final class FetchLeaderCatalogue {
         plan.operation(new Open("writer"));
         plan.operation(new Produce("writer",List.of(new ActorWorkload.Record(new Fixed(0),held?"seed":"r0"))));
         if(held) plan.operation(new Open("reader")); else plan.operation(new OpenDirectConsumer("reader",List.of(new DirectPartition(0,0)),ResetPolicy.EARLIEST,0));
-        plan.operation(new PollRecords("reader",1,held?45000:30000)).expecting(Expect.delivered(List.of(ActionAnswers.at(0,0,held?"seed":"r0"))));
-        if(held){plan.operation(new Produce("writer",List.of(new ActorWorkload.Record(new Fixed(0),"more"))));plan.operation(new PollRecords("reader",1,45000)).expecting(Expect.delivered(List.of(ActionAnswers.at(0,1,"more"))));}
+        plan.operation(new PollRecords("reader",1,held?45000:30000)).expecting(Expect.delivered(List.of(Expect.at(0,0,held?"seed":"r0"))));
+        if(held){plan.operation(new Produce("writer",List.of(new ActorWorkload.Record(new Fixed(0),"more"))));plan.operation(new PollRecords("reader",1,45000)).expecting(Expect.delivered(List.of(Expect.at(0,1,"more"))));}
         plan.operation(new Checkpoint("established"));
         steps.add(new Step.AwaitWorkloadCheckpoint("established",Step.CheckpointMode.LIVE_CONTROL_LANE));
         steps.add(new Step.AwaitIncrementalFetch(0,Duration.ofSeconds(45)));

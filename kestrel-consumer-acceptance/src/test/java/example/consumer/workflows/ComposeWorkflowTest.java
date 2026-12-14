@@ -69,12 +69,25 @@ class ComposeWorkflowTest {
      * it must return is the fragment's own statement, which the extension carries beside it.
      */
     private static PlannedAction visibleCheck(String prefix, List<Catalogue.ExpectedRecord> expected) {
-        return new PlannedAction(ActionId.named(prefix + "-read"), new ActorWorkload.Readback(ActorWorkload.ReadExtent.of(expected)));
+        var read = fragment(prefix, expected);
+        return new PlannedAction(read.ref().id(), read.action());
     }
 
     private static studio.goodlabs.kafka.kestrel.domain.assertion.Assertion visibleStatement(String prefix, List<Catalogue.ExpectedRecord> expected) {
-        return new studio.goodlabs.kafka.kestrel.domain.scenario.ReadExpectations().readback(ActionRef.of(prefix + "-read"),
-                studio.goodlabs.kafka.kestrel.domain.state.ReadIsolation.READ_UNCOMMITTED, expected).oracle(TOPIC).orElseThrow();
+        return fragment(prefix, expected).plan().assertions(TOPIC).reads().orElseThrow();
+    }
+
+    /** The fragment: the read, named by this use's prefix, with the statement of what it must return attached beside it. */
+    private static Fragment fragment(String prefix, List<Catalogue.ExpectedRecord> expected) {
+        var plan = new studio.goodlabs.kafka.kestrel.domain.scenario.PlanBuilder();
+        var read = plan.operation(prefix + "-read", new ActorWorkload.Readback(ActorWorkload.ReadExtent.of(expected)))
+                .expecting(studio.goodlabs.kafka.kestrel.domain.scenario.Expect.readback(studio.goodlabs.kafka.kestrel.domain.state.ReadIsolation.READ_UNCOMMITTED, expected));
+        return new Fragment(plan, read);
+    }
+
+    private record Fragment(studio.goodlabs.kafka.kestrel.domain.scenario.PlanBuilder plan, studio.goodlabs.kafka.kestrel.domain.scenario.Operation read) {
+        studio.goodlabs.kafka.kestrel.domain.identity.ActionRef ref() { return read.ref(); }
+        ActorWorkload.Action action() { return read.action(); }
     }
 
     private static ExecutionRequest.Hosted<WorkloadObservations> managed(PortableScenario definition, ExecutionTarget target) {
