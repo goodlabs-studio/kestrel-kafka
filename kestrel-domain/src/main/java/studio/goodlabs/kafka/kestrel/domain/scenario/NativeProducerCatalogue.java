@@ -6,7 +6,6 @@ package studio.goodlabs.kafka.kestrel.domain.scenario;
 
 import java.time.Duration;
 import java.util.*;
-import studio.goodlabs.kafka.kestrel.domain.identity.ActionRef;
 import studio.goodlabs.kafka.kestrel.domain.assertion.*;
 import studio.goodlabs.kafka.kestrel.domain.cluster.*;
 import studio.goodlabs.kafka.kestrel.domain.compatibility.KafkaTarget;
@@ -22,11 +21,9 @@ final class NativeProducerCatalogue {
     private static final Fragment.Parameter TOPIC=Fragment.Parameter.string("topic","[A-Za-z][A-Za-z0-9_-]{0,63}",Optional.of("orders"));
     private final String topic,other;
     private final TopicPartition primary,secondary;
-    private final List<Action> actions=new ArrayList<>();
+    private final PlanBuilder plan=new PlanBuilder();
     private final List<Step> steps=new ArrayList<>();
     private final List<Assertion> assertions=new ArrayList<>();
-    private final ActionAnswers answers=new ActionAnswers();
-    private final ReadExpectations reads=new ReadExpectations();
     private NativeProducerCatalogue(String topic) { this.topic=topic; other=topic+"-other"; primary=new TopicPartition(topic,0); secondary=new TopicPartition(other,0); }
     static Catalogue.Entry instantiate(String id,Map<String,String> args) {return new NativeProducerCatalogue(Fragment.binding(List.of(TOPIC),args).apply("${topic}")).build(id);}
     private Catalogue.Entry build(String id) {
@@ -35,12 +32,12 @@ final class NativeProducerCatalogue {
         var writer=id.equals(DELIVERY)?Actor.profiledProducer("writer",new ProducerProfile(4000,2000,2000,1000)):id.equals(TWO_TOPICS)?Actor.idempotentProducer("writer"):Actor.producer("writer",1);
         steps.add(new Step.Mutate(new ClusterMutation.MoveLeader(primary,new BrokerId(0))));
         if(id.equals(TWO_TOPICS)) steps.add(new Step.Mutate(new ClusterMutation.MoveLeader(secondary,new BrokerId(0))));
-        steps.add(new Step.StartWorkload()); actions.add(new Open("writer")); actions.add(new Metadata("writer"));
+        steps.add(new Step.StartWorkload()); plan.operation(new Open("writer")); plan.operation(new Metadata("writer"));
         String description;
         if(id.equals(DELIVERY)) {
             write(topic,"before",10000,0);
             boundary("down",new Step.Mutate(new ClusterMutation.SetBrokerAvailability(new BrokerId(0),BrokerAvailability.UNAVAILABLE)));
-            actions.add(new ProduceAttempt("writer",record("lost"),30000,0));answers.outcome(ActionRef.generated(actions.size()),ActionAnswerOracle.AttemptOutcome.CLIENT_FAILURE,Set.of());
+            plan.operation(new ProduceAttempt("writer",record("lost"),30000,0)).expecting(Expect.outcome(ActionAnswerOracle.AttemptOutcome.CLIENT_FAILURE,Set.of()));
             boundary("restore",new Step.Mutate(new ClusterMutation.SetBrokerAvailability(new BrokerId(0),BrokerAvailability.AVAILABLE)));
             write(topic,"after",10000,60000);
             read(topic,"primary-log",List.of("before","after"));
@@ -69,7 +66,7 @@ final class NativeProducerCatalogue {
             write(topic,"before",20000,0); write(other,"ok-before",20000,0);
             var rule=new RuleId("topic-authorization-denied");
             boundary("deny",offsets("before-denial"),new Step.Inject(new FaultRule(rule,RequestSelector.of(KafkaApiKey.of(0),topic,0,new Occurrence(1,OccurrenceScope.CLUSTER)),RequestPhase.BEFORE_APPLY,new RuleAction.ReturnError(KafkaErrorCode.of(29)))));
-            actions.add(new ProduceAttempt("writer",record("denied"),20000,0,topic));answers.outcome(ActionRef.generated(actions.size()),ActionAnswerOracle.AttemptOutcome.ERROR_CODES,Set.of(29));
+            plan.operation(new ProduceAttempt("writer",record("denied"),20000,0,topic)).expecting(Expect.outcome(ActionAnswerOracle.AttemptOutcome.ERROR_CODES,Set.of(29)));
             steps.add(new Step.AwaitFaultApplied(rule,Duration.ofSeconds(5)));
             write(other,"ok-during",20000,0);
             boundary("restoring",offsets("after-denial"));
@@ -80,20 +77,20 @@ final class NativeProducerCatalogue {
             assertions.add(new PartitionTrafficOracle(KafkaApiKey.of(0),primary,"before-denial","after-denial",1,2,OptionalInt.empty(),true,Set.of(29)));
             description="One native non-idempotent producer receives terminal TOPIC_AUTHORIZATION_FAILED for one topic, while a sibling topic remains writable. At most two Produce requests target the denied partition in the denial window; both complete backend logs and native reads exclude the failed record and show sibling progress and restored access.";
         } else throw new IllegalArgumentException("unknown native producer recipe");
-        actions.add(new Close("writer")); steps.add(new Step.AwaitWorkload());
+        plan.operation(new Close("writer")); steps.add(new Step.AwaitWorkload());
         log("primary-log",primary);
         if(id.equals(TWO_TOPICS)) {log("secondary-log",secondary); contents("primary-log",primary,"a-before","a-after-0","a-after-1","a-after-2"); contents("secondary-log",secondary,"b-before","b-after-0","b-after-1","b-after-2");}
         else if(id.equals(AUTH)) {log("secondary-log",secondary); contents("primary-log",primary,"before","restored"); contents("secondary-log",secondary,"ok-before","ok-during");}
         else contents("primary-log",primary,"before","after");
-        reads.oracle(topic).ifPresent(assertions::add);
-        answers.oracle().ifPresent(assertions::add);
+        var compiled=plan.assertions(topic);compiled.reads().ifPresent(assertions::add);
+        compiled.answers().ifPresent(assertions::add);
         var scenario=new Scenario(id,new ClusterSpecification(2,topics,KafkaTarget.of(3,7)),Set.of(),steps,assertions,Duration.ofMinutes(8));
-        return new Catalogue.Entry(id,"1",description,scenario,List.of(TOPIC),Map.of("topic",topic),topic,"",List.of(description),Optional.of(PlanBuilder.generated(topic,List.of(writer),actions)));
+        return new Catalogue.Entry(id,"1",description,scenario,List.of(TOPIC),Map.of("topic",topic),topic,"",List.of(description),Optional.of(plan.build(topic,List.of(writer))));
     }
     private static ActorWorkload.Record record(String value) {return new ActorWorkload.Record(new Fixed(0),value);}
-    private void write(String target,String value,int timeout,int retry) {actions.add(new ProduceAttempt("writer",record(value),timeout,retry,target));answers.outcome(ActionRef.generated(actions.size()),ActionAnswerOracle.AttemptOutcome.SUCCESS,Set.of());}
-    private void read(String target,String witness,List<String> values) {actions.add(new ReadValuesWindow(0,ReadIsolation.READ_UNCOMMITTED,30000,witness,target));reads.agreesWithLog(ActionRef.generated(actions.size()),ReadIsolation.READ_UNCOMMITTED,target,0,witness);}
-    private void boundary(String name,Step... work) {actions.add(new Checkpoint(name));steps.add(new Step.AwaitWorkloadCheckpoint(name));steps.addAll(List.of(work));steps.add(new Step.ResumeWorkload(name));}
+    private void write(String target,String value,int timeout,int retry) {plan.operation(new ProduceAttempt("writer",record(value),timeout,retry,target)).expecting(Expect.outcome(ActionAnswerOracle.AttemptOutcome.SUCCESS,Set.of()));}
+    private void read(String target,String witness,List<String> values) {plan.operation(new ReadValuesWindow(0,ReadIsolation.READ_UNCOMMITTED,30000,witness,target)).expecting(Expect.agreesWithLog(ReadIsolation.READ_UNCOMMITTED,target,0,witness));}
+    private void boundary(String name,Step... work) {plan.operation(new Checkpoint(name));steps.add(new Step.AwaitWorkloadCheckpoint(name));steps.addAll(List.of(work));steps.add(new Step.ResumeWorkload(name));}
     private Step.Witness topology(String name) {return new Step.Witness(name,new StateRequest(new StateQuery.Topology(Set.of(topic),Set.of()),ConsistencyGuarantee.AT_LEAST_FRONTIER),Step.WitnessTiming.WHEN_REACHED);}
     private Step.Witness offsets(String name) {return new Step.Witness(name,new StateRequest(new StateQuery.PartitionOffsets(Set.of(primary)),ConsistencyGuarantee.AT_LEAST_FRONTIER),Step.WitnessTiming.WHEN_REACHED);}
     private void log(String name,TopicPartition partition) {steps.add(new Step.Witness(name,new StateRequest(new StateQuery.LogRead(partition,32,ReadIsolation.READ_UNCOMMITTED),ConsistencyGuarantee.UNORDERED),Step.WitnessTiming.WHEN_REACHED));}
