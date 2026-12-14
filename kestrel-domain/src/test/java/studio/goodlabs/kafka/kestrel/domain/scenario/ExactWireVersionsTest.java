@@ -30,7 +30,7 @@ class ExactWireVersionsTest {
         all.add(new ActorWorkload.WireConnect("w", 0, 20_000));
         all.addAll(List.of(actions));
         all.add(new ActorWorkload.Close("w"));
-        return PlanBuilder.legacy("orders", List.of(ActorWorkload.Actor.wire("w")), all);
+        return PlanBuilder.generated("orders", List.of(ActorWorkload.Actor.wire("w")), all);
     }
 
     private static ApiVersions exactly(KafkaApiKey api, int version) { return new ApiVersions(api, ApiVersionRange.exactly(version)); }

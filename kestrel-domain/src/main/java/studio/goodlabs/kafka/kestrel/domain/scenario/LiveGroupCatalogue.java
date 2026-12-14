@@ -42,11 +42,11 @@ final class LiveGroupCatalogue {
         for(int api:List.of(8,9,10,11,12,13,14)) expectations.add(new GroupTrafficOracle.Expected(api,api==12?1:0,api==10?0:Integer.MAX_VALUE,Set.of(8,11,12,14).contains(api)?"before":"",Set.of()));
         // the member consumes the first value exactly, and the second among others (positions 5 and 8 of the plan)
         var assertions=List.<Assertion>of(new FaultAppliedAssertion(rule,1),new GroupTrafficOracle(group,"before","after",expectations,List.of(),false),
-                new ActionAnswers().valuesExactly(ActionRef.legacy(5),List.of("before")).valuesIncluding(ActionRef.legacy(8),List.of("after")).oracle().orElseThrow());
+                new ActionAnswers().valuesExactly(ActionRef.generated(5),List.of("before")).valuesIncluding(ActionRef.generated(8),List.of("after")).oracle().orElseThrow());
         String description="An established native consumer receives one scoped Heartbeat membership error "+error+", then consumes the next record within 60 seconds without group coordinator rediscovery or rerouting; replays are permitted."
                 +(timed?" Revision 2 states the member's session timeout (10 s) and heartbeat interval (3 s) so that the rejoin after the error does not wait for the client's 45 s default session timeout; the injected error, the recovery and every traffic bound of revision 1 are unchanged.":"");
         var scenario=new Scenario(id,new ClusterSpecification(2,List.of(new TopicSpec(topic,1)),KafkaTarget.of(3,7)),Set.of(),steps,assertions,Duration.ofMinutes(4));
-        return new Catalogue.Entry(id,revision,description,scenario,params,bound,topic,group,List.of(description),Optional.of(PlanBuilder.legacy(topic,List.of(Actor.producer("writer",1),timed?Actor.timedConsumer("member",group,MEMBER_SESSION_MILLIS,MEMBER_HEARTBEAT_MILLIS):Actor.consumer("member",group,false)),actions)));
+        return new Catalogue.Entry(id,revision,description,scenario,params,bound,topic,group,List.of(description),Optional.of(PlanBuilder.generated(topic,List.of(Actor.producer("writer",1),timed?Actor.timedConsumer("member",group,MEMBER_SESSION_MILLIS,MEMBER_HEARTBEAT_MILLIS):Actor.consumer("member",group,false)),actions)));
     }
     private static Step.Witness topology(String topic,String group,String name) {return new Step.Witness(name,new StateRequest(new StateQuery.Topology(Set.of(topic),Set.of(group)),ConsistencyGuarantee.AT_LEAST_FRONTIER),Step.WitnessTiming.WHEN_REACHED);}
 }

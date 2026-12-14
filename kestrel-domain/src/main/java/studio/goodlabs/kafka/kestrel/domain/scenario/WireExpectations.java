@@ -76,10 +76,10 @@ public final class WireExpectations {
     }
 
     /** The exact Produce response error of the action at the 1-based position {@code ordinal} of a legacy-numbered plan. */
-    public static ActorWireOracle produceAt(int ordinal, int code) { return only(ActionRef.legacy(ordinal), Kind.PRODUCE, code); }
+    public static ActorWireOracle produceAt(int ordinal, int code) { return only(ActionRef.generated(ordinal), Kind.PRODUCE, code); }
 
     /** The exact error of the partition read at the 1-based position {@code ordinal} of a legacy-numbered plan. */
-    public static ActorWireOracle partitionReadAt(int ordinal, int code) { return only(ActionRef.legacy(ordinal), Kind.PARTITION_READ, code); }
+    public static ActorWireOracle partitionReadAt(int ordinal, int code) { return only(ActionRef.generated(ordinal), Kind.PARTITION_READ, code); }
 
     /** {@code others}, then the statement of the collected expectations, for a definition that lists its assertions at once. */
     public List<studio.goodlabs.kafka.kestrel.domain.assertion.Assertion> with(studio.goodlabs.kafka.kestrel.domain.assertion.Assertion... others) {

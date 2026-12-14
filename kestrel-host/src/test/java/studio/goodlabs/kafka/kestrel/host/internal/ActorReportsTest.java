@@ -18,7 +18,7 @@ class ActorReportsTest {
         var a=ActorObservation.newBuilder().setActor("writer").addTransactionResolutions(resolved).build();var b=ActorObservation.newBuilder().setActor("replacement").addTransactionRecoveries(recovered).build();var report=ActorCompletionReport.newBuilder().addActors(a).addActors(b).build();
         assertDoesNotThrow(()->TransactionResolutionReports.validate(w,report));
         var projected=TransactionResolutionReports.domain(report).orElseThrow();
-        assertEquals(studio.goodlabs.kafka.kestrel.domain.identity.ActionId.legacy(1),projected.recoveries().get(0).prior());
+        assertEquals(studio.goodlabs.kafka.kestrel.domain.identity.ActionId.generated(1),projected.recoveries().get(0).prior());
         assertTrue(projected.recoveries().get(0).skipped());
         assertThrows(RuntimeException.class,()->TransactionResolutionReports.validate(w,report.toBuilder().setActors(0,a.toBuilder().clearTransactionResolutions()).build()));
         assertThrows(RuntimeException.class,()->TransactionResolutionReports.validate(w,report.toBuilder().setActors(0,a.toBuilder().setTransactionResolutions(0,resolved.toBuilder().clearCommitted())).build()));
@@ -132,7 +132,7 @@ class ActorReportsTest {
         assertThrows(RuntimeException.class,()->BatchOffsetReports.validate(w,obs.toBuilder().setBatchOffsets(0,result.toBuilder().setGroups(1,b.toBuilder().clearErrorCode())).build()));
         assertThrows(RuntimeException.class,()->BatchOffsetReports.validate(w,obs.toBuilder().setActor("wrong").build()));
         var domain=BatchOffsetReports.domain(ActorCompletionReport.newBuilder().addActors(obs).build()).orElseThrow();
-        assertEquals(10L,domain.receipt("reader",studio.goodlabs.kafka.kestrel.domain.identity.ActionRef.legacy(1)).groups().get(0).offset().orElseThrow());
+        assertEquals(10L,domain.receipt("reader",studio.goodlabs.kafka.kestrel.domain.identity.ActionRef.generated(1)).groups().get(0).offset().orElseThrow());
     }
 
     @Test void coordinatorReceiptsRequireExplicitKeysAndActualBoundRoute() {
@@ -279,7 +279,7 @@ class ActorReportsTest {
         assertDoesNotThrow(()->ActorReports.report(w,report));
         assertThrows(RuntimeException.class,()->ActorReports.report(w,report.toBuilder().setActors(0,report.getActors(0).toBuilder().clearProduceAttempts()).build()));
         var retained=ProducerOutcomeReports.domain(report).orElseThrow().receipts().get(0);
-        assertEquals(new studio.goodlabs.kafka.kestrel.domain.assertion.ProducerOutcomeReport.Attempt("writer",ActionId.legacy(1),"orders",0,true,"",java.util.OptionalInt.empty(),false),retained);
+        assertEquals(new studio.goodlabs.kafka.kestrel.domain.assertion.ProducerOutcomeReport.Attempt("writer",ActionId.generated(1),"orders",0,true,"",java.util.OptionalInt.empty(),false),retained);
     }
 
     @Test void commitAttemptRequiresAnAttributedNativeResultBeforeDeadline() {

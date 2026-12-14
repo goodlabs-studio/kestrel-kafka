@@ -26,8 +26,8 @@ import studio.goodlabs.kafka.kestrel.domain.kafka.TopicPartition;
  * failure (an honest observation of the wrong thing), an absent receipt is missing evidence and never a pass.
  */
 class ActionAnswerOracleTest {
-    private static final ActionRef A = ActionRef.legacy(1);
-    private static final ActionId ID = ActionId.legacy(1);
+    private static final ActionRef A = ActionRef.generated(1);
+    private static final ActionId ID = ActionId.generated(1);
 
     private static Evidence with(WorkloadObservations report) { return new Evidence(List.of(), Map.of(), Optional.of(report)); }
 
@@ -73,14 +73,14 @@ class ActionAnswerOracleTest {
         var answer = new ActionAnswerOracle.AllAcknowledged(A);
         assertTrue(passes(answer, new ControlLaneReport(List.of(new ControlLaneReport.Acknowledged(ID, "w", List.of(new ControlLaneReport.Ack(0, 1, "v", "")))))));
         assertFalse(passes(answer, new ControlLaneReport(List.of(new ControlLaneReport.Acknowledged(ID, "w", List.of(new ControlLaneReport.Ack(0, -1, "v", "TimeoutException")))))), "a failed callback is judged, not admitted as an acknowledgment");
-        assertThrows(AssertionEvidenceException.class, () -> passes(answer, new ControlLaneReport(List.of(new ControlLaneReport.Quiet(ActionId.legacy(2), "w", 1, 0)))), "a missing receipt is missing evidence");
+        assertThrows(AssertionEvidenceException.class, () -> passes(answer, new ControlLaneReport(List.of(new ControlLaneReport.Quiet(ActionId.generated(2), "w", 1, 0)))), "a missing receipt is missing evidence");
     }
 
     @Test void aQuietIntervalMustHaveSeenNoCompletion() {
         var answer = new ActionAnswerOracle.NoCompletion(A);
         assertTrue(passes(answer, new ControlLaneReport(List.of(new ControlLaneReport.Quiet(ID, "w", 100_000_000, 0)))));
         assertFalse(passes(answer, new ControlLaneReport(List.of(new ControlLaneReport.Quiet(ID, "w", 100_000_000, 1)))));
-        assertThrows(AssertionEvidenceException.class, () -> passes(answer, new ControlLaneReport(List.of(new ControlLaneReport.Quiet(ActionId.legacy(2), "w", 1, 0)))));
+        assertThrows(AssertionEvidenceException.class, () -> passes(answer, new ControlLaneReport(List.of(new ControlLaneReport.Quiet(ActionId.generated(2), "w", 1, 0)))));
     }
 
     @Test void aStagedOffsetMustHaveBeenAnsweredWithoutError() {
@@ -145,7 +145,7 @@ class ActionAnswerOracleTest {
 
     @Test void anAnswerWhoseReceiptWasNeverReportedIsMissingEvidenceNeverAPass() {
         var oracle = new ActionAnswerOracle(List.of(new ActionAnswerOracle.ListOffset(A, 5)));
-        var other = new NativeConsumerReport(List.of(new NativeConsumerReport.ListOffset("r", ActionId.legacy(2), 0, 5)));
+        var other = new NativeConsumerReport(List.of(new NativeConsumerReport.ListOffset("r", ActionId.generated(2), 0, 5)));
         assertThrows(AssertionEvidenceException.class, () -> oracle.evaluate(with(other)));
         assertThrows(AssertionEvidenceException.class, () -> oracle.evaluate(new Evidence(List.of(), Map.of(), Optional.empty())));
     }
@@ -291,7 +291,7 @@ class ActionAnswerOracleTest {
     }
 
     @Test void theRevocationCallbacksOfAMemberAreJudgedWithTheBindingsOfThePlan() {
-        var binding = new ControlLaneReport.PartitionBinding(ActionId.legacy(2), "m", "moved", List.of(1));
+        var binding = new ControlLaneReport.PartitionBinding(ActionId.generated(2), "m", "moved", List.of(1));
         var revoked = new ControlLaneReport.Revocations(ID, "m", List.of(List.of(1)));
         var answer = new ActionAnswerOracle.Revocations(A, List.of(List.of(new ActionAnswerOracle.BoundPartition("moved"))));
         assertTrue(passes(answer, new ControlLaneReport(List.of(revoked, binding))));
@@ -327,7 +327,7 @@ class ActionAnswerOracleTest {
 
     /** A recovery that reprocesses the input is judged by the same statement: the wrong record is a failed claim, a recovery that was skipped consumed nothing and holds. */
     @Test void aRecoveryThatReprocessesMustHaveConsumedTheStatedInput() {
-        var prior = ActionId.legacy(2);
+        var prior = ActionId.generated(2);
         var required = new ActionAnswerOracle.ProcessedInput(A, "to-process");
         java.util.function.Function<java.util.Optional<String>, Boolean> consumed = value -> passes(required, new TransactionResolutionReport(List.of(), List.of(new TransactionResolutionReport.Recovery("next", ID, prior, false, true, value))));
         assertTrue(consumed.apply(java.util.Optional.of("to-process")), "the required record passes");

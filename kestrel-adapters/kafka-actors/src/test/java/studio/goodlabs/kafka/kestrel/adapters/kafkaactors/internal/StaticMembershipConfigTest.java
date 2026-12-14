@@ -24,14 +24,14 @@ import studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload.Open;
 class StaticMembershipConfigTest {
     private static Map<String, Object> configOf(Actor actor) throws Exception {
         var captured = new AtomicReference<Map<String, Object>>();
-        var plan = PlanBuilder.legacy("orders", List.of(actor), List.of(new Open(actor.id()), new Close(actor.id())));
+        var plan = PlanBuilder.generated("orders", List.of(actor), List.of(new Open(actor.id()), new Close(actor.id())));
         var session = new KafkaActorSession(plan, new BootstrapEndpoints(List.of("127.0.0.1:1")), (id, topic, config) -> {
             captured.set(Map.copyOf(config));
             return new GroupMember(id, topic, new FakeMemberConsumer(id, new ArrayList<>()), 4096);
         });
         try {
-            session.execute(ActionId.legacy(1), new Open(actor.id()));
-            session.execute(ActionId.legacy(2), new Close(actor.id()));
+            session.execute(ActionId.generated(1), new Open(actor.id()));
+            session.execute(ActionId.generated(2), new Close(actor.id()));
         } finally {
             session.close();
         }

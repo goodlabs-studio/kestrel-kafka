@@ -26,19 +26,19 @@ final class AdminCatalogue {
         steps.add(new Step.StartWorkload());
         if(id.equals(CREATE)) {
             actions=List.of(new Open("admin"),new CreateTopics("admin",List.of(new TopicCreation(topic,1),new TopicCreation(topic+"-fresh",1)),false,60000),new Close("admin"));
-            answers.topics(ActionRef.legacy(2),ActionAnswers.verdict(topic,36),ActionAnswers.verdict(topic+"-fresh",0));
+            answers.topics(ActionRef.generated(2),ActionAnswers.verdict(topic,36),ActionAnswers.verdict(topic+"-fresh",0));
             description="One native CreateTopics call returns TOPIC_ALREADY_EXISTS for an existing topic and success for a fresh topic, with distinct per-resource verdicts.";
             assertions.add(new RequestObservedAssertion(Optional.of(KafkaApiKey.of(19)),1));
         } else if(id.equals(DELETE)) {
             actions=List.of(new Open("admin"),new TopicAdmin("admin",TopicAdminKind.DELETE,List.of(new TopicAdminResource(topic,0,"",""),new TopicAdminResource(topic+"-missing",0,"","")),20000),new Close("admin"));
-            answers.topics(ActionRef.legacy(2),ActionAnswers.verdict(topic,0),ActionAnswers.verdict(topic+"-missing",3));
+            answers.topics(ActionRef.generated(2),ActionAnswers.verdict(topic,0),ActionAnswers.verdict(topic+"-missing",3));
             description="One native DeleteTopics call returns distinct success and UNKNOWN_TOPIC_OR_PARTITION outcomes; the independent backend confirms deletion.";
             steps.add(new Step.AwaitWorkload()); steps.add(layout("deleted",topic));
             assertions.add(new StateInvariantOracle("topic deleted",List.of(new StateInvariant.TopicLayout("deleted",topic,OptionalInt.empty()))));
             assertions.add(new RequestObservedAssertion(Optional.of(KafkaApiKey.of(20)),1));
         } else if(id.equals(EXPAND)) {
             actions=List.of(new Open("admin"),new TopicAdmin("admin",TopicAdminKind.EXPAND,List.of(new TopicAdminResource(topic,3,"","")),60000),new Checkpoint("expanded"),new TopicAdmin("admin",TopicAdminKind.SET_CONFIG,List.of(new TopicAdminResource(topic,0,"retention.ms","123456")),60000),new Close("admin"));
-            answers.topics(ActionRef.legacy(2),ActionAnswers.verdict(topic,0));answers.topics(ActionRef.legacy(4),ActionAnswers.verdict(topic,0));
+            answers.topics(ActionRef.generated(2),ActionAnswers.verdict(topic,0));answers.topics(ActionRef.generated(4),ActionAnswers.verdict(topic,0));
             description="CreatePartitions expands to three partitions, independently witnessed before IncrementalAlterConfigs succeeds on the same native client.";
             steps.add(new Step.AwaitWorkloadCheckpoint("expanded")); steps.add(layout("expanded",topic)); steps.add(new Step.ResumeWorkload("expanded"));
             assertions.add(new StateInvariantOracle("expanded before alter",List.of(new StateInvariant.TopicLayout("expanded",topic,OptionalInt.of(3)))));
@@ -47,7 +47,7 @@ final class AdminCatalogue {
         if(!id.equals(DELETE)) steps.add(new Step.AwaitWorkload());
         answers.oracle().ifPresent(assertions::add);
         var scenario=new Scenario(id,new ClusterSpecification(2,List.of(new TopicSpec(topic,1)),KafkaTarget.of(3,7)),Set.of(),steps,assertions,Duration.ofMinutes(3));
-        return new Catalogue.Entry(id,"1",description,scenario,List.of(TOPIC),Map.of("topic",topic),topic,"",List.of(description),Optional.of(PlanBuilder.legacy(topic,List.of(Actor.wire("admin")),actions)));
+        return new Catalogue.Entry(id,"1",description,scenario,List.of(TOPIC),Map.of("topic",topic),topic,"",List.of(description),Optional.of(PlanBuilder.generated(topic,List.of(Actor.wire("admin")),actions)));
     }
     private static Step.Witness layout(String name,String topic) { return new Step.Witness(name,new StateRequest(new StateQuery.Topology(Set.of(topic),Set.of()),ConsistencyGuarantee.AT_LEAST_FRONTIER),Step.WitnessTiming.WHEN_REACHED); }
 }

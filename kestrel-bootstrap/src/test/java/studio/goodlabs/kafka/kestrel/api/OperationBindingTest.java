@@ -81,12 +81,12 @@ class OperationBindingTest {
                 new ActorWorkload.Checkpoint("cut"),
                 new ActorWorkload.Readback(ReadIsolation.READ_UNCOMMITTED, List.of(new ActorWorkload.ReadExtent(0, 1))),
                 new ActorWorkload.Close("writer")));
-        var plan = PlanBuilder.legacy("plain", List.of(ActorWorkload.Actor.producer("writer", 1)), actions, interventions);
+        var plan = PlanBuilder.generated("plain", List.of(ActorWorkload.Actor.producer("writer", 1)), actions, interventions);
         var steps = List.<Step>of(new Step.StartWorkload(), new Step.AwaitWorkloadCheckpoint("cut"), new Step.ResumeWorkload("cut"), new Step.AwaitWorkload());
         var scenario = new Scenario("operation-binding", spec, Set.of(), steps, List.of(new studio.goodlabs.kafka.kestrel.domain.scenario.ReadExpectations()
-                        .readback(studio.goodlabs.kafka.kestrel.domain.identity.ActionRef.legacy(4 + between.size()), ReadIsolation.READ_UNCOMMITTED, List.of(new Catalogue.ExpectedRecord(0, 0, null, "v"))).oracle("plain").orElseThrow(),
+                        .readback(studio.goodlabs.kafka.kestrel.domain.identity.ActionRef.generated(4 + between.size()), ReadIsolation.READ_UNCOMMITTED, List.of(new Catalogue.ExpectedRecord(0, 0, null, "v"))).oracle("plain").orElseThrow(),
                 new studio.goodlabs.kafka.kestrel.domain.assertion.ClientOperationOracle(List.of(new studio.goodlabs.kafka.kestrel.domain.assertion.ClientOperationOracle.Expected(
-                        studio.goodlabs.kafka.kestrel.domain.identity.ActionRef.legacy(2), sendOutcome)))), deadline);
+                        studio.goodlabs.kafka.kestrel.domain.identity.ActionRef.generated(2), sendOutcome)))), deadline);
         return new PortableScenario(scenario, new WorkloadContract.ActorPlan(plan));
     }
 
@@ -281,7 +281,7 @@ class OperationBindingTest {
     @Test void aReceiptAttributedToAnotherActionIsInadmissibleAndTheRunInvalid() throws Exception {
         withKestrel((kestrel, backend, target) -> {
             var binding = new Script();
-            binding.readAs = ActionId.legacy(99);
+            binding.readAs = ActionId.generated(99);
             var outcome = run(kestrel, target, definition(), binding);
             assertInstanceOf(ScenarioOutcome.Invalid.class, outcome);
             assertTrue(((ScenarioOutcome.Invalid) outcome).detail().contains("receipt"), outcome.toString());

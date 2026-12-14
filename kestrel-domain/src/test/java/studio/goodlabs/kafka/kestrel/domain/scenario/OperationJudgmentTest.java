@@ -181,22 +181,22 @@ class OperationJudgmentTest {
         var actor = "w";
         var actions = new java.util.LinkedHashMap<studio.goodlabs.kafka.kestrel.domain.identity.ActionId, ActorWorkload.Action>();
         var lookup = new ActorWorkload.LookupCoordinator(actor, studio.goodlabs.kafka.kestrel.domain.kafka.CoordinatorKind.GROUP, 3, List.of("g"), false, 1000);
-        actions.put(studio.goodlabs.kafka.kestrel.domain.identity.ActionId.legacy(1), lookup);
+        actions.put(studio.goodlabs.kafka.kestrel.domain.identity.ActionId.generated(1), lookup);
         assertThrows(IllegalArgumentException.class, () -> ActorReceiptFamilies.coordinator(actions, List.of(), List.of()), "a coordinator lookup with no receipt");
         var offsets = new java.util.LinkedHashMap<studio.goodlabs.kafka.kestrel.domain.identity.ActionId, ActorWorkload.Action>();
-        offsets.put(studio.goodlabs.kafka.kestrel.domain.identity.ActionId.legacy(1), new ActorWorkload.PartitionedOffsetFetch(actor, List.of(0), 1000));
+        offsets.put(studio.goodlabs.kafka.kestrel.domain.identity.ActionId.generated(1), new ActorWorkload.PartitionedOffsetFetch(actor, List.of(0), 1000));
         assertThrows(IllegalArgumentException.class, () -> ActorReceiptFamilies.partitionedOffsets(offsets, List.of()), "a partitioned offset request with no receipt");
         var batch = new java.util.LinkedHashMap<studio.goodlabs.kafka.kestrel.domain.identity.ActionId, ActorWorkload.Action>();
-        batch.put(studio.goodlabs.kafka.kestrel.domain.identity.ActionId.legacy(1), new ActorWorkload.BatchOffsetFetch(actor, 0, List.of("g"), 1000));
+        batch.put(studio.goodlabs.kafka.kestrel.domain.identity.ActionId.generated(1), new ActorWorkload.BatchOffsetFetch(actor, 0, List.of("g"), 1000));
         assertThrows(IllegalArgumentException.class, () -> ActorReceiptFamilies.batchOffsets(batch, List.of()), "a batched offset fetch with no receipt");
         var sends = new java.util.LinkedHashMap<studio.goodlabs.kafka.kestrel.domain.identity.ActionId, ActorWorkload.Action>();
-        sends.put(studio.goodlabs.kafka.kestrel.domain.identity.ActionId.legacy(1), new ActorWorkload.Produce(actor, List.of(new ActorWorkload.Record(new ActorWorkload.Fixed(0), "v"))));
+        sends.put(studio.goodlabs.kafka.kestrel.domain.identity.ActionId.generated(1), new ActorWorkload.Produce(actor, List.of(new ActorWorkload.Record(new ActorWorkload.Fixed(0), "v"))));
         assertThrows(IllegalArgumentException.class, () -> ClientOperationAdmission.validate("t", sends, List.of(), List.of()), "a send with no receipt");
         var protocol = new java.util.LinkedHashMap<studio.goodlabs.kafka.kestrel.domain.identity.ActionId, ActorWorkload.Action>();
-        protocol.put(studio.goodlabs.kafka.kestrel.domain.identity.ActionId.legacy(1), new ActorWorkload.WireMetadata(actor, "t", 12, 1000));
+        protocol.put(studio.goodlabs.kafka.kestrel.domain.identity.ActionId.generated(1), new ActorWorkload.WireMetadata(actor, "t", 12, 1000));
         assertThrows(IllegalArgumentException.class, () -> ProtocolExchangeAdmission.validate(protocol, Optional.empty()), "an exact Metadata request with no receipt");
         var attempt = new java.util.LinkedHashMap<studio.goodlabs.kafka.kestrel.domain.identity.ActionId, ActorWorkload.Action>();
-        attempt.put(studio.goodlabs.kafka.kestrel.domain.identity.ActionId.legacy(1), new ActorWorkload.ProduceAttempt(actor, new ActorWorkload.Record(new ActorWorkload.Fixed(0), "v"), 1000, 0));
+        attempt.put(studio.goodlabs.kafka.kestrel.domain.identity.ActionId.generated(1), new ActorWorkload.ProduceAttempt(actor, new ActorWorkload.Record(new ActorWorkload.Fixed(0), "v"), 1000, 0));
         assertThrows(IllegalArgumentException.class, () -> ProducerOutcomeAdmission.validate("t", attempt, Optional.empty(), List.of()), "a Produce attempt with no receipt");
     }
 

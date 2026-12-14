@@ -50,7 +50,7 @@ class TopicAddressingBindingTest {
 
     private static PortableScenario definition() {
         var spec = new ClusterSpecification(1, List.of(new TopicSpec("plain", 1), new TopicSpec("audit", 2)), KafkaTarget.of(4, 1));
-        var plan = PlanBuilder.legacy("plain", List.of(ActorWorkload.Actor.producer("writer", 1)), List.of(
+        var plan = PlanBuilder.generated("plain", List.of(ActorWorkload.Actor.producer("writer", 1)), List.of(
                 new ActorWorkload.Open("writer"),
                 new ActorWorkload.Produce("writer", List.of(new ActorWorkload.Record(new ActorWorkload.Fixed(0), "v")), 0, TopicRef.primary()),
                 new ActorWorkload.Produce("writer", List.of(new ActorWorkload.Record(new ActorWorkload.Fixed(1), "a")), 0, TopicRef.named("audit")),
@@ -58,7 +58,7 @@ class TopicAddressingBindingTest {
                 new ActorWorkload.Close("writer")));
         var steps = List.<Step>of(new Step.StartWorkload(), new Step.AwaitWorkload());
         var scenario = new Scenario("multi-topic-binding", spec, Set.of(), steps,
-                List.of(new studio.goodlabs.kafka.kestrel.domain.scenario.ReadExpectations().readback(studio.goodlabs.kafka.kestrel.domain.identity.ActionRef.legacy(4), ReadIsolation.READ_UNCOMMITTED, List.of(new Catalogue.ExpectedRecord(0, 0, null, "v"))).oracle("plain").orElseThrow(), ClientOperationAdmission.oracle(plan).orElseThrow()), Duration.ofSeconds(20));
+                List.of(new studio.goodlabs.kafka.kestrel.domain.scenario.ReadExpectations().readback(studio.goodlabs.kafka.kestrel.domain.identity.ActionRef.generated(4), ReadIsolation.READ_UNCOMMITTED, List.of(new Catalogue.ExpectedRecord(0, 0, null, "v"))).oracle("plain").orElseThrow(), ClientOperationAdmission.oracle(plan).orElseThrow()), Duration.ofSeconds(20));
         return new PortableScenario(scenario, new WorkloadContract.ActorPlan(plan));
     }
 

@@ -207,7 +207,7 @@ func TestWorkflowCompose_anInsertionAtADeclaredSlotKeepsEveryReferenceValid(t *t
 			grown++
 		}
 	}
-	// A frozen legacy action keeps its literal id, and the assertions that name one are in the id form as well.
+	// An action with a generated id keeps its literal id, and the assertions that name one are in the id form as well.
 	if grown != 1 {
 		t.Fatalf("one plan-derived read obligation: %d", grown)
 	}
@@ -315,7 +315,7 @@ func TestWorkflowCompose_aNonNeutralOrEffectfulChangeIsADerivedDefinitionWithLin
 	}
 }
 
-func TestWorkflowCompose_aFrozenLegacyCompositeRoundTripsInIdForm(t *testing.T) {
+func TestWorkflowCompose_aGeneratedIdCompositeRoundTripsInIdForm(t *testing.T) {
 	f := newFixture(t)
 	features := f.hostFeatures(t)
 	base := f.workflowBase(t, features)

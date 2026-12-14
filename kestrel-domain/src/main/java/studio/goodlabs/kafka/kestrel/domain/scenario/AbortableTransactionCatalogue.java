@@ -29,7 +29,7 @@ final class AbortableTransactionCatalogue {
         var actions=new ArrayList<Action>(); var steps=new ArrayList<Step>(); var assertions=new ArrayList<Assertion>(); var answers=new ActionAnswers(); var reads=new ReadExpectations();
         steps.add(new Step.Mutate(new ClusterMutation.MoveLeader(p,new BrokerId(0))));
         steps.add(new Step.StartWorkload());
-        actions.add(new FinalizedFeature("transaction.version",20000));answers.featureLevel(ActionRef.legacy(actions.size()),2);
+        actions.add(new FinalizedFeature("transaction.version",20000));answers.featureLevel(ActionRef.generated(actions.size()),2);
         actions.add(new Open("writer")); actions.add(new BeginTransaction("writer"));
         actions.add(write("warm")); actions.add(new EndTransaction("writer",true,60000,0));
         var selector=produce?RequestSelector.of(api,topic,0,new Occurrence(1,OccurrenceScope.CLUSTER)):
@@ -37,16 +37,16 @@ final class AbortableTransactionCatalogue {
         at(actions,steps,"routing-before",offset("before",p),topology("leader-before",topic),
                 new Step.Inject(new FaultRule(rule,selector,RequestPhase.BEFORE_APPLY,new RuleAction.ReturnError(KafkaErrorCode.of(120)))));
         actions.add(new BeginTransaction("writer"));
-        if(produce) { actions.add(new ProduceAttempt("writer",new ActorWorkload.Record(new Fixed(0),"doomed"),45000,0,topic));answers.outcome(ActionRef.legacy(actions.size()),ActionAnswerOracle.AttemptOutcome.ERROR_CODES,Set.of(120)); }
-        else { actions.add(write("doomed")); actions.add(new CommitAttempt("writer",60000));answers.commitRefused(ActionRef.legacy(actions.size()),120); }
+        if(produce) { actions.add(new ProduceAttempt("writer",new ActorWorkload.Record(new Fixed(0),"doomed"),45000,0,topic));answers.outcome(ActionRef.generated(actions.size()),ActionAnswerOracle.AttemptOutcome.ERROR_CODES,Set.of(120)); }
+        else { actions.add(write("doomed")); actions.add(new CommitAttempt("writer",60000));answers.commitRefused(ActionRef.generated(actions.size()),120); }
         steps.add(new Step.AwaitFaultApplied(rule,Duration.ofSeconds(10)));
         at(actions,steps,"refused",offset("refused",p));
         actions.add(new EndTransaction("writer",false,60000,0));
         at(actions,steps,"aborted",log("aborted-log",p));
-        actions.add(new ReadValuesWindow(0,READ_COMMITTED,4000));reads.window(ActionRef.legacy(actions.size()),READ_COMMITTED,"",0,List.of("warm"));
+        actions.add(new ReadValuesWindow(0,READ_COMMITTED,4000));reads.window(ActionRef.generated(actions.size()),READ_COMMITTED,"",0,List.of("warm"));
         actions.add(new BeginTransaction("writer")); actions.add(write("next")); actions.add(new EndTransaction("writer",true,60000,0));
         at(actions,steps,"routing-after",offset("recovered",p),topology("leader-after",topic),log("committed-log",p));
-        actions.add(new ReadValuesWindow(0,READ_COMMITTED,20000));reads.window(ActionRef.legacy(actions.size()),READ_COMMITTED,"",0,List.of("warm","next"));
+        actions.add(new ReadValuesWindow(0,READ_COMMITTED,20000));reads.window(ActionRef.generated(actions.size()),READ_COMMITTED,"",0,List.of("warm","next"));
         actions.add(new Close("writer")); steps.add(new Step.AwaitWorkload());
         assertions.add(new FaultAppliedAssertion(rule,1));
         assertions.add(new TransactionRequestOracle(api,txn,produce?Optional.empty():Optional.of(true),"before",1,Integer.MAX_VALUE,Optional.of(rule),1,"refused",OptionalInt.of(120)));
@@ -62,7 +62,7 @@ final class AbortableTransactionCatalogue {
         reads.oracle(topic).ifPresent(assertions::add);
         answers.oracle().ifPresent(assertions::add);
         var scenario=new Scenario(id,new ClusterSpecification(2,List.of(new TopicSpec(topic,1)),KafkaTarget.of(4,1)),Set.of(),steps,assertions,Duration.ofMinutes(2));
-        return new Catalogue.Entry(id,"1",description,scenario,List.of(TOPIC),Map.of("topic",topic),topic,"",List.of(description),Optional.of(PlanBuilder.legacy(topic,List.of(Actor.transactionalProducer("writer",txn)),actions,List.of("routing-before","routing-after"))));
+        return new Catalogue.Entry(id,"1",description,scenario,List.of(TOPIC),Map.of("topic",topic),topic,"",List.of(description),Optional.of(PlanBuilder.generated(topic,List.of(Actor.transactionalProducer("writer",txn)),actions,List.of("routing-before","routing-after"))));
     }
     private static Produce write(String value) {return new Produce("writer",List.of(new ActorWorkload.Record(new Fixed(0),value)),45000);}
     private static void at(List<Action> actions,List<Step> steps,String name,Step... inside) {actions.add(new Checkpoint(name));steps.add(new Step.AwaitWorkloadCheckpoint(name));steps.addAll(List.of(inside));steps.add(new Step.ResumeWorkload(name));}

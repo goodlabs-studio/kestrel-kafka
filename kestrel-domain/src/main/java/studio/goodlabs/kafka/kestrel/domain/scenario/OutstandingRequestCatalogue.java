@@ -37,18 +37,18 @@ final class OutstandingRequestCatalogue {
         at("removed",true,members("removed"));
         String release="removed";
         if(replacement){join("other");at("replacement",true,members("replacement"));release="replacement";}
-        at("release",true,new Step.ReleaseHold(rule));actions.add(new AwaitMemberRequest("old",ActionRef.legacy(held)));
+        at("release",true,new Step.ReleaseHold(rule));actions.add(new AwaitMemberRequest("old",ActionRef.generated(held)));
         at("late",false,members("late"));
-        assertions.add(new HeldMemberResponseOracle(group,rule,"old",ActionRef.legacy(held),api,"other",ActionRef.legacy(leave),"initial","held","removed",release,"late",replacement));
+        assertions.add(new HeldMemberResponseOracle(group,rule,"old",ActionRef.generated(held),api,"other",ActionRef.generated(leave),"initial","held","removed",release,"late",replacement));
         // The late response has actually reached the client. Exercise the stale identity, including the replacement generation.
         int stale=request("old",MemberOperation.HEARTBEAT,"old","old",25,false,20000);
-        at("stale",false,members("stale"));assertions.add(new MemberRequestOracle(group,"old",ActionRef.legacy(stale),12,25,"late","stale","initial",replacement?"initial":"held",""));
+        at("stale",false,members("stale"));assertions.add(new MemberRequestOracle(group,"old",ActionRef.generated(stale),12,25,"late","stale","initial",replacement?"initial":"held",""));
         if(replacement){
-            int atNew=request("old",MemberOperation.HEARTBEAT,"old","other",25,false,20000);at("stale-new",false,members("stale-new"));assertions.add(new MemberRequestOracle(group,"old",ActionRef.legacy(atNew),12,25,"stale","stale-new","initial","replacement",""));
-            int live=request("other",MemberOperation.HEARTBEAT,"other","other",0,false,20000);at("final",false,members("final"));assertions.add(new MemberRequestOracle(group,"other",ActionRef.legacy(live),12,0,"stale-new","final","replacement","replacement",""));
+            int atNew=request("old",MemberOperation.HEARTBEAT,"old","other",25,false,20000);at("stale-new",false,members("stale-new"));assertions.add(new MemberRequestOracle(group,"old",ActionRef.generated(atNew),12,25,"stale","stale-new","initial","replacement",""));
+            int live=request("other",MemberOperation.HEARTBEAT,"other","other",0,false,20000);at("final",false,members("final"));assertions.add(new MemberRequestOracle(group,"other",ActionRef.generated(live),12,0,"stale-new","final","replacement","replacement",""));
             assertions.add(StateFacts.members(group,"stale",1,"replacement",StateInvariant.MembershipRelation.SAME,""));assertions.add(StateFacts.members(group,"stale-new",1,"replacement",StateInvariant.MembershipRelation.SAME,""));assertions.add(StateFacts.members(group,"final",1,"replacement",StateInvariant.MembershipRelation.SAME,""));
         }else{
-            int retry=request("other",MemberOperation.JOIN,"old","",25,false,20000);at("retired",false,members("retired"));assertions.add(new MemberRequestOracle(group,"other",ActionRef.legacy(retry),11,25,"stale","retired","initial","",""));
+            int retry=request("other",MemberOperation.JOIN,"old","",25,false,20000);at("retired",false,members("retired"));assertions.add(new MemberRequestOracle(group,"other",ActionRef.generated(retry),11,25,"stale","retired","initial","",""));
             assertions.add(StateFacts.members(group,"stale",0,"",StateInvariant.MembershipRelation.ANY,""));assertions.add(StateFacts.members(group,"retired",0,"",StateInvariant.MembershipRelation.ANY,""));
             join("other");at("final",false,members("final"));assertions.add(StateFacts.members(group,"final",1,"initial",StateInvariant.MembershipRelation.DISJOINT,""));
         }
@@ -60,15 +60,15 @@ final class OutstandingRequestCatalogue {
         actors.add(Actor.producer("writer",1));steps.add(new Step.StartWorkload());actions.add(new OpenRawProducer("writer"));actions.add(new Produce("writer",List.of(record("prime")),20000));
         var rule=new RuleId("disconnect");at("arm",false,offset("before"),new Step.Inject(new FaultRule(rule,RequestSelector.of(KafkaApiKey.of(0),topic,0,new Occurrence(1,OccurrenceScope.CLUSTER)),RequestPhase.BEFORE_APPLY,new RuleAction.DisconnectConnection())));
         actions.add(new StartRawProduce("writer",0,"A",2000,5000));int ordinal=actions.size();at("disconnect",true,new Step.AwaitFaultApplied(rule,Duration.ofSeconds(30)));
-        actions.add(new AwaitRawProduce("writer",ActionRef.legacy(ordinal),10000));at("completed",false,offset("completed"));
-        actions.add(new Produce("writer",List.of(record("B")),20000));actions.add(new CheckRawConnection("writer",ActionRef.legacy(ordinal)));actions.add(new Close("writer"));at("recovered",false,offset("after"));
+        actions.add(new AwaitRawProduce("writer",ActionRef.generated(ordinal),10000));at("completed",false,offset("completed"));
+        actions.add(new Produce("writer",List.of(record("B")),20000));actions.add(new CheckRawConnection("writer",ActionRef.generated(ordinal)));actions.add(new Close("writer"));at("recovered",false,offset("after"));
         actions.add(new ReadValuesWindow(0,ReadIsolation.READ_UNCOMMITTED,20000,"final-log"));at("log",false,new Step.Witness("final-log",StateRequest.unordered(new StateQuery.LogRead(partition,8,ReadIsolation.READ_UNCOMMITTED)),Step.WitnessTiming.WHEN_REACHED));steps.add(new Step.AwaitWorkload());
-        assertions.add(new RawDisconnectOracle(rule,"writer",ActionRef.legacy(ordinal),partition,"before","completed","after",7,5000));assertions.add(new LogValuesOracle("final-log",partition,List.of("prime","B"),Set.of("A")));
+        assertions.add(new RawDisconnectOracle(rule,"writer",ActionRef.generated(ordinal),partition,"before","completed","after",7,5000));assertions.add(new LogValuesOracle("final-log",partition,List.of("prime","B"),Set.of("A")));
         return entry(RAW,"The primed native producer's outstanding raw Produce completes with REQUEST_TIMED_OUT or a corroborated peer close within five seconds of starting; a successor on a fresh backend connection succeeds, without claiming the ambiguous record's durability.",1,120);
     }
-    private int request(String actor,MemberOperation op,String member,String generation,int error,boolean outstanding,int millis){actions.add(new MemberRequest(actor,op,member,generation,outstanding,millis));answers.memberError(ActionRef.legacy(actions.size()),error);return actions.size();}
-    private void discover(String actor){actions.add(new GroupExchange(actor,GroupOperation.DISCOVER,OptionalLong.empty(),false,20000,"route"));wire.group(ActionRef.legacy(actions.size()),0);}
-    private void join(String actor){for(var op:List.of(GroupOperation.JOIN_PHASE_ONE,GroupOperation.JOIN,GroupOperation.SYNC)){actions.add(new GroupExchange(actor,op,OptionalLong.empty(),false,20000,""));wire.group(ActionRef.legacy(actions.size()),op==GroupOperation.JOIN_PHASE_ONE?79:0);}}
+    private int request(String actor,MemberOperation op,String member,String generation,int error,boolean outstanding,int millis){actions.add(new MemberRequest(actor,op,member,generation,outstanding,millis));answers.memberError(ActionRef.generated(actions.size()),error);return actions.size();}
+    private void discover(String actor){actions.add(new GroupExchange(actor,GroupOperation.DISCOVER,OptionalLong.empty(),false,20000,"route"));wire.group(ActionRef.generated(actions.size()),0);}
+    private void join(String actor){for(var op:List.of(GroupOperation.JOIN_PHASE_ONE,GroupOperation.JOIN,GroupOperation.SYNC)){actions.add(new GroupExchange(actor,op,OptionalLong.empty(),false,20000,""));wire.group(ActionRef.generated(actions.size()),op==GroupOperation.JOIN_PHASE_ONE?79:0);}}
     private static ActorWorkload.Record record(String value){return new ActorWorkload.Record(new Fixed(0),value);}
     private void at(String name,boolean live,Step... body){actions.add(new Checkpoint(name));steps.add(new Step.AwaitWorkloadCheckpoint(name,live?Step.CheckpointMode.LIVE_CONTROL_LANE:Step.CheckpointMode.QUIESCENT));steps.addAll(List.of(body));steps.add(new Step.ResumeWorkload(name));}
     private Step.Witness members(String name){return witness(name,new StateQuery.GroupState(group));}
@@ -76,5 +76,5 @@ final class OutstandingRequestCatalogue {
     private Step.Witness offset(String name){return witness(name,new StateQuery.PartitionOffsets(Set.of(partition)));}
     private Step.Witness witness(String name,StateQuery query){return new Step.Witness(name,new StateRequest(query,ConsistencyGuarantee.AT_LEAST_FRONTIER),Step.WitnessTiming.WHEN_REACHED);}
     private Catalogue.Entry entry(String id,String description,int brokers,int seconds){reads.oracle(topic).ifPresent(assertions::add);
-wire.oracle().ifPresent(assertions::add);answers.oracle().ifPresent(assertions::add);var scenario=new Scenario(id,new ClusterSpecification(brokers,List.of(new TopicSpec(topic,1)),(id.equals(RAW)?KafkaTarget.of(4,1):KafkaTarget.of(3,7))),Set.of(),steps,assertions,Duration.ofSeconds(seconds));return new Catalogue.Entry(id,"1",description,scenario,List.of(TOPIC),Map.of("topic",topic),topic,id.equals(RAW)?"":group,List.of(description),Optional.of(PlanBuilder.legacy(topic,actors,actions)));}
+wire.oracle().ifPresent(assertions::add);answers.oracle().ifPresent(assertions::add);var scenario=new Scenario(id,new ClusterSpecification(brokers,List.of(new TopicSpec(topic,1)),(id.equals(RAW)?KafkaTarget.of(4,1):KafkaTarget.of(3,7))),Set.of(),steps,assertions,Duration.ofSeconds(seconds));return new Catalogue.Entry(id,"1",description,scenario,List.of(TOPIC),Map.of("topic",topic),topic,id.equals(RAW)?"":group,List.of(description),Optional.of(PlanBuilder.generated(topic,actors,actions)));}
 }

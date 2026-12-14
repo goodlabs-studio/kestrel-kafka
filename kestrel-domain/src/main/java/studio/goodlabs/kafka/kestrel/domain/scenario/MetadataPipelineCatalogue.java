@@ -25,12 +25,12 @@ final class MetadataPipelineCatalogue {
         var rule=new RuleId("held-head");s.add(new Step.Inject(new FaultRule(rule,new RequestSelector(KafkaApiKey.of(3),Optional.of(topic),Optional.empty(),new Occurrence(1,OccurrenceScope.CLUSTER)),RequestPhase.BEFORE_APPLY,new RuleAction.HoldRequest())));
         s.add(new Step.StartWorkload());a.add(new Open("stalled"));a.add(new MetadataPipeline("stalled",PipelineMode.SEND,topics,20000));
         mark(a,s,"sent",new Step.AwaitHold(rule));
-        if(fifo){a.add(new MetadataPipeline("stalled",PipelineMode.QUIET,topics,2000));answers.pipelineQuiet(ActionRef.legacy(a.size()));}
+        if(fifo){a.add(new MetadataPipeline("stalled",PipelineMode.QUIET,topics,2000));answers.pipelineQuiet(ActionRef.generated(a.size()));}
         else {a.add(new Open("bystander"));probe(a,answers,"bystander",bystander);a.add(new Close("bystander"));}
         mark(a,s,"release",new Step.ReleaseHold(rule));a.add(new MetadataPipeline("stalled",PipelineMode.DRAIN,topics,fifo?30000:60000));probe(a,answers,"stalled",fifo?topic:bystander);a.add(new Close("stalled"));s.add(new Step.AwaitWorkload());
         String description=fifo?"Five pipelined Metadata requests return in exact FIFO order and content; no byte may arrive during the held head, and the same connection remains usable.":"Thirty-two pipelined Metadata requests drain after a held head is released; a separate client completes its Metadata exchange while the first is held, and the original connection remains usable.";
-        return new Catalogue.Entry(id,"1",description,new Scenario(id,new ClusterSpecification(2,specs,KafkaTarget.of(3,7)),Set.of(),s,List.of(new MetadataPipelineOracle(rule,topic,fifo?Optional.empty():Optional.of(bystander)),answers.oracle().orElseThrow()),Duration.ofMinutes(5)),List.of(TOPIC),Map.of("topic",topic),topic,"",List.of(description),Optional.of(PlanBuilder.legacy(topic,actors,a)));
+        return new Catalogue.Entry(id,"1",description,new Scenario(id,new ClusterSpecification(2,specs,KafkaTarget.of(3,7)),Set.of(),s,List.of(new MetadataPipelineOracle(rule,topic,fifo?Optional.empty():Optional.of(bystander)),answers.oracle().orElseThrow()),Duration.ofMinutes(5)),List.of(TOPIC),Map.of("topic",topic),topic,"",List.of(description),Optional.of(PlanBuilder.generated(topic,actors,a)));
     }
-    private static void probe(List<Action> a,ActionAnswers answers,String actor,String topic){a.add(new WireMetadata(actor,topic,12,20000));answers.metadata(ActionRef.legacy(a.size()),0,List.of(new ActionAnswerOracle.MetadataPartition(0,0,OptionalInt.empty(),List.of(),List.of())),List.of());}
+    private static void probe(List<Action> a,ActionAnswers answers,String actor,String topic){a.add(new WireMetadata(actor,topic,12,20000));answers.metadata(ActionRef.generated(a.size()),0,List.of(new ActionAnswerOracle.MetadataPartition(0,0,OptionalInt.empty(),List.of(),List.of())),List.of());}
     private static void mark(List<Action>a,List<Step>s,String n,Step step){a.add(new Checkpoint(n));s.add(new Step.AwaitWorkloadCheckpoint(n,Step.CheckpointMode.LIVE_CONTROL_LANE));s.add(step);s.add(new Step.ResumeWorkload(n));}
 }

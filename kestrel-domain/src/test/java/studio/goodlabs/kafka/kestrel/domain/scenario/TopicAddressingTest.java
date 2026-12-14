@@ -26,13 +26,13 @@ import studio.goodlabs.kafka.kestrel.domain.identity.TopicRef;
  * (the request), so the receipt of the action is admitted only for the topic the action addressed.
  */
 class TopicAddressingTest {
-    private static final ActionId ORDERS = ActionId.legacy(2), AUDIT = ActionId.legacy(3);
+    private static final ActionId ORDERS = ActionId.generated(2), AUDIT = ActionId.generated(3);
     private static final List<TopicSpec> TOPICS = List.of(new TopicSpec("orders", 1), new TopicSpec("audit", 2));
 
     private static ActorWorkload.Record record(int partition, String value) { return new ActorWorkload.Record(new ActorWorkload.Fixed(partition), value); }
 
     private static ActorWorkload plan(TopicRef second, ActorWorkload.Record... auditRecords) {
-        return PlanBuilder.legacy("orders", List.of(ActorWorkload.Actor.idempotentProducer("p")), List.of(
+        return PlanBuilder.generated("orders", List.of(ActorWorkload.Actor.idempotentProducer("p")), List.of(
                 new ActorWorkload.Open("p"),
                 new ActorWorkload.Produce("p", List.of(record(0, "o-1")), 30_000, TopicRef.primary()),
                 new ActorWorkload.Produce("p", List.of(auditRecords), 30_000, second),
@@ -86,7 +86,7 @@ class TopicAddressingTest {
     }
 
     private static ActorWorkload wirePlan(String routedTo, TopicRef addressed) {
-        return PlanBuilder.legacy("orders", List.of(ActorWorkload.Actor.wire("w")), List.of(
+        return PlanBuilder.generated("orders", List.of(ActorWorkload.Actor.wire("w")), List.of(
                 new ActorWorkload.Open("w"),
                 new ActorWorkload.WireConnect("w", 1, 20_000, routedTo),
                 new ActorWorkload.WireProduce("w", 1, 7, "v", 20_000, addressed),

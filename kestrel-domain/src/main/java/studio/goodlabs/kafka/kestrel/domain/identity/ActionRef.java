@@ -18,8 +18,8 @@ public record ActionRef(ActionId id) {
     /** A reference to a name an author chose. */
     public static ActionRef of(String name) { return new ActionRef(ActionId.named(name)); }
 
-    /** A reference to the frozen legacy id of a plan position (catalogue revisions whose digest must not change). */
-    public static ActionRef legacy(int ordinal) { return new ActionRef(ActionId.legacy(ordinal)); }
+    /** A reference to the id generated for a plan position ({@link ActionId#generated}). */
+    public static ActionRef generated(int ordinal) { return new ActionRef(ActionId.generated(ordinal)); }
 
     @Override public String toString() { return id.value(); }
 }

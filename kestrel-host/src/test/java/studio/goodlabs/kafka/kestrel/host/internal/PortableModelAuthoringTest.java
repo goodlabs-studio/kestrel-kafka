@@ -141,11 +141,11 @@ class PortableModelAuthoringTest {
         assertThat(planInserted.ordinal(inserted.captureNew().id())).as("the capture moved one place").isEqualTo(planPlain.ordinal(plain.captureNew().id()) + 1);
         assertThat(ScenarioValidation.validate(inserted.definition())).isEmpty();
 
-        // Before: a reference was a position. The same edit in the positional form (the frozen legacy ids a catalogue revision keeps)
+        // Before: a reference was a position. The same edit in the positional form (the generated ids a catalogue revision keeps)
         // leaves every reference where it was and every action after the insertion one place later, so the oracle names another action.
         var positional = positionalPlan(false);
         var edited = positionalPlan(true);
-        var staleCapture = ActionRef.legacy(5);
+        var staleCapture = ActionRef.generated(5);
         assertThat(positional.resolve(staleCapture)).as("before the edit, position 5 is the capture the oracle was written for").isInstanceOf(CaptureLeaderEpoch.class);
         assertThat(edited.resolve(staleCapture)).as("after the edit the same position is another action: the reference was silently retargeted")
                 .isNotInstanceOf(CaptureLeaderEpoch.class).isInstanceOf(Open.class);
@@ -162,7 +162,7 @@ class PortableModelAuthoringTest {
         actions.add(new CaptureLeaderEpoch("probe", 0, Optional.empty(), 0, 20_000));
         actions.add(new Close("probe"));
         actions.add(new Close("writer"));
-        return PlanBuilder.legacy(TOPIC, List.of(Actor.producer("writer", 1), Actor.wire("probe")), actions);
+        return PlanBuilder.generated(TOPIC, List.of(Actor.producer("writer", 1), Actor.wire("probe")), actions);
     }
 
     // ---- 2. a reference of the wrong kind is refused ---------------------------------------------------------------------------
@@ -281,9 +281,9 @@ class PortableModelAuthoringTest {
         var close = new Close("w");
 
         // a plan of frozen ids (the catalogue's) states each as the literal "#n", like every other plan
-        var legacy = DefinitionEncoder.authored(openClose(List.of(new PlannedAction(ActionId.legacy(1), open), new PlannedAction(ActionId.legacy(2), close))));
+        var legacy = DefinitionEncoder.authored(openClose(List.of(new PlannedAction(ActionId.generated(1), open), new PlannedAction(ActionId.generated(2), close))));
         assertThat(legacy.getWorkload().getActorPlan().getActionsList()).extracting(RemoteProto.ActorAction::getId).containsExactly("#1", "#2");
-        assertThat(RemoteScenarios.toPlan(legacy, true).definition().actorPlan().orElseThrow().ids()).containsExactly(ActionId.legacy(1), ActionId.legacy(2));
+        assertThat(RemoteScenarios.toPlan(legacy, true).definition().actorPlan().orElseThrow().ids()).containsExactly(ActionId.generated(1), ActionId.generated(2));
 
         // a frozen composite (frozen ids beside a name) is the same form
         var frozen = DefinitionEncoder.authored(openClose(List.of(new PlannedAction(ActionId.parse("#1"), open),
