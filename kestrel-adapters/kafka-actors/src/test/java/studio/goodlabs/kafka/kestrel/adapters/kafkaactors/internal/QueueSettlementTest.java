@@ -74,7 +74,7 @@ class QueueSettlementTest {
 
     @Test void aRefusedRecordIsRecordedAtItsOwnIndexSoALaterRefusalNeverReordersTheReceipt() {
         var settlement = queued();
-        var refused = new Ack("orders", 1, -1, null, "b", "not-attempted: org.apache.kafka.common.errors.TimeoutException");
+        var refused = new Ack("orders", 1, -1, null, "b", "org.apache.kafka.common.errors.TimeoutException", false);
         settlement.complete(2, C);
         settlement.complete(1, refused);
         settlement.complete(0, A);
