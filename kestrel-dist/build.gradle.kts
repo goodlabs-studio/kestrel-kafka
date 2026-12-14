@@ -586,6 +586,15 @@ val stageHostForPin by tasks.registering(Sync::class) {
     from(rootProject.layout.projectDirectory.dir("kestrel-tests/remote-go/remotev1")) {
         into("studio/goodlabs/kafka/kestrel/kestrel-remote-go-bindings/$releaseVersion/remotev1")
     }
+    // The reusable binding session machinery (session, journal, reconnection, cleanup) as the Go module it is: version-aligned support for a Go consumer
+    // that binds its own implementation, extracted from the reference binding and kept apart from any product. Sources only (its own tests stay in the
+    // repository), and without the `replace` that points its requirement at this checkout: a consumer points it at the copy of the same pin.
+    from(rootProject.layout.projectDirectory.dir("kestrel-tests/remote-go/bindingsession")) {
+        include("go.mod", "go.sum", "README.md", "*.go")
+        exclude("*_test.go")
+        into("studio/goodlabs/kafka/kestrel/kestrel-remote-go-binding-session/$releaseVersion/bindingsession")
+        filesMatching("go.mod") { filter { line -> if (line.startsWith("replace ")) null else line } }
+    }
     into(hostPinDir)
 }
 
@@ -659,7 +668,7 @@ val writePinManifest by tasks.registering {
             |source.dirty=$dirty
             |java.minimum=${providers.gradleProperty("kestrel.javaRelease").get()}
             |artifacts=${artifactIds.joinToString(",")}
-            |unpublished=kestrel-host-all,kestrel-remote-go-bindings
+            |unpublished=kestrel-host-all,kestrel-remote-go-bindings,kestrel-remote-go-binding-session
             |platforms.packaged=${packaged.joinToString(",")}
             |platforms.exercised-by-ci=linux-amd64
             |files=${sums.size}
@@ -745,6 +754,10 @@ val verifyPinLegalMetadata by tasks.registering {
         // The Go bindings module travels whole: its module file, its sums and both generated sources, each carrying the project's header.
         val bindings = "repo/studio/goodlabs/kafka/kestrel/kestrel-remote-go-bindings/$releaseVersion/remotev1/"
         for (f in listOf("go.mod", "go.sum", "remote.pb.go", "remote_grpc.pb.go")) if (bindings + f !in names) problems += "${archive.name} has no Go bindings file $bindings$f"
+        // The binding session support module travels whole too (sources, module file, sums and its README), and its module file carries no replace of a checkout.
+        val session = "repo/studio/goodlabs/kafka/kestrel/kestrel-remote-go-binding-session/$releaseVersion/bindingsession/"
+        for (f in listOf("go.mod", "go.sum", "README.md", "session.go", "journal.go")) if (session + f !in names) problems += "${archive.name} has no binding session file $session$f"
+        if (names.any { it.startsWith(session) && it.endsWith("_test.go") }) problems += "${archive.name} carries a test of the binding session module: only its sources travel"
         // The host jar is the one third-party-bearing Java archive of a pin: its dependencies' notices are kept per dependency.
         val hostJar = File(hostPinDir.get().asFile, "studio/goodlabs/kafka/kestrel/kestrel-host/$releaseVersion/kestrel-host-$releaseVersion-all.jar")
         if (!hostJar.isFile) {
@@ -955,12 +968,28 @@ val acceptPinnedRemoteConsumer by tasks.registering(Exec::class) {
             if (!it.isDirectory) throw GradleException("the verified pin carries no Go bindings module: $it")
         }.copyRecursively(File(out, "remotev1"))
         File(out, "remotev1/go.mod").let { it.writeText(it.readText().replace("$kestrelModule/remotev1", "$consumerModule/remotev1")) }
+        // The binding session machinery comes from the pin as well, never from the repository: the product below imports this copy, and nothing else of
+        // the session (no stream loop, no journal) exists in the fixture. The pin carries its sources only.
+        File(pinDir.get().asFile, "consumed/repo/studio/goodlabs/kafka/kestrel/kestrel-remote-go-binding-session/$releaseVersion/bindingsession").also {
+            if (!it.isDirectory) throw GradleException("the verified pin carries no Go binding session module: $it")
+        }.copyRecursively(File(out, "bindingsession"))
+        File(out, "bindingsession/go.mod").let {
+            it.writeText(it.readText().replace("$kestrelModule/remotev1", "$consumerModule/remotev1").replace("$kestrelModule/bindingsession", "$consumerModule/bindingsession"))
+        }
+        // The consumer's own product: the reference order publisher (its Kafka client and its operations), without the session machinery it no longer holds.
+        File(out, "product").mkdirs()
+        for (file in File(source, "reference-binding").listFiles().orEmpty().filter { it.name.endsWith(".go") && !it.name.endsWith("_test.go") }) {
+            File(out, "product/${file.name}").writeText(
+                file.readText().replace("$kestrelModule/remotev1", "$consumerModule/remotev1").replace("$kestrelModule/bindingsession", "$consumerModule/bindingsession"),
+            )
+        }
         for (name in listOf("cross-client.textproto", "portable-record-recovery.textproto")) {
             File(source, "contracts/$name").copyTo(File(out, "contracts/$name"))
         }
-        for (name in listOf("quickstart_test.go", "portable_recipe_test.go")) {
+        for (name in listOf("quickstart_test.go", "portable_recipe_test.go", "binding_quickstart_test.go")) {
             File(out, "quickstart/$name").writeText(
-                File(source, "quickstart/$name").readText().replace("$kestrelModule/remotev1", "$consumerModule/remotev1"),
+                File(source, "quickstart/$name").readText().replace("$kestrelModule/remotev1", "$consumerModule/remotev1")
+                    .replace("$kestrelModule/bindingsession", "$consumerModule/bindingsession").replace("$kestrelModule/reference-binding", "$consumerModule/product"),
             )
         }
         File(out, "go.mod").writeText(File(source, "go.mod").readText().replace(kestrelModule, consumerModule))

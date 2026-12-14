@@ -17,7 +17,7 @@ import (
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/protobuf/proto"
 
-	rb "github.com/goodlabs-studio/kestrel-kafka/kestrel-tests/remote-go/reference-binding"
+	bs "github.com/goodlabs-studio/kestrel-kafka/kestrel-tests/remote-go/bindingsession"
 	"github.com/goodlabs-studio/kestrel-kafka/kestrel-tests/remote-go/remotev1"
 )
 
@@ -61,7 +61,7 @@ func (s *session) preflightBound(t *testing.T, d *remotev1.ScenarioDefinition, d
 }
 
 // createBound creates the run whose operations the consumer performs; the host provisions nothing until the consumer attaches.
-func (s *session) createBound(t *testing.T, key string, d *remotev1.ScenarioDefinition, declaration *remotev1.BindingDeclaration) rb.Run {
+func (s *session) createBound(t *testing.T, key string, d *remotev1.ScenarioDefinition, declaration *remotev1.BindingDeclaration) bs.Run {
 	t.Helper()
 	op, err := s.scenarios.CreateBoundRun(s.ctx, &remotev1.CreateBoundRunRequest{IdempotencyKey: key, Definition: d, Target: target(), Binding: declaration,
 		RequiredFeatures: s.features(t), EvidencePolicy: remotev1.RunEvidencePolicy_RUN_EVIDENCE_POLICY_RETAIN_TERMINAL})
@@ -73,11 +73,11 @@ func (s *session) createBound(t *testing.T, key string, d *remotev1.ScenarioDefi
 	if err != nil {
 		t.Fatal(err)
 	}
-	return rb.Run{ID: id, HostInstanceID: s.instance, Digest: run.GetExecution().GetBinding().GetDigest()}
+	return bs.Run{ID: id, HostInstanceID: s.instance, Digest: run.GetExecution().GetBinding().GetDigest()}
 }
 
 // serve serves the run with a binding in a goroutine of its own, as a consumer's process does; the channel carries how serving ended.
-func (s *session) serve(client remotev1.ScenariosClient, run rb.Run, binding *rb.Binding, journal *rb.Journal) <-chan error {
+func (s *session) serve(client remotev1.ScenariosClient, run bs.Run, binding *bs.Binding, journal *bs.Journal) <-chan error {
 	ended := make(chan error, 1)
 	go func() { ended <- binding.Serve(s.ctx, client, run, journal) }()
 	return ended
@@ -185,18 +185,18 @@ type counting struct {
 	calls map[string]int
 }
 
-func count(b *rb.Binding) *counting {
+func count(b *bs.Binding) *counting {
 	c := &counting{calls: map[string]int{}}
 	for kind, operation := range b.Operations {
 		operation := operation
-		b.Operations[kind] = func(ctx context.Context, call *rb.Call) (*remotev1.ActorCompletionReport, error) {
+		b.Operations[kind] = func(ctx context.Context, call *bs.Call) (*remotev1.ActorCompletionReport, error) {
 			c.hit(call.Invocation)
 			return operation(ctx, call)
 		}
 	}
 	for action, intervention := range b.Interventions {
 		intervention := intervention
-		b.Interventions[action] = func(ctx context.Context, call *rb.InterventionCall) error {
+		b.Interventions[action] = func(ctx context.Context, call *bs.InterventionCall) error {
 			c.hit(call.RunID + "/" + action)
 			return intervention(ctx, call)
 		}
