@@ -1,0 +1,168 @@
+schema_version: 1
+name: "probe.throttle-fetch"
+cluster {
+  brokers: 1
+  topics {
+    name: "orders"
+    partitions: 1
+  }
+  kafka_release {
+    major: 3
+    minor: 7
+  }
+}
+steps {
+  start_workload {
+  }
+}
+steps {
+  await_workload_checkpoint {
+    name: "armed"
+  }
+}
+steps {
+  witness {
+    name: "before"
+    timing: WITNESS_TIMING_WHEN_REACHED
+    query {
+      partition_offsets {
+        partitions {
+          topic: "orders"
+        }
+      }
+    }
+    minimum: STATE_GUARANTEE_AT_LEAST_FRONTIER
+  }
+}
+steps {
+  arm {
+    rule {
+      rule_id: "throttle-fetch"
+      selector {
+        api_key: 1
+        topic: "orders"
+        partition: 0
+        occurrence: 1
+        scope: OCCURRENCE_SCOPE_CLUSTER
+      }
+      phase: REQUEST_PHASE_BEFORE_SEND
+      action {
+        patch_response {
+          patches {
+            set_throttle {
+              millis: 1234
+            }
+          }
+        }
+      }
+    }
+  }
+}
+steps {
+  resume_workload {
+    name: "armed"
+  }
+}
+steps {
+  await_workload_checkpoint {
+    name: "applied"
+  }
+}
+steps {
+  witness {
+    name: "after"
+    timing: WITNESS_TIMING_WHEN_REACHED
+    query {
+      partition_offsets {
+        partitions {
+          topic: "orders"
+        }
+      }
+    }
+    minimum: STATE_GUARANTEE_AT_LEAST_FRONTIER
+  }
+}
+steps {
+  resume_workload {
+    name: "applied"
+  }
+}
+steps {
+  await_workload {
+  }
+}
+assertions {
+  applied_response {
+    rule_id: "throttle-fetch"
+    api_key: 1
+    partition {
+      topic: "orders"
+    }
+    before: "before"
+    after: "after"
+    broker: 0
+    version: 12
+  }
+}
+assertions {
+  action_answer {
+    answers {
+      throttle {
+        millis: 1234
+      }
+      action {
+        id: "probe-throttle"
+      }
+    }
+  }
+}
+deadline_millis: 120000
+workload {
+  actor_plan {
+    topic: "orders"
+    actors {
+      id: "probe"
+      role: WORKLOAD_ACTOR_ROLE_WIRE
+    }
+    actions {
+      open {
+        actor: "probe"
+      }
+      id: "open-probe"
+    }
+    actions {
+      wire_connect {
+        actor: "probe"
+        timeout_millis: 20000
+      }
+      id: "connect-probe"
+    }
+    actions {
+      checkpoint {
+        name: "armed"
+      }
+      id: "armed"
+    }
+    actions {
+      wire_throttle_probe {
+        actor: "probe"
+        api: THROTTLE_API_FETCH
+        version: 12
+        timeout_millis: 20000
+      }
+      id: "probe-throttle"
+    }
+    actions {
+      checkpoint {
+        name: "applied"
+      }
+      id: "applied"
+    }
+    actions {
+      close {
+        actor: "probe"
+      }
+      id: "close-probe"
+    }
+  }
+}

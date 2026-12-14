@@ -127,25 +127,40 @@ final class ProbeExperiments {
     }
 
     /** A connection to the leader sends one exact Produce v7 while a fault gives its response a throttle, and reports the throttle the response carried. */
-    static PortableScenario throttle() {
-        var rule = new RuleId("throttle-produce");
+    static PortableScenario throttle() { return throttle(ActorWorkload.ThrottleApi.PRODUCE); }
+
+    /**
+     * The same operation for each API of the exact throttle probe (Produce v7, Fetch v12, Metadata v12): a fault gives the response of that one API a throttle and the connection
+     * reports the throttle its response carried. What was performed is shown independently of the receipt by the attributable patched response (the broker applied the rule to a
+     * response of this API at the exact version), and for Produce also by the record in the log.
+     */
+    static PortableScenario throttle(ActorWorkload.ThrottleApi api) {
+        int key = switch (api) { case PRODUCE -> 0; case FETCH -> 1; case METADATA -> 3; };
+        int version = api == ActorWorkload.ThrottleApi.PRODUCE ? 7 : 12;
+        String name = api.name().toLowerCase(java.util.Locale.ROOT);
+        var rule = new RuleId("throttle-" + name);
         var plan = new PlanBuilder();
         plan.add("open-probe", new ActorWorkload.Open("probe"));
         plan.add("connect-probe", new ActorWorkload.WireConnect("probe", 0, 20_000));
         plan.add("armed", new ActorWorkload.Checkpoint("armed"));
-        var probe = plan.add("probe-throttle", new ActorWorkload.WireThrottleProbe("probe", ActorWorkload.ThrottleApi.PRODUCE, 0, 7, "t" + THROTTLE_MILLIS, 20_000));
+        var probe = plan.add("probe-throttle", new ActorWorkload.WireThrottleProbe("probe", api, 0, version, api == ActorWorkload.ThrottleApi.PRODUCE ? "t" + THROTTLE_MILLIS : "", 20_000));
         plan.add("applied", new ActorWorkload.Checkpoint("applied"));
         plan.add("close-probe", new ActorWorkload.Close("probe"));
         var workload = plan.build(TOPIC, List.of(ActorWorkload.Actor.wire("probe")));
-        var selector = new RequestSelector(KafkaApiKey.of(0), Optional.of(TOPIC), Optional.of(0), new Occurrence(1, OccurrenceScope.CLUSTER));
+        // a Metadata request is selected by the topic it names; a partition request by the partition it addresses
+        var selector = new RequestSelector(KafkaApiKey.of(key), Optional.of(TOPIC), api == ActorWorkload.ThrottleApi.METADATA ? Optional.empty() : Optional.of(0), new Occurrence(1, OccurrenceScope.CLUSTER));
         var inject = new Step.Inject(new FaultRule(rule, selector, RequestPhase.BEFORE_SEND, new RuleAction.PatchResponse(List.of(new ResponsePatch.SetThrottle(THROTTLE_MILLIS)))));
-        return ScenarioBuilder.named("probe.throttle-produce").cluster(cluster())
-                .steps(new Step.StartWorkload(), new Step.AwaitWorkloadCheckpoint("armed"), offsets("before", Step.WitnessTiming.WHEN_REACHED), inject, new Step.ResumeWorkload("armed"),
-                        new Step.AwaitWorkloadCheckpoint("applied"), offsets("after", Step.WitnessTiming.WHEN_REACHED), new Step.ResumeWorkload("applied"), new Step.AwaitWorkload(),
-                        new Step.Witness("log", StateRequest.unordered(new StateQuery.LogRead(P, 3, ReadIsolation.READ_UNCOMMITTED)), Step.WitnessTiming.AFTER_WORKLOAD))
-                .assertions(new AppliedResponseOracle(rule, KafkaApiKey.of(0), P, "before", "after", 0, OptionalInt.of(7)),
-                        new LogValuesOracle("log", P, List.of("t" + THROTTLE_MILLIS), Set.of()),
-                        new ActionAnswerOracle(List.of(new ActionAnswerOracle.Throttle(probe, OptionalInt.of(THROTTLE_MILLIS)))))
+        var steps = new java.util.ArrayList<Step>(List.of(new Step.StartWorkload(), new Step.AwaitWorkloadCheckpoint("armed"), offsets("before", Step.WitnessTiming.WHEN_REACHED), inject, new Step.ResumeWorkload("armed"),
+                new Step.AwaitWorkloadCheckpoint("applied"), offsets("after", Step.WitnessTiming.WHEN_REACHED), new Step.ResumeWorkload("applied"), new Step.AwaitWorkload()));
+        var assertions = new java.util.ArrayList<studio.goodlabs.kafka.kestrel.domain.assertion.Assertion>();
+        assertions.add(new AppliedResponseOracle(rule, KafkaApiKey.of(key), P, "before", "after", 0, OptionalInt.of(version)));
+        if (api == ActorWorkload.ThrottleApi.PRODUCE) {
+            steps.add(new Step.Witness("log", StateRequest.unordered(new StateQuery.LogRead(P, 3, ReadIsolation.READ_UNCOMMITTED)), Step.WitnessTiming.AFTER_WORKLOAD));
+            assertions.add(new LogValuesOracle("log", P, List.of("t" + THROTTLE_MILLIS), Set.of()));
+        }
+        assertions.add(new ActionAnswerOracle(List.of(new ActionAnswerOracle.Throttle(probe, OptionalInt.of(THROTTLE_MILLIS)))));
+        return ScenarioBuilder.named("probe.throttle-" + name).cluster(cluster())
+                .steps(steps.toArray(Step[]::new)).assertions(assertions.toArray(studio.goodlabs.kafka.kestrel.domain.assertion.Assertion[]::new))
                 .deadline(Duration.ofMinutes(2)).buildPortable(workload);
     }
 }
