@@ -199,6 +199,9 @@ final class FakeBroker implements AutoCloseable {
 
     @Override public void close() throws java.io.IOException {
         server.close();
+        // The listener is gone only once the accepting thread has left accept(): until then a platform may still complete a connection
+        // that was queued or arriving, so a test that needs "nothing listens here" must wait for this state, not assume it.
+        try { accepting.join(); } catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); }
         synchronized (sockets) { for (var socket : sockets) socket.close(); }
     }
 }
