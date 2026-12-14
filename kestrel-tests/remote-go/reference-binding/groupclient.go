@@ -17,6 +17,7 @@ import (
 
 	"github.com/twmb/franz-go/pkg/kmsg"
 
+	bs "github.com/goodlabs-studio/kestrel-kafka/kestrel-tests/remote-go/bindingsession"
 	"github.com/goodlabs-studio/kestrel-kafka/kestrel-tests/remote-go/remotev1"
 )
 
@@ -37,9 +38,9 @@ const (
 
 // Unreported is the negative control of a consumer that performs every operation it is handed and reports none of them: whatever the cluster then shows, KESTREL
 // cannot tell the run from one whose operations were skipped, so the verdict is INVALID and never a pass.
-func Unreported(binding *Binding) *Binding {
+func Unreported(binding *bs.Binding) *bs.Binding {
 	for name, operation := range binding.Operations {
-		binding.Operations[name] = func(ctx context.Context, call *Call) (*remotev1.ActorCompletionReport, error) {
+		binding.Operations[name] = func(ctx context.Context, call *bs.Call) (*remotev1.ActorCompletionReport, error) {
 			_, err := operation(ctx, call)
 			return nil, err
 		}
@@ -65,7 +66,7 @@ func NewGroupClient(defect GroupDefect) *GroupClient {
 }
 
 // Binding registers the publisher's operations and the group tool's.
-func (g *GroupClient) Binding() *Binding {
+func (g *GroupClient) Binding() *bs.Binding {
 	binding := g.publisher.Binding()
 	binding.Product = g
 	binding.Operations["close"] = g.close
@@ -77,7 +78,7 @@ func (g *GroupClient) Binding() *Binding {
 }
 
 // Open remembers where the cluster is and which group each actor commits for.
-func (g *GroupClient) Open(ctx context.Context, opened Opened) error {
+func (g *GroupClient) Open(ctx context.Context, opened bs.Opened) error {
 	g.releaseWires()
 	return g.publisher.Open(ctx, opened)
 }
@@ -97,7 +98,7 @@ func (g *GroupClient) releaseWires() {
 	}
 }
 
-func (g *GroupClient) close(ctx context.Context, call *Call) (*remotev1.ActorCompletionReport, error) {
+func (g *GroupClient) close(ctx context.Context, call *bs.Call) (*remotev1.ActorCompletionReport, error) {
 	g.mu.Lock()
 	if w, ok := g.wires[call.Action.GetClose().GetActor()]; ok {
 		w.close()
@@ -108,7 +109,7 @@ func (g *GroupClient) close(ctx context.Context, call *Call) (*remotev1.ActorCom
 }
 
 // wireOf is the actor's connection, opened to the first bootstrap server when it has none.
-func (g *GroupClient) wireOf(actor string, call *Call, timeout time.Duration) (*groupWire, error) {
+func (g *GroupClient) wireOf(actor string, call *bs.Call, timeout time.Duration) (*groupWire, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if w, ok := g.wires[actor]; ok {
@@ -126,7 +127,7 @@ func (g *GroupClient) wireOf(actor string, call *Call, timeout time.Duration) (*
 }
 
 // groupOf is the group the plan declares for the actor; a binding that was not told commits for no group at all rather than one of its own choosing.
-func groupOf(call *Call, actor string) (string, error) {
+func groupOf(call *bs.Call, actor string) (string, error) {
 	group := call.Opened.Group(actor)
 	if group == "" {
 		return "", fmt.Errorf("the plan declares no group for actor %q (the host sent no configuration of it)", actor)
@@ -136,7 +137,7 @@ func groupOf(call *Call, actor string) (string, error) {
 
 func millis(v uint32) time.Duration { return time.Duration(v) * time.Millisecond }
 
-func (g *GroupClient) groupExchange(ctx context.Context, call *Call) (*remotev1.ActorCompletionReport, error) {
+func (g *GroupClient) groupExchange(ctx context.Context, call *bs.Call) (*remotev1.ActorCompletionReport, error) {
 	action := call.Action.GetGroupExchange()
 	group, err := groupOf(call, action.GetActor())
 	if err != nil {
@@ -199,7 +200,7 @@ func (g *GroupClient) groupExchange(ctx context.Context, call *Call) (*remotev1.
 		ErrorCodes: []int32{code}, Offset: offset}}}, nil
 }
 
-func (g *GroupClient) lookupCoordinator(ctx context.Context, call *Call) (*remotev1.ActorCompletionReport, error) {
+func (g *GroupClient) lookupCoordinator(ctx context.Context, call *bs.Call) (*remotev1.ActorCompletionReport, error) {
 	action := call.Action.GetLookupCoordinator()
 	if len(action.GetKeyNames()) != 1 {
 		return nil, fmt.Errorf("the group tool looks up one coordinator key at a time, the request names %d", len(action.GetKeyNames()))
@@ -251,7 +252,7 @@ func (g *GroupClient) lookupCoordinator(ctx context.Context, call *Call) (*remot
 	}
 }
 
-func (g *GroupClient) partitionedCommit(ctx context.Context, call *Call) (*remotev1.ActorCompletionReport, error) {
+func (g *GroupClient) partitionedCommit(ctx context.Context, call *bs.Call) (*remotev1.ActorCompletionReport, error) {
 	action := call.Action.GetPartitionedOffsetCommit()
 	group, err := groupOf(call, action.GetActor())
 	if err != nil {
@@ -282,7 +283,7 @@ func (g *GroupClient) partitionedCommit(ctx context.Context, call *Call) (*remot
 	return g.offsetReceipt(action.GetActor(), call, results), nil
 }
 
-func (g *GroupClient) partitionedFetch(ctx context.Context, call *Call) (*remotev1.ActorCompletionReport, error) {
+func (g *GroupClient) partitionedFetch(ctx context.Context, call *bs.Call) (*remotev1.ActorCompletionReport, error) {
 	action := call.Action.GetPartitionedOffsetFetch()
 	group, err := groupOf(call, action.GetActor())
 	if err != nil {
@@ -300,7 +301,7 @@ func (g *GroupClient) partitionedFetch(ctx context.Context, call *Call) (*remote
 	return g.offsetReceipt(action.GetActor(), call, results), nil
 }
 
-func (g *GroupClient) offsetReceipt(actor string, call *Call, results []*remotev1.ActorPartitionOffset) *remotev1.ActorCompletionReport {
+func (g *GroupClient) offsetReceipt(actor string, call *bs.Call, results []*remotev1.ActorPartitionOffset) *remotev1.ActorCompletionReport {
 	if g.defect == ForgetsToReport {
 		return nil
 	}

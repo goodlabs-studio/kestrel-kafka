@@ -16,6 +16,7 @@ import (
 	"github.com/twmb/franz-go/pkg/kmsg"
 	"google.golang.org/protobuf/proto"
 
+	bs "github.com/goodlabs-studio/kestrel-kafka/kestrel-tests/remote-go/bindingsession"
 	"github.com/goodlabs-studio/kestrel-kafka/kestrel-tests/remote-go/remotev1"
 )
 
@@ -44,11 +45,11 @@ func probeCellProblem(pair *remotev1.ActorProtocolProbePair) string {
 	return ""
 }
 
-func (c *ConsumerClient) protocolProbePair(_ context.Context, call *Call) (*remotev1.ActorCompletionReport, error) {
+func (c *ConsumerClient) protocolProbePair(_ context.Context, call *bs.Call) (*remotev1.ActorCompletionReport, error) {
 	pair := call.Action.GetProtocolProbePair()
 	// a cell this application does not build is refused by name and nothing is sent in its place
 	if problem := probeCellProblem(pair); problem != "" {
-		return nil, fmt.Errorf("%w: %s", ErrUnsupported, problem)
+		return nil, fmt.Errorf("%w: %s", bs.ErrUnsupported, problem)
 	}
 	plain, err := c.probeLeg(call, pair, pair.GetPlainTopic(), false)
 	if err != nil {
@@ -66,7 +67,7 @@ func (c *ConsumerClient) protocolProbePair(_ context.Context, call *Call) (*remo
 		ProtocolProbeReceipts: []*remotev1.ActorProtocolProbeReceipt{{Action: call.Ref, Plain: plain, Tagged: tagged}}}}}, nil
 }
 
-func (c *ConsumerClient) probeLeg(call *Call, pair *remotev1.ActorProtocolProbePair, topic string, tagged bool) (*remotev1.ProtocolProbeLeg, error) {
+func (c *ConsumerClient) probeLeg(call *bs.Call, pair *remotev1.ActorProtocolProbePair, topic string, tagged bool) (*remotev1.ProtocolProbeLeg, error) {
 	timeout := time.Duration(pair.GetTimeoutMillis()) * time.Millisecond
 	bootstrap := strings.Split(call.Opened.BootstrapServers[0], ",")[0]
 	leg := &remotev1.ProtocolProbeLeg{Api: proto.Int32(pair.GetApi()), Version: proto.Int32(pair.GetVersion()), Topic: topic}

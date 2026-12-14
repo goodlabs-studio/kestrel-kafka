@@ -11,6 +11,7 @@ import (
 
 	"google.golang.org/protobuf/proto"
 
+	bs "github.com/goodlabs-studio/kestrel-kafka/kestrel-tests/remote-go/bindingsession"
 	rb "github.com/goodlabs-studio/kestrel-kafka/kestrel-tests/remote-go/reference-binding"
 	"github.com/goodlabs-studio/kestrel-kafka/kestrel-tests/remote-go/remotev1"
 )
@@ -71,7 +72,7 @@ func TestWorkflowBind_AnOrderPublisherSendsToTheSecondTopicItIsToldToAndEachTopi
 		t.Fatalf("the registered operations perform the plan: %v", pre)
 	}
 	run := s.createBound(t, "bind-multi-topic", d, declaration)
-	ended := s.serve(s.scenarios, run, binding, rb.NewJournal())
+	ended := s.serve(s.scenarios, run, binding, bs.NewJournal())
 	result, _ := s.finish(t, run.ID)
 	if !passed(result) {
 		t.Fatalf("a publisher that sends each record to the topic its action addresses passes on the log of each topic: %v", result.GetOutcome())
@@ -87,7 +88,7 @@ func TestWorkflowBind_APublisherThatIgnoresTheTopicItIsToldAndSendsToThePrimaryT
 	s := connect(t)
 	binding := rb.NewOrderPublisher(false).Binding()
 	inner := binding.Operations["produce"]
-	binding.Operations["produce"] = func(ctx context.Context, call *rb.Call) (*remotev1.ActorCompletionReport, error) {
+	binding.Operations["produce"] = func(ctx context.Context, call *bs.Call) (*remotev1.ActorCompletionReport, error) {
 		ignored := *call
 		ignored.Action = proto.Clone(call.Action).(*remotev1.ActorAction)
 		ignored.Action.GetProduce().Topic = ""
@@ -95,7 +96,7 @@ func TestWorkflowBind_APublisherThatIgnoresTheTopicItIsToldAndSendsToThePrimaryT
 	}
 	declaration := binding.Declaration("order-publisher", "1.0.0")
 	run := s.createBound(t, "bind-multi-topic-ignored", multiTopicDefinition(), declaration)
-	_ = s.serve(s.scenarios, run, binding, rb.NewJournal())
+	_ = s.serve(s.scenarios, run, binding, bs.NewJournal())
 	result, _ := s.finish(t, run.ID)
 	if passed(result) {
 		t.Fatalf("a send reported on another topic than the one it addressed is never a pass: %v", result.GetOutcome())

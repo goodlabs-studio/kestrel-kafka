@@ -9,6 +9,7 @@ import (
 	"slices"
 	"testing"
 
+	bs "github.com/goodlabs-studio/kestrel-kafka/kestrel-tests/remote-go/bindingsession"
 	rb "github.com/goodlabs-studio/kestrel-kafka/kestrel-tests/remote-go/reference-binding"
 	"github.com/goodlabs-studio/kestrel-kafka/kestrel-tests/remote-go/remotev1"
 )
@@ -92,7 +93,7 @@ func (s *session) runCombined(t *testing.T, key string, d *remotev1.ScenarioDefi
 		t.Fatalf("the registered operations perform the plan: %v", pre)
 	}
 	run := s.createBound(t, key, d, declaration)
-	ended := s.serve(s.scenarios, run, binding, rb.NewJournal())
+	ended := s.serve(s.scenarios, run, binding, bs.NewJournal())
 	result, _ := s.finish(t, run.ID)
 	if err := <-ended; err != nil {
 		t.Fatalf("the binding was served to its end: %v", err)
