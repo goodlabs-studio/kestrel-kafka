@@ -12,6 +12,7 @@ import (
 	"github.com/twmb/franz-go/pkg/kmsg"
 	"google.golang.org/protobuf/proto"
 
+	bs "github.com/goodlabs-studio/kestrel-kafka/kestrel-tests/remote-go/bindingsession"
 	"github.com/goodlabs-studio/kestrel-kafka/kestrel-tests/remote-go/remotev1"
 )
 
@@ -19,7 +20,7 @@ import (
 // reporting what the broker answered, exactly as received.
 
 // probeApiVersions sends one ApiVersions request (version 3) and reports the range the broker advertised for each API asked about.
-func (c *ConsumerClient) probeApiVersions(_ context.Context, call *Call) (*remotev1.ActorCompletionReport, error) {
+func (c *ConsumerClient) probeApiVersions(_ context.Context, call *bs.Call) (*remotev1.ActorCompletionReport, error) {
 	action := call.Action.GetProbeApiVersions()
 	w, err := c.wireOfActor(action.GetActor())
 	if err != nil {
@@ -65,7 +66,7 @@ func (c *ConsumerClient) probeApiVersions(_ context.Context, call *Call) (*remot
 }
 
 // wireThrottleProbe sends one exact Produce (version 7) on the connection to the leader and reports the throttle its response carried.
-func (c *ConsumerClient) wireThrottleProbe(_ context.Context, call *Call) (*remotev1.ActorCompletionReport, error) {
+func (c *ConsumerClient) wireThrottleProbe(_ context.Context, call *bs.Call) (*remotev1.ActorCompletionReport, error) {
 	action := call.Action.GetWireThrottleProbe()
 	if action.GetApi() != remotev1.ThrottleApi_THROTTLE_API_PRODUCE {
 		return nil, fmt.Errorf("the consumer application performs the exact throttle probe for Produce only: the %s probe is not one of its operations", action.GetApi())
