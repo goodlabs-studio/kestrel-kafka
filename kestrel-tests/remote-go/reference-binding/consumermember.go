@@ -32,6 +32,8 @@ type groupMember struct {
 	errors      []string
 	assigned    map[int32]bool
 	revocations [][]int32
+	// joined is set once the client has completed a join of the group: it called its assignment callback, which it does even when nothing was assigned.
+	joined bool
 }
 
 func (m *groupMember) signal() {
@@ -47,6 +49,7 @@ func newGroupMember(opts []kgo.Opt) (*groupMember, error) {
 		kgo.OnPartitionsAssigned(func(_ context.Context, _ *kgo.Client, assigned map[string][]int32) {
 			m.mu.Lock()
 			defer m.mu.Unlock()
+			m.joined = true
 			for _, partitions := range assigned {
 				for _, p := range partitions {
 					m.assigned[p] = true
