@@ -66,12 +66,6 @@ func TestC261_aDataAddressingActionNamesItsTopicAndTheReceiptOfASendIsAdmittedOn
 	mustBeRefusedWith(t, err, remotev1.ErrorKind_ERROR_KIND_INVALID_ARGUMENT)
 	_, err = start("c261-primary", multiTopicDefinition("c261-primary", "t"), features)
 	mustBeRefusedWith(t, err, remotev1.ErrorKind_ERROR_KIND_INVALID_ARGUMENT)
-	// only a Produce names a topic: a queued Produce stays on the primary topic
-	queued := multiTopicDefinition("c261-queued", "")
-	produced := queued.GetWorkload().GetActorPlan().GetActions()[2].GetProduce()
-	queued.GetWorkload().GetActorPlan().GetActions()[2].Kind = &remotev1.ActorAction_QueueProduce{QueueProduce: &remotev1.ActorProduce{Actor: "writer", Topic: "audit", Records: produced.GetRecords()}}
-	_, err = start("c261-queued", queued, features)
-	mustBeRefusedWith(t, err, remotev1.ErrorKind_ERROR_KIND_INVALID_ARGUMENT)
 
 	d := multiTopicDefinition("c261", "audit")
 	complete := func(first, second *remotev1.ActorSentRecord) *remotev1.ActorCompletionReport {

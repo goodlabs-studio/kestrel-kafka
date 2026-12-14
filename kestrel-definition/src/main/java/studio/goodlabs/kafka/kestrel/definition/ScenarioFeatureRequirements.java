@@ -43,7 +43,7 @@ public final class ScenarioFeatureRequirements {
     public static final String ACTOR_REPORT = "scenario.actor-report.v1";
     /** The data reads a typed plan declares. */
     public static final String ACTOR_READ = "scenario.actor-read.v1";
-    /** What a client actually did for the operations that send records (Produce, SeedRecord) a typed plan declares. */
+    /** What a client actually did for the operations that send records (Produce, SeedRecord, and the AwaitAcks that drains queued sends) a typed plan declares. */
     public static final String CLIENT_OPERATION_RECEIPTS = "scenario.client-operation-receipts.v1";
     /** What a client actually did for the operations that begin, end or abandon a transaction (BeginTransaction, EndTransaction, AbandonTransaction) a typed plan declares. */
     public static final String TRANSACTION_RECEIPTS = "scenario.transaction-receipts.v1";

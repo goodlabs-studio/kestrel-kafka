@@ -241,12 +241,6 @@ func shapeOf(experiment reference, run *remotev1.Run, events []*remotev1.RunEven
 	}
 	for _, receipt := range report.GetControlReceipts() {
 		switch o := receipt.GetObservation().(type) {
-		case *remotev1.ActorControlReceipt_Acknowledged:
-			var acks []string
-			for _, ack := range o.Acknowledged.GetCallbacks() {
-				acks = append(acks, fmt.Sprintf("%d@%d=%s%s", ack.GetPartition(), ack.GetOffset(), ack.GetValue(), ack.GetError()))
-			}
-			fmt.Fprintf(&out, "acknowledged %s [%s]\n", refText(receipt.GetAction()), strings.Join(acks, " "))
 		case *remotev1.ActorControlReceipt_Quiet:
 			fmt.Fprintf(&out, "quiet %s completions=%d\n", refText(receipt.GetAction()), o.Quiet.GetCompletions())
 		case *remotev1.ActorControlReceipt_Values:
