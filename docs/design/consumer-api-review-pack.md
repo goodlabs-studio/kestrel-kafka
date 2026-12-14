@@ -246,6 +246,6 @@ Items 1 and 2 are independent of the others, additive in behaviour and verifiabl
 ## 11. What this pack did not do
 
 - It made one change, the identity rename of section 7, and its documentation.
-- It did not perform the qualification work that the gap audit lists as doable but large (a real topic-ID Fetch consumer, a transactional group client, the throttle probes at Fetch and Metadata after the open probe-family pull requests, the named topic of the remaining actions): the audit note in the design record states each with its reason.
+- It did not perform the qualification work that the gap audit lists as doable but large (a real topic-ID Fetch consumer, a transactional group client, the throttle probes at Fetch and Metadata, now doable on the merged probe-family infrastructure, the named topic of the remaining actions): the audit note in the design record states each with its reason.
 - It did not run the real-Kafka conformance, the pinned-artifact reruns or the remote-host distribution beyond what the branch's build runs.
 - Its measurements are of the head named above; S22 repeats them on the pinned artifacts, and a change to a workflow's source changes them.
