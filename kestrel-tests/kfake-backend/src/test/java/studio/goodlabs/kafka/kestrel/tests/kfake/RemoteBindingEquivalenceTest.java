@@ -234,6 +234,14 @@ class RemoteBindingEquivalenceTest {
                 for (var probe : versions.probes())
                     answers.add("apiversions " + probe.action().value() + " " + probe.ranges().stream().map(r -> r.api() + ":" + r.minimum() + "-" + r.maximum()).toList());
         }
+        // The legs of a paired protocol probe, by the fields that are the same on every run (a producer id, a digest, a topic id and an endpoint are the cluster's, not the experiment's).
+        for (var report : reports) {
+            if (report instanceof studio.goodlabs.kafka.kestrel.domain.assertion.ProtocolProbeReport probes)
+                for (var receipt : probes.receipts())
+                    for (var leg : List.of(receipt.plain(), receipt.tagged()))
+                        answers.add("probe " + receipt.action().value() + " " + leg.topic() + " api=" + leg.api() + " v" + leg.version() + " tag=" + leg.tag().map(t -> String.valueOf(t.id())).orElse("none")
+                                + " commit=" + leg.commitCodes() + " enrol=" + leg.enrolCodes() + " response=" + leg.responseCodes());
+        }
         // The exact-wire group answers, the coordinator lookups and the multi-partition offset answers the client reports (sorted: the order of the families is not part of the shape).
         for (var report : reports) {
             if (report instanceof studio.goodlabs.kafka.kestrel.domain.assertion.ActorWireReport wires) {

@@ -41,6 +41,7 @@ class ProbeFamilyEquivalenceTest {
     static final String HAND_AUTHORED = "hand-authored experiment held in tests";
     static final Catalogue.Reference API_VERSIONS = new Catalogue.Reference("probe.api-versions", "authored");
     static final Catalogue.Reference THROTTLE = new Catalogue.Reference("probe.throttle-produce", "authored");
+    static final Catalogue.Reference PROBE_PAIR = new Catalogue.Reference("probe.protocol-probe-pair", "authored");
 
     private record Run(String file, Catalogue.Reference experiment, PortableScenario definition, Supplier<OperationBinding> binding, String derivation) {}
 
@@ -54,6 +55,7 @@ class ProbeFamilyEquivalenceTest {
         var throttle = ProbeExperiments.throttle();
         var observedOnly = DerivedDefinitions.observedOnly(throttle);
         var derivedObservedOnly = HAND_AUTHORED + ", every answer observed only";
+        var pair = ProbeExperiments.protocolProbe();
         return List.of(
                 new Run("probe-api-versions", API_VERSIONS, versions, honest(), HAND_AUTHORED),
                 new Run("probe-api-versions-unreported", API_VERSIONS, versions, unreported(), HAND_AUTHORED),
@@ -64,7 +66,11 @@ class ProbeFamilyEquivalenceTest {
                 new Run("probe-throttle-produce-wrong-throttle", THROTTLE, throttle, wrong(), HAND_AUTHORED),
                 new Run("probe-throttle-produce-sends-nothing", THROTTLE, throttle, sendsNothing(), HAND_AUTHORED),
                 new Run("probe-throttle-produce-observed-only", THROTTLE, observedOnly, honest(), derivedObservedOnly),
-                new Run("probe-throttle-produce-observed-only-unreported", THROTTLE, observedOnly, unreported(), derivedObservedOnly));
+                new Run("probe-throttle-produce-observed-only-unreported", THROTTLE, observedOnly, unreported(), derivedObservedOnly),
+                new Run("probe-protocol-pair", PROBE_PAIR, pair, honest(), HAND_AUTHORED),
+                new Run("probe-protocol-pair-unreported", PROBE_PAIR, pair, unreported(), HAND_AUTHORED),
+                new Run("probe-protocol-pair-wrong-outcome", PROBE_PAIR, pair, wrong(), HAND_AUTHORED),
+                new Run("probe-protocol-pair-sends-nothing", PROBE_PAIR, pair, sendsNothing(), HAND_AUTHORED));
     }
 
     /** The definition as the Go submission loads it: one file per experiment, written only by an explicit update and otherwise required to be exactly what the builders produce. */
@@ -72,7 +78,7 @@ class ProbeFamilyEquivalenceTest {
 
     @Test void theDefinitionsTheGoSubmissionLoadsAreTheOnesTheJavaBuildersProduce() throws IOException {
         boolean update = System.getenv("KESTREL_UPDATE_EQUIVALENCE") != null;
-        for (var experiment : Map.of("probe-api-versions", ProbeExperiments.apiVersions(), "probe-throttle-produce", ProbeExperiments.throttle()).entrySet()) {
+        for (var experiment : Map.of("probe-api-versions", ProbeExperiments.apiVersions(), "probe-throttle-produce", ProbeExperiments.throttle(), "probe-protocol-pair", ProbeExperiments.protocolProbe()).entrySet()) {
             var file = DEFINITIONS.resolve(experiment.getKey() + ".textproto");
             var text = definitionText(experiment.getValue());
             if (update) { Files.createDirectories(DEFINITIONS); Files.writeString(file, text); continue; }

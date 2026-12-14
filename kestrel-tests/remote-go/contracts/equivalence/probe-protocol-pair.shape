@@ -1,0 +1,15 @@
+experiment probe.protocol-probe-pair authored
+derived hand-authored experiment held in tests
+digest sha-256:da9fd751356718a5e6ce132db0c7f629b117316d36c8f0629b236eaf211b5a07
+outcome PASSED
+assertion complete log values at log-plain-produce true
+assertion complete log values at log-plain-versions true
+assertion complete log values at log-tagged-produce true
+assertion complete log values at log-tagged-versions true
+assertion request count of API 22 is exactly 4 after before through after true
+assertion unknown body tag preserves API 0 v9 at probe-produce true
+assertion unknown body tag preserves API 18 v3 at probe-versions true
+probe probe-produce plain-produce api=0 v9 tag=none commit=[0] enrol=[0, 0] response=[0]
+probe probe-produce tagged-produce api=0 v9 tag=65000 commit=[0] enrol=[0, 0] response=[0]
+probe probe-versions plain-versions api=18 v3 tag=none commit=[0] enrol=[0, 0] response=[0]
+probe probe-versions tagged-versions api=18 v3 tag=65000 commit=[0] enrol=[0, 0] response=[0]
