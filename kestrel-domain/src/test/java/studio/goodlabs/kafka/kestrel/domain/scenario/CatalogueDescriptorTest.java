@@ -42,7 +42,7 @@ class CatalogueDescriptorTest {
         assertEquals(List.of("topic", "prefix"), lost.parameters().stream().map(Fragment.Parameter::name).toList());
         assertEquals(Catalogue.WorkloadForm.ACTOR_PLAN, lost.workloadForm());
         assertEquals(Catalogue.WorkloadForm.ACTOR_PLAN,
-                Catalogue.describe(new Catalogue.Reference(ActorCatalogue.UNAPPLIED_IDEMPOTENT, "4")).workloadForm());
+                Catalogue.describe(new Catalogue.Reference(ActorCatalogue.UNAPPLIED_IDEMPOTENT, "5")).workloadForm());
     }
 
     @Test void anUnknownExactReferenceIsNotFoundAndNeverResolvesToALatestRevision() {
@@ -77,7 +77,7 @@ class CatalogueDescriptorTest {
 
     @Test void aRequiredParameterWithoutADefaultIsRepresentableAndDoesNotNeedBinding() {
         var required = Fragment.Parameter.string("topic", "[a-z]+", Optional.empty());
-        var d = new Catalogue.Descriptor(new Catalogue.Reference("x", "1"), "needs a topic", List.of(required), Catalogue.WorkloadForm.NONE);
+        var d = new Catalogue.Descriptor(new Catalogue.Reference("x", "1"), "needs a topic", List.of(required), Catalogue.WorkloadForm.NONE, List.of());
         assertTrue(d.parameters().get(0).defaultValue().isEmpty());
     }
 }

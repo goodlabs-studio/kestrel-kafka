@@ -12,6 +12,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.TreeSet;
 import studio.goodlabs.kafka.kestrel.domain.assertion.Assertion;
+import studio.goodlabs.kafka.kestrel.domain.cluster.TopicSpec;
 import studio.goodlabs.kafka.kestrel.domain.identity.ActionRef;
 import studio.goodlabs.kafka.kestrel.domain.identity.CheckpointRef;
 
@@ -22,7 +23,8 @@ import studio.goodlabs.kafka.kestrel.domain.identity.CheckpointRef;
  * <p>Where an {@link ScenarioExtension} may only add what is neutral under a declared slot and so keeps the base's obligations and
  * execution contract, a derivation may add anything: an effectful action, a fault, a product intervention, an extra wait. In exchange it
  * claims nothing. It must be renamed; the base's assertions are <em>not</em> inherited unless the author restates them by name
- * ({@link Builder#restate}) or all of them explicitly ({@link Builder#restateAll}); the base's insertion slots are not inherited either
+ * ({@link Builder#restate}) or all of them explicitly ({@link Builder#restateAll}); it may declare extra cluster topics
+ * ({@link Builder#withTopic}), because a changed topology is a changed experiment (owner holistic API review, 2026-12-14); the base's insertion slots are not inherited either
  * (a slot is a contract about the experiment the author declared it for); and the output records the digest of the base it was derived
  * from and is never presented as the original exact definition or catalogue revision.
  *
@@ -31,7 +33,7 @@ import studio.goodlabs.kafka.kestrel.domain.identity.CheckpointRef;
  */
 public record Derivation(PortableScenario base, Optional<Catalogue.Entry> origin, String name, List<ScenarioExtension.Checkpoint> checkpoints,
         List<ScenarioExtension.ActionInsertion> actions, List<Assertion> assertions, Set<String> restated, boolean restateAll,
-        List<InsertionSlot> slots) {
+        List<InsertionSlot> slots, List<TopicSpec> topics) {
     public Derivation {
         Objects.requireNonNull(base, "base");
         Objects.requireNonNull(origin, "origin");
@@ -41,6 +43,7 @@ public record Derivation(PortableScenario base, Optional<Catalogue.Entry> origin
         assertions = List.copyOf(assertions);
         restated = java.util.Collections.unmodifiableSet(new TreeSet<>(restated));
         slots = List.copyOf(slots);
+        topics = List.copyOf(topics);
         if (name.isBlank()) throw new IllegalArgumentException("a derived experiment needs a nonblank name of its own");
     }
 
@@ -60,6 +63,7 @@ public record Derivation(PortableScenario base, Optional<Catalogue.Entry> origin
         private final Set<String> restated = new TreeSet<>();
         private boolean restateAll;
         private final List<InsertionSlot> slots = new ArrayList<>();
+        private final List<TopicSpec> topics = new ArrayList<>();
 
         private Builder(PortableScenario base, Optional<Catalogue.Entry> origin) {
             this.base = Objects.requireNonNull(base, "base");
@@ -93,8 +97,11 @@ public record Derivation(PortableScenario base, Optional<Catalogue.Entry> origin
         /** Declare an insertion slot of the derived experiment (an authored revision may; see {@link InsertionSlot}). */
         public Builder declareSlot(InsertionSlot slot) { slots.add(slot); return this; }
 
+        /** Declare a topic the derived cluster adds to the base's (a deliberate change of topology, which only a derivation may make). */
+        public Builder withTopic(TopicSpec topic) { topics.add(topic); return this; }
+
         public Derivation build() {
-            return new Derivation(base, origin, name, checkpoints, actions, assertions, restated, restateAll, slots);
+            return new Derivation(base, origin, name, checkpoints, actions, assertions, restated, restateAll, slots, topics);
         }
     }
 }

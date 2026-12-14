@@ -76,7 +76,9 @@ public final class ScenarioFeatureRequirements {
     }
 
     /** A definition that declares insertion slots, and a composition that inserts actions under them (#525 S6). */
-    public static final String INSERTION_SLOTS = "scenario.insertion-slots.v1";
+    public static final String INSERTION_SLOTS = "scenario.insertion-slots.v2";
+    /** A request that derives a definition with extra cluster topics: a changed topology is a changed experiment (#525 S23b). */
+    public static final String DERIVATION_TOPICS = "scenario.derivation-topics.v1";
     /** A definition that records the lineage it was composed or derived with, and a request to derive one (#525 S6). */
     public static final String DERIVATION = "scenario.derivation.v1";
 

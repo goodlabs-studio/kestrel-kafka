@@ -42,7 +42,7 @@ func TestQuickstart_aConsumerBindsItsOwnImplementationThroughTheSessionPackageOf
 	}
 	features := withContract(capabilities.GetSupportedFeatures())
 	entry, err := remotev1.NewCatalogueClient(conn).InstantiateScenario(ctx, &remotev1.InstantiateScenarioRequest{
-		Id: "produce.before-apply-disconnect-idempotent", Revision: "4", RequiredFeatures: features})
+		Id: "produce.before-apply-disconnect-idempotent", Revision: "5", RequiredFeatures: features})
 	if err != nil {
 		t.Fatalf("instantiating the experiment: %v", err)
 	}

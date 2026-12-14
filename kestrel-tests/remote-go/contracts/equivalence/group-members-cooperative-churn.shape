@@ -1,5 +1,5 @@
-experiment consumer.cooperative-member-churn 3
-digest sha-256:46f8fc52ae2fc3f9285497a95ea2ae2bf49ac1fc19a921b76ecb7b6c4020a4c9
+experiment consumer.cooperative-member-churn 4
+digest sha-256:a2df29fbe47de70eb5d6552b3562d1f2a35f355decd1f04a1a4359fe5fa5d5d1
 outcome PASSED
 assertion group orders-group retains coordinator and surviving member true
 assertion required action answers true
