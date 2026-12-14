@@ -29,7 +29,7 @@ import studio.goodlabs.kafka.kestrel.domain.scenario.Catalogue;
 @Timeout(600)
 class BindOwnImplementationWorkflowTest {
     private static final Catalogue.Reference LOST_RESPONSE = new Catalogue.Reference("produce.before-apply-disconnect-idempotent", "5");
-    private static final Catalogue.Reference HELD_HEAD = new Catalogue.Reference("produce.held-head-pipeline", "6");
+    private static final Catalogue.Reference HELD_HEAD = new Catalogue.Reference("produce.held-head-pipeline", "7");
     private static final Catalogue.Reference LOST_ACKNOWLEDGEMENT = new Catalogue.Reference("produce.after-apply-response-loss-retry", "11");
     private static final Duration BOUND = Duration.ofMinutes(5);
 

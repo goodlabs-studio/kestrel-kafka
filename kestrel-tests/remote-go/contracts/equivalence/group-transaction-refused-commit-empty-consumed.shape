@@ -1,0 +1,24 @@
+experiment transaction.group-coordinator-move-atomicity 8
+derived the offset commit of the original transaction is refused (INVALID_PRODUCER_EPOCH) instead of the coordinator moved
+digest sha-256:81a79a716a522458f4ff2c8a88b8396ee00b377f1c4abf7897abe28bdab9eceb
+outcome FAILED
+assertion client read agrees with final-output true
+assertion client read agrees with first-output true
+assertion input offset commits exactly once true
+assertion required action answers false
+assertion required client operation outcomes true
+assertion transaction resolution writer/#6 final-output true
+assertion transaction resolution writer/#6 first-output true
+lane arrived:arm
+lane resumed:arm
+lane arrived:decision
+lane resumed:decision
+lane arrived:decision-log
+lane resumed:decision-log
+lane arrived:final
+lane resumed:final
+sent #1 [0@0=to-process]
+began #3 completed=true
+processed #4 writer orders-input 0@0=to-process -> orders 0@0=processed-to-process
+resolution #6 writer produced=false commitAttempted=true committed=false commitRefused=true abortAttempted=false
+recovery #11 replacement prior=#6 skipped=false committed=true consumed=''

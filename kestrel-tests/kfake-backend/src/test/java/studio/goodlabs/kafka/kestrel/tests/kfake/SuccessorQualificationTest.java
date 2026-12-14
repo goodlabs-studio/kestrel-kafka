@@ -96,6 +96,8 @@ class SuccessorQualificationTest {
      * claim nothing for the revision they were derived from: they are held to the same standard (a recorded pass and a recorded non-pass on both surfaces) under their own name.
      */
     private static final Map<Recorded, String> DERIVED = Map.ofEntries(
+            // the recovery branch of the transactional group client: the recipe commits on kfake, so the original is made unable to commit and the fresh session reprocesses the input
+            Map.entry(new Recorded(ConsumerBindingWorkflowTest.GROUP_TRANSACTION, ConsumerBindingWorkflowTest.REFUSED_COMMIT_DERIVATION), "the transactional group client's recovery, the offset commit of the original refused"),
             // operation-family qualification (not catalogue-recipe qualification): hand-authored experiments held in tests, claiming nothing for any recipe that also uses the family
             Map.entry(new Recorded(ConsumerBindingWorkflowTest.SHORTFALL, "every exact Produce at v10"), "the exact Produce at version 10"),
             Map.entry(new Recorded(ConsumerBindingWorkflowTest.LIFECYCLE, "every answer observed only"), "an observed-only statement, which still requires every receipt (group member)"),
@@ -111,7 +113,7 @@ class SuccessorQualificationTest {
 
     /** The experiments the team's order publisher performs beside the successors of the retired phase recipes (the first catalogue the equivalence fixtures were recorded for). */
     private static final List<Catalogue.Reference> PUBLISHER_BOUND = List.of(new Catalogue.Reference("produce.before-apply-disconnect-idempotent", "5"),
-            new Catalogue.Reference("produce.held-head-pipeline", "6"), new Catalogue.Reference("produce.unknown-producer-recovery", "2"),
+            new Catalogue.Reference("produce.held-head-pipeline", "7"), new Catalogue.Reference("produce.unknown-producer-recovery", "2"),
             new Catalogue.Reference("produce.existing-client-leader-move", "4"));
 
     /**
@@ -158,7 +160,8 @@ class SuccessorQualificationTest {
                 var name = fixture.getFileName().toString();
                 var outcome = Files.readAllLines(fixture).stream().filter(l -> l.startsWith("outcome ")).findFirst().orElseThrow();
                 if (name.contains("defective") || name.contains("unreported") || name.contains("another-offset") || name.contains("wrong-coordinator") || name.contains("accepts-every")
-                        || name.contains("begins-lazily") || name.contains("impatient") || name.contains("skips-the-poll") || name.contains("shifted-offsets") || name.contains("sends-nothing") || name.contains("wrong-range") || name.contains("wrong-throttle") || name.contains("wrong-outcome"))
+                        || name.contains("begins-lazily") || name.contains("impatient") || name.contains("skips-the-poll") || name.contains("shifted-offsets") || name.contains("sends-nothing") || name.contains("wrong-range") || name.contains("wrong-throttle") || name.contains("wrong-outcome")
+                        || name.contains("resolves-nothing") || name.contains("wrong-consumed") || name.contains("empty-consumed") || name.contains("omits-consumed"))
                     assertThat(outcome).as("the run of a defective consumer, %s, is never a pass", name).isNotEqualTo("outcome PASSED");
             }
         }

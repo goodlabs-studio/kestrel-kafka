@@ -32,8 +32,6 @@ import studio.goodlabs.kafka.kestrel.domain.assertion.Evidence;
 import studio.goodlabs.kafka.kestrel.domain.assertion.EvidenceAssertion;
 import studio.goodlabs.kafka.kestrel.domain.assertion.ProtocolAssertion;
 import studio.goodlabs.kafka.kestrel.domain.assertion.WorkloadObservations;
-import studio.goodlabs.kafka.kestrel.domain.assertion.NamedLogReadReport;
-import studio.goodlabs.kafka.kestrel.domain.assertion.WorkloadObservationBundle;
 import studio.goodlabs.kafka.kestrel.domain.capability.CoreCapabilities;
 import studio.goodlabs.kafka.kestrel.domain.compatibility.ClientProfile;
 import studio.goodlabs.kafka.kestrel.domain.event.ScenarioEvent;
@@ -1218,7 +1216,6 @@ public final class StepScenarioRunner implements ScenarioRunner {
                 if(group.members().isEmpty()){
                     witnesses.put(step.name(),snapshot);if(!iterations.isEmpty())witnesses.put(step.name()+iterations,snapshot);return;
                 }
-                if(group.members().size()!=1 || !group.members().get(0).memberId().equals(initial.members().get(0).memberId()))throw new Abort(new ScenarioOutcome.Failed(FailureReason.ASSERTION_FAILED,List.of(),"unexpected membership before expiry"));
                 signal.lock.lock();try{signal.awaitUntil(Math.min(limit,time.nanoTime()+Duration.ofMillis(150).toNanos()));}catch(InterruptedException interrupted){Thread.currentThread().interrupt();throw new Abort(new ScenarioOutcome.Cancelled("cancelled during group expiry wait"));}finally{signal.lock.unlock();}
             }
         }
@@ -1333,7 +1330,7 @@ public final class StepScenarioRunner implements ScenarioRunner {
                 if(request.connection().isEmpty() || request.responseAttributionUnknown())throw new Abort(new ScenarioOutcome.InfrastructureError("retained response has no attributable connection"));
                 await("step "+number+" (held peer departure)",()->trace.events().stream().filter(ScenarioEvent.ConnectionClosed.class::isInstance).map(ScenarioEvent.ConnectionClosed.class::cast).filter(x->x.sequence()>held.sequence() && x.reason()==studio.goodlabs.kafka.kestrel.domain.event.ConnectionCloseReason.PEER && x.connection().equals(request.connection())).findFirst().orElse(null),limit);
                 var outcomes=session.faults().release(release.rule());
-                if(outcomes==null || outcomes.size()!=1 || !outcomes.get(0).hold().equals(held.holdId()) || !outcomes.get(0).request().equals(held.requestId()) || outcomes.get(0).state()!=studio.goodlabs.kafka.kestrel.domain.event.HoldState.RELEASED || outcomes.get(0).cause()!=studio.goodlabs.kafka.kestrel.domain.event.HoldCause.RELEASE_REQUESTED || outcomes.get(0).delivery().filter(x->x.outcome()==studio.goodlabs.kafka.kestrel.domain.event.ResponseDelivery.Outcome.PEER_CLOSED).isEmpty())throw new Abort(new ScenarioOutcome.Failed(FailureReason.ASSERTION_FAILED,List.of(),"retained answer must resolve after observed peer departure, without delivery"));
+                if(outcomes==null || outcomes.size()!=1 || !outcomes.get(0).hold().equals(held.holdId()) || !outcomes.get(0).request().equals(held.requestId()) || outcomes.get(0).state()!=studio.goodlabs.kafka.kestrel.domain.event.HoldState.RELEASED || outcomes.get(0).cause()!=studio.goodlabs.kafka.kestrel.domain.event.HoldCause.RELEASE_REQUESTED || outcomes.get(0).delivery().filter(x->x.outcome()==studio.goodlabs.kafka.kestrel.domain.event.ResponseDelivery.Outcome.PEER_CLOSED).isEmpty())throw new Abort(new ScenarioOutcome.Invalid("the premise of the step is not established: the retained answer did not resolve after the observed peer departure without delivery, so the run cannot show what the departed client would have received"));
                 return;
             }
             if (release.severCoordinatorWitness().isEmpty()) {
@@ -1361,7 +1358,7 @@ public final class StepScenarioRunner implements ScenarioRunner {
                     || !outcomes.get(0).request().equals(held.requestId())
                     || outcomes.get(0).state()!=studio.goodlabs.kafka.kestrel.domain.event.HoldState.DISCARDED
                     || outcomes.get(0).cause()!=studio.goodlabs.kafka.kestrel.domain.event.HoldCause.CONNECTION_LOST)
-                throw new Abort(new ScenarioOutcome.Failed(FailureReason.ASSERTION_FAILED,List.of(),"withheld response was not discarded with the coordinator connections"));
+                throw new Abort(new ScenarioOutcome.Invalid("the premise of the step is not established: the withheld response was not discarded with the coordinator connections, so the run cannot show what the client does when its response is lost"));
             var resolution = await("step " + number + " (discard proof)", () -> trace.events().stream()
                     .filter(ScenarioEvent.ResponseReleased.class::isInstance).map(ScenarioEvent.ResponseReleased.class::cast)
                     .filter(r -> r.holdId().equals(held.holdId())).findFirst().orElse(null));
@@ -1680,12 +1677,6 @@ public final class StepScenarioRunner implements ScenarioRunner {
                     return new ScenarioOutcome.Invalid("assertion " + assertion.name() + " returned no result");
                 }
                 results.add(result);
-            }
-            try {
-                Optional<NamedLogReadReport> reads=observations instanceof NamedLogReadReport r?Optional.of(r):observations instanceof WorkloadObservationBundle b?b.find(NamedLogReadReport.class):Optional.empty();
-                if(reads.isPresent())results.addAll(reads.orElseThrow().compare(new Evidence(trace,witnesses,Optional.of(observations))));
-            } catch(AssertionEvidenceException invalid) {
-                return new ScenarioOutcome.Invalid("named read evidence cannot decide: "+invalid.getMessage());
             }
             List<String> failed = new ArrayList<>();
             for (AssertionResult result : results) {

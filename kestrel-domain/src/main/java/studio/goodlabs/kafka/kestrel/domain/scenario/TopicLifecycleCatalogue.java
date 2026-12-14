@@ -41,7 +41,7 @@ final class TopicLifecycleCatalogue {
             var values=List.of("c0","c1","c2","c3");
             for(int i=0;i<4;i++){String actor="writer"+i;actors.add(Actor.producer(actor,1));actions.add(new OpenDiscovery(actor,true,OptionalInt.empty(),0,0,0));}
             for(int i=0;i<4;i++)actions.add(new QueueProduce("writer"+i,List.of(record(values.get(i)))));
-            for(int i=0;i<4;i++){actions.add(new AwaitAcks("writer"+i,90000));answers.allAcknowledged(ActionRef.generated(actions.size()));}
+            for(int i=0;i<4;i++){actions.add(new AwaitAcks("writer"+i,90000));}
             for(int i=0;i<4;i++)actions.add(new Close("writer"+i));
             mark("created",false,layout("created",topic),offsets("stored",p),log("stored-log"));
             states.add(new StateInvariant.TopicLayout("created",topic,OptionalInt.of(1)));states.add(new StateInvariant.EndOffset("stored",p,Comparison.EXACTLY,4));
@@ -57,7 +57,7 @@ final class TopicLifecycleCatalogue {
             actions.add(new PollNative("reader",PollMode.ONE_CALL,"",true,1000));answers.pollEmpty(ActionRef.generated(actions.size()));
             actions.add(new AwaitDiscovery("reader",false,30000));actions.add(new AwaitDiscovery("writer",true,30000));
             mark("missing",true,layout("still-absent",topic),new Step.Mutate(new ClusterMutation.CreateTopic(new TopicSpec(topic,1)),Step.MutationTiming.DURING_WORKLOAD));states.add(absent("still-absent",topic));
-            actions.add(new AwaitAcks("writer",90000));answers.allAcknowledged(ActionRef.generated(actions.size()));actions.add(new PollRecords("reader",1,60000));answers.delivered(ActionRef.generated(actions.size()),List.of(ActionAnswers.at(0,0,"early")));actions.add(new Close("reader"));actions.add(new Close("writer"));
+            actions.add(new AwaitAcks("writer",90000));actions.add(new PollRecords("reader",1,60000));answers.delivered(ActionRef.generated(actions.size()),List.of(ActionAnswers.at(0,0,"early")));actions.add(new Close("reader"));actions.add(new Close("writer"));
             mark("done",false,layout("created",topic),offsets("stored",p),log("stored-log"));states.add(new StateInvariant.TopicLayout("created",topic,OptionalInt.of(1)));states.add(new StateInvariant.EndOffset("stored",p,Comparison.EXACTLY,1));assertions.add(new LogValuesOracle("stored-log",p,List.of("early"),Set.of()));
             description="A producer and subscribed consumer each read Metadata while the primary topic is independently absent, the first consumer poll is empty and Produce has no callback. Explicit creation occurs with the producer outstanding; the same clients recover and independently witnessed storage contains one record.";
         }else if(id.equals(MISSING)){

@@ -13,6 +13,8 @@ import (
 	"strings"
 	"testing"
 
+	"google.golang.org/protobuf/proto"
+
 	bs "github.com/goodlabs-studio/kestrel-kafka/kestrel-tests/remote-go/bindingsession"
 	rb "github.com/goodlabs-studio/kestrel-kafka/kestrel-tests/remote-go/reference-binding"
 	"github.com/goodlabs-studio/kestrel-kafka/kestrel-tests/remote-go/remotev1"
@@ -241,12 +243,6 @@ func shapeOf(experiment reference, run *remotev1.Run, events []*remotev1.RunEven
 	}
 	for _, receipt := range report.GetControlReceipts() {
 		switch o := receipt.GetObservation().(type) {
-		case *remotev1.ActorControlReceipt_Acknowledged:
-			var acks []string
-			for _, ack := range o.Acknowledged.GetCallbacks() {
-				acks = append(acks, fmt.Sprintf("%d@%d=%s%s", ack.GetPartition(), ack.GetOffset(), ack.GetValue(), ack.GetError()))
-			}
-			fmt.Fprintf(&out, "acknowledged %s [%s]\n", refText(receipt.GetAction()), strings.Join(acks, " "))
 		case *remotev1.ActorControlReceipt_Quiet:
 			fmt.Fprintf(&out, "quiet %s completions=%d\n", refText(receipt.GetAction()), o.Quiet.GetCompletions())
 		case *remotev1.ActorControlReceipt_Values:
@@ -268,6 +264,24 @@ func shapeOf(experiment reference, run *remotev1.Run, events []*remotev1.RunEven
 				events = append(events, fmt.Sprintf("%v", e.GetPartitions()))
 			}
 			fmt.Fprintf(&out, "revocations %s %s [%s]\n", refText(receipt.GetAction()), o.Revocations.GetActor(), strings.Join(events, " "))
+		case *remotev1.ActorControlReceipt_Processed:
+			p := o.Processed
+			fmt.Fprintf(&out, "processed %s %s %s %d@%d=%s -> %s %d@%d=%s\n", refText(receipt.GetAction()), p.GetActor(), p.GetInputTopic(), p.GetInput().GetPartition(), p.GetInput().GetOffset(), p.GetInput().GetValue(),
+				p.GetOutputTopic(), p.GetOutput().GetPartition(), p.GetOutput().GetOffset(), p.GetOutput().GetValue())
+		}
+	}
+	// The resolution a transactional group client made and the recovery of it, by what is the same on every run (the text of an error is the client's own).
+	for _, actor := range report.GetActors() {
+		for _, r := range actor.GetTransactionResolutions() {
+			fmt.Fprintf(&out, "resolution %s %s produced=%t commitAttempted=%t committed=%t commitRefused=%t abortAttempted=%t\n", refText(r.GetAction()), actor.GetActor(), r.GetProduced(), r.GetCommitAttempted(),
+				r.GetCommitted(), r.GetCommitError() != "", r.GetAbortAttempted())
+		}
+		for _, r := range actor.GetTransactionRecoveries() {
+			consumed := "none"
+			if r.Consumed != nil {
+				consumed = "'" + r.GetConsumed() + "'"
+			}
+			fmt.Fprintf(&out, "recovery %s %s prior=%s skipped=%t committed=%t consumed=%s\n", refText(r.GetAction()), actor.GetActor(), refText(r.GetPrior()), r.GetSkipped(), r.GetCommitted(), consumed)
 		}
 	}
 	// What the consumer reports it polled and committed, record by record (a read across partitions promises no order between them).
@@ -393,6 +407,53 @@ var consumerEquivalents = []consumerEquivalent{
 	{"transaction-wire-unknown-producer-reinit-sends-nothing", txnReinit, rb.SkipsTheTransactionRequest, false},
 }
 
+// The transactional group client (S24b). The recipe commits on kfake (the client retries its offset commit at the coordinator that took the group over), so the recovery is never
+// reached there; the experiment derived with the offset commit of the original refused is the one whose recovery reprocesses the input, where the consumed value is judged.
+var groupTransactionEquivalents = []consumerEquivalent{
+	{"group-transaction-coordinator-move", groupTransaction, rb.ConsumerHonest, false},
+	{"group-transaction-coordinator-move-unreported", groupTransaction, rb.ConsumerHonest, true},
+	{"group-transaction-coordinator-move-resolves-nothing", groupTransaction, rb.ResolvesNothing, false},
+}
+
+var refusedCommitEquivalents = []consumerEquivalent{
+	{"group-transaction-refused-commit", groupTransaction, rb.ConsumerHonest, false},
+	{"group-transaction-refused-commit-unreported", groupTransaction, rb.ConsumerHonest, true},
+	{"group-transaction-refused-commit-resolves-nothing", groupTransaction, rb.ResolvesNothing, false},
+	{"group-transaction-refused-commit-wrong-consumed", groupTransaction, rb.ReportsAWrongConsumedValue, false},
+	{"group-transaction-refused-commit-empty-consumed", groupTransaction, rb.ReportsAnEmptyConsumedValue, false},
+	{"group-transaction-refused-commit-omits-consumed", groupTransaction, rb.OmitsTheConsumedValue, false},
+}
+
+// refusedCommitDerivation and refusedOffsetCommitCode are what the Java side derives the same experiment with.
+const (
+	refusedCommitDerivation = "the offset commit of the original transaction is refused (INVALID_PRODUCER_EPOCH) instead of the coordinator moved"
+	refusedOffsetCommitCode = 47
+)
+
+// refusedOffsetCommit replaces the fault that moves the group's coordinator on the first offset commit by one that answers that commit with the error code, and drops the
+// assertion that the coordinator moved; everything else is as it was. The result is a derived definition, as the Java side authors it.
+func refusedOffsetCommit(t *testing.T, d *remotev1.ScenarioDefinition) {
+	t.Helper()
+	d.Revision, d.Parameters, d.Arguments = "", nil, nil
+	replaced := 0
+	for _, step := range d.GetSteps() {
+		if arm := step.GetArm(); arm != nil {
+			arm.Rule.Action = &remotev1.FaultAction{Kind: &remotev1.FaultAction_ReturnError{ReturnError: &remotev1.ReturnErrorAction{ErrorCode: proto.Int32(refusedOffsetCommitCode)}}}
+			replaced++
+		}
+	}
+	if replaced != 1 {
+		t.Fatalf("the definition arms %d faults, not one", replaced)
+	}
+	kept := d.Assertions[:0]
+	for _, a := range d.GetAssertions() {
+		if a.GetGroupMoveTrigger() == nil {
+			kept = append(kept, a)
+		}
+	}
+	d.Assertions = kept
+}
+
 // producedAt is a recipe of the consumer application derived by its own test with every exact Produce sent at one version (the derived definition has no revision and
 // its own digest; the Java side derives the same experiment).
 type producedAt struct {
@@ -467,6 +528,7 @@ func TestEquivalence_TheGoRemoteBindingIsJudgedLikeTheJavaLocalBinding(t *testin
 		expectedToFail string
 		produceVersion uint32
 		observedOnly   bool
+		refusedCommit  bool
 	}
 	var cases []bound
 	for _, experiment := range equivalents {
@@ -477,45 +539,60 @@ func TestEquivalence_TheGoRemoteBindingIsJudgedLikeTheJavaLocalBinding(t *testin
 		if experiment.impatient {
 			publisher.Impatient()
 		}
-		cases = append(cases, bound{experiment.file, experiment.ref, publisher.Binding(), "order-publisher", experiment.expectedToFail, 0, false})
+		cases = append(cases, bound{experiment.file, experiment.ref, publisher.Binding(), "order-publisher", experiment.expectedToFail, 0, false, false})
 	}
 	for _, experiment := range ledgerEquivalents {
 		ledger := rb.NewLedgerWriter()
 		if experiment.lazy {
 			ledger.BeginsLazily()
 		}
-		cases = append(cases, bound{experiment.file, experiment.ref, ledger.Binding(), "ledger-writer", "", 0, false})
+		cases = append(cases, bound{experiment.file, experiment.ref, ledger.Binding(), "ledger-writer", "", 0, false, false})
 	}
 	for _, experiment := range unreportedEquivalents {
-		cases = append(cases, bound{experiment.file, experiment.ref, rb.Unreported(rb.NewOrderPublisher(true).Binding()), "order-publisher", "", 0, false})
+		cases = append(cases, bound{experiment.file, experiment.ref, rb.Unreported(rb.NewOrderPublisher(true).Binding()), "order-publisher", "", 0, false, false})
 	}
 	for _, experiment := range groupEquivalents {
-		cases = append(cases, bound{experiment.file, experiment.ref, rb.NewGroupClient(experiment.defect).Binding(), "group-client", "", 0, false})
+		cases = append(cases, bound{experiment.file, experiment.ref, rb.NewGroupClient(experiment.defect).Binding(), "group-client", "", 0, false, false})
 	}
 	for _, experiment := range consumerEquivalents {
 		binding := rb.NewConsumerClient(experiment.defect).Binding()
 		if experiment.unreported {
 			binding = rb.Unreported(binding)
 		}
-		cases = append(cases, bound{experiment.file, experiment.ref, binding, "consumer-client", "", 0, false})
+		cases = append(cases, bound{experiment.file, experiment.ref, binding, "consumer-client", "", 0, false, false})
 	}
 	for _, experiment := range producedAtEquivalents {
 		binding := rb.NewConsumerClient(experiment.defect).Binding()
 		if experiment.unreported {
 			binding = rb.Unreported(binding)
 		}
-		cases = append(cases, bound{experiment.file, experiment.ref, binding, "consumer-client", "", experiment.version, false})
+		cases = append(cases, bound{experiment.file, experiment.ref, binding, "consumer-client", "", experiment.version, false, false})
 	}
 	for _, experiment := range observedOnlyEquivalents {
 		binding := rb.NewConsumerClient(rb.ConsumerHonest).Binding()
 		if experiment.unreported {
 			binding = rb.Unreported(binding)
 		}
-		cases = append(cases, bound{experiment.file, experiment.ref, binding, "consumer-client", "", 0, true})
+		cases = append(cases, bound{experiment.file, experiment.ref, binding, "consumer-client", "", 0, true, false})
 	}
+	for _, experiment := range append(append([]consumerEquivalent(nil), groupTransactionEquivalents...), refusedCommitEquivalents...) {
+		binding := rb.NewConsumerClient(experiment.defect).Binding()
+		if experiment.unreported {
+			binding = rb.Unreported(binding)
+		}
+		cases = append(cases, bound{experiment.file, experiment.ref, binding, "consumer-client", "", 0, false, strings.Contains(experiment.file, "refused-commit")})
+	}
+	// a developer narrows a run to the fixtures whose name contains this text; the full set is what a build runs
+	only := os.Getenv("KESTREL_EQUIVALENCE_ONLY")
 	for i, experiment := range cases {
+		if only != "" && !strings.Contains(experiment.file, only) {
+			continue
+		}
 		binding := experiment.binding
 		d := s.instantiate(t, experiment.ref)
+		if experiment.refusedCommit {
+			refusedOffsetCommit(t, d)
+		}
 		if experiment.expectedToFail != "" {
 			expectFailure(t, d, experiment.expectedToFail)
 		}
@@ -539,6 +616,9 @@ func TestEquivalence_TheGoRemoteBindingIsJudgedLikeTheJavaLocalBinding(t *testin
 		}
 		if experiment.observedOnly {
 			derivation = "every answer observed only"
+		}
+		if experiment.refusedCommit {
+			derivation = refusedCommitDerivation
 		}
 		got := shapeOf(experiment.ref, result, events, true, derivation)
 		path := filepath.Join("..", "contracts", "equivalence", experiment.file+".shape")

@@ -30,13 +30,8 @@ public record ActionAnswerOracle(List<Answer> answers) implements EvidenceAssert
 
     /** The answer the experiment requires of one operation. */
     public sealed interface Answer permits ListOffset, EpochEndOffset, MemberError, OffsetCommit, OffsetFetch, CommitAttempt, ConsumerErrors,
-            Throttle, TopicVerdicts, Metadata, ProduceAttempt, BatchProduce, AllAcknowledged, NoCompletion, OffsetStaged, PipelineQuiet, FeatureLevel, TimedProduce, StableOffset, ResolutionAbort, KeyedDestinations, Polled, TopicDelivery, ValuesReceived, Revocations, AssignmentShares, ExternalValues, ProcessedInput, Observed {
+            Throttle, TopicVerdicts, Metadata, ProduceAttempt, BatchProduce, NoCompletion, OffsetStaged, PipelineQuiet, FeatureLevel, TimedProduce, StableOffset, ResolutionAbort, KeyedDestinations, Polled, TopicDelivery, ValuesReceived, Revocations, AssignmentShares, ExternalValues, ProcessedInput, Observed {
         ActionRef action();
-    }
-
-    /** Every callback of the sends the awaiting action drains must have been an acknowledgment with no error. */
-    public record AllAcknowledged(ActionRef action) implements Answer {
-        public AllAcknowledged { Objects.requireNonNull(action, "action"); }
     }
 
     /** No send of the actor may have completed (acknowledged or failed) during the observation interval: absence. */
@@ -544,12 +539,6 @@ public record ActionAnswerOracle(List<Answer> answers) implements EvidenceAssert
             };
             return held ? null : "the Produce attempt " + (seen.succeeded() ? "was acknowledged" : "failed (" + seen.error() + ", " + describe(seen.kafkaCode()) + ")") + ", which is not the required " + a.outcome()
                     + (a.outcome() == AttemptOutcome.ERROR_CODES ? " " + new java.util.TreeSet<>(a.errorCodes()) : "");
-        }
-        if (answer instanceof AllAcknowledged) {
-            var seen = evidence.workload(ControlLaneReport.class).receipts().stream().filter(r -> r.action().equals(id) && r instanceof ControlLaneReport.Acknowledged)
-                    .map(ControlLaneReport.Acknowledged.class::cast).findFirst().orElseThrow(() -> missing(answer, "acknowledgments"));
-            for (var callback : seen.callbacks()) if (!callback.error().isEmpty()) return "the send of " + callback.value() + " to partition " + callback.partition() + " failed (" + callback.error() + "), where an acknowledgment was required";
-            return null;
         }
         if (answer instanceof NoCompletion) {
             var seen = evidence.workload(ControlLaneReport.class).receipts().stream().filter(r -> r.action().equals(id) && r instanceof ControlLaneReport.Quiet)

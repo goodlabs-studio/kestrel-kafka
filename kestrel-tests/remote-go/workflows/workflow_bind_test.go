@@ -30,7 +30,7 @@ import (
 var (
 	// What the order publisher can perform and passes: experiments the host selects, none of which the binding knows by name.
 	idempotentProduce = reference{"produce.before-apply-disconnect-idempotent", "5"}
-	heldHead          = reference{"produce.held-head-pipeline", "6"}
+	heldHead          = reference{"produce.held-head-pipeline", "7"}
 	// The typed successors of the first catalogue's phase recipes (#525, S7c): the recipe a consumer once drove phase by phase is bound like any other.
 	lostAcknowledgement = reference{"produce.after-apply-response-loss-retry", "11"}
 	leaderMoveRetry     = reference{"produce.leader-move-retry", "5"}
@@ -57,6 +57,8 @@ var (
 	// two members of one consumer group
 	cooperativeChurn = reference{"consumer.cooperative-member-churn", "4"}
 	memberLeave      = reference{"consumer.explicit-member-leave", "3"}
+	// a transactional group client: consumes a record of its input, writes what it made of it and commits both in one transaction (S24b)
+	groupTransaction = reference{"transaction.group-coordinator-move-atomicity", "8"}
 	// a classic transactional writer that speaks the transaction protocol itself
 	txnContinuity = reference{"transaction.wire-commit-abort-continuity", "5"}
 	txnRepeatedAbort = reference{"transaction.wire-repeated-abort", "5"}

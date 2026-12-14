@@ -6,6 +6,7 @@
 package workflows
 
 import (
+	"strconv"
 	"strings"
 	"testing"
 
@@ -38,6 +39,48 @@ var unperformable = []struct {
 	{reference{"fetch.triggered-leader-move", "4"}, "PollNative"},
 	{reference{"transaction.overlapping-init-fencing", "6"}, "StartTransactionInit"},
 	{reference{"consumer.transactional-offset-stability", "4"}, "StageTransactionalOffset"},
+}
+
+// The transactional operations a transactional group client performs are begin, consume-and-produce, resolve and recover (S24b); it performs no settlement (the abort that
+// follows a restoration of the cluster) and no explicit end of a transaction, which the recipes of a transactional producer need. Each of those recipes is refused before anything
+// is provisioned, with the operation it lacks named. The latest revision of each is the one asked. (The Java application, which can say which kind of actor an operation is for,
+// refuses a transactional producer's begin, resolution and recovery by name as well: a remote declaration is by operation only.)
+var transactionRefusals = []struct {
+	id    string
+	names string
+}{
+	{"transaction.leader-crash-atomicity", "SettleTransaction"},
+	{"transaction.coordinator-restart-atomicity", "SettleTransaction"},
+	{"transaction.coordinator-restart-abort", "EndTransaction"},
+	{"transaction.unknown-producer-recovery", "SettleTransaction"},
+}
+
+func TestQualification_theRecipesOfATransactionalProducerAreRefusedAtPreflightNamingTheOperationTheGroupClientLacks(t *testing.T) {
+	s := connect(t)
+	listed, err := remotev1.NewCatalogueClient(s.conn).ListScenarioDescriptors(s.ctx, &remotev1.ListScenarioDescriptorsRequest{RequiredFeatures: s.features(t)})
+	if err != nil {
+		t.Fatalf("listing the catalogue: %v", err)
+	}
+	latest := map[string]int{}
+	for _, d := range listed.GetDescriptors() {
+		if n, err := strconv.Atoi(d.GetRevision()); err == nil && n > latest[d.GetId()] {
+			latest[d.GetId()] = n
+		}
+	}
+	declaration := rb.NewConsumerClient(rb.ConsumerHonest).Binding().Declaration("consumer-client", "1.0.0")
+	for _, c := range transactionRefusals {
+		if latest[c.id] == 0 {
+			t.Fatalf("the catalogue holds no %s", c.id)
+		}
+		answer := s.preflightBound(t, s.instantiate(t, reference{c.id, strconv.Itoa(latest[c.id])}), declaration)
+		if answer.GetStatus() != remotev1.PreflightStatus_PREFLIGHT_STATUS_REFUSED || answer.GetRefusalKind() != remotev1.RunOutcomeKind_RUN_OUTCOME_KIND_UNSUPPORTED ||
+			answer.GetRefusal().GetStage() != remotev1.UnsupportedStage_UNSUPPORTED_STAGE_PREFLIGHT {
+			t.Fatalf("%s is refused as Unsupported at PREFLIGHT: %v", c.id, answer)
+		}
+		if !strings.Contains(answer.String(), c.names) {
+			t.Fatalf("%s: the refusal names why (%s): %v", c.id, c.names, answer)
+		}
+	}
 }
 
 func TestQualification_aRecipeTheConsumerApplicationCannotPerformWithItsClientIsRefusedAtPreflightNamingTheOperationItLacks(t *testing.T) {

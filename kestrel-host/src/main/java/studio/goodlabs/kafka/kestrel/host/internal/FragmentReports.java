@@ -27,7 +27,6 @@ final class FragmentReports {
         claims.add(NativeConsumerReports.domain(fragment));
         claims.add(PartitionedOffsetReports.domain(fragment));
         claims.add(CoordinatorReports.domain(fragment));
-        claims.add(NamedLogReadReports.decode(plan, fragment));
         claims.add(ProducerOutcomeReports.domain(fragment));
         claims.add(ProducerOutcomeReports.identities(fragment));
         claims.add(BatchOffsetReports.domain(fragment));

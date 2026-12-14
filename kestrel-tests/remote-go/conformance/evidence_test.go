@@ -82,7 +82,7 @@ func workloadReport(identity string, sends uint32) *remotev1.WorkloadReport {
 }
 
 func (f *fixture) signalWithReport(id string, report *remotev1.WorkloadReport) (*remotev1.Run, error) {
-	return f.signal(legacySignal(id, report))
+	return f.signal(untypedSignal(id, report))
 }
 
 // runToEnd runs a definition whose workload is one Produce and returns the terminal run.

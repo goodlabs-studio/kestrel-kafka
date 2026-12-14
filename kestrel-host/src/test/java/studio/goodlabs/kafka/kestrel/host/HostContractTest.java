@@ -4785,12 +4785,12 @@ class HostContractTest {
 
     @Test
     void nativeProducerDefinitionsRequireExplicitFeatureNegotiation() {
-        var request=RemoteProto.InstantiateScenarioRequest.newBuilder().addRequiredFeatures("scenario.workload-contract.v1").setId("produce.delivery-timeout-outage").setRevision("3")
-                .addRequiredFeatures("scenario.actor-workload.v1").addRequiredFeatures("scenario.action-ids.v1").addRequiredFeatures(ACTOR_REPORT_FEATURE).addRequiredFeatures("scenario.producer-outcomes.v1").addRequiredFeatures("scenario.action-answers.v1");
+        var request=RemoteProto.InstantiateScenarioRequest.newBuilder().addRequiredFeatures("scenario.workload-contract.v1").setId("produce.delivery-timeout-outage").setRevision("4")
+                .addRequiredFeatures("scenario.actor-workload.v1").addRequiredFeatures("scenario.action-ids.v1").addRequiredFeatures(ACTOR_REPORT_FEATURE).addRequiredFeatures("scenario.producer-outcomes.v1").addRequiredFeatures("scenario.actor-read.v1").addRequiredFeatures("scenario.action-answers.v1");
         assertThat(refusedWith(()->principal.catalogue.instantiateScenario(request.build()))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED);
         var entry=principal.catalogue.instantiateScenario(request.addRequiredFeatures("scenario.native-producer.v1").build());
         var validate=RemoteProto.ValidateScenarioRequest.newBuilder().setDefinition(entry.getDefinition()).addRequiredFeatures("scenario.workload-contract.v1")
-                .addRequiredFeatures("scenario.actor-workload.v1").addRequiredFeatures("scenario.action-ids.v1").addRequiredFeatures(ACTOR_REPORT_FEATURE).addRequiredFeatures("scenario.producer-outcomes.v1").addRequiredFeatures("scenario.action-answers.v1");
+                .addRequiredFeatures("scenario.actor-workload.v1").addRequiredFeatures("scenario.action-ids.v1").addRequiredFeatures(ACTOR_REPORT_FEATURE).addRequiredFeatures("scenario.producer-outcomes.v1").addRequiredFeatures("scenario.actor-read.v1").addRequiredFeatures("scenario.action-answers.v1");
         assertThat(refusedWith(()->principal.scenarios.validateScenario(validate.build()))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED);
         assertThat(principal.scenarios.validateScenario(validate.addRequiredFeatures("scenario.native-producer.v1").build()).getDefinitionDigest()).isEqualTo(entry.getDefinitionDigest());
         assertThat(backend.sessions).isEmpty();
@@ -6360,7 +6360,7 @@ class HostContractTest {
     }
 
     private RemoteProto.Run signalWith(String runId, RemoteProto.WorkloadReport report) {
-        return signalRun(signalOf(runId).setLegacyCompletion(RemoteProto.LegacyCompletion.newBuilder().setReport(report))).getRun();
+        return signalRun(signalOf(runId).setUntypedCompletion(RemoteProto.UntypedCompletion.newBuilder().setReport(report))).getRun();
     }
 
     private RemoteProto.Run runToEnd(String key, RemoteProto.ScenarioDefinition definition) {
@@ -6885,6 +6885,39 @@ class HostContractTest {
         for (var stated : java.util.List.of(statingReads, statingWire)) {
             principal.scenarios.validateScenario(RemoteProto.ValidateScenarioRequest.newBuilder().setDefinition(stated).addRequiredFeatures("scenario.workload-contract.v1").addAllRequiredFeatures(features).build());
         }
+    }
+
+    /**
+     * #525, S23: a window that names an independent log witness has the receipt every read has, and its agreement with the witness is the definition's own statement
+     * (ActorReadExpectation.log_witness). The request that names the witness requires it: a definition that omits it, or states it for another witness, is refused before
+     * any run, and the one that states it is accepted. (The verdicts against a served log are the Go suite's, on the kfake backend; the scripted backend serves no log.)
+     */
+    @Test
+    void c292_aWindowThatNamesALogWitnessIsComparedWithItInTheDefinitionsOwnAssertionAndAnOmittedComparisonIsRefused() {
+        var committed = RemoteProto.ReadIsolation.READ_ISOLATION_READ_COMMITTED;
+        var writer = RemoteProto.ActorRef.newBuilder().setActor("writer");
+        var plan = RemoteProto.ActorWorkload.newBuilder().setTopic("t")
+                .addActors(RemoteProto.WorkloadActor.newBuilder().setId("writer").setRole(RemoteProto.WorkloadActorRole.WORKLOAD_ACTOR_ROLE_PRODUCER).setMaxInflight(1))
+                .addActions(RemoteProto.ActorAction.newBuilder().setId("#1").setOpen(writer))
+                .addActions(RemoteProto.ActorAction.newBuilder().setId("#2").setReadValuesWindow(RemoteProto.ActorReadValuesWindow.newBuilder().setPartition(0).setIsolation(committed)
+                        .setDurationMillis(100).setLogWitness("log")))
+                .addActions(RemoteProto.ActorAction.newBuilder().setId("#3").setClose(writer)).build();
+        java.util.function.Function<String, RemoteProto.ScenarioAssertion> statement = witness -> RemoteProto.ScenarioAssertion.newBuilder().setActorRead(RemoteProto.ActorReadAssertion.newBuilder()
+                .addReads(RemoteProto.ActorReadExpectation.newBuilder().setAction(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.ActionRef.newBuilder().setId("#2"))
+                        .setKind(RemoteProto.ActorReadKind.ACTOR_READ_KIND_READ_WINDOW).setIsolation(committed).setTopic("t").setPartition(0).setLogWitness(witness))).build();
+        var features = java.util.List.of("scenario.actor-workload.v1", "scenario.action-ids.v1", ACTOR_REPORT_FEATURE, "scenario.actor-read.v1", "scenario.transaction-actors.v1", "scenario.producer-outcomes.v1");
+        var omitting = definition("c292").addSteps(witnessQuery("log", logQuery("t", 0), RemoteProto.StateGuarantee.STATE_GUARANTEE_UNORDERED)).addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep())
+                .setWorkload(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.WorkloadContract.newBuilder().setActorPlan(plan)).build();
+        java.util.function.Function<RemoteProto.ScenarioDefinition, RemoteProto.ValidateScenarioRequest> validate = d -> RemoteProto.ValidateScenarioRequest.newBuilder().setDefinition(d)
+                .addRequiredFeatures("scenario.workload-contract.v1").addAllRequiredFeatures(features).build();
+        assertThat(refusedWith(() -> principal.scenarios.validateScenario(validate.apply(omitting)))).as("the comparison the request requires is omitted")
+                .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        var create = RemoteProto.CreateRunRequest.newBuilder().setIdempotencyKey("c292").setDefinition(omitting).addRequiredFeatures("scenario.workload-contract.v1").setTarget(target("scripted"))
+                .addAllRequiredFeatures(features).setActorBinding(RemoteProto.ActorBinding.newBuilder().setClientProfile("scripted-native")).build();
+        assertThat(refusedWith(() -> principal.scenarios.createRun(create))).as("no run exists for it").isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        assertThat(refusedWith(() -> principal.scenarios.validateScenario(validate.apply(omitting.toBuilder().addAssertions(statement.apply("other")).build()))))
+                .as("the comparison names another witness than the request").isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        principal.scenarios.validateScenario(validate.apply(omitting.toBuilder().addAssertions(statement.apply("log")).build()));
     }
 
     /**
@@ -9614,9 +9647,9 @@ class HostContractTest {
                 () -> signalOf(id).setBarrier(RemoteProto.BarrierSignal.getDefaultInstance()).build(),
                 () -> signalOf(id).setCheckpointArrival(RemoteProto.CheckpointArrival.getDefaultInstance()).build(),
                 () -> signalOf(id).setCheckpointArrival(RemoteProto.CheckpointArrival.newBuilder().setName("unknown")).build(),
-                () -> signalOf(id).setLegacyCompletion(RemoteProto.LegacyCompletion.getDefaultInstance()).build(),
-                () -> signalOf(id).setLegacyCompletion(RemoteProto.LegacyCompletion.newBuilder().setReport(RemoteProto.WorkloadReport.getDefaultInstance())).build(),
-                () -> signalOf(id).setLegacyCompletion(RemoteProto.LegacyCompletion.newBuilder().setReport(report("a", 1))).build(),
+                () -> signalOf(id).setUntypedCompletion(RemoteProto.UntypedCompletion.getDefaultInstance()).build(),
+                () -> signalOf(id).setUntypedCompletion(RemoteProto.UntypedCompletion.newBuilder().setReport(RemoteProto.WorkloadReport.getDefaultInstance())).build(),
+                () -> signalOf(id).setUntypedCompletion(RemoteProto.UntypedCompletion.newBuilder().setReport(report("a", 1))).build(),
                 () -> signalOf(id).addRequiredFeatures(ACTOR_REPORT_FEATURE).setActorCompletion(RemoteProto.ActorCompletion.newBuilder().setReport(clientReport(false))).build(),
                 () -> signalOf(id).addRequiredFeatures(ACTOR_REPORT_FEATURE).setActorCompletion(RemoteProto.ActorCompletion.getDefaultInstance()).build());
         for (var request : refused) {
@@ -9681,7 +9714,7 @@ class HostContractTest {
         String reported = runIdOf(createRun("k2", reading));
         awaitPublished(reported);
         backend.last().request();
-        var legacy = signalOf(reported).setLegacyCompletion(RemoteProto.LegacyCompletion.newBuilder().setReport(report("a", 2)));
+        var legacy = signalOf(reported).setUntypedCompletion(RemoteProto.UntypedCompletion.newBuilder().setReport(report("a", 2)));
         assertThat(principal.scenarios.signalRun(legacy.build()).getDisposition()).isEqualTo(admitted);
         assertThat(principal.scenarios.signalRun(legacy.build()).getDisposition()).isEqualTo(replayed);
         awaitTerminal(reported);
@@ -9949,7 +9982,7 @@ class HostContractTest {
             }
         }
         var features = principal.host.getCapabilities(RemoteProto.GetCapabilitiesRequest.getDefaultInstance()).getSupportedFeaturesList();
-        for (var recipe : List.of(java.util.Map.entry("produce.held-head-pipeline", "6"), java.util.Map.entry("transaction.end-commit-response-loss", "6"),
+        for (var recipe : List.of(java.util.Map.entry("produce.held-head-pipeline", "7"), java.util.Map.entry("transaction.end-commit-response-loss", "6"),
                 java.util.Map.entry("consumer.cooperative-member-churn", "4"))) {
             var entry = principal.catalogue.instantiateScenario(RemoteProto.InstantiateScenarioRequest.newBuilder().addRequiredFeatures("scenario.workload-contract.v1")
                     .setId(recipe.getKey()).setRevision(recipe.getValue()).addAllRequiredFeatures(features).build());
@@ -11027,8 +11060,9 @@ class HostContractTest {
                 .addActions(boundAction("close-writer").setClose(writer()));
         var definition = definition("c256-quiet").addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep())
                 .addAssertions(RemoteProto.ScenarioAssertion.newBuilder().setActionAnswer(RemoteProto.ActionAnswerAssertion.newBuilder()
-                        .addAnswers(RemoteProto.ActionAnswer.newBuilder().setAction(idRef("quiet")).setNoCompletion(RemoteProto.ActionOutcomeAnswer.getDefaultInstance()))
-                        .addAnswers(RemoteProto.ActionAnswer.newBuilder().setAction(idRef("acks")).setAllAcknowledged(RemoteProto.ActionOutcomeAnswer.getDefaultInstance()))))
+                        .addAnswers(RemoteProto.ActionAnswer.newBuilder().setAction(idRef("quiet")).setNoCompletion(RemoteProto.ActionOutcomeAnswer.getDefaultInstance()))))
+                .addAssertions(RemoteProto.ScenarioAssertion.newBuilder().setClientOperation(RemoteProto.ClientOperationAssertion.newBuilder()
+                        .addOperations(RemoteProto.ClientOperationExpectation.newBuilder().setAction(idRef("acks")).setOutcome(MUST_ACKNOWLEDGE))))
                 .setWorkload(RemoteProto.WorkloadContract.newBuilder().setActorPlan(plan)).build();
         var quietDeclaration = RemoteProto.BindingDeclaration.newBuilder().addOperations("open").addOperations("queue_produce").addOperations("no_acks").addOperations("await_acks")
                 .addOperations("close").setImplementationName("order-publisher").setImplementationVersion("1.0.0");
@@ -11248,12 +11282,6 @@ class HostContractTest {
         // a topic the cluster does not declare is refused, and so is the primary topic under another spelling: a definition says what it addresses one way
         assertThat(refusedWith(() -> principal.scenarios.createRun(create.apply(multiTopicDefinition("c261-undeclared", "ghost").build())))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
         assertThat(refusedWith(() -> principal.scenarios.createRun(create.apply(multiTopicDefinition("c261-primary", "t").build())))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
-        // only a Produce names a topic: a queued Produce stays on the primary topic
-        var queued = multiTopicDefinition("c261-queued", "");
-        queued.getWorkloadBuilder().getActorPlanBuilder().getActionsBuilder(2).setQueueProduce(RemoteProto.ActorProduce.newBuilder().setActor("writer").setTopic("audit")
-                .addRecords(RemoteProto.ActorRecordInput.newBuilder().setValue("b").setPartition(RemoteProto.WorkloadPartition.newBuilder().setFixed(1))));
-        assertThat(refusedWith(() -> principal.scenarios.createRun(create.apply(queued.build())))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
-
         var definition = multiTopicDefinition("c261", "audit").build();
         java.util.function.Function<String, String> start = key -> {
             String id = runIdOf(principal.scenarios.createRun(create.apply(definition.toBuilder().setName(key).build())));
@@ -11278,6 +11306,86 @@ class HostContractTest {
         var withoutFeature = create.apply(definition.toBuilder().setName("c261-nofeature").build()).toBuilder().clearRequiredFeatures()
                 .addAllRequiredFeatures(hostFeatures().stream().filter(f -> !f.equals("scenario.topic-addressing.v1")).toList()).build();
         assertThat(refusedWith(() -> principal.scenarios.createRun(withoutFeature))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED);
+    }
+
+    // ---- S23: one acknowledgement receipt for a synchronous and a queued send ----
+
+    /**
+     * A plan that queues one record to the primary topic and one to {@code second} (empty is the primary topic), drains both with one await ({@code #4}) and states what the
+     * await must have shown with {@code statedFor} (by default the await itself), over a cluster that declares {@code t} and {@code audit}.
+     */
+    private RemoteProto.ScenarioDefinition.Builder queuedDefinition(String name, String second, RemoteProto.ActionRef statedFor) {
+        var plan = RemoteProto.ActorWorkload.newBuilder().setTopic("t")
+                .addActors(RemoteProto.WorkloadActor.newBuilder().setId("writer").setRole(RemoteProto.WorkloadActorRole.WORKLOAD_ACTOR_ROLE_PRODUCER).setMaxInflight(1))
+                .addActions(RemoteProto.ActorAction.newBuilder().setId("#1").setOpen(RemoteProto.ActorRef.newBuilder().setActor("writer")))
+                .addActions(RemoteProto.ActorAction.newBuilder().setId("#2").setQueueProduce(RemoteProto.ActorProduce.newBuilder().setActor("writer")
+                        .addRecords(RemoteProto.ActorRecordInput.newBuilder().setValue("a").setPartition(RemoteProto.WorkloadPartition.newBuilder().setFixed(0)))))
+                .addActions(RemoteProto.ActorAction.newBuilder().setId("#3").setQueueProduce(RemoteProto.ActorProduce.newBuilder().setActor("writer").setTopic(second)
+                        .addRecords(RemoteProto.ActorRecordInput.newBuilder().setValue("b").setPartition(RemoteProto.WorkloadPartition.newBuilder().setFixed(1)))))
+                .addActions(RemoteProto.ActorAction.newBuilder().setId("#4").setAwaitAcks(RemoteProto.ActorWait.newBuilder().setActor("writer").setTimeoutMillis(5_000)))
+                .addActions(RemoteProto.ActorAction.newBuilder().setId("#5").setClose(RemoteProto.ActorRef.newBuilder().setActor("writer")));
+        var definition = definition(name).addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep()).setWorkload(RemoteProto.WorkloadContract.newBuilder().setActorPlan(plan));
+        if (statedFor != null) definition.addAssertions(sendOutcomes(MUST_ACKNOWLEDGE, statedFor));
+        definition.getClusterBuilder().addTopics(RemoteProto.TopicSpec.newBuilder().setName("audit").setPartitions(2));
+        return definition;
+    }
+
+    /**
+     * #525, S23: the records a queue holds are acknowledged by the receipt of the await that drains them, the one receipt every send has, and the outcome the experiment
+     * requires of them is the definition's own statement about the await. A definition that omits the statement, or states it for the queue operation, is refused before any
+     * run; a queue names its topic like a Produce; and a receipt is admitted only when it answers exactly the records queued, in the order queued, each on its own topic.
+     */
+    @Test
+    void c293_theRecordsAQueueHoldsAreAcknowledgedByTheReceiptOfTheAwaitThatDrainsThemAndAnOmittedPartialOrMisattributedReceiptIsRefusedNeverAPass() {
+        assertThat(hostFeatures()).contains("scenario.client-operation-receipts.v1", "scenario.topic-addressing.v1");
+        java.util.function.Function<RemoteProto.ScenarioDefinition, RemoteProto.CreateRunRequest> create = d -> RemoteProto.CreateRunRequest.newBuilder().setIdempotencyKey(d.getName())
+                .setDefinition(d).setTarget(target("scripted")).addAllRequiredFeatures(hostFeatures()).setActorBinding(RemoteProto.ActorBinding.newBuilder().setClientProfile("scripted-native")).build();
+        // the definition-time refusals: a topic the cluster does not declare, the primary topic under a second spelling, no statement of what the drain must have shown, and a
+        // statement about the operation that queued instead of the one that drains
+        assertThat(refusedWith(() -> principal.scenarios.createRun(create.apply(queuedDefinition("c293-undeclared", "ghost", ordinalRef(4)).build())))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        assertThat(refusedWith(() -> principal.scenarios.createRun(create.apply(queuedDefinition("c293-primary", "t", ordinalRef(4)).build())))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        assertThat(refusedWith(() -> principal.scenarios.createRun(create.apply(queuedDefinition("c293-omitted", "audit", null).build())))).as("the drain's outcome is not stated")
+                .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        assertThat(refusedWith(() -> principal.scenarios.createRun(create.apply(queuedDefinition("c293-queue", "audit", ordinalRef(2)).build())))).as("the statement names the queue operation")
+                .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+
+        java.util.function.Function<String, String> start = key -> {
+            String id = runIdOf(principal.scenarios.createRun(create.apply(queuedDefinition(key, "audit", ordinalRef(4)).build())));
+            awaitPublished(id);
+            backend.last().request();
+            return id;
+        };
+        java.util.function.Function<RemoteProto.ActorClientOperationReceipt.Builder[], RemoteProto.ActorCompletionReport> complete = receipts -> {
+            var report = RemoteProto.ActorCompletionReport.newBuilder().addAllCompleted(java.util.stream.Stream.of(1, 2, 3, 4, 5).map(n -> ordinalRef(n)).toList())
+                    .addActors(RemoteProto.ActorObservation.newBuilder().setActor("writer"));
+            for (var r : receipts) report.addOperationReceipts(r);
+            return report.build();
+        };
+        var orders = sent("t", 0, 0, null, "a");
+        var audit = sent("audit", 1, 0, null, "b");
+        String run = start.apply("c293-run");
+        java.util.function.Consumer<RemoteProto.ActorClientOperationReceipt.Builder[]> refused = receipts ->
+                assertThat(refusedWith(() -> reportActorCompletion(run, complete.apply(receipts)))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        // an omitted drain (no receipt at all), a partial one, one with an extra record, and the drain reported for the queue operation, are refused and change nothing
+        refused.accept(new RemoteProto.ActorClientOperationReceipt.Builder[0]);
+        refused.accept(new RemoteProto.ActorClientOperationReceipt.Builder[] {producedReceipt(4, "writer", orders)});
+        refused.accept(new RemoteProto.ActorClientOperationReceipt.Builder[] {producedReceipt(4, "writer", orders, audit, audit)});
+        refused.accept(new RemoteProto.ActorClientOperationReceipt.Builder[] {producedReceipt(2, "writer", orders, audit)});
+        // the audit record acknowledged on the primary topic, the records out of the order they were queued in, the wrong actor, and a duplicate receipt are refused
+        refused.accept(new RemoteProto.ActorClientOperationReceipt.Builder[] {producedReceipt(4, "writer", orders, sent("t", 1, 0, null, "b"))});
+        refused.accept(new RemoteProto.ActorClientOperationReceipt.Builder[] {producedReceipt(4, "writer", audit, orders)});
+        refused.accept(new RemoteProto.ActorClientOperationReceipt.Builder[] {producedReceipt(4, "other", orders, audit)});
+        refused.accept(new RemoteProto.ActorClientOperationReceipt.Builder[] {producedReceipt(4, "writer", orders, audit), producedReceipt(4, "writer", orders, audit)});
+        assertThat(getRun(run).getState()).as("a refused report changes nothing").isNotEqualTo(RemoteProto.RunState.RUN_STATE_TERMINAL);
+        // the drain of both topics, each record on its own topic, is admitted and the run passes
+        reportActorCompletion(run, complete.apply(new RemoteProto.ActorClientOperationReceipt.Builder[] {producedReceipt(4, "writer", orders, audit)}));
+        assertThat(RUNS.isRunPass(awaitTerminal(run))).isTrue();
+        // a record the client saw refused is an honest observation: admitted, and judged by the statement the definition made (it required the acknowledgement), so the run FAILS
+        String failing = start.apply("c293-failed");
+        var refusedSend = RemoteProto.ActorSentRecord.newBuilder().setTopic("t").setPartition(0).setValue("a").setError("org.apache.kafka.common.errors.TimeoutException");
+        var skipped = RemoteProto.ActorSentRecord.newBuilder().setTopic("audit").setPartition(1).setValue("b").setError("not-attempted: org.apache.kafka.common.errors.TimeoutException");
+        reportActorCompletion(failing, complete.apply(new RemoteProto.ActorClientOperationReceipt.Builder[] {producedReceipt(4, "writer", refusedSend, skipped)}));
+        assertThat(awaitTerminal(failing).getOutcome().getKind()).isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_FAILED);
     }
 
     @Test
@@ -11746,6 +11854,67 @@ class HostContractTest {
         // the receipt without the observation (the field absent) is an omitted observation
         assertThat(run.apply(consuming.apply(ABSENT)).getOutcome().getKind()).isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_INVALID);
         assertThat(run.apply(consuming.apply(null)).getOutcome().getKind()).isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_INVALID);
+    }
+
+    /**
+     * #525, S24b: a transactional group client reports the resolution of its transaction at the resolve_transaction invocation itself (no settlement follows it) and the recovery
+     * at the recover_transaction invocation, and each receipt is admitted as it is reported: a receipt that contradicts the request it answers (a final record that was never
+     * asked for, an abort that was never asked for) or the branch the recovery takes (a recovery that acts after the original committed, one that is skipped after it did not)
+     * is INVALID, never a pass, and a recovery that is skipped because the original committed consumed none and holds.
+     */
+    @Test
+    void c304_theResolutionAndRecoveryOfAGroupTransactionAreAdmittedAsTheClientReportsThemAndAReceiptThatContradictsTheRequestOrTheBranchIsInvalid() {
+        var declaration = RemoteProto.BindingDeclaration.newBuilder().addOperations("open").addOperations("begin_transaction").addOperations("resolve_transaction").addOperations("recover_transaction").addOperations("close")
+                .setImplementationName("group-transaction").setImplementationVersion("1.0.0");
+        var plan = RemoteProto.ActorWorkload.newBuilder().setTopic("t")
+                .addActors(RemoteProto.WorkloadActor.newBuilder().setId("writer").setRole(RemoteProto.WorkloadActorRole.WORKLOAD_ACTOR_ROLE_GROUP_TRANSACTION).setGroup("g").setTransactionalId("txn").setInputTopic("in"))
+                .addActors(RemoteProto.WorkloadActor.newBuilder().setId("next").setRole(RemoteProto.WorkloadActorRole.WORKLOAD_ACTOR_ROLE_GROUP_TRANSACTION).setGroup("g").setTransactionalId("txn").setInputTopic("in"))
+                .addActions(RemoteProto.ActorAction.newBuilder().setId("#1").setOpen(RemoteProto.ActorRef.newBuilder().setActor("writer")))
+                .addActions(RemoteProto.ActorAction.newBuilder().setId("#2").setBeginTransaction(RemoteProto.ActorRef.newBuilder().setActor("writer")))
+                .addActions(RemoteProto.ActorAction.newBuilder().setId("#3").setResolveTransaction(RemoteProto.ActorResolveTransaction.newBuilder().setActor("writer").setCommitMillis(30000).setRetryCommit(false)))
+                .addActions(RemoteProto.ActorAction.newBuilder().setId("#4").setClose(RemoteProto.ActorRef.newBuilder().setActor("writer")))
+                .addActions(RemoteProto.ActorAction.newBuilder().setId("#5").setRecoverTransaction(RemoteProto.ActorRecoverTransaction.newBuilder().setActor("next").setPriorActor("writer").setPrior(ordinalRef(3))
+                        .setOutput("processed").setTimeoutMillis(30000)));
+        var statement = RemoteProto.ActionAnswerAssertion.newBuilder()
+                .addAnswers(RemoteProto.ActionAnswer.newBuilder().setAction(ordinalRef(2)).setObservedOnly(RemoteProto.ObservedOnlyAnswer.getDefaultInstance()))
+                .addAnswers(RemoteProto.ActionAnswer.newBuilder().setAction(ordinalRef(3)).setObservedOnly(RemoteProto.ObservedOnlyAnswer.getDefaultInstance()))
+                .addAnswers(RemoteProto.ActionAnswer.newBuilder().setAction(ordinalRef(5)).setProcessedInput(RemoteProto.ProcessedInputAnswer.newBuilder().setInput("to-process")));
+        var built = definition("c304");
+        built.getClusterBuilder().addTopics(RemoteProto.TopicSpec.newBuilder().setName("in").setPartitions(1));
+        var definition = built.addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep()).setWorkload(RemoteProto.WorkloadContract.newBuilder().setActorPlan(plan))
+                .addAssertions(RemoteProto.ScenarioAssertion.newBuilder().setActionAnswer(statement)).build();
+        // the resolution the client reports (committed, and what it claims besides) and the recovery it reports (skipped, and the value it consumed when it acted)
+        record Report(boolean committed, boolean produced, boolean abortAttempted, boolean skipped) {}
+        java.util.function.Function<Report, RemoteProto.Run> run = report -> {
+            String id = createBound("group-transaction-" + java.util.UUID.randomUUID(), definition, declaration);
+            serve(attach(id, 1, "process-1"), new java.util.HashMap<>(), invoke -> {
+                if (invoke.getRequest().hasBeginTransaction())
+                    return RemoteProto.ActorCompletionReport.newBuilder().addOperationReceipts(RemoteProto.ActorClientOperationReceipt.newBuilder().setAction(invoke.getAction())
+                            .setBegin(RemoteProto.ActorBeginReceipt.newBuilder().setActor("writer"))).build();
+                if (invoke.getRequest().hasResolveTransaction()) {
+                    var resolution = RemoteProto.ActorTransactionResolutionObservation.newBuilder().setAction(invoke.getAction()).setProduced(report.produced()).setCommitAttempted(true).setCommitted(report.committed())
+                            .setAbortAttempted(report.abortAttempted());
+                    if (!report.committed()) resolution.setCommitError("refused");
+                    return RemoteProto.ActorCompletionReport.newBuilder().addActors(RemoteProto.ActorObservation.newBuilder().setActor("writer").addTransactionResolutions(resolution)).build();
+                }
+                if (invoke.getRequest().hasRecoverTransaction()) {
+                    var recovery = RemoteProto.ActorTransactionRecoveryObservation.newBuilder().setAction(invoke.getAction()).setPrior(ordinalRef(3)).setSkipped(report.skipped()).setCommitted(!report.skipped());
+                    if (!report.skipped()) recovery.setConsumed("to-process");
+                    return RemoteProto.ActorCompletionReport.newBuilder().addActors(RemoteProto.ActorObservation.newBuilder().setActor("next").addTransactionRecoveries(recovery)).build();
+                }
+                return null;
+            });
+            return awaitTerminal(id);
+        };
+        // the original did not commit and the fresh session acts; the original committed and the recovery is skipped: both pass
+        assertThat(RUNS.isRunPass(run.apply(new Report(false, false, false, false)))).isTrue();
+        assertThat(RUNS.isRunPass(run.apply(new Report(true, false, false, true)))).isTrue();
+        // a recovery that acts after the original committed, and one that is skipped after it did not, disagree with the resolution they answer
+        assertThat(run.apply(new Report(true, false, false, false)).getOutcome().getKind()).isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_INVALID);
+        assertThat(run.apply(new Report(false, false, false, true)).getOutcome().getKind()).isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_INVALID);
+        // a resolution that reports a final record the request never asked for, or an abort it never asked for, contradicts its request
+        assertThat(run.apply(new Report(false, true, false, false)).getOutcome().getKind()).isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_INVALID);
+        assertThat(run.apply(new Report(false, false, true, false)).getOutcome().getKind()).isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_INVALID);
     }
 
     @Test

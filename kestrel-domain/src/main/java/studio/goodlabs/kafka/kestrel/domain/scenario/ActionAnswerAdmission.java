@@ -44,7 +44,6 @@ public final class ActionAnswerAdmission {
         if (a instanceof WireMetadata) return ActionAnswerOracle.Metadata.class;
         if (a instanceof ProduceAttempt) return ActionAnswerOracle.ProduceAttempt.class;
         if (a instanceof WireBatchProduce) return ActionAnswerOracle.BatchProduce.class;
-        if (a instanceof AwaitAcks) return ActionAnswerOracle.AllAcknowledged.class;
         if (a instanceof NoAcks) return ActionAnswerOracle.NoCompletion.class;
         if (a instanceof StageTransactionalOffset) return ActionAnswerOracle.OffsetStaged.class;
         if (a instanceof MetadataPipeline m && m.mode() == PipelineMode.QUIET) return ActionAnswerOracle.PipelineQuiet.class;

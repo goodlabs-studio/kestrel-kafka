@@ -21,6 +21,7 @@ import studio.goodlabs.kafka.kestrel.application.port.out.WorkloadDriver;
 import studio.goodlabs.kafka.kestrel.determinism.ManualTimeSource;
 import studio.goodlabs.kafka.kestrel.determinism.VirtualWaits;
 import studio.goodlabs.kafka.kestrel.domain.assertion.ActorReadReport;
+import studio.goodlabs.kafka.kestrel.domain.assertion.ClientOperationReport;
 import studio.goodlabs.kafka.kestrel.domain.assertion.ControlLaneReport;
 import studio.goodlabs.kafka.kestrel.domain.assertion.IntervalReport;
 import studio.goodlabs.kafka.kestrel.domain.assertion.WorkloadObservations;
@@ -76,7 +77,7 @@ class ElapsedIntervalEnforcementTest {
                     if (inputs instanceof ActorWorkload.NoAcks quiet)
                         reports.add(new ControlLaneReport.Quiet(id, quiet.actor(), Duration.ofMillis(quiet.durationMillis()).toNanos(), 0));
                     if (inputs instanceof ActorWorkload.AwaitAcks await)
-                        reports.add(new ControlLaneReport.Acknowledged(id, await.actor(), List.of(new ControlLaneReport.Ack(0, 0, "v", ""))));
+                        reports.add(new ClientOperationReport(List.of(new ClientOperationReport.Produced(id, await.actor(), List.of(new ClientOperationReport.Ack("t", 0, 0, null, "v", ""))))));
                     if (inputs instanceof ActorWorkload.NoCommittedRecords window)
                         reports.add(new ActorReadReport(List.of(new ActorReadReport.Read(id, ActorReadReport.Kind.NO_COMMITTED_RECORDS, ReadIsolation.READ_COMMITTED,
                                 window.durationMillis(), List.of()))));
@@ -86,6 +87,7 @@ class ElapsedIntervalEnforcementTest {
                     var control = reports.stream().filter(ControlLaneReport.Receipt.class::isInstance).map(ControlLaneReport.Receipt.class::cast).toList();
                     if (!control.isEmpty()) merged.add(new ControlLaneReport(control));
                     reports.stream().filter(ActorReadReport.class::isInstance).map(ActorReadReport.class::cast).forEach(merged::add);
+                    reports.stream().filter(ClientOperationReport.class::isInstance).map(ClientOperationReport.class::cast).forEach(merged::add);
                     return merged;
                 }
                 @Override public void close() {}

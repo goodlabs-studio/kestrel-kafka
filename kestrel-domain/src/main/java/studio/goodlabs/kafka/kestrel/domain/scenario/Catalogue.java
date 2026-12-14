@@ -261,7 +261,7 @@ public final class Catalogue {
             "consumer.late-join-after-removal", "consumer.retired-generation-late-heartbeat", "transaction.leader-crash-atomicity",
             "transaction.coordinator-restart-atomicity", "transaction.coordinator-restart-abort", "consumer.duplicate-static-fencing",
             "consumer.coordinator-outage-expiry");
-    static final String SEND_INSTRUCTION ="Sends are judged: for each Produce and SeedRecord action of the plan, report each record as you sent it and either the offset it was acknowledged at or the error you saw. "
+    static final String SEND_INSTRUCTION ="Sends are judged: for each Produce and SeedRecord action of the plan, and for each AwaitAcks that drains records queued with QueueProduce (whose receipt is that of the await, one acknowledgement per queued record in the order queued), report each record as you sent it (topic, partition, key, value) and either the offset it was acknowledged at or the error you saw. "
             + "A send that failed is reported as failed, never omitted or retried silently; a run in which a send was required to be acknowledged and was not is Failed, and one with no report is never a pass.";
     static final String READ_INSTRUCTION = "Reads are judged: for each read action of the plan, report the records you actually read through the SUT (topic, partition, offset, key, value) "
             + "under the declared isolation. A window is read for its whole declared duration. Completing without that report, or with differing records, is never a pass.";
@@ -473,9 +473,48 @@ public final class Catalogue {
      * still held it; that revision is retired.
      */
     private static final Set<String> RECOVERY_REQUEST_INPUT_REMOVED_IDS = Set.of("transaction.group-coordinator-move-atomicity");
+    /**
+     * The entries whose plan has a window read that names an independent log witness (#525, S23: one read receipt). The comparison of that window with the witness was added
+     * to the verdict by the engine and stated by no assertion of the definition; the definition now states it in an {@code ActorReadAssertion}, which the request that names the
+     * witness requires. They are registered only as the revision that states it, one revision after the one whose definition left it implicit; the earlier revision is retired.
+     * A test holds this set equal to the entries whose plan has such a window.
+     */
+    private static final Set<String> WINDOW_AGREEMENT_IDS = Set.of(
+            "metadata.broker-directory-omission",
+            "produce.acknowledgment-modes",
+            "produce.delivery-timeout-outage",
+            "produce.inflight-backend-disconnect",
+            "produce.invalid-epoch-recovery",
+            "produce.replica-shortfall-before-apply",
+            "produce.spurious-unknown-topic",
+            "produce.topic-authorization-isolation",
+            "produce.two-topic-leader-move",
+            "transaction.coordinator-restart-atomicity",
+            "transaction.group-coordinator-move-atomicity",
+            "transaction.leader-crash-atomicity",
+            "transaction.unknown-producer-recovery");
+    /**
+     * The entries whose plan drains queued sends with an {@code AwaitAcks} (#525, S23: one acknowledgement receipt). The acknowledgement of a queued send was a control-lane
+     * observation judged by a bespoke answer of the await ({@code AllAcknowledged}); it is now the receipt every send has and the definition states its outcome with the one
+     * {@link ClientOperationOracle}, which the await requires. They are registered only as the revision that states it, one revision after the one whose definition judged the
+     * drain with the bespoke answer; the earlier revision is retired. A test holds this set equal to the entries whose plan has such an await.
+     */
+    private static final Set<String> QUEUED_ACKNOWLEDGEMENT_IDS = Set.of(
+            "metadata.concurrent-auto-create",
+            "metadata.create-after-discovery",
+            "produce.acks-all-idempotent-rolls",
+            "produce.acks-all-plain-rolls",
+            "produce.crash-after-apply-election",
+            "produce.first-init-loss-unknown-id",
+            "produce.held-head-pipeline",
+            "produce.repeated-leader-flips",
+            "produce.stale-leader-answer",
+            "transaction.enrol-response-loss",
+            "transaction.init-response-loss",
+            "transaction.leader-crash-atomicity");
     private static int enforcements(String id) {
         return (ACTOR_READ_IDS.contains(id) ? 1 : 0) + (ACTOR_WIRE_IDS.contains(id) ? 1 : 0) + (ACTOR_SEND_IDS.contains(id) ? 1 : 0) + (ACTOR_TRANSACTION_IDS.contains(id) ? 1 : 0)
-                + (STATE_FACT_IDS.contains(id) ? 1 : 0) + (EXPECTATION_IDS.contains(id) ? 1 : 0) + (ACTION_ANSWER_IDS.contains(id) ? 1 : 0) + (MANDATORY_JUDGMENT_IDS.contains(id) ? 1 : 0) + (READ_INPUT_IDS.contains(id) ? 1 : 0) + (OUTCOME_ANSWER_IDS.contains(id) ? 1 : 0) + (SEPARATED_OUTCOME_IDS.contains(id) ? 1 : 0) + (OBSERVATION_IDS.contains(id) ? 1 : 0) + (PARTITION_COUNT_IDS.contains(id) ? 1 : 0) + (RECOVERY_JUDGMENT_IDS.contains(id) ? 1 : 0) + (RECOVERY_REQUEST_INPUT_REMOVED_IDS.contains(id) ? 1 : 0) + (CatalogueSlots.IDS.contains(id) ? 1 : 0);
+                + (STATE_FACT_IDS.contains(id) ? 1 : 0) + (EXPECTATION_IDS.contains(id) ? 1 : 0) + (ACTION_ANSWER_IDS.contains(id) ? 1 : 0) + (MANDATORY_JUDGMENT_IDS.contains(id) ? 1 : 0) + (READ_INPUT_IDS.contains(id) ? 1 : 0) + (OUTCOME_ANSWER_IDS.contains(id) ? 1 : 0) + (SEPARATED_OUTCOME_IDS.contains(id) ? 1 : 0) + (OBSERVATION_IDS.contains(id) ? 1 : 0) + (PARTITION_COUNT_IDS.contains(id) ? 1 : 0) + (RECOVERY_JUDGMENT_IDS.contains(id) ? 1 : 0) + (RECOVERY_REQUEST_INPUT_REMOVED_IDS.contains(id) ? 1 : 0) + (CatalogueSlots.IDS.contains(id) ? 1 : 0) + (WINDOW_AGREEMENT_IDS.contains(id) ? 1 : 0) + (QUEUED_ACKNOWLEDGEMENT_IDS.contains(id) ? 1 : 0);
     }
     private static String enforcedRevision(String id, String recipeRevision) {
         return Integer.toString(Integer.parseInt(recipeRevision) + enforcements(id));
@@ -634,7 +673,7 @@ public final class Catalogue {
         if (!contains(id,revision)) throw new IllegalArgumentException("unknown catalogue id or revision");
         if (enforcements(id) == 0) return instantiateRegistered(id, revision, arguments);
         var built = instantiateRegistered(id, Integer.toString(Integer.parseInt(revision) - enforcements(id)), arguments);
-        if (!ACTOR_READ_IDS.contains(id) && !ACTOR_WIRE_IDS.contains(id) && !ACTOR_SEND_IDS.contains(id) && !ACTOR_TRANSACTION_IDS.contains(id)) {
+        if (!ACTOR_READ_IDS.contains(id) && !ACTOR_WIRE_IDS.contains(id) && !ACTOR_SEND_IDS.contains(id) && !ACTOR_TRANSACTION_IDS.contains(id) && !QUEUED_ACKNOWLEDGEMENT_IDS.contains(id)) {
             return new Entry(built.id(), revision, built.description(), built.definition(), built.parameters(), built.arguments(), built.topic(), built.group(), built.instructions());
         }
         var plan = built.actorWorkload().orElseThrow();
@@ -646,9 +685,9 @@ public final class Catalogue {
         if (ACTOR_WIRE_IDS.contains(id)) {
             instructions.add(WIRE_INSTRUCTION);
         }
-        if (ACTOR_SEND_IDS.contains(id)) {
+        if (ACTOR_SEND_IDS.contains(id) || QUEUED_ACKNOWLEDGEMENT_IDS.contains(id)) {
             if (assertions.stream().noneMatch(ClientOperationOracle.class::isInstance)) assertions.add(ClientOperationAdmission.oracle(plan).orElseThrow());
-            instructions.add(SEND_INSTRUCTION);
+            if (!instructions.contains(SEND_INSTRUCTION)) instructions.add(SEND_INSTRUCTION);
         }
         if (ACTOR_TRANSACTION_IDS.contains(id)) {
             if (assertions.stream().noneMatch(ClientOperationOracle.class::isInstance)) assertions.add(ClientOperationAdmission.oracle(plan).orElseThrow());

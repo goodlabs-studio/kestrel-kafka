@@ -55,6 +55,13 @@ const (
 	ReportsAWrongProbeAnswer
 	// ProbesNothing sends no probe and reports a plausible answer for it.
 	ProbesNothing
+	// ResolvesNothing reports that the transaction of a transactional group client was committed and never ends it: nothing is sent.
+	ResolvesNothing
+	// ReportsAWrongConsumedValue, ReportsAnEmptyConsumedValue and OmitsTheConsumedValue make the recovering session of a transactional group client report that it consumed
+	// another value than it consumed, an empty one, or none at all.
+	ReportsAWrongConsumedValue
+	ReportsAnEmptyConsumedValue
+	OmitsTheConsumedValue
 )
 
 // ConsumerClient is a team's consumer application: the order publisher (a publisher on franz-go), a directly assigned consumer that resets by a policy, a
@@ -72,11 +79,14 @@ type ConsumerClient struct {
 	admins    map[string]*kgo.Client
 	txns      map[string]*txnWriter
 	members   map[string]*groupMember
+	// groupTxns are the transactional group clients, and resolved says whether each resolution (by the action that made it) committed: a recovery acts on what its original did.
+	groupTxns map[string]*groupTxn
+	resolved  map[string]bool
 }
 
 // NewConsumerClient is the application; the defect is its negative control.
 func NewConsumerClient(defect ConsumerDefect) *ConsumerClient {
-	return &ConsumerClient{publisher: NewOrderPublisher(true), defect: defect, consumers: map[string]*kgo.Client{}, received: map[string][]string{}, wires: map[string]*groupWire{}, admins: map[string]*kgo.Client{}, txns: map[string]*txnWriter{}, members: map[string]*groupMember{}}
+	return &ConsumerClient{publisher: NewOrderPublisher(true), defect: defect, consumers: map[string]*kgo.Client{}, received: map[string][]string{}, wires: map[string]*groupWire{}, admins: map[string]*kgo.Client{}, txns: map[string]*txnWriter{}, members: map[string]*groupMember{}, groupTxns: map[string]*groupTxn{}, resolved: map[string]bool{}}
 }
 
 // Binding registers the publisher's operations and the consumer's.
@@ -103,6 +113,11 @@ func (c *ConsumerClient) Binding() *bs.Binding {
 	binding.Operations["await_assignment"] = c.awaitAssignment
 	binding.Operations["bind_partition"] = c.bindPartition
 	binding.Operations["check_revocations"] = c.checkRevocations
+	// the transactional group client (S24b): begin, consume-and-produce, resolve and recover; it performs no settlement
+	binding.Operations["begin_transaction"] = c.beginGroupTransaction
+	binding.Operations["process_one"] = c.processOne
+	binding.Operations["resolve_transaction"] = c.resolveTransaction
+	binding.Operations["recover_transaction"] = c.recoverTransaction
 	return binding
 }
 
@@ -141,6 +156,11 @@ func (c *ConsumerClient) releaseClients() {
 		m.close()
 		delete(c.members, actor)
 	}
+	for actor, g := range c.groupTxns {
+		g.close()
+		delete(c.groupTxns, actor)
+	}
+	c.resolved = map[string]bool{}
 }
 
 func (c *ConsumerClient) open(ctx context.Context, call *bs.Call) (*remotev1.ActorCompletionReport, error) {
@@ -170,6 +190,15 @@ func (c *ConsumerClient) open(ctx context.Context, call *bs.Call) (*remotev1.Act
 		if !joined {
 			return nil, fmt.Errorf("member %s did not join group %s within %s", actor, call.Opened.Group(actor), memberJoinTimeout)
 		}
+		return nil, nil
+	case remotev1.WorkloadActorRole_WORKLOAD_ACTOR_ROLE_GROUP_TRANSACTION:
+		g, err := newGroupTxn(call, actor)
+		if err != nil {
+			return nil, err
+		}
+		c.mu.Lock()
+		c.groupTxns[actor] = g
+		c.mu.Unlock()
 		return nil, nil
 	case remotev1.WorkloadActorRole_WORKLOAD_ACTOR_ROLE_WIRE:
 		w, err := dialWire(call.Opened.BootstrapServers[0], 20*time.Second)
@@ -211,9 +240,14 @@ func (c *ConsumerClient) close(ctx context.Context, call *bs.Call) (*remotev1.Ac
 	}
 	member, hasMember := c.members[actor]
 	delete(c.members, actor)
+	group, hasGroupTxn := c.groupTxns[actor]
+	delete(c.groupTxns, actor)
 	c.mu.Unlock()
 	if hasMember {
 		member.close() // leaves the group
+	}
+	if hasGroupTxn {
+		group.close()
 	}
 	return c.publisher.closePublisher(ctx, call)
 }

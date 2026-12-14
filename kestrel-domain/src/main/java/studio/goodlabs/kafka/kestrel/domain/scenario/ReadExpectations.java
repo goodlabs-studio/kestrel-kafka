@@ -49,6 +49,15 @@ public final class ReadExpectations {
         return this;
     }
 
+    /**
+     * A window over one partition that names an independent log witness must have shown exactly the values of that witness's complete log (#525, S23): the
+     * comparison is the definition's statement, and the request that names the witness requires it. An empty topic is the plan topic.
+     */
+    public ReadExpectations agreesWithLog(ActionRef action, ReadIsolation isolation, String windowTopic, int partition, String witness) {
+        reads.add(topic -> new ActorReadOracle.Log(action, isolation, windowTopic.isEmpty() ? topic : windowTopic, partition, witness));
+        return this;
+    }
+
     /** A committed window over one partition must have shown nothing. */
     public ReadExpectations nothingCommitted(ActionRef action, TopicRef windowTopic, int partition) {
         reads.add(topic -> new ActorReadOracle.Window(action, ActorReadReport.Kind.NO_COMMITTED_RECORDS, ReadIsolation.READ_COMMITTED, windowTopic.resolve(topic), partition, List.of()));

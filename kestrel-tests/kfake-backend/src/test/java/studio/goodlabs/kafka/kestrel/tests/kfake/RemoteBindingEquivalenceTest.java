@@ -69,10 +69,10 @@ class RemoteBindingEquivalenceTest {
 
     private static final List<Case> CASES = List.of(
             new Case("idempotent-produce", new Catalogue.Reference("produce.before-apply-disconnect-idempotent", "5"), publisher(true)),
-            new Case("held-head-pipeline", new Catalogue.Reference("produce.held-head-pipeline", "6"), publisher(true)),
+            new Case("held-head-pipeline", new Catalogue.Reference("produce.held-head-pipeline", "7"), publisher(true)),
             // Elapsed time is the engine's (S16): the quiet interval of this experiment is measured around the invocation, so the same experiment bound to a publisher
             // that returns at once is Invalid, however much time its own receipt says went by.
-            new Case("held-head-pipeline-impatient", new Catalogue.Reference("produce.held-head-pipeline", "6"), impatientPublisher()),
+            new Case("held-head-pipeline-impatient", new Catalogue.Reference("produce.held-head-pipeline", "7"), impatientPublisher()),
             new Case("unknown-producer-recovery", new Catalogue.Reference("produce.unknown-producer-recovery", "2"), publisher(true)),
             new Case("existing-client-leader-move", new Catalogue.Reference("produce.existing-client-leader-move", "4"), publisher(true)),
             new Case("idempotent-produce-defective", new Catalogue.Reference("produce.before-apply-disconnect-idempotent", "5"), publisher(false)),
@@ -173,6 +173,17 @@ class RemoteBindingEquivalenceTest {
             new Case("wire-produce-v10-replica-shortfall", ConsumerBindingWorkflowTest.SHORTFALL, consumer(ConsumerClientBinding.Defect.NONE), "", 10),
             new Case("wire-produce-v10-replica-shortfall-unreported", ConsumerBindingWorkflowTest.SHORTFALL, () -> new UnreportingBinding(new ConsumerClientBinding(ConsumerClientBinding.Defect.NONE)), "", 10),
             new Case("wire-produce-v10-replica-shortfall-accepts-every-produce", ConsumerBindingWorkflowTest.SHORTFALL, consumer(ConsumerClientBinding.Defect.ACCEPTS_EVERY_PRODUCE), "", 10),
+            // A transactional group client (S24b): the recipe commits on kfake (the client retries the offset commit at the coordinator that took the group over); the experiment
+            // derived with the offset commit refused is the one whose recovery reprocesses the input, which is where the consumed value is judged.
+            new Case("group-transaction-coordinator-move", ConsumerBindingWorkflowTest.GROUP_TRANSACTION, consumer(ConsumerClientBinding.Defect.NONE)),
+            new Case("group-transaction-coordinator-move-unreported", ConsumerBindingWorkflowTest.GROUP_TRANSACTION, () -> new UnreportingBinding(new ConsumerClientBinding(ConsumerClientBinding.Defect.NONE))),
+            new Case("group-transaction-coordinator-move-resolves-nothing", ConsumerBindingWorkflowTest.GROUP_TRANSACTION, consumer(ConsumerClientBinding.Defect.RESOLVES_NOTHING)),
+            refusedCommit("group-transaction-refused-commit", ConsumerClientBinding.Defect.NONE, false),
+            refusedCommit("group-transaction-refused-commit-unreported", ConsumerClientBinding.Defect.NONE, true),
+            refusedCommit("group-transaction-refused-commit-resolves-nothing", ConsumerClientBinding.Defect.RESOLVES_NOTHING, false),
+            refusedCommit("group-transaction-refused-commit-wrong-consumed", ConsumerClientBinding.Defect.REPORTS_A_WRONG_CONSUMED_VALUE, false),
+            refusedCommit("group-transaction-refused-commit-empty-consumed", ConsumerClientBinding.Defect.REPORTS_AN_EMPTY_CONSUMED_VALUE, false),
+            refusedCommit("group-transaction-refused-commit-omits-consumed", ConsumerClientBinding.Defect.OMITS_THE_CONSUMED_VALUE, false),
             // An observed-only statement still requires every receipt (owner review): the honest application passes, the one that removed its receipts is INVALID, on both surfaces.
             Case.observedOnly("group-member-lifecycle-observed-only", ConsumerBindingWorkflowTest.LIFECYCLE, consumer(ConsumerClientBinding.Defect.NONE)),
             Case.observedOnly("group-member-lifecycle-observed-only-unreported", ConsumerBindingWorkflowTest.LIFECYCLE, () -> new UnreportingBinding(new ConsumerClientBinding(ConsumerClientBinding.Defect.NONE))),
@@ -180,6 +191,12 @@ class RemoteBindingEquivalenceTest {
             Case.observedOnly("direct-consumer-retention-observed-only-unreported", ConsumerBindingWorkflowTest.RETENTION, () -> new UnreportingBinding(new ConsumerClientBinding(ConsumerClientBinding.Defect.NONE))));
 
     private static java.util.function.Supplier<studio.goodlabs.kafka.kestrel.api.OperationBinding> consumer(ConsumerClientBinding.Defect defect) { return () -> new ConsumerClientBinding(defect); }
+
+    /** The transactional group client's experiment derived with the offset commit of the original refused; {@code unreported} removes every receipt the client reports. */
+    private static Case refusedCommit(String file, ConsumerClientBinding.Defect defect, boolean unreported) {
+        return new Case(file, ConsumerBindingWorkflowTest.GROUP_TRANSACTION, unreported ? () -> new UnreportingBinding(new ConsumerClientBinding(defect)) : consumer(defect), "", 0, false,
+                ConsumerBindingWorkflowTest.REFUSED_COMMIT_DERIVATION);
+    }
 
     private static java.util.function.Supplier<studio.goodlabs.kafka.kestrel.api.OperationBinding> group(GroupClientBinding.Defect defect) { return () -> new GroupClientBinding(defect); }
 
@@ -285,10 +302,7 @@ class RemoteBindingEquivalenceTest {
         for (var report : reports) {
             if (report instanceof ControlLaneReport control) {
                 for (var receipt : control.receipts()) {
-                    if (receipt instanceof ControlLaneReport.Acknowledged acknowledged) {
-                        var acks = acknowledged.callbacks().stream().map(a -> partitionOffsetValue(a.partition(), a.offset(), a.value()) + a.error()).toList();
-                        out.append("acknowledged ").append(acknowledged.action().value()).append(" [").append(String.join(" ", acks)).append("]\n");
-                    } else if (receipt instanceof ControlLaneReport.Quiet quiet) {
+                    if (receipt instanceof ControlLaneReport.Quiet quiet) {
                         out.append("quiet ").append(quiet.action().value()).append(" completions=").append(quiet.completions()).append('\n');
                     } else if (receipt instanceof ControlLaneReport.Values values) {
                         // a member of a group that consumes two partitions is promised no order between them
@@ -299,8 +313,23 @@ class RemoteBindingEquivalenceTest {
                         out.append("bound ").append(binding.action().value()).append(' ').append(binding.actor()).append(" as ").append(binding.name()).append(" owning ").append(partitionsText(binding.owned())).append('\n');
                     } else if (receipt instanceof ControlLaneReport.Revocations revocations) {
                         out.append("revocations ").append(revocations.action().value()).append(' ').append(revocations.actor()).append(" [").append(String.join(" ", revocations.events().stream().map(RemoteBindingEquivalenceTest::partitionsText).toList())).append("]\n");
+                    } else if (receipt instanceof ControlLaneReport.Processed processed) {
+                        out.append("processed ").append(processed.action().value()).append(' ').append(processed.actor()).append(' ').append(processed.inputTopic()).append(' ')
+                                .append(partitionOffsetValue(processed.inputPartition(), processed.inputOffset(), processed.input())).append(" -> ").append(processed.outputTopic()).append(' ')
+                                .append(partitionOffsetValue(processed.outputPartition(), processed.outputOffset(), processed.output())).append('\n');
                     }
                 }
+            }
+        }
+        // The resolution a transactional group client made and the recovery of it, by what is the same on every run (the text of an error is the client's own).
+        for (var report : reports) {
+            if (report instanceof studio.goodlabs.kafka.kestrel.domain.assertion.TransactionResolutionReport transactions) {
+                for (var resolution : transactions.resolutions())
+                    out.append("resolution ").append(resolution.action().value()).append(' ').append(resolution.actor()).append(" produced=").append(resolution.produced()).append(" commitAttempted=").append(resolution.commitAttempted())
+                            .append(" committed=").append(resolution.committed()).append(" commitRefused=").append(!resolution.commitError().isEmpty()).append(" abortAttempted=").append(resolution.abortAttempted()).append('\n');
+                for (var recovery : transactions.recoveries())
+                    out.append("recovery ").append(recovery.action().value()).append(' ').append(recovery.actor()).append(" prior=").append(recovery.prior().value()).append(" skipped=").append(recovery.skipped())
+                            .append(" committed=").append(recovery.committed()).append(" consumed=").append(recovery.consumed().map(v -> "'" + v + "'").orElse("none")).append('\n');
             }
         }
         // What the consumer reports it polled and committed, record by record (a read across partitions promises no order between them).
@@ -341,10 +370,15 @@ class RemoteBindingEquivalenceTest {
                 var registry = BackendRegistry.of(List.of(new KfakeBackendProvider()));
                 var kestrel = Kestrel.builder().sharedRegistry(registry).build()) {
             var target = new ExecutionTarget("kfake", Map.of("address", sidecar.address()));
+            // a developer narrows a run to the fixtures whose name contains this text; the full set is what a build runs
+            var only = System.getenv("KESTREL_EQUIVALENCE_ONLY");
             for (var c : CASES) {
+                if (only != null && !only.isEmpty() && !c.file().contains(only)) continue;
                 var entry = kestrel.catalogue().instantiate(c.reference(), Arguments.of());
-                var definition = c.observedOnly() ? DerivedDefinitions.observedOnly(entry.definition()) : c.produceVersion() == 0 ? entry.definition() : DerivedDefinitions.exactProduceAt(entry.definition(), c.produceVersion());
-                var request = (c.expectedToFail().isEmpty() && c.produceVersion() == 0 && !c.observedOnly() ? ExecutionRequest.of(entry)
+                boolean refusedCommit = c.derivation().equals(ConsumerBindingWorkflowTest.REFUSED_COMMIT_DERIVATION);
+                var definition = c.observedOnly() ? DerivedDefinitions.observedOnly(entry.definition()) : refusedCommit ? DerivedDefinitions.refusedOffsetCommit(entry.definition(), ConsumerBindingWorkflowTest.REFUSED_OFFSET_COMMIT)
+                        : c.produceVersion() == 0 ? entry.definition() : DerivedDefinitions.exactProduceAt(entry.definition(), c.produceVersion());
+                var request = (c.expectedToFail().isEmpty() && c.produceVersion() == 0 && !c.observedOnly() && !refusedCommit ? ExecutionRequest.of(entry)
                         : ExecutionRequest.of(c.expectedToFail().isEmpty() ? definition : expecting(definition, c.expectedToFail()))).on(target).policy(JUDGED).operations(c.binding().get());
                 try (var run = kestrel.scenarios().start(request)) {
                     var result = run.await(BOUND);

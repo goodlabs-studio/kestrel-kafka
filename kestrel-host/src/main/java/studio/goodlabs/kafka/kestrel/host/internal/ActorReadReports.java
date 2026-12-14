@@ -26,7 +26,7 @@ final class ActorReadReports {
 
     static boolean isRead(RemoteProto.ActorAction action) {
         return action.hasReadback() || action.hasReadTopics() || action.hasNoCommittedRecords()
-                || action.hasReadValuesWindow() && action.getReadValuesWindow().getLogWitness().isEmpty();
+                || action.hasReadValuesWindow();
     }
 
     static ReadIsolation isolation(RemoteProto.ReadIsolation wire) {
@@ -103,6 +103,9 @@ final class ActorReadReports {
                             new ActorReadOracle.ExpectedRecord(r.getPartition(), r.getOffset(), r.hasKey() ? r.getKey() : null, r.getValue())).toList()));
                 }
                 reads.add(new ActorReadOracle.Prefix(new studio.goodlabs.kafka.kestrel.domain.identity.ActionRef(ActionRefs.idOf(e.getAction())), kind, isolation, topics));
+            } else if (!e.getLogWitness().isEmpty()) {
+                if (kind != ActorReadReport.Kind.READ_WINDOW || !e.getValuesList().isEmpty()) throw new IllegalArgumentException("a log witness agreement is a window read that states no values");
+                reads.add(new ActorReadOracle.Log(new studio.goodlabs.kafka.kestrel.domain.identity.ActionRef(ActionRefs.idOf(e.getAction())), isolation, e.getTopic(), e.getPartition(), e.getLogWitness()));
             } else {
                 reads.add(new ActorReadOracle.Window(new studio.goodlabs.kafka.kestrel.domain.identity.ActionRef(ActionRefs.idOf(e.getAction())), kind, isolation, e.getTopic(), e.getPartition(), e.getValuesList()));
             }
