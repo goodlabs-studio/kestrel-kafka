@@ -15,6 +15,7 @@ import java.util.Optional;
 import java.util.Set;
 import studio.goodlabs.kafka.kestrel.domain.assertion.ActionAnswerOracle;
 import studio.goodlabs.kafka.kestrel.domain.assertion.ActorReadOracle;
+import studio.goodlabs.kafka.kestrel.domain.assertion.ActorWireOracle;
 import studio.goodlabs.kafka.kestrel.domain.assertion.Assertion;
 import studio.goodlabs.kafka.kestrel.domain.assertion.ClientOperationOracle;
 
@@ -86,12 +87,14 @@ public final class PlanBuilder {
         var answers = new ArrayList<ActionAnswerOracle.Answer>();
         var reads = new ArrayList<ActorReadOracle.Expected>();
         var outcomes = new ArrayList<ClientOperationOracle.Expected>();
+        var wire = new ArrayList<ActorWireOracle.Expected>();
         for (var operation : operations) {
             var action = operation.action();
             var statements = operation.statements();
             boolean answered = statements.stream().anyMatch(Statement.Answer.class::isInstance), read = statements.stream().anyMatch(Statement.Read.class::isInstance),
                     outcome = statements.stream().anyMatch(Statement.Outcome.class::isInstance);
             boolean observed = operation.isObservedOnly();
+            if (ActorWireAdmission.judgedKind(action) != null && statements.stream().noneMatch(Statement.Wire.class::isInstance)) throw unjudged(operation, "the response it received");
             if (ActionAnswerAdmission.supports(action) && !answered && !observed) throw unjudged(operation, "its answer");
             if (ActorReadAdmission.supports(action) && !read) throw unjudged(operation, "the records it returned");
             if (outcomesStated && ClientOperationAdmission.supports(action) && !outcome && !observed) throw unjudged(operation, "how it ended");
@@ -100,11 +103,24 @@ public final class PlanBuilder {
                 if (statement instanceof Statement.Answer a) answers.add(a.of().apply(operation.ref()));
                 else if (statement instanceof Statement.Read r) reads.add(r.of().apply(operation.ref(), planTopic));
                 else if (statement instanceof Statement.Outcome o) outcomes.add(new ClientOperationOracle.Expected(operation.ref(), o.outcome()));
+                else if (statement instanceof Statement.Wire w) wire.add(w.of().apply(operation.ref()));
             }
         }
         return new Compiled(answers.isEmpty() ? Optional.empty() : Optional.of(new ActionAnswerOracle(answers)),
                 reads.isEmpty() ? Optional.empty() : Optional.of(new ActorReadOracle(reads)),
-                outcomes.isEmpty() ? Optional.empty() : Optional.of(new ClientOperationOracle(outcomes)));
+                outcomes.isEmpty() ? Optional.empty() : Optional.of(new ClientOperationOracle(outcomes)),
+                wire.isEmpty() ? Optional.empty() : Optional.of(new ActorWireOracle(wire, List.copyOf(distinct))));
+    }
+
+    private final List<ActorWireOracle.Distinct> distinct = new ArrayList<>();
+
+    /**
+     * A statement about a set of operations: the identity issued to the InitProducerId answered to {@code later} must differ from the one issued to
+     * {@code earlier}. It is keyed by the two operations' identities, so an insertion between them cannot re-aim it.
+     */
+    public PlanBuilder distinctIdentity(Operation later, Operation earlier) {
+        distinct.add(new ActorWireOracle.Distinct(later.ref(), earlier.ref()));
+        return this;
     }
 
     private static IllegalArgumentException unjudged(Operation operation, String what) {
@@ -116,12 +132,13 @@ public final class PlanBuilder {
      * The assertions the statements of a plan compile to, one of each kind at most. {@link #all} lists them in the order a hand-written definition states them
      * (reads, answers, client operations); a definition that orders them otherwise places the three itself.
      */
-    public record Compiled(Optional<ActionAnswerOracle> answers, Optional<ActorReadOracle> reads, Optional<ClientOperationOracle> clientOperations) {
+    public record Compiled(Optional<ActionAnswerOracle> answers, Optional<ActorReadOracle> reads, Optional<ClientOperationOracle> clientOperations, Optional<ActorWireOracle> wire) {
         public List<Assertion> all() {
             var all = new ArrayList<Assertion>();
             reads.ifPresent(all::add);
             answers.ifPresent(all::add);
             clientOperations.ifPresent(all::add);
+            wire.ifPresent(all::add);
             return all;
         }
     }

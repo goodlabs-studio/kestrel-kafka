@@ -31,6 +31,11 @@ public sealed interface Statement {
         public Read { Objects.requireNonNull(of, "read"); }
     }
 
+    /** What the response of an exact-wire request must have been, as the one wire assertion states it. */
+    record Wire(Function<ActionRef, studio.goodlabs.kafka.kestrel.domain.assertion.ActorWireOracle.Expected> of) implements Statement {
+        public Wire { Objects.requireNonNull(of, "wire"); }
+    }
+
     /** How a send or a transaction transition must have ended. */
     record Outcome(ClientOperationOracle.Outcome outcome) implements Statement {
         public Outcome { Objects.requireNonNull(outcome, "outcome"); }

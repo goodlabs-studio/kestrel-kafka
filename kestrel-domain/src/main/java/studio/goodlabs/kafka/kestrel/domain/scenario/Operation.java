@@ -44,6 +44,9 @@ public final class Operation {
             if (statement instanceof Statement.Answer a) {
                 var admitted = ActionAnswerAdmission.kind(planned.action());
                 require(admitted != null && admitted.isInstance(a.of().apply(ref())), "the " + describe() + " cannot carry that answer: " + kindOf(admitted));
+            } else if (statement instanceof Statement.Wire w) {
+                var kind = ActorWireAdmission.judgedKind(planned.action());
+                require(kind != null && kind == w.of().apply(ref()).kind(), "the " + describe() + " is not an exact-wire request of the kind that statement states a response for");
             } else if (statement instanceof Statement.Read) {
                 require(ActorReadAdmission.supports(planned.action()), "the " + describe() + " is not a data read, so it cannot state the records a read returned");
             } else if (statement instanceof Statement.Outcome) {

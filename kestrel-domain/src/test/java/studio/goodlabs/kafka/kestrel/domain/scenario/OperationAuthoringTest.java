@@ -165,6 +165,38 @@ class OperationAuthoringTest {
         assertThrows(IllegalArgumentException.class, () -> plan.operation(new Open("w")).observedOnly(), "an operation with no result has nothing to observe");
     }
 
+    // ---- exact-wire statements, statements about a set of operations, and the remaining answers ------------------------------------------------------
+
+    private static ActorWorkload.WireProduce rawProduce() { return new ActorWorkload.WireProduce("raw", 0, 7, "v", 20000); }
+
+    @Test void aWireStatementCompilesToTheOracleWrittenByHandAndADistinctIdentityIsKeyedByTheHandles() {
+        var plan = new PlanBuilder();
+        plan.operation(new Open("raw"));
+        var first = plan.operation(rawProduce()).expecting(Expect.wireError(studio.goodlabs.kafka.kestrel.domain.assertion.ActorWireReport.Kind.PRODUCE, 20));
+        var second = plan.operation(rawProduce()).expecting(Expect.wireObserved(studio.goodlabs.kafka.kestrel.domain.assertion.ActorWireReport.Kind.PRODUCE));
+        plan.distinctIdentity(second, first);
+        var byHand = new WireExpectations().produce(ActionRef.generated(2), 20).observed(ActionRef.generated(3), studio.goodlabs.kafka.kestrel.domain.assertion.ActorWireReport.Kind.PRODUCE)
+                .distinctIdentity(ActionRef.generated(3), ActionRef.generated(2));
+        assertEquals(byHand.oracle(), plan.assertions(TOPIC).wire());
+    }
+
+    @Test void anExactWireRequestThatStatesNoResponseOrTheWrongKindIsRefusedAndCannotBeObservedOnly() {
+        var unstated = new PlanBuilder();
+        unstated.operation(rawProduce());
+        assertThrows(IllegalArgumentException.class, () -> unstated.assertions(TOPIC));
+        var plan = new PlanBuilder();
+        assertThrows(IllegalArgumentException.class, () -> plan.operation(rawProduce()).expecting(Expect.wireError(studio.goodlabs.kafka.kestrel.domain.assertion.ActorWireReport.Kind.GROUP, 0)), "a response of another kind");
+        assertThrows(IllegalArgumentException.class, () -> plan.operation(new Open("raw")).expecting(Expect.wireRefused(studio.goodlabs.kafka.kestrel.domain.assertion.ActorWireReport.Kind.PRODUCE)), "a non-wire action");
+        assertThrows(IllegalArgumentException.class, () -> plan.operation(rawProduce()).observedOnly(), "a wire request states Match.ANY instead");
+    }
+
+    @Test void everyAnswerFactoryOfTheCollectorHasAnEntryFormThatStatesTheSameAnswer() {
+        var plan = new PlanBuilder();
+        plan.operation(new ActorWorkload.PollNative("r", ActorWorkload.PollMode.ONE_CALL, "", true, 1000)).expecting(Expect.pollContains("x"));
+        var byHand = new ActionAnswers().pollContains(ActionRef.generated(1), "x");
+        assertEquals(byHand.oracle(), plan.assertions(TOPIC).answers());
+    }
+
     @Test void theStatementsAreCanonicalDataSoTwoAuthoringsOfOneIdeaAreEqual() {
         var one = new PlanBuilder();
         one.operation(window()).expecting(Expect.agreesWithLog(READ_COMMITTED, "t", 0, "log"));
