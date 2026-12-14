@@ -66,6 +66,18 @@ final class FakeBroker implements AutoCloseable {
         synchronized (received) { return received.stream().filter(r -> r.api() == api).toList(); }
     }
 
+    /** Waits for the peer to have received at least {@code count} requests of an API: a state transition, never an elapsed interval (the bound only ends a hung test). */
+    void awaitRequests(ApiKeys api, int count) throws InterruptedException {
+        long end = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(ControlledPeer.WATCHDOG_SECONDS);
+        synchronized (received) {
+            while (received.stream().filter(r -> r.api() == api).count() < count) {
+                long left = end - System.nanoTime();
+                if (left <= 0) throw new IllegalStateException("the fake broker never received " + count + " " + api + " requests");
+                java.util.concurrent.TimeUnit.NANOSECONDS.timedWait(received, left);
+            }
+        }
+    }
+
     private void accept() {
         try {
             while (!server.isClosed()) {
@@ -90,7 +102,7 @@ final class FakeBroker implements AutoCloseable {
                 var api = header.apiKey();
                 var body = AbstractRequest.parseRequest(api, header.apiVersion(), buffer).request.data();
                 var request = new Received(api, header.apiVersion(), body);
-                received.add(request);
+                synchronized (received) { received.add(request); received.notifyAll(); }
                 var answer = answer(request);
                 var responseHeader = new ResponseHeader(header.correlationId(), api.responseHeaderVersion(header.apiVersion()));
                 var cache = new ObjectSerializationCache();
