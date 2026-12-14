@@ -29,6 +29,10 @@ a list kept by hand goes stale, so the notices of a distribution are derived fro
   `META-INF/licenses/<group>-<artifact>-<version>/`, so entries with the same name in different jars do not overwrite each other. A dependency
   whose jar holds no licence text fails the build unless a reviewed licence text for it is kept in `kestrel-host/legal/`. The archive
   holds `LICENSE`, `NOTICE` and this file at its root.
+- **Go bindings module in the pin.** The pin carries the generated Go stubs of `kestrel.remote.v1` (`kestrel-remote-go-bindings`), generated from
+  KESTREL's own schema and carrying KESTREL's header. The module declares gRPC and protobuf in its `go.mod`; it bundles none of them.
+  `kestrel-kafka-actors` declares `kafka-clients` the same way: the jar holds KESTREL's code only (`verifyArtifactContents` fails it if it
+  contains the client), so no notice of the client is owed by the archive and the consumer's resolution brings its own.
 
 `:kestrel-dist:verifyDistribution` checks each of these.
 

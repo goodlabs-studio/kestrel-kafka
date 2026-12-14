@@ -581,6 +581,11 @@ val stageHostForPin by tasks.registering(Sync::class) {
     from(project(":kestrel-host").layout.buildDirectory.file("libs/kestrel-host-$releaseVersion-all.jar")) {
         into("studio/goodlabs/kafka/kestrel/kestrel-host/$releaseVersion")
     }
+    // The generated Go bindings of kestrel.remote.v1 as the Go module they are (remotev1/go.mod), so a Go consumer takes them from the pin
+    // and neither generates them nor reads the repository (#525 S11). Committed generated sources, kept current by checkRemoteBindings.
+    from(rootProject.layout.projectDirectory.dir("kestrel-tests/remote-go/remotev1")) {
+        into("studio/goodlabs/kafka/kestrel/kestrel-remote-go-bindings/$releaseVersion/remotev1")
+    }
     into(hostPinDir)
 }
 
@@ -654,7 +659,7 @@ val writePinManifest by tasks.registering {
             |source.dirty=$dirty
             |java.minimum=${providers.gradleProperty("kestrel.javaRelease").get()}
             |artifacts=${artifactIds.joinToString(",")}
-            |unpublished=kestrel-host-all
+            |unpublished=kestrel-host-all,kestrel-remote-go-bindings
             |platforms.packaged=${packaged.joinToString(",")}
             |platforms.exercised-by-ci=linux-amd64
             |files=${sums.size}
@@ -725,6 +730,9 @@ val verifyPinLegalMetadata by tasks.registering {
         val archive = pinnedArchive.get().archiveFile.get().asFile
         val names = tarEntryNames(archive).map { it.removePrefix("./") }.toSet()
         for (f in listOf("LICENSE", "NOTICE", "THIRD_PARTY.md")) if (f !in names) problems += "${archive.name} has no $f at its root"
+        // The Go bindings module travels whole: its module file, its sums and both generated sources, each carrying the project's header.
+        val bindings = "repo/studio/goodlabs/kafka/kestrel/kestrel-remote-go-bindings/$releaseVersion/remotev1/"
+        for (f in listOf("go.mod", "go.sum", "remote.pb.go", "remote_grpc.pb.go")) if (bindings + f !in names) problems += "${archive.name} has no Go bindings file $bindings$f"
         // The host jar is the one third-party-bearing Java archive of a pin: its dependencies' notices are kept per dependency.
         val hostJar = File(hostPinDir.get().asFile, "studio/goodlabs/kafka/kestrel/kestrel-host/$releaseVersion/kestrel-host-$releaseVersion-all.jar")
         if (!hostJar.isFile) {
@@ -931,7 +939,9 @@ val acceptPinnedRemoteConsumer by tasks.registering(Exec::class) {
         val out = fixture.get().asFile
         out.deleteRecursively()
         File(out, "quickstart").mkdirs()
-        File(source, "remotev1").copyRecursively(File(out, "remotev1"))
+        File(pinDir.get().asFile, "consumed/repo/studio/goodlabs/kafka/kestrel/kestrel-remote-go-bindings/$releaseVersion/remotev1").also {
+            if (!it.isDirectory) throw GradleException("the verified pin carries no Go bindings module: $it")
+        }.copyRecursively(File(out, "remotev1"))
         File(out, "remotev1/go.mod").let { it.writeText(it.readText().replace("$kestrelModule/remotev1", "$consumerModule/remotev1")) }
         for (name in listOf("cross-client.textproto", "portable-record-recovery.textproto")) {
             File(source, "contracts/$name").copyTo(File(out, "contracts/$name"))

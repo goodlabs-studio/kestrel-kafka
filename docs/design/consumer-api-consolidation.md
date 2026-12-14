@@ -1436,6 +1436,12 @@ intervention, 20 of them are the consumer's own readback client and 17 the typed
 are the consumer's operations and receipts, not experiment orchestration, and a binding that declares fewer operations is shorter and runs fewer experiments; but the
 number is recorded rather than the target. This measurement predates S13, which gave `Produce` and `SeedRecord` their receipts (8.4, implementation notes S13): a binding now reports what each record was acknowledged as, a few lines more; the measurement is rerun for S22.
 
+### 14.3a Implementation record (S11, interim acceptance)
+
+Found already in place before S11: `kestrel-kafka-actors` packaged, POM-checked, content-checked and legal-checked in the pin (#344), the packaged managed inventory (`PackagedManagedQualificationTest`, a `@TestFactory` over the catalogue and the distributed provider's preflight) and the Go managed test run from the pin. Added: the Java workflows W1, W3, W5 and W2x in `kestrel-consumer-acceptance` (pinned artifacts only), `PinnedWorkflowSuiteTest` (names a workflow absent from the suite), `acceptPinnedConsumption` running the whole workflows package with a check that each ran, ran a test and was not skipped, the Go bindings module carried in the pin and taken from it by `acceptPinnedRemoteConsumer`, and `TestManaged_everyRegisteredRevisionIsPassedOrRefusedAtPreflightWithItsBlocker`, a generated remote inventory run against the host with the distributed executor installed. W2r and W11 run from the pin through `acceptPinnedRemote`.
+
+**Not done, stated.** The third status of 13.4, *source-verified* (a contract test over a recorded or fake client for every operation of a plan), has no implementation: the inventories report admission (preflight) and a run result per lane, and the source lane is a run on kfake, not a per-operation contract test. Nothing derives one status from another, and no report claims source verification. It is the open part of S15. The ergonomics measurement of 14.2 is not re-measured here (S22 does that); a runnable host launcher script (13.3, item 1) is not built: the host is the self-contained jar started with `java -cp`.
+
 ### 14.4 Measured after S7b (remote operation binding)
 
 Measured with the counting rule of 14.2 on the executable workflows of S7b (`kestrel-tests/remote-go/workflows`, the generated bindings alone), including where a target is not met. The consumer is `kestrel-tests/remote-go/reference-binding`.
