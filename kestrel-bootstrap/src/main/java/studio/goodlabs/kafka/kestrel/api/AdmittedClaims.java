@@ -15,6 +15,9 @@ import studio.goodlabs.kafka.kestrel.domain.assertion.WorkloadObservations;
  * invocation is not the binding's to withdraw or replace at a later one: a snapshot may add claims, never remove or change one it already held. The remote surface has the same
  * property by construction (a receipt is sent once for its invocation), so this is what makes the two equal. The one exception is a deferred or paired completion, which a report
  * states in its own structure (a claim that names the earlier action it completes), never by replacing what was admitted.
+ *
+ * <p>The terminal snapshot the completion rests on is held to the same rule. The order of the items of a list component is treated as a multiset: an item may move, so any
+ * future family whose meaning depends on the order of its items must preserve that order explicitly here.
  */
 final class AdmittedClaims {
     private List<WorkloadObservations> admitted = List.of();

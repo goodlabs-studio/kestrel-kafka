@@ -118,6 +118,11 @@ class OperationBindingTest {
         boolean failSends;
         /** Replaces the send it was admitted for with a different observation of it at a later invocation. */
         boolean rewritesAdmittedSend;
+        /** The replacement is made only in the snapshot read once the plan has completed. */
+        boolean rewritesOnlyAtCompletion;
+        int snapshots;
+        /** The invocations of the plan the engine reads a snapshot after (open, produce, readback, close): the next snapshot is the terminal one. */
+        final int definitionActions = 4;
 
         @Override public ClientProfile clientProfile() { return ExternalRunCases.CLIENT; }
         @Override public Capabilities capabilities() { return capabilities; }
@@ -134,7 +139,7 @@ class OperationBindingTest {
                     entered.countDown();
                     if (inputs instanceof ActorWorkload.Readback) readId = id;
                     // the defect: at a later invocation the binding replaces the send it was already admitted for with another observation of the same send
-                    if (rewritesAdmittedSend && inputs instanceof ActorWorkload.Readback && !sent.isEmpty()) {
+                    if (rewritesAdmittedSend && !rewritesOnlyAtCompletion && inputs instanceof ActorWorkload.Readback && !sent.isEmpty()) {
                         var earlier = (studio.goodlabs.kafka.kestrel.domain.assertion.ClientOperationReport.Produced) sent.remove(0);
                         sent.add(new studio.goodlabs.kafka.kestrel.domain.assertion.ClientOperationReport.Produced(earlier.action(), earlier.actor(),
                                 earlier.acks().stream().map(a -> new studio.goodlabs.kafka.kestrel.domain.assertion.ClientOperationReport.Ack(a.topic(), a.partition(), a.offset() + 1, a.key(), a.value(), a.error())).toList()));
@@ -153,7 +158,14 @@ class OperationBindingTest {
                 }
                 @Override public List<WorkloadObservations> reports() {
                     var reports = new java.util.ArrayList<WorkloadObservations>();
-                    if (!sent.isEmpty()) reports.add(new studio.goodlabs.kafka.kestrel.domain.assertion.ClientOperationReport(sent));
+                    // the replacement made ONLY in the snapshot read after the last invocation returned (the one the completion rests on)
+                    var visible = new java.util.ArrayList<>(sent);
+                    if (rewritesOnlyAtCompletion && ++snapshots > definitionActions && !visible.isEmpty()) {
+                        var earlier = (studio.goodlabs.kafka.kestrel.domain.assertion.ClientOperationReport.Produced) visible.remove(0);
+                        visible.add(new studio.goodlabs.kafka.kestrel.domain.assertion.ClientOperationReport.Produced(earlier.action(), earlier.actor(),
+                                earlier.acks().stream().map(a -> new studio.goodlabs.kafka.kestrel.domain.assertion.ClientOperationReport.Ack(a.topic(), a.partition(), a.offset() + 1, a.key(), a.value(), a.error())).toList()));
+                    }
+                    if (!visible.isEmpty()) reports.add(new studio.goodlabs.kafka.kestrel.domain.assertion.ClientOperationReport(visible));
                     // a claim is made when its operation completes: before the readback ran there is none (the engine reads the snapshot as each invocation returns)
                     if (read != null && (readId != null || readAs != null)) reports.add(new ActorReadReport(List.of(new ActorReadReport.Read(readAs != null ? readAs : readId, ActorReadReport.Kind.READBACK,
                             ReadIsolation.READ_UNCOMMITTED, 0, read))));
@@ -404,6 +416,16 @@ class OperationBindingTest {
             assertInstanceOf(ScenarioOutcome.Passed.class, run(kestrel, target, definition(), honest));
             var rewriting = new Script();
             rewriting.rewritesAdmittedSend = true;
+            var outcome = assertInstanceOf(ScenarioOutcome.Invalid.class, run(kestrel, target, definition(), rewriting));
+            assertTrue(outcome.detail().contains("replaced a claim"), outcome.detail());
+        });
+    }
+
+    @Test void aReplacementMadeOnlyInTheTerminalSnapshotNeverInfluencesTheVerdict() throws Exception {
+        withKestrel((kestrel, backend, target) -> {
+            var rewriting = new Script();
+            rewriting.rewritesAdmittedSend = true;
+            rewriting.rewritesOnlyAtCompletion = true;
             var outcome = assertInstanceOf(ScenarioOutcome.Invalid.class, run(kestrel, target, definition(), rewriting));
             assertTrue(outcome.detail().contains("replaced a claim"), outcome.detail());
         });

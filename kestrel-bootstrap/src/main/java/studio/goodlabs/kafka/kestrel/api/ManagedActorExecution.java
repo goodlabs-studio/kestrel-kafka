@@ -279,7 +279,13 @@ public final class ManagedActorExecution {
                         done.add(planned.id());
                     }
                     if (Thread.currentThread().isInterrupted()) throw new InterruptedException("actor execution interrupted before completion");
-                    completion = admitted(plan, done, session.reports(), intervals, hosting);
+                    // The terminal snapshot is held to the same append-only rule as every invocation's: the verdict never rests on an observation replaced after it was admitted.
+                    var terminal = session.reports();
+                    if (hosting.consumerOwned()) {
+                        try { admittedClaims.admit(terminal); }
+                        catch (IllegalArgumentException replaced) { throw new WorkloadDriver.Rejected(replaced.getMessage(), replaced); }
+                    }
+                    completion = admitted(plan, done, terminal, intervals, hosting);
                 }
                 if (Thread.currentThread().isInterrupted()) throw new InterruptedException("actor execution interrupted during cleanup");
                 // The projection and the full typed completion are one admitted claim.
