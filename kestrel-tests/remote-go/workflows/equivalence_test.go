@@ -151,6 +151,35 @@ func shapeOf(experiment reference, run *remotev1.Run, events []*remotev1.RunEven
 			answers = append(answers, fmt.Sprintf("lookup %s %s v%d attempts=%d preceding=[%s] keys=[%s]", refText(lookup.GetAction()),
 				strings.TrimPrefix(lookup.GetKind().String(), "COORDINATOR_KIND_"), lookup.GetVersion(), lookup.GetAttempts(), strings.Join(preceding, ", "), strings.Join(keys, ", ")))
 		}
+		// what the probes report: the throttle one exact Produce carried and the ranges one ApiVersions request advertised (operation-family qualification, S21)
+		for _, receipt := range actor.GetThrottleProbes() {
+			answers = append(answers, fmt.Sprintf("throttle %s millis=%d", refText(receipt.GetAction()), receipt.GetMillis()))
+		}
+		// the legs of a paired protocol probe, by the fields that are the same on every run (a producer id, a digest, a topic id and an endpoint are the cluster's)
+		for _, receipt := range actor.GetProtocolProbeReceipts() {
+			for _, leg := range []*remotev1.ProtocolProbeLeg{receipt.GetPlain(), receipt.GetTagged()} {
+				join := func(codes []int32) string {
+					var parts []string
+					for _, c := range codes {
+						parts = append(parts, fmt.Sprintf("%d", c))
+					}
+					return strings.Join(parts, ", ")
+				}
+				tag := "none"
+				if leg.GetTag() != nil {
+					tag = fmt.Sprintf("%d", leg.GetTag().GetId())
+				}
+				answers = append(answers, fmt.Sprintf("probe %s %s api=%d v%d tag=%s commit=[%s] enrol=[%s] response=[%s]", refText(receipt.GetAction()), leg.GetTopic(), leg.GetApi(), leg.GetVersion(),
+					tag, join(leg.GetCommitCodes()), join(leg.GetEnrolCodes()), join(leg.GetResponseCodes())))
+			}
+		}
+		for _, receipt := range actor.GetApiVersions() {
+			var ranges []string
+			for _, r := range receipt.GetRanges() {
+				ranges = append(ranges, fmt.Sprintf("%d:%d-%d", r.GetApi(), r.GetMinimum(), r.GetMaximum()))
+			}
+			answers = append(answers, fmt.Sprintf("apiversions %s [%s]", refText(receipt.GetAction()), strings.Join(ranges, ", ")))
+		}
 		for _, receipt := range actor.GetTopicAdminObservations() {
 			var verdicts []string
 			for _, v := range receipt.GetVerdicts() {

@@ -1,0 +1,12 @@
+experiment probe.throttle-produce authored
+derived hand-authored experiment held in tests
+digest sha-256:3ab8c6cedcb5d8854a3f038c4c8cf1ff878a08a908d4a75ca8443b1fed7b99c5
+outcome PASSED
+assertion attributable patched response throttle-produce true
+assertion complete log values at log true
+assertion required action answers true
+lane arrived:armed
+lane resumed:armed
+lane arrived:applied
+lane resumed:applied
+throttle probe-throttle millis=1234

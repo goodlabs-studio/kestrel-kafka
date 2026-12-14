@@ -103,6 +103,27 @@ final class TransactionWireClient implements AutoCloseable {
         return error;
     }
 
+    /** AddOffsetsToTxn (v3) tying the transaction to {@code group} with this identity; returns the error. */
+    int addOffsets(String group, int timeoutMillis) throws IOException {
+        var data = new org.apache.kafka.common.message.AddOffsetsToTxnRequestData().setTransactionalId(transactionalId).setProducerId(producerId).setProducerEpoch(epoch).setGroupId(group);
+        return coordinator.call(org.apache.kafka.common.requests.AddOffsetsToTxnResponse.class, ApiKeys.ADD_OFFSETS_TO_TXN, (short) 3,
+                new org.apache.kafka.common.requests.AddOffsetsToTxnRequest.Builder(data), timeoutMillis).data().errorCode();
+    }
+
+    /** Where partition zero of {@code topic} is led and the id the cluster gave the topic, asked of the connection this writer holds (Metadata v12). */
+    Route route(int timeoutMillis) throws IOException {
+        var metadata = coordinator.call(MetadataResponse.class, ApiKeys.METADATA, (short) 12, new MetadataRequest.Builder(List.of(topic), false), timeoutMillis);
+        var entry = metadata.data().topics().stream().filter(t -> topic.equals(t.name())).findFirst().orElseThrow(() -> new IOException("the Metadata response does not name " + topic));
+        if (entry.errorCode() != 0) throw new IOException("Metadata for " + topic + " answered error " + entry.errorCode());
+        int leaderId = entry.partitions().stream().filter(p -> p.partitionIndex() == 0).findFirst().orElseThrow(() -> new IOException("no partition 0")).leaderId();
+        var broker = metadata.data().brokers().find(leaderId);
+        if (broker == null) throw new IOException("the leader " + leaderId + " is not in the broker directory");
+        var id = entry.topicId();
+        return new Route(leaderId, broker.host() + ":" + broker.port(), String.format("%016x%016x", id.getMostSignificantBits(), id.getLeastSignificantBits()));
+    }
+
+    record Route(int broker, String address, String topicId) {}
+
     /** EndTxn; {@code epochDelta} offsets the epoch deliberately, for a stale identity. */
     int end(boolean commit, int epochDelta, int version, int timeoutMillis) throws IOException {
         var data = new EndTxnRequestData().setTransactionalId(transactionalId).setProducerId(producerId).setProducerEpoch((short) (epoch + epochDelta)).setCommitted(commit);

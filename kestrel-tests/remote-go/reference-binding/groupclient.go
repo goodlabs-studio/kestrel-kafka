@@ -359,7 +359,8 @@ func (w *groupWire) call(request kmsg.Request, timeout time.Duration) (kmsg.Resp
 		return nil, errors.New("the response is not the answer to the request")
 	}
 	body = body[4:]
-	if request.IsFlexible() {
+	// the response header of ApiVersions is version 0 whatever the version of the request: it has no tagged fields to skip
+	if request.IsFlexible() && request.Key() != int16(kmsg.ApiVersions) {
 		if len(body) == 0 || body[0] != 0 {
 			return nil, errors.New("unexpected tagged fields in a response header")
 		}
