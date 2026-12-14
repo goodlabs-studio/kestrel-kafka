@@ -13,6 +13,10 @@ import studio.goodlabs.kafka.kestrel.domain.identity.CheckpointRef;
 /**
  * A place the author of a definition declares an additive extension may add something (consolidation design 5.5, algebra R10, #525 S6).
  *
+ * <p>A slot has a descriptive {@link #id} such as {@code before-retry}: a consumer inserts <em>at the slot</em> and never needs to know the recipe's
+ * internal action identities, which only the anchor holds. A catalogue revision declares the slots its author means to offer and lists their ids in
+ * its descriptor, so they are discoverable before anything is instantiated (owner holistic API review, 2026-12-14).
+ *
  * <p>A slot is a fixed, reviewed statement: "at this anchor, whatever has a footprint covered by {@link #covers} cannot match any fault
  * selector, count, window or attribution rule of this definition". It is data in the definition (it changes the digest, so it exists
  * only in a new or authored revision) and names the executable neutrality {@link #fixture} that supports it, with a positive case and a
@@ -22,7 +26,9 @@ import studio.goodlabs.kafka.kestrel.domain.identity.CheckpointRef;
  * noninterference for an arbitrary consumer implementation</strong>: a consumer's own client, product code and timing are outside what
  * KESTREL can analyse. Nothing may describe it as a proof.
  */
-public record InsertionSlot(Anchor anchor, Footprint covers, String fixture) {
+public record InsertionSlot(String id, Anchor anchor, Footprint covers, String fixture) {
+    /** A slot's descriptive name: what a consumer inserts at, never a position of the plan the recipe was written for. */
+    private static final Pattern ID = Pattern.compile("[a-z][a-z0-9]*(-[a-z0-9]+)*");
     private static final Pattern FIXTURE = Pattern.compile("[A-Za-z0-9][A-Za-z0-9._:/#-]{0,127}");
 
     public sealed interface Anchor permits ActionAnchor, CheckpointAnchor {}
@@ -41,21 +47,24 @@ public record InsertionSlot(Anchor anchor, Footprint covers, String fixture) {
     }
 
     public InsertionSlot {
+        Objects.requireNonNull(id, "id");
+        if (id.length() > 64 || !ID.matcher(id).matches())
+            throw new IllegalArgumentException("a slot has a descriptive lowercase id such as 'before-retry': letters, digits and single hyphens, at most 64 characters");
         Objects.requireNonNull(anchor, "anchor");
         Objects.requireNonNull(covers, "covers");
         Objects.requireNonNull(fixture, "fixture");
         if (!FIXTURE.matcher(fixture).matches()) throw new IllegalArgumentException("a slot names the neutrality fixture that supports it");
     }
 
-    public static InsertionSlot before(ActionRef action, Footprint covers, String fixture) {
-        return new InsertionSlot(new ActionAnchor(action, ScenarioExtension.Position.BEFORE), covers, fixture);
+    public static InsertionSlot before(String id, ActionRef action, Footprint covers, String fixture) {
+        return new InsertionSlot(id, new ActionAnchor(action, ScenarioExtension.Position.BEFORE), covers, fixture);
     }
 
-    public static InsertionSlot after(ActionRef action, Footprint covers, String fixture) {
-        return new InsertionSlot(new ActionAnchor(action, ScenarioExtension.Position.AFTER), covers, fixture);
+    public static InsertionSlot after(String id, ActionRef action, Footprint covers, String fixture) {
+        return new InsertionSlot(id, new ActionAnchor(action, ScenarioExtension.Position.AFTER), covers, fixture);
     }
 
-    public static InsertionSlot atCheckpoint(CheckpointRef checkpoint, Footprint covers, String fixture) {
-        return new InsertionSlot(new CheckpointAnchor(checkpoint), covers, fixture);
+    public static InsertionSlot atCheckpoint(String id, CheckpointRef checkpoint, Footprint covers, String fixture) {
+        return new InsertionSlot(id, new CheckpointAnchor(checkpoint), covers, fixture);
     }
 }

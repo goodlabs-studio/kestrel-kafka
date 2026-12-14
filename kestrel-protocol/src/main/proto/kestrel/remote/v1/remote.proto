@@ -2163,6 +2163,17 @@ message CatalogueDescriptor {
   string description = 3;
   repeated ParameterDecl parameters = 4;
   CatalogueWorkloadForm workload_form = 5;
+  // The insertion points this revision's author offers for an additive extension (#525, S23b), each by its descriptive id: discoverable
+  // before anything is instantiated, under this same feature (an additive field; empty for a revision that declares none). The anchor and
+  // the interference footprint a slot covers depend on the bound arguments, so they are read from the instantiated definition's
+  // `insertion_slots`, never from here.
+  repeated CatalogueSlotDescriptor slots = 6;
+}
+message CatalogueSlotDescriptor {
+  // The slot's descriptive lowercase id, such as `after-retry`: what an extension's `SlotInsertion.slot` names.
+  string id = 1;
+  // The committed neutrality fixture that supports the slot (a positive case and a deliberate negative one).
+  string fixture = 2;
 }
 enum CatalogueWorkloadForm {
   CATALOGUE_WORKLOAD_FORM_UNSPECIFIED = 0;
@@ -2590,7 +2601,7 @@ message ScenarioDefinition {
   // capability the target does not advertise ends the run UNSUPPORTED before anything is provisioned. A host that does not
   // negotiate the feature refuses a definition that sets this (feature-gated, so it is never silently dropped).
   repeated string stated_capability_ids = 18;
-  // Insertion slots (feature scenario.insertion-slots.v1, #525 S6): the places the AUTHOR of this definition declares an additive
+  // Insertion slots (feature scenario.insertion-slots.v2, #525 S6): the places the AUTHOR of this definition declares an additive
   // extension may add something, each with the interference footprint it covers and the neutrality fixture that supports it. A slot
   // is data in the definition and part of its digest. It is a contract the author declares and executable fixtures exercise, NOT a
   // proof of noninterference for an arbitrary consumer implementation. Absent when empty, so a definition that declares none keeps its digest.
@@ -2648,6 +2659,9 @@ message InsertionSlot {
   InterferenceFootprint covers = 3;
   // The committed neutrality fixture that supports the slot (a positive case and a deliberate negative one).
   string fixture = 4;
+  // The slot's descriptive id (feature scenario.insertion-slots.v2): lowercase letters, digits and single hyphens, such as `before-retry`.
+  // An extension inserts AT this id and never at a position of the plan; unique within the definition. Part of the slot's canonical encoding.
+  string id = 5;
 }
 
 message ActionSlotAnchor {
@@ -4350,11 +4364,21 @@ message ScenarioExtension {
   string name = 1;
   repeated CheckpointExtension checkpoints = 2;
   repeated ScenarioAssertion assertions = 3;
-  // Actions inserted before or after existing ones (feature scenario.insertion-slots.v1, which the client lists: a host without it
-  // refuses the request before composing, never ignoring the field).
-  repeated ActionInsertion actions = 4;
+  // The position-based insertion of an extension was removed (#525, S23b): an additive extension inserts at a slot the base names.
+  reserved 4;
+  reserved "actions";
+  // Actions inserted at the base's named slots (feature scenario.insertion-slots.v2, which the client lists: a host without it refuses the
+  // request before composing, never ignoring the field).
+  repeated SlotInsertion slot_insertions = 5;
 }
-// Planned actions to insert before or after an existing action. Each has an id (the id form), whatever form the base is in.
+// Planned actions to insert at the named slot of the base (the slot's own `id`). Each action has an id (the id form), whatever form the base is in.
+// A slot the definition does not declare, or one whose footprint does not cover an action, is refused as not experiment-neutral.
+message SlotInsertion {
+  string slot = 1;
+  repeated ActorAction actions = 2;
+}
+// Planned actions to insert before or after an existing action. Each has an id (the id form), whatever form the base is in. Only a
+// derivation addresses a position of the plan; an extension inserts at a named slot.
 message ActionInsertion {
   ActionRef anchor = 1;
   InsertionPosition position = 2;
@@ -4373,6 +4397,10 @@ message DeriveScenario {
   bool restate_all_assertions = 6;
   // Slots the derived experiment declares.
   repeated InsertionSlot insertion_slots = 7;
+  // Topics the derived cluster adds to the base's (feature scenario.derivation-topics.v1, which the client lists). A changed topology is a
+  // changed experiment, so only a derivation may declare it; an additive extension keeps the base's cluster. A name the base already holds, or
+  // one declared twice, is INVALID_ARGUMENT: a derivation adds topics and never redefines one. They follow the base's topics, in this order.
+  repeated TopicSpec extra_topics = 8;
 }
 message CheckpointExtension {
   string checkpoint = 1;

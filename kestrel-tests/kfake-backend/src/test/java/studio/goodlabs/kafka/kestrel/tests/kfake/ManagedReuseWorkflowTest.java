@@ -32,7 +32,7 @@ import studio.goodlabs.kafka.kestrel.domain.scenario.Catalogue;
  * the independent evidence and the provenance. No scenario interpreter, oracle or client is written by the consumer.
  */
 class ManagedReuseWorkflowTest {
-    private static final Catalogue.Reference LOST_RESPONSE = new Catalogue.Reference("produce.before-apply-disconnect-idempotent", "4");
+    private static final Catalogue.Reference LOST_RESPONSE = new Catalogue.Reference("produce.before-apply-disconnect-idempotent", "5");
 
     @Test void reuseACatalogueScenarioThroughTheManagedProvider() throws Exception {
         var provider = new KafkaActorExecutorProvider();
@@ -59,7 +59,7 @@ class ManagedReuseWorkflowTest {
                 assertThat(result.report()).isPresent();
                 var provenance = run.provenance();
                 assertThat(provenance.definitionName()).isEqualTo(LOST_RESPONSE.id());
-                assertThat(provenance.revision()).contains("4");
+                assertThat(provenance.revision()).contains("5");
                 assertThat(provenance.parameters()).containsEntry("topic", "orders");
                 assertThat(provenance.backend()).isEqualTo("kfake");
                 assertThat(provenance.managedExecutor().orElseThrow().reference()).isEqualTo(KafkaActorExecutorProvider.REFERENCE);

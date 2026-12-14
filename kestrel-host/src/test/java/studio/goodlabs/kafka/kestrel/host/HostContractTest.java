@@ -9982,8 +9982,8 @@ class HostContractTest {
             }
         }
         var features = principal.host.getCapabilities(RemoteProto.GetCapabilitiesRequest.getDefaultInstance()).getSupportedFeaturesList();
-        for (var recipe : List.of(java.util.Map.entry("produce.held-head-pipeline", "6"), java.util.Map.entry("transaction.end-commit-response-loss", "5"),
-                java.util.Map.entry("consumer.cooperative-member-churn", "3"))) {
+        for (var recipe : List.of(java.util.Map.entry("produce.held-head-pipeline", "6"), java.util.Map.entry("transaction.end-commit-response-loss", "6"),
+                java.util.Map.entry("consumer.cooperative-member-churn", "4"))) {
             var entry = principal.catalogue.instantiateScenario(RemoteProto.InstantiateScenarioRequest.newBuilder().addRequiredFeatures("scenario.workload-contract.v1")
                     .setId(recipe.getKey()).setRevision(recipe.getValue()).addAllRequiredFeatures(features).build());
             var golden = baseline.get("catalogue " + recipe.getKey() + " " + recipe.getValue());
@@ -9996,7 +9996,7 @@ class HostContractTest {
         }
     }
 
-    // ---- C240 .. C243: composition (#525, S6; features scenario.insertion-slots.v1 and scenario.derivation.v1) ----------------------
+    // ---- C240 .. C243: composition (#525, S6; features scenario.insertion-slots.v2 and scenario.derivation.v1) ----------------------
 
     private static final String NOT_NEUTRAL = "cannot be established as experiment-neutral for this definition; use a derived definition";
 
@@ -10007,7 +10007,7 @@ class HostContractTest {
     }
 
     private static RemoteProto.InsertionSlot slotBefore(int ordinal, RemoteProto.InterferenceFootprint covers) {
-        return RemoteProto.InsertionSlot.newBuilder().setFixture("neutrality/contract-row").setCovers(covers)
+        return RemoteProto.InsertionSlot.newBuilder().setId("before-" + ordinal).setFixture("neutrality/contract-row").setCovers(covers)
                 .setAction(RemoteProto.ActionSlotAnchor.newBuilder().setPosition(RemoteProto.InsertionPosition.INSERTION_POSITION_BEFORE)
                         .setAction(RemoteProto.ActionRef.newBuilder().setId("#" + (ordinal)))).build();
     }
@@ -10017,7 +10017,11 @@ class HostContractTest {
         return actorRun("slotted", false).getDefinition().toBuilder().addInsertionSlots(slotBefore(2, covers)).build();
     }
 
-    private static RemoteProto.ActionInsertion insertBeforeClose(String id, RemoteProto.ActorAction.Builder action) {
+    private static RemoteProto.SlotInsertion insertBeforeClose(String id, RemoteProto.ActorAction.Builder action) {
+        return RemoteProto.SlotInsertion.newBuilder().setSlot("before-2").addActions(action.setId(id)).build();
+    }
+
+    private static RemoteProto.ActionInsertion actionInsertBeforeClose(String id, RemoteProto.ActorAction.Builder action) {
         return RemoteProto.ActionInsertion.newBuilder().setAnchor(idRef("#2")).setPosition(RemoteProto.InsertionPosition.INSERTION_POSITION_BEFORE)
                 .addActions(action.setId(id)).build();
     }
@@ -10048,9 +10052,9 @@ class HostContractTest {
         return principal.host.getCapabilities(RemoteProto.GetCapabilitiesRequest.getDefaultInstance()).getSupportedFeaturesList();
     }
 
-    private RemoteProto.ComposeScenarioResponse extend(RemoteProto.ScenarioDefinition base, RemoteProto.ActionInsertion... insertions) {
+    private RemoteProto.ComposeScenarioResponse extend(RemoteProto.ScenarioDefinition base, RemoteProto.SlotInsertion... insertions) {
         return principal.scenarios.composeScenario(RemoteProto.ComposeScenarioRequest.newBuilder().setBase(base).addAllRequiredFeatures(composeFeatures())
-                .setExtension(RemoteProto.ScenarioExtension.newBuilder().setName("extended").addAllActions(List.of(insertions))).build());
+                .setExtension(RemoteProto.ScenarioExtension.newBuilder().setName("extended").addAllSlotInsertions(List.of(insertions))).build());
     }
 
     @Test
@@ -10065,7 +10069,7 @@ class HostContractTest {
         var noSlot = actorRun("c240", false).getDefinition();
         var refused = refusal(() -> extend(noSlot, insertBeforeClose("visible", readback())));
         assertThat(RemoteClient.detailOf(refused).getKind()).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
-        assertThat(refused.getStatus().getDescription() + " " + io.grpc.protobuf.StatusProto.fromThrowable(refused).getDetailsList()).contains("action 'visible' " + NOT_NEUTRAL);
+        assertThat(refused.getStatus().getDescription() + " " + io.grpc.protobuf.StatusProto.fromThrowable(refused).getDetailsList()).contains("slot 'before-2' " + NOT_NEUTRAL);
         // each kind of interference is a dimension the slot must state
         for (var narrow : List.of(footprint(false, false), footprint(true, true, 3))) {
             assertThat(refusedWith(() -> extend(slotted(footprint(false, false)), insertBeforeClose("settle", waitFor(50))))).as("time").isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
@@ -10095,7 +10099,7 @@ class HostContractTest {
     void c241_aCompositionStatesExactlyOneKindListsTheFeaturesItNeedsAndADerivedDefinitionRecordsItsLineageAndInheritsNothing() {
         var base = slotted(footprint(true, false));
         var derive = RemoteProto.DeriveScenario.newBuilder().setName("derived").setRestateAllAssertions(true)
-                .addActions(insertBeforeClose("extra-write", RemoteProto.ActorAction.newBuilder().setProduce(RemoteProto.ActorProduce.newBuilder().setActor("writer")
+                .addActions(actionInsertBeforeClose("extra-write", RemoteProto.ActorAction.newBuilder().setProduce(RemoteProto.ActorProduce.newBuilder().setActor("writer")
                         .setTimeoutMillis(1000).addRecords(RemoteProto.ActorRecordInput.newBuilder().setValue("x").setPartition(RemoteProto.WorkloadPartition.newBuilder().setFixed(0)))))).build();
         var request = RemoteProto.ComposeScenarioRequest.newBuilder().setBase(base).addAllRequiredFeatures(composeFeatures()).setDerive(derive).build();
         var derived = principal.scenarios.composeScenario(request);
@@ -10112,15 +10116,15 @@ class HostContractTest {
                 .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
         var withoutDerivation = request.toBuilder().clearRequiredFeatures().addAllRequiredFeatures(composeFeatures().stream().filter(f -> !f.equals("scenario.derivation.v1")).toList()).build();
         assertThat(RemoteClient.detailOf(refusal(() -> principal.scenarios.composeScenario(withoutDerivation))).getMissingCapabilityIdsList()).containsExactly("scenario.derivation.v1");
-        var withoutSlots = request.toBuilder().clearRequiredFeatures().addAllRequiredFeatures(composeFeatures().stream().filter(f -> !f.equals("scenario.insertion-slots.v1")).toList()).build();
+        var withoutSlots = request.toBuilder().clearRequiredFeatures().addAllRequiredFeatures(composeFeatures().stream().filter(f -> !f.equals("scenario.insertion-slots.v2")).toList()).build();
         assertThat(refusedWith(() -> principal.scenarios.composeScenario(withoutSlots))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED);
         var extension = RemoteProto.ComposeScenarioRequest.newBuilder().setBase(base).addAllRequiredFeatures(composeFeatures())
-                .setExtension(RemoteProto.ScenarioExtension.newBuilder().setName("extended").addActions(insertBeforeClose("settle", waitFor(50)))).build();
-        var withoutSlotsForActions = extension.toBuilder().clearRequiredFeatures().addAllRequiredFeatures(composeFeatures().stream().filter(f -> !f.equals("scenario.insertion-slots.v1")).toList()).build();
+                .setExtension(RemoteProto.ScenarioExtension.newBuilder().setName("extended").addSlotInsertions(insertBeforeClose("settle", waitFor(50)))).build();
+        var withoutSlotsForActions = extension.toBuilder().clearRequiredFeatures().addAllRequiredFeatures(composeFeatures().stream().filter(f -> !f.equals("scenario.insertion-slots.v2")).toList()).build();
         assertThat(refusedWith(() -> principal.scenarios.composeScenario(withoutSlotsForActions))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED);
         // the definition itself needs the features: slots and a lineage change its digest and cannot be submitted to a host without them
-        var without = composeFeatures().stream().filter(f -> !f.equals("scenario.insertion-slots.v1")).toList();
-        assertThat(RemoteClient.detailOf(refusal(() -> validate(base, without))).getMissingCapabilityIds(0)).isEqualTo("scenario.insertion-slots.v1");
+        var without = composeFeatures().stream().filter(f -> !f.equals("scenario.insertion-slots.v2")).toList();
+        assertThat(RemoteClient.detailOf(refusal(() -> validate(base, without))).getMissingCapabilityIds(0)).isEqualTo("scenario.insertion-slots.v2");
         assertThat(validate(base, composeFeatures()).getDefinitionDigest()).isNotEqualTo(validate(actorRun("slotted", false).getDefinition(), composeFeatures()).getDefinitionDigest());
         assertThat(backend.sessions).isEmpty();
     }
@@ -10150,10 +10154,11 @@ class HostContractTest {
         // an anchor that is no action, a slot declared twice, a fixture that names nothing, and a lineage that states no kind
         var missing = slotBefore(9, footprint(true, false));
         var unnamed = good.toBuilder().setFixture("").build();
-        var noAnchor = RemoteProto.InsertionSlot.newBuilder().setFixture("neutrality/x").setCovers(footprint(true, false)).build();
+        var noId = good.toBuilder().setId("").build();
+        var noAnchor = RemoteProto.InsertionSlot.newBuilder().setId("no-anchor").setFixture("neutrality/x").setCovers(footprint(true, false)).build();
         var noPosition = good.toBuilder().setAction(good.getAction().toBuilder().setPosition(RemoteProto.InsertionPosition.INSERTION_POSITION_UNSPECIFIED)).build();
         for (var bad : List.of(plain.toBuilder().addInsertionSlots(missing).build(), plain.toBuilder().addInsertionSlots(good).addInsertionSlots(good).build(),
-                plain.toBuilder().addInsertionSlots(unnamed).build(), plain.toBuilder().addInsertionSlots(noAnchor).build(), plain.toBuilder().addInsertionSlots(noPosition).build(),
+                plain.toBuilder().addInsertionSlots(unnamed).build(), plain.toBuilder().addInsertionSlots(noId).build(), plain.toBuilder().addInsertionSlots(noAnchor).build(), plain.toBuilder().addInsertionSlots(noPosition).build(),
                 plain.toBuilder().setLineage(RemoteProto.DefinitionLineage.newBuilder().setBaseDigest("sha-256:" + "a".repeat(64))).build(),
                 plain.toBuilder().setLineage(RemoteProto.DefinitionLineage.newBuilder().setKind(RemoteProto.LineageKind.LINEAGE_KIND_EXTENSION).setBaseDigest("not a digest")).build()))
             assertThat(refusedWith(() -> validate(bad, composeFeatures()))).as(bad.getInsertionSlotsList() + " " + bad.getLineage()).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
@@ -10161,6 +10166,94 @@ class HostContractTest {
         var faulted = plain.toBuilder().addInsertionSlots(slotBefore(2, footprint(false, false, 0)))
                 .addSteps(0, RemoteProto.ScenarioStep.newBuilder().setArm(RemoteProto.ArmStep.newBuilder().setRule(returnsError("r")))).build();
         assertThat(refusedWith(() -> validate(faulted, composeFeatures()))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        assertThat(backend.sessions).isEmpty();
+    }
+
+    // ---- C300 .. C302: named catalogue extension points and extra topics of a derivation (#525, S23b) ---------------------------------
+
+    private RemoteProto.CatalogueScenario lostResponse() {
+        return principal.catalogue.instantiateScenario(RemoteProto.InstantiateScenarioRequest.newBuilder().addRequiredFeatures("scenario.workload-contract.v1")
+                .setId("produce.before-apply-disconnect-idempotent").setRevision("5").putArguments("topic", "orders").addAllRequiredFeatures(composeFeatures()).build());
+    }
+
+    private static RemoteProto.SlotInsertion slotInsert(String slot, RemoteProto.ActorAction.Builder action) {
+        return RemoteProto.SlotInsertion.newBuilder().setSlot(slot).addActions(action).build();
+    }
+
+    @Test
+    void c300_aCatalogueRevisionListsTheNamedSlotsItsAuthorOffersAndAnExtensionAtOneComposesTheSameDefinitionAsJava() {
+        var listed = principal.catalogue.listScenarioDescriptors(RemoteProto.ListScenarioDescriptorsRequest.newBuilder().addRequiredFeatures("scenario.workload-contract.v1")
+                .addRequiredFeatures("scenario.catalogue.descriptors.v1").build());
+        var declared = listed.getDescriptorsList().stream().filter(d -> d.getId().equals("produce.before-apply-disconnect-idempotent") && d.getRevision().equals("5"))
+                .flatMap(d -> d.getSlotsList().stream()).toList();
+        assertThat(declared).extracting(RemoteProto.CatalogueSlotDescriptor::getId).containsExactly("after-retry", "before-close");
+        assertThat(declared).allSatisfy(slot -> assertThat(slot.getFixture()).startsWith("neutrality/"));
+        var base = lostResponse();
+        assertThat(base.getDefinition().getInsertionSlotsList()).extracting(RemoteProto.InsertionSlot::getId).containsExactly("after-retry", "before-close");
+
+        var read = RemoteProto.ActorAction.newBuilder().setId("diagnostic-read").setReadback(RemoteProto.CatalogueReadback.newBuilder()
+                .setIsolation(RemoteProto.ReadIsolation.READ_ISOLATION_READ_UNCOMMITTED).addExtent(RemoteProto.ReadExtent.newBuilder().setPartition(0).setRecords(2)));
+        var statement = new studio.goodlabs.kafka.kestrel.domain.scenario.ReadExpectations().readback(studio.goodlabs.kafka.kestrel.domain.identity.ActionRef.of("diagnostic-read"),
+                studio.goodlabs.kafka.kestrel.domain.state.ReadIsolation.READ_UNCOMMITTED, List.of(new studio.goodlabs.kafka.kestrel.domain.scenario.Catalogue.ExpectedRecord(0, 0, null, "before"),
+                        new studio.goodlabs.kafka.kestrel.domain.scenario.Catalogue.ExpectedRecord(0, 1, null, "retried"))).oracle("orders").orElseThrow();
+        var composed = principal.scenarios.composeScenario(RemoteProto.ComposeScenarioRequest.newBuilder().setBase(base.getDefinition()).addAllRequiredFeatures(composeFeatures())
+                .setExtension(RemoteProto.ScenarioExtension.newBuilder().setName("with-diagnostic-read").addSlotInsertions(slotInsert("after-retry", read))
+                        .addAssertions(RemoteProto.ScenarioAssertion.newBuilder().setActorRead(studio.goodlabs.kafka.kestrel.definition.internal.AssertionWireCodec.actorReadAssertion(statement))))
+                .build());
+        assertThat(composed.getDefinition().getWorkload().getActorPlan().getActionsList().stream().map(RemoteProto.ActorAction::getId).toList())
+                .as("the read sits where the slot says and the recipe's actions keep their frozen ids").containsExactly("#1", "#2", "#3", "#4", "diagnostic-read", "#5", "#6", "#7");
+        assertThat(composed.getDefinition().getLineage().getKind()).isEqualTo(RemoteProto.LineageKind.LINEAGE_KIND_EXTENSION);
+        assertThat(composed.getBaseDefinitionDigest()).isEqualTo(base.getDefinitionDigest());
+        var entry = studio.goodlabs.kafka.kestrel.domain.scenario.Catalogue.instantiate("produce.before-apply-disconnect-idempotent", "5", java.util.Map.of("topic", "orders"));
+        var java = studio.goodlabs.kafka.kestrel.application.service.ScenarioComposition.extend(entry.definition(),
+                studio.goodlabs.kafka.kestrel.domain.scenario.ScenarioExtension.named("with-diagnostic-read").at("after-retry",
+                        new studio.goodlabs.kafka.kestrel.domain.scenario.PlannedAction(studio.goodlabs.kafka.kestrel.domain.identity.ActionId.named("diagnostic-read"),
+                                new studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload.Readback(List.of(new studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload.ReadExtent(0, 2)))))
+                        .assertThat(statement).build(), studio.goodlabs.kafka.kestrel.definition.DefinitionDigest.of(entry).orElseThrow());
+        assertThat(composed.getDefinition()).as("one canonical definition, whoever composed it")
+                .isEqualTo(studio.goodlabs.kafka.kestrel.definition.internal.DefinitionEncoder.authored(java));
+        assertThat(backend.sessions).isEmpty();
+    }
+
+    @Test
+    void c301_anInsertionAtASlotTheDefinitionDoesNotDeclareOrWhoseFootprintDoesNotCoverItIsRefusedAsNotExperimentNeutralAndNamesTheSlotsItDeclares() {
+        var base = lostResponse().getDefinition();
+        var read = waitFor(50).setId("diagnostic-wait");
+        var undeclared = refusal(() -> principal.scenarios.composeScenario(RemoteProto.ComposeScenarioRequest.newBuilder().setBase(base).addAllRequiredFeatures(composeFeatures())
+                .setExtension(RemoteProto.ScenarioExtension.newBuilder().setName("x").addSlotInsertions(slotInsert("before-retry", read))).build()));
+        assertThat(undeclared.getStatus().getDescription() + " " + io.grpc.protobuf.StatusProto.fromThrowable(undeclared).getDetailsList())
+                .contains("slot 'before-retry' " + NOT_NEUTRAL).contains("after-retry").contains("before-close");
+        assertThat(refusedWith(() -> principal.scenarios.composeScenario(RemoteProto.ComposeScenarioRequest.newBuilder().setBase(base).addAllRequiredFeatures(composeFeatures())
+                .setExtension(RemoteProto.ScenarioExtension.newBuilder().setName("x").addSlotInsertions(slotInsert("after-retry", waitFor(50).setId("settle")))).build())))
+                .as("time is not covered by a reader slot").isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        assertThat(refusedWith(() -> principal.scenarios.composeScenario(RemoteProto.ComposeScenarioRequest.newBuilder().setBase(base).addAllRequiredFeatures(composeFeatures())
+                .setExtension(RemoteProto.ScenarioExtension.newBuilder().setName("x").addSlotInsertions(slotInsert("after-retry", waitFor(10).setId("one")))
+                        .addSlotInsertions(slotInsert("after-retry", waitFor(10).setId("two")))).build())))
+                .as("two insertions at one slot have an ambiguous order").isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        assertThat(backend.sessions).isEmpty();
+    }
+
+    @Test
+    void c302_aDerivationDeclaresExtraClusterTopicsOnlyWhenTheRequestListsItsFeatureAndNeverRedefinesOneAndAnExtensionKeepsTheCluster() {
+        var base = lostResponse().getDefinition();
+        var derive = RemoteProto.DeriveScenario.newBuilder().setName("with-audit-topic").setRestateAllAssertions(true)
+                .addExtraTopics(RemoteProto.TopicSpec.newBuilder().setName("audit").setPartitions(3));
+        var derived = principal.scenarios.composeScenario(RemoteProto.ComposeScenarioRequest.newBuilder().setBase(base).addAllRequiredFeatures(composeFeatures()).setDerive(derive).build());
+        assertThat(derived.getDefinition().getCluster().getTopicsList()).extracting(RemoteProto.TopicSpec::getName).containsExactly("orders", "audit");
+        assertThat(derived.getDefinition().getLineage().getKind()).isEqualTo(RemoteProto.LineageKind.LINEAGE_KIND_DERIVATION);
+        assertThat(derived.getInspection().getDefinitionDigest()).as("the topology is part of identity").isNotEqualTo(derived.getBaseDefinitionDigest());
+        var without = composeFeatures().stream().filter(f -> !f.equals("scenario.derivation-topics.v1")).toList();
+        assertThat(refusedWith(() -> principal.scenarios.composeScenario(RemoteProto.ComposeScenarioRequest.newBuilder().setBase(base).addAllRequiredFeatures(without).setDerive(derive).build())))
+                .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED);
+        for (var clash : List.of("orders", "audit")) {
+            var redefining = RemoteProto.DeriveScenario.newBuilder().setName("clash").setRestateAllAssertions(true)
+                    .addExtraTopics(RemoteProto.TopicSpec.newBuilder().setName("audit").setPartitions(1)).addExtraTopics(RemoteProto.TopicSpec.newBuilder().setName(clash).setPartitions(1));
+            assertThat(refusedWith(() -> principal.scenarios.composeScenario(RemoteProto.ComposeScenarioRequest.newBuilder().setBase(base).addAllRequiredFeatures(composeFeatures())
+                    .setDerive(redefining).build()))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        }
+        var extended = principal.scenarios.composeScenario(RemoteProto.ComposeScenarioRequest.newBuilder().setBase(base).addAllRequiredFeatures(composeFeatures())
+                .setExtension(RemoteProto.ScenarioExtension.newBuilder().setName("same-cluster")).build());
+        assertThat(extended.getDefinition().getCluster()).isEqualTo(base.getCluster());
         assertThat(backend.sessions).isEmpty();
     }
 
