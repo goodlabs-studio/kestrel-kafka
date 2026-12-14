@@ -34,7 +34,7 @@ func (c *ConsumerClient) probeApiVersions(_ context.Context, call *Call) (*remot
 	} else {
 		request := kmsg.NewPtrApiVersionsRequest()
 		request.SetVersion(3)
-		request.ClientSoftwareName, request.ClientSoftwareVersion = "consumer-client", "1"
+		request.ClientSoftwareName, request.ClientSoftwareVersion = "consumer-client", "1.0.0"
 		response, err := w.call(request, millis(action.GetTimeoutMillis()))
 		if err != nil {
 			return nil, err
