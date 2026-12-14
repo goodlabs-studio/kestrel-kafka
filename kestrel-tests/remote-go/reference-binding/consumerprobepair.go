@@ -28,8 +28,28 @@ const (
 	probeProduceAPI = 0
 )
 
+// probeCellProblem is why this application cannot perform a paired probe cell faithfully, empty when it can. Only the cells it builds are performed: Produce v9 to v12 on the
+// partition leader and ApiVersions v3 to v4 on a fresh connection, with a tag the codec carries exactly (an id below 2^31-1; neither request defines tagged fields of its own); no
+// other cell is approximated and none is run as another operation.
+func probeCellProblem(pair *remotev1.ActorProtocolProbePair) string {
+	api, version, route := pair.GetApi(), pair.GetVersion(), pair.GetRoute()
+	built := api == probeProduceAPI && version >= 9 && version <= 12 && route == remotev1.ProbeRoute_PROBE_ROUTE_LEADER ||
+		api == 18 && version >= 3 && version <= 4 && route == remotev1.ProbeRoute_PROBE_ROUTE_CONNECTION_LOCAL
+	if !built {
+		return fmt.Sprintf("the consumer application performs the ProtocolProbePair cells Produce v9 to v12 on the leader and ApiVersions v3 to v4 on a fresh connection only: API %d v%d via %s is not performed, and is never run as another operation", api, version, route)
+	}
+	if id := pair.GetTag().GetId(); id >= 1<<31-1 {
+		return fmt.Sprintf("the ProtocolProbePair tag %d is not carried as an unknown extension of API %d v%d: the codec cannot carry its id", id, api, version)
+	}
+	return ""
+}
+
 func (c *ConsumerClient) protocolProbePair(_ context.Context, call *Call) (*remotev1.ActorCompletionReport, error) {
 	pair := call.Action.GetProtocolProbePair()
+	// a cell this application does not build is refused by name and nothing is sent in its place
+	if problem := probeCellProblem(pair); problem != "" {
+		return nil, fmt.Errorf("%w: %s", ErrUnsupported, problem)
+	}
 	plain, err := c.probeLeg(call, pair, pair.GetPlainTopic(), false)
 	if err != nil {
 		return nil, err
@@ -61,7 +81,12 @@ func (c *ConsumerClient) probeLeg(call *Call, pair *remotev1.ActorProtocolProbeP
 		}
 		digest := sha256.Sum256([]byte(fmt.Sprintf("assumed-%s", topic)))
 		leg.TopicId = hex.EncodeToString(digest[:16])
-		leg.ProducerId, leg.ProducerEpoch, leg.Broker, leg.Endpoint = proto.Int64(base), proto.Int32(0), proto.Int32(0), bootstrap
+		// a connection-local ApiVersions has no broker (-1), as the real leg reports it
+		broker := int32(-1)
+		if pair.GetApi() == probeProduceAPI {
+			broker = 0
+		}
+		leg.ProducerId, leg.ProducerEpoch, leg.Broker, leg.Endpoint = proto.Int64(base), proto.Int32(0), proto.Int32(broker), bootstrap
 		leg.RequestDigest = hex.EncodeToString(digest[:])
 		leg.CommitCodes, leg.EnrolCodes, leg.ResponseCodes = []int32{0}, []int32{0, 0}, []int32{0}
 		return leg, nil

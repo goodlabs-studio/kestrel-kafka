@@ -76,6 +76,39 @@ class ProbeFamilyEquivalenceTest {
     /** The definition as the Go submission loads it: one file per experiment, written only by an explicit update and otherwise required to be exactly what the builders produce. */
     private static String definitionText(PortableScenario definition) { return DefinitionEncoder.authored(definition).toString(); }
 
+    /** The cells the application does not build: another API, a version outside the built range, a route the cell is not performed by, and a tag the codec cannot carry exactly (an id of 2^31-1 or more). */
+    private static List<PortableScenario> unsupportedCells() {
+        return List.of(
+                ProbeExperiments.protocolProbeCell(3, 12, studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload.ProbeRoute.ANY_BROKER, 65_000),
+                ProbeExperiments.protocolProbeCell(0, 13, studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload.ProbeRoute.LEADER, 65_000),
+                ProbeExperiments.protocolProbeCell(0, 9, studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload.ProbeRoute.CONNECTION_LOCAL, 65_000),
+                ProbeExperiments.protocolProbeCell(18, 3, studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload.ProbeRoute.LEADER, 65_000),
+                ProbeExperiments.protocolProbeCell(18, 3, studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload.ProbeRoute.CONNECTION_LOCAL, 2_147_483_647L));
+    }
+
+    @Test void aProbeCellTheApplicationDoesNotBuildIsRefusedAtPreflightByNameAndNeverRunAsAnotherOperation() throws Exception {
+        try (var sidecar = new SidecarProcess(0);
+                var registry = BackendRegistry.of(List.of(new KfakeBackendProvider()));
+                var kestrel = Kestrel.builder().sharedRegistry(registry).build()) {
+            var target = new ExecutionTarget("kfake", Map.of("address", sidecar.address()));
+            for (var cell : unsupportedCells()) {
+                var refusal = kestrel.scenarios().preflight(ExecutionRequest.of(cell).on(target).policy(JUDGED).operations(new ConsumerClientBinding(ConsumerClientBinding.Defect.NONE))).refusal();
+                assertThat(refusal).as("an unsupported cell is refused before anything is provisioned").isPresent();
+                assertThat(refusal.get()).isInstanceOf(studio.goodlabs.kafka.kestrel.domain.outcome.ScenarioOutcome.Unsupported.class);
+                assertThat(((studio.goodlabs.kafka.kestrel.domain.outcome.ScenarioOutcome.Unsupported) refusal.get()).detail()).contains("ProtocolProbePair");
+            }
+            // the invariant when the engine is not asked: the session refuses the cell by name before any connection is made, so nothing is sent in its place
+            for (var cell : unsupportedCells()) {
+                var plan = cell.actorPlan().orElseThrow();
+                var pair = plan.operations().stream().filter(studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload.ProtocolProbePair.class::isInstance).findFirst().orElseThrow();
+                var id = plan.actions().stream().filter(a -> a.action().equals(pair)).findFirst().orElseThrow().id();
+                try (var session = new ConsumerClientBinding(ConsumerClientBinding.Defect.NONE).open(plan, new studio.goodlabs.kafka.kestrel.domain.cluster.BootstrapEndpoints(List.of("127.0.0.1:1")), null)) {
+                    org.assertj.core.api.Assertions.assertThatThrownBy(() -> session.execute(id, pair)).isInstanceOf(UnsupportedOperationException.class).hasMessageContaining("ProtocolProbePair");
+                }
+            }
+        }
+    }
+
     @Test void theDefinitionsTheGoSubmissionLoadsAreTheOnesTheJavaBuildersProduce() throws IOException {
         boolean update = System.getenv("KESTREL_UPDATE_EQUIVALENCE") != null;
         for (var experiment : Map.of("probe-api-versions", ProbeExperiments.apiVersions(), "probe-throttle-produce", ProbeExperiments.throttle(), "probe-protocol-pair", ProbeExperiments.protocolProbe()).entrySet()) {

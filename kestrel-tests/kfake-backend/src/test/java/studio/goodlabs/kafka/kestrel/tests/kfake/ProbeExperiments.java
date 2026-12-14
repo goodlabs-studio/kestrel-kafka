@@ -111,6 +111,21 @@ final class ProbeExperiments {
                 .deadline(Duration.ofMinutes(3)).buildPortable(workload);
     }
 
+    /** One paired probe cell of any API, version, route and tag: what an application is asked, to show that a cell it does not build is refused and never run as another operation. */
+    static PortableScenario protocolProbeCell(int api, int version, ActorWorkload.ProbeRoute route, long tagId) {
+        var tag = new UnknownBodyTag(tagId, "unknown-extension".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        var pair = new ActorWorkload.ProtocolProbePair("probe", api, version, route, "plain-cell", "tagged-cell", tag, 20_000);
+        var plan = new PlanBuilder();
+        plan.add("open-probe", new ActorWorkload.Open("probe"));
+        var ref = plan.add("probe-cell", pair);
+        plan.add("close-probe", new ActorWorkload.Close("probe"));
+        var topics = List.of(new TopicSpec("plain-cell", 1), new TopicSpec("tagged-cell", 1));
+        var workload = plan.build("plain-cell", List.of(ActorWorkload.Actor.wire("probe")));
+        workload.validateTopics(topics);
+        return ScenarioBuilder.named("probe.protocol-probe-cell").cluster(new ClusterSpecification(1, topics, KafkaTarget.of(3, 7)))
+                .steps(new Step.StartWorkload(), new Step.AwaitWorkload()).assertions(new ProtocolProbeOracle(pair.expectation(), ref)).deadline(Duration.ofMinutes(3)).buildPortable(workload);
+    }
+
     /** A connection to the leader sends one exact Produce v7 while a fault gives its response a throttle, and reports the throttle the response carried. */
     static PortableScenario throttle() {
         var rule = new RuleId("throttle-produce");

@@ -126,12 +126,47 @@ final class ConsumerClientBinding implements OperationBinding {
                 return java.util.Optional.of("the controller-routed creation goes through the Java Admin client, which cannot decode what kfake answers a creation with: a null configuration list, a NullPointerException decoding it (#379)");
         }
         for (var operation : request.plan().operations())
+            if (operation instanceof ActorWorkload.ProtocolProbePair pair && probeCellProblem(pair).isPresent()) return probeCellProblem(pair);
+        for (var operation : request.plan().operations())
             if (operation instanceof ActorWorkload.WireThrottleProbe throttle && throttle.api() != ActorWorkload.ThrottleApi.PRODUCE)
                 return java.util.Optional.of("the consumer client performs the exact throttle probe for Produce only: the " + throttle.api() + " probe is not an operation of this application");
         for (var operation : request.plan().operations())
             if (operation instanceof ActorWorkload.WirePartitionRead read && (read.version() == 13 || read.version() == 16))
                 return java.util.Optional.of("the consumer client sends name-addressed partition reads only: a Fetch addressed by topic id (v" + read.version() + ") is not performed by this application");
         return OperationBinding.super.unsupported(request, target);
+    }
+
+    /**
+     * Why this application cannot perform a paired protocol probe cell faithfully, empty when it can. Only the cells it builds are performed: Produce v9 to v12 on the partition leader
+     * and ApiVersions v3 to v4 on a fresh connection, with a tag the request schema does not define; no other cell is approximated and none is run as another operation.
+     */
+    static java.util.Optional<String> probeCellProblem(ActorWorkload.ProtocolProbePair a) {
+        boolean built = a.api() == 0 && a.version() >= 9 && a.version() <= 12 && a.route() == ActorWorkload.ProbeRoute.LEADER
+                || a.api() == 18 && a.version() >= 3 && a.version() <= 4 && a.route() == ActorWorkload.ProbeRoute.CONNECTION_LOCAL;
+        if (!built)
+            return java.util.Optional.of("the consumer client performs the ProtocolProbePair cells Produce v9 to v12 on the leader and ApiVersions v3 to v4 on a fresh connection only: API " + a.api() + " v" + a.version()
+                    + " via " + a.route() + " is not performed, and is never run as another operation");
+        if (!tagIsUnknown(org.apache.kafka.common.protocol.ApiKeys.forId(a.api()), (short) a.version(), a.tag()))
+            return java.util.Optional.of("the ProtocolProbePair tag " + a.tag().id() + " is not carried as an unknown extension of API " + a.api() + " v" + a.version()
+                    + " by the Kafka Java client: the codec cannot carry its id or payload exactly");
+        return java.util.Optional.empty();
+    }
+
+    private static boolean tagIsUnknown(org.apache.kafka.common.protocol.ApiKeys api, short version, studio.goodlabs.kafka.kestrel.domain.kafka.UnknownBodyTag tag) {
+        try {
+            var sent = api.messageType.newRequest();
+            sent.unknownTaggedFields().add(new org.apache.kafka.common.protocol.types.RawTaggedField((int) tag.id(), tag.payload()));
+            var cache = new org.apache.kafka.common.protocol.ObjectSerializationCache();
+            var buffer = java.nio.ByteBuffer.allocate(sent.size(cache, version));
+            sent.write(new org.apache.kafka.common.protocol.ByteBufferAccessor(buffer), cache, version);
+            buffer.flip();
+            var received = api.messageType.newRequest();
+            received.read(new org.apache.kafka.common.protocol.ByteBufferAccessor(buffer), version);
+            var unknown = received.unknownTaggedFields();
+            return buffer.remaining() == 0 && unknown.size() == 1 && unknown.get(0).tag() == (int) tag.id() && java.util.Arrays.equals(unknown.get(0).data(), tag.payload());
+        } catch (RuntimeException notCarried) {
+            return false;
+        }
     }
 
     @Override public Session open(ActorWorkload plan, BootstrapEndpoints endpoints, BindingContext context) { return new Run(plan, endpoints.asBootstrapServers()); }
@@ -537,6 +572,9 @@ final class ConsumerClientBinding implements OperationBinding {
          * fresh connection that has made the ordinary ApiVersions handshake (ApiVersions itself needs none), and ends the transaction. It reports what it observed on each leg.
          */
         private void protocolProbe(ActionId id, ActorWorkload.ProtocolProbePair pair) throws Exception {
+            // a cell this application does not build is refused, never run as another operation (the engine's admission asks first; this is the invariant when it is not asked)
+            var problem = probeCellProblem(pair);
+            if (problem.isPresent()) throw new UnsupportedOperationException(problem.get());
             var plain = probeLeg(pair, pair.plainTopic(), false);
             var tagged = probeLeg(pair, pair.taggedTopic(), true);
             if (defect == Defect.REPORTS_A_WRONG_PROBE_ANSWER)
@@ -552,7 +590,7 @@ final class ConsumerClientBinding implements OperationBinding {
             if (defect == Defect.PROBES_NOTHING) {
                 // nothing is sent: a leg that looks plausible is reported for each side
                 var digest = sha256(("assumed-" + topic).getBytes(StandardCharsets.UTF_8));
-                return new ProtocolProbeReport.Leg(pair.api(), pair.version(), topic, digest.substring(0, 32), tagged ? 1001 : 1000, 0, 0, bootstrap.split(",")[0], tag, digest, List.of(0), List.of(0, 0), List.of(0));
+                return new ProtocolProbeReport.Leg(pair.api(), pair.version(), topic, digest.substring(0, 32), tagged ? 1001 : 1000, 0, pair.api() == 0 ? 0 : -1, bootstrap.split(",")[0], tag, digest, List.of(0), List.of(0, 0), List.of(0));
             }
             try (var identity = new TransactionWireClient(topic + "-transaction", topic, ProtocolWire.open(bootstrap, timeout))) {
                 var route = identity.route(timeout);
