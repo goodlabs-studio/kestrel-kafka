@@ -707,14 +707,26 @@ fun tarEntryNames(archive: File): List<String> {
     val names = mutableListOf<String>()
     java.util.zip.GZIPInputStream(archive.inputStream().buffered()).use { gz ->
         val header = ByteArray(512)
+        var paxPath: String? = null // a path too long for ustar travels in a GNU long-name or pax extended header that precedes its entry
         while (true) {
             if (gz.readNBytes(header, 0, 512) < 512) break
             if (header.all { it == 0.toByte() }) break
             fun field(from: Int, len: Int) = String(header, from, len, Charsets.UTF_8).substringBefore('\u0000')
-            val prefix = field(345, 155)
-            names += (if (prefix.isEmpty()) "" else "$prefix/") + field(0, 100)
             val size = field(124, 12).trim().ifEmpty { "0" }.toLong(8)
-            var skip = (size + 511) / 512 * 512
+            val padded = (size + 511) / 512 * 512
+            if (header[156].toInt().toChar() == 'L') { // GNU long name: the path of the next entry is the data of this one
+                paxPath = String(gz.readNBytes(padded.toInt()), Charsets.UTF_8).substringBefore('\u0000')
+                continue
+            }
+            if (header[156].toInt().toChar() == 'x') {
+                val body = gz.readNBytes(padded.toInt())
+                paxPath = String(body, 0, size.toInt(), Charsets.UTF_8).lines().firstOrNull { it.substringAfter(' ').startsWith("path=") }?.substringAfter("path=")
+                continue
+            }
+            val prefix = field(345, 155)
+            names += paxPath ?: ((if (prefix.isEmpty()) "" else "$prefix/") + field(0, 100))
+            paxPath = null
+            var skip = padded
             while (skip > 0) { val n = gz.skip(skip); if (n <= 0) break; skip -= n }
         }
     }
