@@ -35,7 +35,7 @@ import studio.goodlabs.kafka.kestrel.domain.scenario.Catalogue;
  * nothing was provisioned.
  */
 class PreflightWorkflowTest {
-    private static final Catalogue.Reference LOST_RESPONSE = new Catalogue.Reference("produce.before-apply-disconnect-idempotent", "4");
+    private static final Catalogue.Reference LOST_RESPONSE = new Catalogue.Reference("produce.before-apply-disconnect-idempotent", "5");
     private static final Catalogue.Reference UNSUPPORTED_PLAN = new Catalogue.Reference("consumer.concurrent-produce-poll", "2");
 
     /** A backend that exists only to be counted: asking it for a backend is the failure. */

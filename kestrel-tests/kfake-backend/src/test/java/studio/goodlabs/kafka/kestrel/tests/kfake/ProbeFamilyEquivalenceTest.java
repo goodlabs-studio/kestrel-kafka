@@ -6,6 +6,8 @@
 package studio.goodlabs.kafka.kestrel.tests.kfake;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatCode;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -23,6 +25,8 @@ import studio.goodlabs.kafka.kestrel.api.OperationBinding;
 import studio.goodlabs.kafka.kestrel.api.RunPolicy;
 import studio.goodlabs.kafka.kestrel.bootstrap.BackendRegistry;
 import studio.goodlabs.kafka.kestrel.definition.internal.DefinitionEncoder;
+import studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload.ThrottleApi;
+import studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload.WireThrottleProbe;
 import studio.goodlabs.kafka.kestrel.domain.scenario.Catalogue;
 import studio.goodlabs.kafka.kestrel.domain.scenario.PortableScenario;
 
@@ -41,6 +45,8 @@ class ProbeFamilyEquivalenceTest {
     static final String HAND_AUTHORED = "hand-authored experiment held in tests";
     static final Catalogue.Reference API_VERSIONS = new Catalogue.Reference("probe.api-versions", "authored");
     static final Catalogue.Reference THROTTLE = new Catalogue.Reference("probe.throttle-produce", "authored");
+    static final Catalogue.Reference THROTTLE_FETCH = new Catalogue.Reference("probe.throttle-fetch", "authored");
+    static final Catalogue.Reference THROTTLE_METADATA = new Catalogue.Reference("probe.throttle-metadata", "authored");
     static final Catalogue.Reference PROBE_PAIR = new Catalogue.Reference("probe.protocol-probe-pair", "authored");
 
     private record Run(String file, Catalogue.Reference experiment, PortableScenario definition, Supplier<OperationBinding> binding, String derivation) {}
@@ -54,6 +60,8 @@ class ProbeFamilyEquivalenceTest {
         var versions = ProbeExperiments.apiVersions();
         var throttle = ProbeExperiments.throttle();
         var observedOnly = DerivedDefinitions.observedOnly(throttle);
+        var fetch = ProbeExperiments.throttle(ThrottleApi.FETCH);
+        var metadata = ProbeExperiments.throttle(ThrottleApi.METADATA);
         var derivedObservedOnly = HAND_AUTHORED + ", every answer observed only";
         var pair = ProbeExperiments.protocolProbe();
         return List.of(
@@ -67,6 +75,18 @@ class ProbeFamilyEquivalenceTest {
                 new Run("probe-throttle-produce-sends-nothing", THROTTLE, throttle, sendsNothing(), HAND_AUTHORED),
                 new Run("probe-throttle-produce-observed-only", THROTTLE, observedOnly, honest(), derivedObservedOnly),
                 new Run("probe-throttle-produce-observed-only-unreported", THROTTLE, observedOnly, unreported(), derivedObservedOnly),
+                new Run("probe-throttle-fetch", THROTTLE_FETCH, fetch, honest(), HAND_AUTHORED),
+                new Run("probe-throttle-fetch-unreported", THROTTLE_FETCH, fetch, unreported(), HAND_AUTHORED),
+                new Run("probe-throttle-fetch-wrong-throttle", THROTTLE_FETCH, fetch, wrong(), HAND_AUTHORED),
+                new Run("probe-throttle-fetch-sends-nothing", THROTTLE_FETCH, fetch, sendsNothing(), HAND_AUTHORED),
+                new Run("probe-throttle-fetch-observed-only", THROTTLE_FETCH, DerivedDefinitions.observedOnly(fetch), honest(), derivedObservedOnly),
+                new Run("probe-throttle-fetch-observed-only-unreported", THROTTLE_FETCH, DerivedDefinitions.observedOnly(fetch), unreported(), derivedObservedOnly),
+                new Run("probe-throttle-metadata", THROTTLE_METADATA, metadata, honest(), HAND_AUTHORED),
+                new Run("probe-throttle-metadata-unreported", THROTTLE_METADATA, metadata, unreported(), HAND_AUTHORED),
+                new Run("probe-throttle-metadata-wrong-throttle", THROTTLE_METADATA, metadata, wrong(), HAND_AUTHORED),
+                new Run("probe-throttle-metadata-sends-nothing", THROTTLE_METADATA, metadata, sendsNothing(), HAND_AUTHORED),
+                new Run("probe-throttle-metadata-observed-only", THROTTLE_METADATA, DerivedDefinitions.observedOnly(metadata), honest(), derivedObservedOnly),
+                new Run("probe-throttle-metadata-observed-only-unreported", THROTTLE_METADATA, DerivedDefinitions.observedOnly(metadata), unreported(), derivedObservedOnly),
                 new Run("probe-protocol-pair", PROBE_PAIR, pair, honest(), HAND_AUTHORED),
                 new Run("probe-protocol-pair-unreported", PROBE_PAIR, pair, unreported(), HAND_AUTHORED),
                 new Run("probe-protocol-pair-wrong-outcome", PROBE_PAIR, pair, wrong(), HAND_AUTHORED),
@@ -109,9 +129,25 @@ class ProbeFamilyEquivalenceTest {
         }
     }
 
+    /** The exact throttle probe is one version per API (Produce v7, Fetch v12, Metadata v12): another version, or a record value on an API that sends none, is not a definition, so no application is ever asked for it. */
+    @Test void aThrottleProbeOfAnotherVersionThanTheExactOneOrOfARecordOnAnAPIThatSendsNoneIsNotADefinition() {
+        for (var api : ThrottleApi.values()) {
+            int exact = api == ThrottleApi.PRODUCE ? 7 : 12;
+            String value = api == ThrottleApi.PRODUCE ? "v" : "";
+            assertThatCode(() -> new WireThrottleProbe("probe", api, 0, exact, value, 20_000)).as("%s at its exact version", api).doesNotThrowAnyException();
+            for (int wrong : new int[] {exact - 1, exact + 1, 19 - exact})
+                assertThatThrownBy(() -> new WireThrottleProbe("probe", api, 0, wrong, value, 20_000)).as("%s at version %d", api, wrong)
+                        .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("invalid exact throttle probe");
+            if (api != ThrottleApi.PRODUCE)
+                assertThatThrownBy(() -> new WireThrottleProbe("probe", api, 0, exact, "a record", 20_000)).as("%s sends no record", api).isInstanceOf(IllegalArgumentException.class);
+        }
+    }
+
     @Test void theDefinitionsTheGoSubmissionLoadsAreTheOnesTheJavaBuildersProduce() throws IOException {
         boolean update = System.getenv("KESTREL_UPDATE_EQUIVALENCE") != null;
-        for (var experiment : Map.of("probe-api-versions", ProbeExperiments.apiVersions(), "probe-throttle-produce", ProbeExperiments.throttle(), "probe-protocol-pair", ProbeExperiments.protocolProbe()).entrySet()) {
+        for (var experiment : Map.of("probe-api-versions", ProbeExperiments.apiVersions(), "probe-throttle-produce", ProbeExperiments.throttle(),
+                "probe-throttle-fetch", ProbeExperiments.throttle(ThrottleApi.FETCH),
+                "probe-throttle-metadata", ProbeExperiments.throttle(ThrottleApi.METADATA), "probe-protocol-pair", ProbeExperiments.protocolProbe()).entrySet()) {
             var file = DEFINITIONS.resolve(experiment.getKey() + ".textproto");
             var text = definitionText(experiment.getValue());
             if (update) { Files.createDirectories(DEFINITIONS); Files.writeString(file, text); continue; }

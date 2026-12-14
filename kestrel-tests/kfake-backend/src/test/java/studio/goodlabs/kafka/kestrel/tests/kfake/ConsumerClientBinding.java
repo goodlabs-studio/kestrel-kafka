@@ -127,9 +127,6 @@ final class ConsumerClientBinding implements OperationBinding {
         for (var operation : request.plan().operations())
             if (operation instanceof ActorWorkload.ProtocolProbePair pair && probeCellProblem(pair).isPresent()) return probeCellProblem(pair);
         for (var operation : request.plan().operations())
-            if (operation instanceof ActorWorkload.WireThrottleProbe throttle && throttle.api() != ActorWorkload.ThrottleApi.PRODUCE)
-                return java.util.Optional.of("the consumer client performs the exact throttle probe for Produce only: the " + throttle.api() + " probe is not an operation of this application");
-        for (var operation : request.plan().operations())
             if (operation instanceof ActorWorkload.WirePartitionRead read && (read.version() == 13 || read.version() == 16))
                 return java.util.Optional.of("the consumer client sends name-addressed partition reads only: a Fetch addressed by topic id (v" + read.version() + ") is not performed by this application");
         return OperationBinding.super.unsupported(request, target);
@@ -647,20 +644,45 @@ final class ConsumerClientBinding implements OperationBinding {
             catch (java.security.NoSuchAlgorithmException impossible) { throw new IllegalStateException(impossible); }
         }
 
-        /** One exact Produce v7 on the connection to the leader: the throttle the response carried, exactly as received. */
+        /** One exact Produce v7, Fetch v12 or Metadata v12 on the connection to the leader: the throttle the response carried, exactly as received. */
         private void throttleProbe(ActionId id, ActorWorkload.WireThrottleProbe request) throws IOException {
             int millis;
             if (defect == Defect.PROBES_NOTHING) millis = 1234; // nothing is sent: the throttle the application assumes
             else {
-                var partition = new ProduceRequestData.PartitionProduceData().setIndex(request.partition())
-                        .setRecords(MemoryRecords.withRecords(org.apache.kafka.common.compress.Compression.NONE, new SimpleRecord(request.value().getBytes(StandardCharsets.UTF_8))));
-                var topic = new ProduceRequestData.TopicProduceData().setName(plan.topic()).setPartitionData(List.of(partition));
-                var data = new ProduceRequestData().setAcks((short) -1).setTimeoutMs(request.timeoutMillis()).setTopicData(new ProduceRequestData.TopicProduceDataCollection(List.of(topic).iterator()));
-                var response = wires.get(request.actor()).call(ProduceResponse.class, ApiKeys.PRODUCE, (short) request.version(),
-                        new ProduceRequest.Builder((short) request.version(), (short) request.version(), data), request.timeoutMillis());
-                millis = defect == Defect.REPORTS_A_WRONG_PROBE_ANSWER ? 0 : response.data().throttleTimeMs();
+                int answered = switch (request.api()) {
+                    case PRODUCE -> produceThrottle(request);
+                    case FETCH -> fetchThrottle(request);
+                    case METADATA -> metadataThrottle(request);
+                };
+                millis = defect == Defect.REPORTS_A_WRONG_PROBE_ANSWER ? 0 : answered;
             }
             exchanges.add(new ProtocolExchangeReport.Throttle(request.actor(), id, millis));
+        }
+
+        private int produceThrottle(ActorWorkload.WireThrottleProbe request) throws IOException {
+            var partition = new ProduceRequestData.PartitionProduceData().setIndex(request.partition())
+                    .setRecords(MemoryRecords.withRecords(org.apache.kafka.common.compress.Compression.NONE, new SimpleRecord(request.value().getBytes(StandardCharsets.UTF_8))));
+            var topic = new ProduceRequestData.TopicProduceData().setName(plan.topic()).setPartitionData(List.of(partition));
+            var data = new ProduceRequestData().setAcks((short) -1).setTimeoutMs(request.timeoutMillis()).setTopicData(new ProduceRequestData.TopicProduceDataCollection(List.of(topic).iterator()));
+            return wires.get(request.actor()).call(ProduceResponse.class, ApiKeys.PRODUCE, (short) request.version(),
+                    new ProduceRequest.Builder((short) request.version(), (short) request.version(), data), request.timeoutMillis()).data().throttleTimeMs();
+        }
+
+        /** A name-addressed Fetch from offset zero that returns at once (it waits for nothing), so that the throttle the response carried is the whole observation. */
+        private int fetchThrottle(ActorWorkload.WireThrottleProbe request) throws IOException {
+            var part = new org.apache.kafka.common.requests.FetchRequest.PartitionData(org.apache.kafka.common.Uuid.ZERO_UUID, 0L, -1L, 1024 * 1024, java.util.Optional.empty());
+            var builder = org.apache.kafka.common.requests.FetchRequest.Builder.forConsumer((short) request.version(), 0, 0, Map.of(new TopicPartition(plan.topic(), request.partition()), part));
+            var response = wires.get(request.actor()).call(org.apache.kafka.common.requests.FetchResponse.class, ApiKeys.FETCH, (short) request.version(), builder, request.timeoutMillis());
+            var named = response.data().responses().stream().filter(t -> plan.topic().equals(t.topic())).flatMap(t -> t.partitions().stream()).filter(p -> p.partitionIndex() == request.partition()).count();
+            if (named != 1) throw new IOException("the Fetch response does not name partition " + request.partition() + " exactly once");
+            return response.data().throttleTimeMs();
+        }
+
+        /** A Metadata request that names the topic: the throttle the response carried. */
+        private int metadataThrottle(ActorWorkload.WireThrottleProbe request) throws IOException {
+            var response = wires.get(request.actor()).call(MetadataResponse.class, ApiKeys.METADATA, (short) request.version(), new MetadataRequest.Builder(List.of(plan.topic()), false), request.timeoutMillis());
+            if (response.data().topics().find(plan.topic()) == null) throw new IOException("the Metadata response does not name " + plan.topic());
+            return response.data().throttleTimeMs();
         }
 
         private void wireProduce(ActionId id, ActorWorkload.WireProduce request) throws IOException {

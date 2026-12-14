@@ -44,12 +44,12 @@ public final class ClientOperationAdmission {
 
     /** Whether the action is one this family answers. */
     public static boolean supports(Action a) {
-        return a instanceof Produce || a instanceof SeedRecord || a instanceof BeginTransaction || a instanceof EndTransaction || a instanceof AbandonTransaction;
+        return a instanceof Produce || a instanceof SeedRecord || a instanceof AwaitAcks || a instanceof BeginTransaction || a instanceof EndTransaction || a instanceof AbandonTransaction;
     }
 
-    /** Whether the plan sends records (a Produce or a SeedRecord). */
+    /** Whether the plan sends records (a Produce, a SeedRecord, or the records of an {@code AwaitAcks} that drains what {@code QueueProduce} queued). */
     public static boolean sends(ActorWorkload plan) {
-        return plan.operations().stream().anyMatch(a -> a instanceof Produce || a instanceof SeedRecord);
+        return plan.operations().stream().anyMatch(a -> a instanceof Produce || a instanceof SeedRecord || a instanceof AwaitAcks);
     }
 
     /** Whether the plan begins, ends or abandons a transaction. */
@@ -76,7 +76,20 @@ public final class ClientOperationAdmission {
      */
     public static void validate(String topic, Map<ActionId, Action> actions, List<ControlLaneReport.Receipt> control,
             List<ClientOperationReport.Receipt> receipts) {
+        validate(topic, actions, control, receipts, true);
+    }
+
+    /** What one record queued by a {@code QueueProduce} must have been acknowledged as: its topic, its partition (resolved when it was queued) and the record. */
+    private record Queued(String topic, int partition, ActorWorkload.Record record) {}
+
+    /**
+     * As {@link #validate(String,Map,List,List)}; with {@code complete} false the actions are only a prefix of a plan being reported one action at a time, so
+     * records still queued at its end are not yet an undrained queue (the whole plan is validated again, complete, when it ends).
+     */
+    public static void validate(String topic, Map<ActionId, Action> actions, List<ControlLaneReport.Receipt> control,
+            List<ClientOperationReport.Receipt> receipts, boolean complete) {
         var remaining = new HashMap<ActionId, ClientOperationReport.Receipt>();
+        var queued = new HashMap<String, List<Queued>>();
         for (var r : receipts) require(remaining.put(r.action(), r) == null, "duplicate client operation receipt");
         var named = new HashMap<ActionId, ControlLaneReport.PartitionBinding>();
         for (var c : control) if (c instanceof ControlLaneReport.PartitionBinding b) named.put(b.action(), b);
@@ -113,7 +126,22 @@ public final class ClientOperationAdmission {
                 require(r instanceof Produced x && x.actor().equals(p.actor()) && x.acks().size() == p.records().size(),
                         "missing or foreign Produce receipt " + e.getKey());
                 var acks = ((Produced) r).acks();
-                for (int i = 0; i < acks.size(); i++) record(p.topic().resolve(topic), p.records().get(i), acks.get(i), bound, e.getKey());
+                for (int i = 0; i < acks.size(); i++) record("Produce", p.topic().resolve(topic), p.records().get(i), acks.get(i), bound, e.getKey());
+            } else if (action instanceof QueueProduce q) {
+                var queue = queued.computeIfAbsent(q.actor(), x -> new ArrayList<>());
+                for (var rec : q.records()) {
+                    queue.add(new Queued(q.topic().resolve(topic), partition(rec, bound, "QueueProduce", e.getKey()), rec));
+                }
+            } else if (action instanceof AwaitAcks a) {
+                var r = remaining.remove(e.getKey());
+                require(r instanceof Produced x && x.actor().equals(a.actor()), "missing or foreign AwaitAcks receipt " + e.getKey());
+                var queue = queued.remove(a.actor());
+                var acks = ((Produced) r).acks();
+                require(queue != null && queue.size() == acks.size(), "AwaitAcks receipt " + e.getKey() + " does not answer the records queued for " + a.actor());
+                for (int i = 0; i < acks.size(); i++) {
+                    var want = queue.get(i);
+                    match("AwaitAcks", want.topic(), want.partition(), want.record(), acks.get(i), e.getKey());
+                }
             } else if (action instanceof SeedRecord s) {
                 var r = remaining.remove(e.getKey());
                 require(r instanceof Seeded, "missing or foreign SeedRecord receipt " + e.getKey());
@@ -123,6 +151,7 @@ public final class ClientOperationAdmission {
             }
         }
         require(remaining.isEmpty(), "foreign client operation receipt " + remaining.keySet());
+        require(!complete || queued.isEmpty(), "records queued by " + queued.keySet() + " were never drained by an AwaitAcks");
     }
 
     /**
@@ -138,10 +167,19 @@ public final class ClientOperationAdmission {
                         + (before == null ? "" : before.producerId() + " epoch " + before.epoch()));
     }
 
-    private static void record(String topic, ActorWorkload.Record declared, Ack ack, Map<String, Integer> bound, ActionId id) {
+    private static int partition(ActorWorkload.Record declared, Map<String, Integer> bound, String what, ActionId id) {
         Integer partition = declared.partition() instanceof Fixed f ? Integer.valueOf(f.partition()) : bound.get(((Bound) declared.partition()).name());
-        require(partition != null, "Produce " + id + " addresses a partition that was never bound");
+        require(partition != null, what + " " + id + " addresses a partition that was never bound");
+        return partition;
+    }
+
+    /** The one comparison of an acknowledgement with the record it answers, for a synchronous {@code Produce} and for a record a queue drained alike. */
+    private static void record(String what, String topic, ActorWorkload.Record declared, Ack ack, Map<String, Integer> bound, ActionId id) {
+        match(what, topic, partition(declared, bound, what, id), declared, ack, id);
+    }
+
+    private static void match(String what, String topic, int partition, ActorWorkload.Record declared, Ack ack, ActionId id) {
         require(ack.topic().equals(topic) && ack.partition() == partition && Objects.equals(ack.key(), declared.key()) && ack.value().equals(declared.value()),
-                "Produce receipt " + id + " differs from the record it sent");
+                what + " receipt " + id + " differs from the record it sent");
     }
 }

@@ -14,6 +14,7 @@ import (
 
 	"github.com/twmb/franz-go/pkg/kgo"
 
+	bs "github.com/goodlabs-studio/kestrel-kafka/kestrel-tests/remote-go/bindingsession"
 	"github.com/goodlabs-studio/kestrel-kafka/kestrel-tests/remote-go/remotev1"
 )
 
@@ -31,6 +32,8 @@ type groupMember struct {
 	errors      []string
 	assigned    map[int32]bool
 	revocations [][]int32
+	// joined is set once the client has completed a join of the group: it called its assignment callback, which it does even when nothing was assigned.
+	joined bool
 }
 
 func (m *groupMember) signal() {
@@ -46,6 +49,7 @@ func newGroupMember(opts []kgo.Opt) (*groupMember, error) {
 		kgo.OnPartitionsAssigned(func(_ context.Context, _ *kgo.Client, assigned map[string][]int32) {
 			m.mu.Lock()
 			defer m.mu.Unlock()
+			m.joined = true
 			for _, partitions := range assigned {
 				for _, p := range partitions {
 					m.assigned[p] = true
@@ -155,7 +159,7 @@ func (c *ConsumerClient) memberOf(actor string) (*groupMember, error) {
 }
 
 // awaitAssignment waits until the named members hold disjoint, non-empty assignments that together cover the partitions asked for, then reports what each holds.
-func (c *ConsumerClient) awaitAssignment(ctx context.Context, call *Call) (*remotev1.ActorCompletionReport, error) {
+func (c *ConsumerClient) awaitAssignment(ctx context.Context, call *bs.Call) (*remotev1.ActorCompletionReport, error) {
 	action := call.Action.GetAwaitAssignment()
 	members := map[string]*groupMember{}
 	for _, actor := range action.GetActors() {
@@ -217,7 +221,7 @@ func (c *ConsumerClient) awaitAssignment(ctx context.Context, call *Call) (*remo
 }
 
 // bindPartition gives the single partition the member owns a name the plan's later requests use.
-func (c *ConsumerClient) bindPartition(_ context.Context, call *Call) (*remotev1.ActorCompletionReport, error) {
+func (c *ConsumerClient) bindPartition(_ context.Context, call *bs.Call) (*remotev1.ActorCompletionReport, error) {
 	action := call.Action.GetBindPartition()
 	m, err := c.memberOf(action.GetActor())
 	if err != nil {
@@ -235,7 +239,7 @@ func (c *ConsumerClient) bindPartition(_ context.Context, call *Call) (*remotev1
 }
 
 // checkRevocations reports the revocation callbacks the member has been given so far.
-func (c *ConsumerClient) checkRevocations(_ context.Context, call *Call) (*remotev1.ActorCompletionReport, error) {
+func (c *ConsumerClient) checkRevocations(_ context.Context, call *bs.Call) (*remotev1.ActorCompletionReport, error) {
 	action := call.Action.GetCheckRevocations()
 	m, err := c.memberOf(action.GetActor())
 	if err != nil {

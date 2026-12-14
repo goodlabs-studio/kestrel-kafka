@@ -37,7 +37,8 @@ class ActorReadCatalogueTest {
             assertFalse(Catalogue.contains(id, "3"), id + ": the revision whose requests stated the records they expect is retired too (#525, S21)");
             assertFalse(Catalogue.contains(id, "4"), id + ": the revision whose admission judged the sends is retired too (#525, S21)");
             assertFalse(Catalogue.contains(id, "5"), id + ": the revision that stated its partition request window with a specialised oracle is retired too (#525, S19b)");
-            assertTrue(Catalogue.contains(id, "6"), id);
+            assertFalse(Catalogue.contains(id, "6"), id + ": the revision that judged the drain of its queued sends with a bespoke answer is retired too (#525, S23)");
+            assertTrue(Catalogue.contains(id, "7"), id);
             assertThrows(IllegalArgumentException.class, () -> Catalogue.instantiate(id, "1", Map.of()), id);
         }
         assertFalse(Catalogue.contains("produce.acknowledgment-modes", "2"));
@@ -54,7 +55,7 @@ class ActorReadCatalogueTest {
     }
 
     @Test void aRunCompletedWithoutItsReadsIsNeverAPassOnBackendEvidenceAlone() {
-        var entry = Catalogue.instantiate("produce.held-head-pipeline", "6", Map.of());
+        var entry = Catalogue.instantiate("produce.held-head-pipeline", "7", Map.of());
         Catalogue.verify(entry);
         var oracle = entry.scenario().assertions().stream().filter(ActorReadOracle.class::isInstance).map(ActorReadOracle.class::cast).findFirst().orElseThrow();
         assertThrows(AssertionEvidenceException.class, () -> oracle.evaluate(new Evidence(List.of(), Map.of(), Optional.empty())));

@@ -68,14 +68,14 @@ class RemoteBindingEquivalenceTest {
     private static java.util.function.Supplier<studio.goodlabs.kafka.kestrel.api.OperationBinding> impatientPublisher() { return () -> new OrderPublisherBinding(true, true); }
 
     private static final List<Case> CASES = List.of(
-            new Case("idempotent-produce", new Catalogue.Reference("produce.before-apply-disconnect-idempotent", "4"), publisher(true)),
-            new Case("held-head-pipeline", new Catalogue.Reference("produce.held-head-pipeline", "6"), publisher(true)),
+            new Case("idempotent-produce", new Catalogue.Reference("produce.before-apply-disconnect-idempotent", "5"), publisher(true)),
+            new Case("held-head-pipeline", new Catalogue.Reference("produce.held-head-pipeline", "7"), publisher(true)),
             // Elapsed time is the engine's (S16): the quiet interval of this experiment is measured around the invocation, so the same experiment bound to a publisher
             // that returns at once is Invalid, however much time its own receipt says went by.
-            new Case("held-head-pipeline-impatient", new Catalogue.Reference("produce.held-head-pipeline", "6"), impatientPublisher()),
+            new Case("held-head-pipeline-impatient", new Catalogue.Reference("produce.held-head-pipeline", "7"), impatientPublisher()),
             new Case("unknown-producer-recovery", new Catalogue.Reference("produce.unknown-producer-recovery", "2"), publisher(true)),
             new Case("existing-client-leader-move", new Catalogue.Reference("produce.existing-client-leader-move", "4"), publisher(true)),
-            new Case("idempotent-produce-defective", new Catalogue.Reference("produce.before-apply-disconnect-idempotent", "4"), publisher(false)),
+            new Case("idempotent-produce-defective", new Catalogue.Reference("produce.before-apply-disconnect-idempotent", "5"), publisher(false)),
             new Case("lost-acknowledgement-retry", new Catalogue.Reference("produce.after-apply-response-loss-retry", "11"), publisher(true)),
             new Case("lost-acknowledgement-retry-defective", new Catalogue.Reference("produce.after-apply-response-loss-retry", "11"), publisher(false)),
             // The same defective publisher against a definition that says the lost acknowledgement of the second send is the point (it expects it to fail): the
@@ -285,10 +285,7 @@ class RemoteBindingEquivalenceTest {
         for (var report : reports) {
             if (report instanceof ControlLaneReport control) {
                 for (var receipt : control.receipts()) {
-                    if (receipt instanceof ControlLaneReport.Acknowledged acknowledged) {
-                        var acks = acknowledged.callbacks().stream().map(a -> partitionOffsetValue(a.partition(), a.offset(), a.value()) + a.error()).toList();
-                        out.append("acknowledged ").append(acknowledged.action().value()).append(" [").append(String.join(" ", acks)).append("]\n");
-                    } else if (receipt instanceof ControlLaneReport.Quiet quiet) {
+                    if (receipt instanceof ControlLaneReport.Quiet quiet) {
                         out.append("quiet ").append(quiet.action().value()).append(" completions=").append(quiet.completions()).append('\n');
                     } else if (receipt instanceof ControlLaneReport.Values values) {
                         // a member of a group that consumes two partitions is promised no order between them

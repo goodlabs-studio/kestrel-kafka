@@ -12,6 +12,7 @@ import (
 	"github.com/twmb/franz-go/pkg/kgo"
 	"github.com/twmb/franz-go/pkg/kmsg"
 
+	bs "github.com/goodlabs-studio/kestrel-kafka/kestrel-tests/remote-go/bindingsession"
 	"github.com/goodlabs-studio/kestrel-kafka/kestrel-tests/remote-go/remotev1"
 )
 
@@ -19,7 +20,7 @@ import (
 // resource it carries and is never split per topic; each resource's own verdict is what is reported, as the client received it.
 
 // adminOf is the application's administration client for an actor, created on first use.
-func (c *ConsumerClient) adminOf(call *Call, actor string) (*kgo.Client, error) {
+func (c *ConsumerClient) adminOf(call *bs.Call, actor string) (*kgo.Client, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if client, ok := c.admins[actor]; ok {
@@ -38,7 +39,7 @@ func verdictOf(topic string, code int16, value *string) *remotev1.ActorTopicVerd
 	return &remotev1.ActorTopicVerdict{Topic: topic, ErrorCode: &reported, ConfigValue: value}
 }
 
-func (c *ConsumerClient) adminReport(call *Call, actor string, verdicts []*remotev1.ActorTopicVerdict) *remotev1.ActorCompletionReport {
+func (c *ConsumerClient) adminReport(call *bs.Call, actor string, verdicts []*remotev1.ActorTopicVerdict) *remotev1.ActorCompletionReport {
 	return &remotev1.ActorCompletionReport{Actors: []*remotev1.ActorObservation{{Actor: actor, TopicAdminObservations: []*remotev1.ActorTopicAdminObservation{{Action: call.Ref, Verdicts: verdicts}}}}}
 }
 
@@ -51,7 +52,7 @@ func (c *ConsumerClient) answered(code int16) int16 {
 }
 
 // createTopics sends one multi-resource CreateTopics request.
-func (c *ConsumerClient) createTopics(ctx context.Context, call *Call) (*remotev1.ActorCompletionReport, error) {
+func (c *ConsumerClient) createTopics(ctx context.Context, call *bs.Call) (*remotev1.ActorCompletionReport, error) {
 	action := call.Action.GetCreateTopics()
 	var verdicts []*remotev1.ActorTopicVerdict
 	if c.defect == SkipsTheAdminRequest {
@@ -92,7 +93,7 @@ func (c *ConsumerClient) createTopics(ctx context.Context, call *Call) (*remotev
 }
 
 // topicAdmin sends one native administration request over every resource it names.
-func (c *ConsumerClient) topicAdmin(ctx context.Context, call *Call) (*remotev1.ActorCompletionReport, error) {
+func (c *ConsumerClient) topicAdmin(ctx context.Context, call *bs.Call) (*remotev1.ActorCompletionReport, error) {
 	action := call.Action.GetTopicAdmin()
 	if action.GetRoute() != remotev1.AdminRoute_ADMIN_ROUTE_UNSPECIFIED {
 		return nil, fmt.Errorf("the consumer application administers topics through its native client only: the exact %s route is a retained exact-wire exchange with the controller, which this application does not perform (and it does not declare the controller endpoint a target may present)", action.GetRoute())

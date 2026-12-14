@@ -309,12 +309,6 @@ final class ManagedCompletions {
     }
 
     private static ActorControlReceipt.Builder control(ControlLaneReport.Receipt receipt) {
-        if (receipt instanceof ControlLaneReport.Acknowledged ack) {
-            var wire = ActorQueuedCallbacks.newBuilder().setActor(ack.actor());
-            for (var c : ack.callbacks()) wire.addCallbacks(ActorControlAck.newBuilder().setPartition(c.partition()).setOffset(c.offset())
-                    .setValue(c.value()).setError(c.error()));
-            return ActorControlReceipt.newBuilder().setAction(ActionRefs.encode(ack.action())).setAcknowledged(wire);
-        }
         if (receipt instanceof ControlLaneReport.Quiet quiet) {
             return ActorControlReceipt.newBuilder().setAction(ActionRefs.encode(quiet.action())).setQuiet(ActorQuietCallbacks.newBuilder()
                     .setActor(quiet.actor()).setElapsedNanos(quiet.elapsedNanos()).setCompletions(quiet.completions()));

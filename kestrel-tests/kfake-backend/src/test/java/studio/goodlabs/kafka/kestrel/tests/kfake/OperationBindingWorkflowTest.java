@@ -49,8 +49,8 @@ class OperationBindingWorkflowTest {
 
     /** The experiments the order publisher can perform with the operations it declares, and passes. */
     private static final List<Catalogue.Reference> PASSING = List.of(
-            new Catalogue.Reference("produce.before-apply-disconnect-idempotent", "4"),
-            new Catalogue.Reference("produce.held-head-pipeline", "6"),
+            new Catalogue.Reference("produce.before-apply-disconnect-idempotent", "5"),
+            new Catalogue.Reference("produce.held-head-pipeline", "7"),
             new Catalogue.Reference("produce.unknown-producer-recovery", "2"),
             new Catalogue.Reference("produce.existing-client-leader-move", "4"));
 
@@ -124,7 +124,7 @@ class OperationBindingWorkflowTest {
                 var registry = BackendRegistry.of(List.of(new KfakeBackendProvider()));
                 var kestrel = Kestrel.builder().sharedRegistry(registry).build()) {
             // A transaction experiment: the publisher declares no transaction operation, so the plan is refused before a cluster exists.
-            var entry = kestrel.catalogue().instantiate(new Catalogue.Reference("transaction.end-commit-response-loss", "5"), Arguments.of());
+            var entry = kestrel.catalogue().instantiate(new Catalogue.Reference("transaction.end-commit-response-loss", "6"), Arguments.of());
             var request = ExecutionRequest.of(entry).on(target(sidecar)).operations(new OrderPublisherBinding(true));
             var preflight = kestrel.scenarios().preflight(request, Preflight.Depth.STRUCTURAL);
             var refusal = (ScenarioOutcome.Unsupported) preflight.refusal().orElseThrow();

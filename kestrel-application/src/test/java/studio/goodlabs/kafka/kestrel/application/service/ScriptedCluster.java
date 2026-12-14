@@ -201,6 +201,10 @@ final class ScriptedCluster implements ClusterBackend {
     volatile java.util.function.Function<StateRequest, StateSnapshot> stateScript;
     /** Set when a state read reached the session after it had closed. */
     volatile boolean stateReadAfterClose;
+    /** A CloseBrokerConnections mutation drops the connection a hold is bound to, discarding what it holds (a backend that honours it). */
+    volatile boolean closingBrokerConnectionsLosesTheConnection;
+    /** What the backend claims became of the write of a response it released (a response retained across a peer close). */
+    volatile java.util.Optional<studio.goodlabs.kafka.kestrel.domain.event.ResponseDelivery> releasedResponseDelivery = java.util.Optional.empty();
     /** Subscriptions to the event stream that have not been cancelled or completed. */
     final AtomicInteger liveSubscriptions = new AtomicInteger();
 
@@ -464,13 +468,15 @@ final class ScriptedCluster implements ClusterBackend {
                 if (outcome != null) {
                     return outcome;
                 }
-                outcome = new HoldOutcome(id, request, state, why);
+                java.util.Optional<studio.goodlabs.kafka.kestrel.domain.event.ResponseDelivery> delivery =
+                        response && state == HoldState.RELEASED ? releasedResponseDelivery : java.util.Optional.empty();
+                outcome = new HoldOutcome(id, request, state, why, delivery);
                 if (skipResolution) {
                     return outcome;
                 }
                 if (response) {
                     record(seq -> new ScenarioEvent.ResponseReleased(
-                            eventId(seq), seq, clock.instant(), id, request, state, why, Optional.of(cause)));
+                            eventId(seq), seq, clock.instant(), id, request, state, why, Optional.of(cause), delivery));
                 } else {
                     record(seq -> new ScenarioEvent.RequestHoldResolved(
                             eventId(seq), seq, clock.instant(), id, rule, request, CONNECTION, state, why, Optional.of(cause),
@@ -486,6 +492,15 @@ final class ScriptedCluster implements ClusterBackend {
                 for (Held h : held) {
                     h.resolve(HoldState.DISCARDED, HoldCause.CONNECTION_LOST);
                 }
+            }
+        }
+
+        /** The peer closes the connection its requests came on: recorded as a ConnectionClosed, resolving no hold (a response is retained across it). */
+        void peerCloses() {
+            synchronized (lock) {
+                record(seq -> new ScenarioEvent.ConnectionClosed(
+                        eventId(seq), seq, clock.instant(), studio.goodlabs.kafka.kestrel.domain.event.ConnectionCloseReason.PEER,
+                        Optional.empty(), Optional.of(CONNECTION), Optional.empty()));
             }
         }
 
@@ -752,6 +767,9 @@ final class ScriptedCluster implements ClusterBackend {
                 }
                 synchronized (lock) {
                     noteOperation("mutate:" + mutation.kind());
+                    if (closingBrokerConnectionsLosesTheConnection && mutation instanceof ClusterMutation.CloseBrokerConnections) {
+                        loseConnection();
+                    }
                 }
             };
         }

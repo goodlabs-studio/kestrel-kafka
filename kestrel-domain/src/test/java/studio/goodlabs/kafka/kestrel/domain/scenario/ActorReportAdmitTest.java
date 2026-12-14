@@ -14,7 +14,7 @@ import java.util.ArrayList;
 import java.util.List;
 import org.junit.jupiter.api.Test;
 import studio.goodlabs.kafka.kestrel.domain.assertion.ActorReadReport;
-import studio.goodlabs.kafka.kestrel.domain.assertion.ControlLaneReport;
+import studio.goodlabs.kafka.kestrel.domain.assertion.ClientOperationReport;
 import studio.goodlabs.kafka.kestrel.domain.assertion.WorkloadObservations;
 import studio.goodlabs.kafka.kestrel.domain.identity.ActionId;
 import studio.goodlabs.kafka.kestrel.domain.state.ReadIsolation;
@@ -38,8 +38,9 @@ class ActorReportAdmitTest {
                 new ActorWorkload.Close("w")));
     }
 
-    private static ControlLaneReport acknowledged(String value, String error) {
-        return new ControlLaneReport(List.of(new ControlLaneReport.Acknowledged(ACKS, "w", List.of(new ControlLaneReport.Ack(0, 0, value, error)))));
+    private static ClientOperationReport acknowledged(String value, String error) {
+        return new ClientOperationReport(List.of(new ClientOperationReport.Produced(ACKS, "w",
+                List.of(new ClientOperationReport.Ack("t", 0, error.isEmpty() ? 0 : -1, null, value, error)))));
     }
 
     private static ActorReadReport read(ReadIsolation isolation, String... values) {
@@ -75,7 +76,7 @@ class ActorReportAdmitTest {
         assertThrows(IllegalArgumentException.class, () -> ActorReportContract.admit(plan, ACKS, List.of(acknowledged("not-what-was-queued", ""))),
                 "an acknowledgment of a value that was never queued");
         assertDoesNotThrow(() -> ActorReportContract.admit(plan, ACKS, List.of(acknowledged("a", "boom"))),
-                "a callback that failed is an honest observation of the send: admitted, and judged by the definition (ActionAnswerOracle.AllAcknowledged)");
+                "a callback that failed is an honest observation of the send: admitted, and judged by the definition (the ClientOperationOracle the definition states for the await)");
         // A read at another isolation than the action's is another action's receipt shape: still a read for this action
         assertDoesNotThrow(() -> ActorReportContract.admit(plan, READ, List.of(acknowledged("a", ""), read(ReadIsolation.READ_COMMITTED, "a"))),
                 "the isolation of a read is judged by the oracle on its records, not by admission");

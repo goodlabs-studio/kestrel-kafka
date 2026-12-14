@@ -17,6 +17,7 @@ import (
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/status"
 
+	bs "github.com/goodlabs-studio/kestrel-kafka/kestrel-tests/remote-go/bindingsession"
 	rb "github.com/goodlabs-studio/kestrel-kafka/kestrel-tests/remote-go/reference-binding"
 	"github.com/goodlabs-studio/kestrel-kafka/kestrel-tests/remote-go/remotev1"
 )
@@ -28,8 +29,8 @@ import (
 
 var (
 	// What the order publisher can perform and passes: experiments the host selects, none of which the binding knows by name.
-	idempotentProduce = reference{"produce.before-apply-disconnect-idempotent", "4"}
-	heldHead          = reference{"produce.held-head-pipeline", "6"}
+	idempotentProduce = reference{"produce.before-apply-disconnect-idempotent", "5"}
+	heldHead          = reference{"produce.held-head-pipeline", "7"}
 	// The typed successors of the first catalogue's phase recipes (#525, S7c): the recipe a consumer once drove phase by phase is bound like any other.
 	lostAcknowledgement = reference{"produce.after-apply-response-loss-retry", "11"}
 	leaderMoveRetry     = reference{"produce.leader-move-retry", "5"}
@@ -54,7 +55,7 @@ var (
 	deleteTopics = reference{"admin.multi-resource-delete-topics", "2"}
 	expandTopic  = reference{"admin.expand-alter-topic", "2"}
 	// two members of one consumer group
-	cooperativeChurn = reference{"consumer.cooperative-member-churn", "3"}
+	cooperativeChurn = reference{"consumer.cooperative-member-churn", "4"}
 	memberLeave      = reference{"consumer.explicit-member-leave", "3"}
 	// a classic transactional writer that speaks the transaction protocol itself
 	txnContinuity = reference{"transaction.wire-commit-abort-continuity", "5"}
@@ -82,7 +83,7 @@ func TestWorkflowBind_HostDrivenSession(t *testing.T) {
 			t.Fatalf("%s: the registered operations perform the plan: %v", experiment.id, pre)
 		}
 		run := s.createBound(t, "bind-"+string(rune('a'+i)), d, declaration)
-		ended := s.serve(s.scenarios, run, binding, rb.NewJournal()) // serve the session; the verdict is the run's
+		ended := s.serve(s.scenarios, run, binding, bs.NewJournal()) // serve the session; the verdict is the run's
 		result, events := s.finish(t, run.ID)
 		// --8<-- [end:bind-remote]
 		if !passed(result) {
@@ -114,7 +115,7 @@ func TestWorkflowBind_ADefectiveImplementationFailsOnKestrelsWitnessesNotOnItsOw
 	declaration := binding.Declaration("order-publisher", "0.9.0-defective")
 	d := s.instantiate(t, idempotentProduce)
 	run := s.createBound(t, "bind-defective", d, declaration)
-	ended := s.serve(s.scenarios, run, binding, rb.NewJournal())
+	ended := s.serve(s.scenarios, run, binding, bs.NewJournal())
 	result, _ := s.finish(t, run.ID)
 	outcomeIs(t, result, remotev1.RunOutcomeKind_RUN_OUTCOME_KIND_FAILED)
 	failed := false
@@ -133,7 +134,7 @@ func TestWorkflowBind_ADefectiveImplementationFailsOnKestrelsWitnessesNotOnItsOw
 	demandingBinding := demanding.Binding()
 	plain := s.instantiate(t, plainProduce)
 	plainRun := s.createBound(t, "bind-demanding", plain, demandingBinding.Declaration("order-publisher", "1.0.0"))
-	plainEnded := s.serve(s.scenarios, plainRun, demandingBinding, rb.NewJournal())
+	plainEnded := s.serve(s.scenarios, plainRun, demandingBinding, bs.NewJournal())
 	plainResult, _ := s.finish(t, plainRun.ID)
 	outcomeIs(t, plainResult, remotev1.RunOutcomeKind_RUN_OUTCOME_KIND_FAILED)
 	<-plainEnded
@@ -185,7 +186,7 @@ func TestWorkflowBind_AnInterventionIsInvokedOnceAtAPauseTheConsumerChoseItForAn
 		t.Fatalf("the explicit choice is established: %v", answer)
 	}
 	run := s.createBound(t, "bind-intervene", derived, declaration)
-	ended := s.serve(s.scenarios, run, binding, rb.NewJournal())
+	ended := s.serve(s.scenarios, run, binding, bs.NewJournal())
 	result, events := s.finish(t, run.ID)
 	if !passed(result) {
 		t.Fatalf("the derived experiment passes, the product's effect witnessed: %v", result.GetOutcome())
@@ -213,9 +214,9 @@ func TestWorkflowBind_AnInterventionIsInvokedOnceAtAPauseTheConsumerChoseItForAn
 	// the false success: the product returns the receipt that equals the choice and does nothing. The effect the witness reads is absent, so the verdict fails.
 	liar := rb.NewOrderPublisher(true)
 	liarBinding := liar.Binding()
-	liarBinding.Interventions[rb.FlushCache] = func(context.Context, *rb.InterventionCall) error { return nil }
+	liarBinding.Interventions[rb.FlushCache] = func(context.Context, *bs.InterventionCall) error { return nil }
 	falseRun := s.createBound(t, "bind-intervene-false", derived, liarBinding.Declaration("order-publisher", "1.0.0", flush))
-	falseEnded := s.serve(s.scenarios, falseRun, liarBinding, rb.NewJournal())
+	falseEnded := s.serve(s.scenarios, falseRun, liarBinding, bs.NewJournal())
 	falseResult, _ := s.finish(t, falseRun.ID)
 	outcomeIs(t, falseResult, remotev1.RunOutcomeKind_RUN_OUTCOME_KIND_FAILED)
 	failedCheck := false
@@ -249,7 +250,7 @@ func TestWorkflowBind_ReconnectDoesNotRepeatTheEffect(t *testing.T) {
 		d := s.instantiate(t, idempotentProduce)
 		run := s.createBound(t, "bind-reconnect-"+string(rune('0'+cutAfter)), d, binding.Declaration("order-publisher", "1.0.0"))
 		client := s.through(t, &network{cutAfter: cutAfter})
-		ended := s.serve(client, run, binding, rb.NewJournal())
+		ended := s.serve(client, run, binding, bs.NewJournal())
 		result, events := s.finish(t, run.ID)
 		if !passed(result) {
 			t.Fatalf("cut after message %d: the run passes: %v", cutAfter, result.GetOutcome())
@@ -287,7 +288,7 @@ func TestWorkflowBind_UnsupportedRegistrationIsRefusedBeforeProvisioning(t *test
 		t.Fatalf("an operation the product does not register is unsupported at preflight: %v", pre)
 	}
 	run := s.createBound(t, "bind-unsupported", d, declaration)
-	ended := s.serve(s.scenarios, run, binding, rb.NewJournal())
+	ended := s.serve(s.scenarios, run, binding, bs.NewJournal())
 	result, _ := s.finish(t, run.ID)
 	outcomeIs(t, result, remotev1.RunOutcomeKind_RUN_OUTCOME_KIND_UNSUPPORTED)
 	if passed(result) || len(result.GetBootstrapServers()) != 0 {
@@ -304,10 +305,10 @@ func TestWorkflowBind_UnsupportedRegistrationIsRefusedBeforeProvisioning(t *test
 func TestWorkflowBind_CancelAndDeadlineEndTheRun(t *testing.T) {
 	// the host's bound on one invocation is shortened by its launch argument; the test reads states, never durations
 	s := connect(t, "--binding-action-millis", "3000", "--binding-heartbeat-millis", "100000")
-	hang := func(publisher *rb.OrderPublisher, started, released chan struct{}) *rb.Binding {
+	hang := func(publisher *rb.OrderPublisher, started, released chan struct{}) *bs.Binding {
 		binding := publisher.Binding()
 		produce := binding.Operations["produce"]
-		binding.Operations["produce"] = func(ctx context.Context, call *rb.Call) (*remotev1.ActorCompletionReport, error) {
+		binding.Operations["produce"] = func(ctx context.Context, call *bs.Call) (*remotev1.ActorCompletionReport, error) {
 			close(started)
 			select { // a product operation that does not answer until it is told to stop
 			case <-ctx.Done():
@@ -338,7 +339,7 @@ func TestWorkflowBind_CancelAndDeadlineEndTheRun(t *testing.T) {
 	overrunStarted, overrunReleased := make(chan struct{}), make(chan struct{})
 	slow := hang(rb.NewOrderPublisher(true), overrunStarted, overrunReleased)
 	run := s.createBound(t, "bind-deadline", d, slow.Declaration("order-publisher", "1.0.0"))
-	ended := s.serve(s.scenarios, run, slow, rb.NewJournal())
+	ended := s.serve(s.scenarios, run, slow, bs.NewJournal())
 	result, events := s.finish(t, run.ID)
 	outcomeIs(t, result, remotev1.RunOutcomeKind_RUN_OUTCOME_KIND_INFRASTRUCTURE_ERROR)
 	if !strings.Contains(result.GetOutcome().GetDetail(), "binding exceeded bound") {
@@ -354,7 +355,7 @@ func TestWorkflowBind_CancelAndDeadlineEndTheRun(t *testing.T) {
 	cancelStarted, cancelReleased := make(chan struct{}), make(chan struct{})
 	stuck := hang(rb.NewOrderPublisher(true), cancelStarted, cancelReleased)
 	cancelRun := s.createBound(t, "bind-cancel", s.instantiate(t, idempotentProduce), stuck.Declaration("order-publisher", "1.0.0"))
-	cancelEnded := s.serve(s.scenarios, cancelRun, stuck, rb.NewJournal())
+	cancelEnded := s.serve(s.scenarios, cancelRun, stuck, bs.NewJournal())
 	<-cancelStarted // the operation that does not answer is in flight: the run is waiting on it, which is when a consumer would cancel
 	cancelled := make(chan *remotev1.Run, 1)
 	go func() {
@@ -402,9 +403,9 @@ func TestWorkflowBind_OldHostRefusesCreateBoundRun(t *testing.T) {
 		t.Fatalf("an old host answers the new lane UNIMPLEMENTED and never reads it as another lane: %v", err)
 	}
 	// and a consumer that tries to serve a session on such a host is refused the same way, and performs nothing
-	run := rb.Run{ID: "run-1", Digest: "digest"}
+	run := bs.Run{ID: "run-1", Digest: "digest"}
 	served := make(chan error, 1)
-	go func() { served <- binding.Serve(context.Background(), scenarios, run, rb.NewJournal()) }()
+	go func() { served <- binding.Serve(context.Background(), scenarios, run, bs.NewJournal()) }()
 	select {
 	case err := <-served:
 		if err == nil || status.Code(errorCause(err)) != codes.Unimplemented {

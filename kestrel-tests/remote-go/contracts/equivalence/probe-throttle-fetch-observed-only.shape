@@ -1,0 +1,11 @@
+experiment probe.throttle-fetch authored
+derived hand-authored experiment held in tests, every answer observed only
+digest sha-256:29c9a0a3da3e728222eb124c0a8d5d5c7e3e913a6c0261c6c4e28ef1dc31bec0
+outcome PASSED
+assertion attributable patched response throttle-fetch true
+assertion required action answers true
+lane arrived:armed
+lane resumed:armed
+lane arrived:applied
+lane resumed:applied
+throttle probe-throttle millis=1234

@@ -1,0 +1,6 @@
+experiment probe.throttle-metadata authored
+derived hand-authored experiment held in tests
+digest sha-256:75b7bbe250aae67e646e53f65139b564ed2b5918a91195e7cda8bc958adf8be1
+outcome INVALID
+lane arrived:armed
+lane resumed:armed

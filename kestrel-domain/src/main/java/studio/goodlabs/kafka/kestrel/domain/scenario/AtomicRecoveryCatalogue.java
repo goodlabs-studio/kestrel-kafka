@@ -43,7 +43,7 @@ final class AtomicRecoveryCatalogue {
             steps.add(new Step.StartWorkload());begin("writer");
             if(id.equals(LEADER)){
                 produce("writer",0,"p0a");produce("writer",1,"p1a");at("crash",false,txnTopology("before"),offsets("open",Set.of(p0,p1)),availability(1,BrokerAvailability.CRASHED),new Step.Mutate(new ClusterMutation.MoveLeader(p0,new BrokerId(0))),txnTopology("moved"));
-                for(int p=0;p<2;p++){actions.add(new QueueProduce("writer",List.of(record(p,"p"+p+"b"))));actions.add(new AwaitAcks("writer",15000));answers.allAcknowledged(ActionRef.generated(actions.size()));}
+                for(int p=0;p<2;p++){actions.add(new QueueProduce("writer",List.of(record(p,"p"+p+"b"))));actions.add(new AwaitAcks("writer",15000));}
                 // Keep the coordinator isolated from the crashed leader, as in the original.
                 int ordinal=resolve(Optional.empty(),0,0,60000,true,45000,true);
                 at("restore",false,availability(1,BrokerAvailability.AVAILABLE),txnTopology("restored"));actions.add(new SettleTransaction("writer",ActionRef.generated(ordinal)));actions.add(new Close("writer"));

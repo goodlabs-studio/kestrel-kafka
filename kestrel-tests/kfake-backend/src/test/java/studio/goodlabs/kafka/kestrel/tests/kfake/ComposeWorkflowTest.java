@@ -9,6 +9,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.stream.Collectors;
@@ -27,6 +28,7 @@ import studio.goodlabs.kafka.kestrel.domain.assertion.StateInvariant;
 import studio.goodlabs.kafka.kestrel.domain.assertion.StateInvariantOracle;
 import studio.goodlabs.kafka.kestrel.domain.assertion.WorkloadObservations;
 import studio.goodlabs.kafka.kestrel.domain.identity.ActionId;
+import studio.goodlabs.kafka.kestrel.domain.cluster.TopicSpec;
 import studio.goodlabs.kafka.kestrel.domain.identity.ActionRef;
 import studio.goodlabs.kafka.kestrel.domain.kafka.TopicPartition;
 import studio.goodlabs.kafka.kestrel.domain.outcome.ScenarioOutcome;
@@ -50,7 +52,7 @@ import studio.goodlabs.kafka.kestrel.domain.scenario.ScenarioExtension;
  * ({@code workflow_compose_test.go}) and the host test requires the same canonical definition and digest.
  */
 class ComposeWorkflowTest {
-    private static final Catalogue.Reference LOST_RESPONSE = new Catalogue.Reference("produce.before-apply-disconnect-idempotent", "4");
+    private static final Catalogue.Reference LOST_RESPONSE = new Catalogue.Reference("produce.before-apply-disconnect-idempotent", "5");
     private static final String TOPIC = "orders";
     private static final TopicPartition PARTITION = new TopicPartition(TOPIC, 0);
     private static final RunPolicy JUDGED = RunPolicy.defaults().withEvidence(RunPolicy.EvidenceRetention.RETAIN_JUDGED_EVIDENCE);
@@ -66,9 +68,8 @@ class ComposeWorkflowTest {
      * A reusable, parameterised fragment: an independent read of what must be visible, named by the prefix of this use. The read is a request (how much to read); what
      * it must return is the fragment's own statement, which the extension carries beside it.
      */
-    private static ScenarioExtension.ActionInsertion visibleCheck(String prefix, ActionRef anchor, List<Catalogue.ExpectedRecord> expected) {
-        return new ScenarioExtension.ActionInsertion(anchor, ScenarioExtension.Position.BEFORE,
-                List.of(new PlannedAction(ActionId.named(prefix + "-read"), new ActorWorkload.Readback(ActorWorkload.ReadExtent.of(expected)))));
+    private static PlannedAction visibleCheck(String prefix, List<Catalogue.ExpectedRecord> expected) {
+        return new PlannedAction(ActionId.named(prefix + "-read"), new ActorWorkload.Readback(ActorWorkload.ReadExtent.of(expected)));
     }
 
     private static studio.goodlabs.kafka.kestrel.domain.assertion.Assertion visibleStatement(String prefix, List<Catalogue.ExpectedRecord> expected) {
@@ -122,30 +123,29 @@ class ComposeWorkflowTest {
         }
     }
 
-    @Test void anInsertionAtADeclaredSlotKeepsEveryReferenceValid() throws Exception {
+    @Test void aConsumerInsertsAtANamedSlotWithoutNamingAnyActionOfTheRecipe() throws Exception {
         try (var sidecar = new SidecarProcess(0);
                 var registry = BackendRegistry.of(List.of(new KfakeBackendProvider()));
                 var kestrel = Kestrel.builder().sharedRegistry(registry).actorExecutor(new KafkaActorExecutorProvider()).build()) {
             var target = new ExecutionTarget("kfake", Map.of("address", sidecar.address()));
             var entry = kestrel.catalogue().instantiate(LOST_RESPONSE, Arguments.of("topic", TOPIC));
             // --8<-- [start:compose-slot]
-            // The experiment's author declares where an independent read may be added: a contract, supported by the neutrality
-            // fixture below (this test), not a proof about any implementation. The revision restates every obligation of the original.
-            var authored = kestrel.scenarios().derive(Derivation.from(entry).renamed("lost-response-with-reader-slots").restateAll()
-                    .declareSlot(InsertionSlot.before(ActionRef.generated(5), READER, "neutrality/lost-response-reader"))
-                    .declareSlot(InsertionSlot.before(ActionRef.generated(7), READER, "neutrality/lost-response-reader")).build());
+            // The catalogue revision declares where an independent read may be added, by descriptive id: the consumer inserts at a slot and never
+            // names a position of the recipe's plan. A slot is a contract its author states and the neutrality fixture below exercises, not a proof.
+            assertThat(entry.slots()).extracting(InsertionSlot::id).containsExactly("after-retry", "before-close");
             // The same fragment, used twice with different parameters: each use has its own identity and its own evidence reference.
-            var composed = kestrel.scenarios().compose(authored, new ScenarioExtension("lost-response-with-visible-checks", List.of(),
-                    List.of(visibleCheck("early", ActionRef.generated(5), List.of(record(0, "before"), record(1, "retried"))),
-                            visibleCheck("late", ActionRef.generated(7), List.of(record(0, "before")))),
-                    List.of(visibleStatement("early", List.of(record(0, "before"), record(1, "retried"))), visibleStatement("late", List.of(record(0, "before"))))));
+            var composed = kestrel.scenarios().compose(entry, ScenarioExtension.named("lost-response-with-visible-checks")
+                    .at("after-retry", visibleCheck("early", List.of(record(0, "before"), record(1, "retried"))))
+                    .at("before-close", visibleCheck("late", List.of(record(0, "before"))))
+                    .assertThat(visibleStatement("early", List.of(record(0, "before"), record(1, "retried"))), visibleStatement("late", List.of(record(0, "before"))))
+                    .build());
             // --8<-- [end:compose-slot]
 
             var ids = composed.actorPlan().orElseThrow().ids().stream().map(ActionId::value).toList();
             assertThat(ids).containsExactly("#1", "#2", "#3", "#4", "early-read", "#5", "#6", "late-read", "#7");
-            assertThat(composed.lineage()).contains(Lineage.extending(DefinitionDigest.of(authored).orElseThrow()));
-            assertThat(authored.lineage()).contains(Lineage.derivedFrom(DefinitionDigest.of(entry).orElseThrow()));
-            assertThat(DefinitionDigest.of(composed)).isNotEqualTo(DefinitionDigest.of(authored)).isNotEqualTo(DefinitionDigest.of(entry));
+            assertThat(composed.lineage()).contains(Lineage.extending(DefinitionDigest.of(entry).orElseThrow()));
+            assertThat(composed.slots()).as("the base's declared contract stays").isEqualTo(entry.slots());
+            assertThat(DefinitionDigest.of(composed)).isNotEqualTo(DefinitionDigest.of(entry));
             assertThat(kestrel.scenarios().preflight(managed(composed, target)).refusal()).isEmpty();
 
             // The neutrality fixture, positive case: the original runs and the composed one both pass every original obligation, so
@@ -167,21 +167,80 @@ class ComposeWorkflowTest {
         }
     }
 
-    @Test void aReadInsertionWithoutASlotIsRefusedEvenThoughItIsReadOnly() throws Exception {
+    /**
+     * The neutrality fixture of a catalogue revision's declared slots: the original and the composition (an independent read at every declared slot, judged by
+     * the statement the extension carries) both pass, and every original obligation is still judged in the composed run. The negative control is the refusal of a
+     * write at a declared slot and of a slot the revision does not declare.
+     */
+    private void exerciseDeclaredSlots(Catalogue.Reference reference, Arguments arguments, List<String> slotIds, List<Catalogue.ExpectedRecord> readable) throws Exception {
+        try (var sidecar = new SidecarProcess(0);
+                var registry = BackendRegistry.of(List.of(new KfakeBackendProvider()));
+                var kestrel = Kestrel.builder().sharedRegistry(registry).actorExecutor(new KafkaActorExecutorProvider()).build()) {
+            var target = new ExecutionTarget("kfake", Map.of("address", sidecar.address()));
+            var entry = kestrel.catalogue().instantiate(reference, arguments);
+            assertThat(entry.slots()).extracting(InsertionSlot::id).containsExactlyElementsOf(slotIds);
+            assertThat(kestrel.catalogue().describe(reference).slots()).extracting(Catalogue.SlotDescriptor::id).containsExactlyElementsOf(slotIds);
+
+            var extension = ScenarioExtension.named("with-readers");
+            var statements = new ArrayList<studio.goodlabs.kafka.kestrel.domain.assertion.Assertion>();
+            for (var slot : slotIds) {
+                extension.at(slot, visibleCheck(slot, readable));
+                statements.add(visibleStatement(slot, readable));
+            }
+            var composed = kestrel.scenarios().compose(entry, extension.assertThat(statements.toArray(new studio.goodlabs.kafka.kestrel.domain.assertion.Assertion[0])).build());
+
+            // The negative controls: a write at a declared slot is not covered by what the slot states, and an undeclared slot is not a slot.
+            var write = new PlannedAction(ActionId.named("extra-write"), new ActorWorkload.Produce("writer", List.of(new ActorWorkload.Record(new ActorWorkload.Fixed(0), "extra")), 30_000));
+            assertThatThrownBy(() -> kestrel.scenarios().compose(entry, ScenarioExtension.named("with-write").at(slotIds.get(0), write).build()))
+                    .isInstanceOf(IllegalArgumentException.class).hasMessageContaining(NOT_NEUTRAL);
+            assertThatThrownBy(() -> kestrel.scenarios().compose(entry, ScenarioExtension.named("elsewhere").at("not-a-slot", visibleCheck("x", readable)).build()))
+                    .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("slot 'not-a-slot' " + NOT_NEUTRAL);
+
+            List<String> baseNames;
+            try (var run = kestrel.scenarios().start(managed(entry.definition(), target))) {
+                var result = run.await(Duration.ofMinutes(5));
+                Kestrel.assertPassed(result.scenario());
+                baseNames = assertionNames(result.scenario().outcome());
+            }
+            try (var run = kestrel.scenarios().start(managed(composed, target))) {
+                var result = run.await(Duration.ofMinutes(5));
+                Kestrel.assertPassed(result.scenario());
+                assertThat(assertionNames(result.scenario().outcome())).as("every original obligation is still judged beside the inserted reads").containsAll(baseNames);
+                assertThat(run.provenance().revision()).as("never presented as the catalogue revision").isEmpty();
+            }
+        }
+    }
+
+    @Test void theTransactionalRecoveryRevisionDeclaresSlotsWhoseNeutralityFixtureHolds() throws Exception {
+        // The one record the writer sent is physically in the log, uncommitted until the end-transaction whose response is lost, from the first slot on.
+        exerciseDeclaredSlots(new Catalogue.Reference("transaction.end-commit-response-loss", "6"), Arguments.of("topic", TOPIC),
+                List.of("before-end-transaction", "before-final-reads"), List.of(record(0, "committed-once")));
+    }
+
+    @Test void theGroupRecoveryRevisionDeclaresASlotWhoseNeutralityFixtureHolds() throws Exception {
+        // Partition 0 holds the first record of the churn scenario whatever the members do afterwards.
+        exerciseDeclaredSlots(new Catalogue.Reference("consumer.cooperative-member-churn", "4"), Arguments.of("topic", TOPIC),
+                List.of("after-group-recovery"), List.of(record(0, "pre-0")));
+    }
+
+    @Test void aReadInsertionAtASlotTheRevisionDoesNotDeclareIsRefusedEvenThoughItIsReadOnly() throws Exception {
         try (var registry = BackendRegistry.of(List.of());
                 var kestrel = Kestrel.builder().sharedRegistry(registry).build()) {
             var entry = kestrel.catalogue().instantiate(LOST_RESPONSE, Arguments.of("topic", TOPIC));
-            var read = new ScenarioExtension("with-visible-check", List.of(),
-                    List.of(visibleCheck("visible", ActionRef.generated(7), List.of(record(0, "before")))), List.of(visibleStatement("visible", List.of(record(0, "before")))));
+            var read = ScenarioExtension.named("with-visible-check").at("before-retry", visibleCheck("visible", List.of(record(0, "before"))))
+                    .assertThat(visibleStatement("visible", List.of(record(0, "before")))).build();
             // The negative control: the effect filter alone would let it through (a read changes no log, offset, membership or topology).
             assertThatThrownBy(() -> kestrel.scenarios().compose(entry, read)).isInstanceOf(IllegalArgumentException.class)
-                    .hasMessageContaining("action 'visible-read' " + NOT_NEUTRAL);
-            // A slot that leaves out what the read does does not cover it: another topic, a missing API key, a missing connection.
+                    .hasMessageContaining("slot 'before-retry' " + NOT_NEUTRAL).hasMessageContaining("after-retry");
+            // A slot that leaves out what the read does does not cover it: another topic, a missing API key, a missing connection. A derivation
+            // declares its own slot (by id, at an anchor it names) and an extension is then composed at it.
+            var visible = ScenarioExtension.named("with-visible-check").at("slot-read", visibleCheck("visible", List.of(record(0, "before"))))
+                    .assertThat(visibleStatement("visible", List.of(record(0, "before")))).build();
             for (var narrow : List.of(Footprint.requests(1, 2, 3).onTopics("payments").openingConnection(), Footprint.requests(1, 3).onTopics(TOPIC).openingConnection(),
                     Footprint.requests(1, 2, 3).onTopics(TOPIC))) {
                 var authored = kestrel.scenarios().derive(Derivation.from(entry).renamed("narrow-slot").restateAll()
-                        .declareSlot(InsertionSlot.before(ActionRef.generated(7), narrow, "neutrality/lost-response-reader")).build());
-                assertThatThrownBy(() -> kestrel.scenarios().compose(authored, read)).hasMessageContaining(NOT_NEUTRAL);
+                        .declareSlot(InsertionSlot.before("slot-read", ActionRef.generated(7), narrow, "neutrality/lost-response-reader")).build());
+                assertThatThrownBy(() -> kestrel.scenarios().compose(authored, visible)).hasMessageContaining(NOT_NEUTRAL);
             }
         }
     }
@@ -195,10 +254,7 @@ class ComposeWorkflowTest {
             var extraWrite = new PlannedAction(ActionId.named("extra-write"), new ActorWorkload.Produce("writer",
                     List.of(new ActorWorkload.Record(new ActorWorkload.Fixed(0), "extra")), 30_000));
             // The same change is refused as an extension and is a derivation: it changes what the experiment does.
-            var slotted = kestrel.scenarios().derive(Derivation.from(entry).renamed("slotted").restateAll()
-                    .declareSlot(InsertionSlot.before(ActionRef.generated(7), READER, "neutrality/lost-response-reader")).build());
-            assertThatThrownBy(() -> kestrel.scenarios().compose(slotted, new ScenarioExtension("with-extra-write", List.of(),
-                    List.of(new ScenarioExtension.ActionInsertion(ActionRef.generated(7), ScenarioExtension.Position.BEFORE, List.of(extraWrite))), List.of())))
+            assertThatThrownBy(() -> kestrel.scenarios().compose(entry, ScenarioExtension.named("with-extra-write").at("before-close", extraWrite).build()))
                     .hasMessageContaining(NOT_NEUTRAL).hasMessageContaining("WRITES_LOG");
 
             // Restating every base assertion is a choice, and the derived experiment is judged on them as its own: the extra record
@@ -233,22 +289,41 @@ class ComposeWorkflowTest {
         }
     }
 
+    @Test void aDerivedDefinitionThatDeclaresAnExtraTopicIsRunAsTheNewExperimentItIs() throws Exception {
+        try (var sidecar = new SidecarProcess(0);
+                var registry = BackendRegistry.of(List.of(new KfakeBackendProvider()));
+                var kestrel = Kestrel.builder().sharedRegistry(registry).actorExecutor(new KafkaActorExecutorProvider()).build()) {
+            var target = new ExecutionTarget("kfake", Map.of("address", sidecar.address()));
+            var entry = kestrel.catalogue().instantiate(LOST_RESPONSE, Arguments.of("topic", TOPIC));
+            // A deliberately changed topology is a change of experiment, so it is a derivation (never an extension, which keeps the cluster):
+            // the extra topic is declared, lineage records the base, and the new experiment is judged on what it restates.
+            var derived = kestrel.scenarios().derive(Derivation.from(entry).renamed("lost-response-with-audit-topic").restateAll()
+                    .withTopic(new TopicSpec("audit", 2)).build());
+            assertThat(derived.scenario().cluster().topics()).extracting(TopicSpec::name).containsExactly(TOPIC, "audit");
+            assertThat(derived.lineage()).contains(Lineage.derivedFrom(DefinitionDigest.of(entry).orElseThrow()));
+            assertThat(DefinitionDigest.of(derived)).as("the topology is part of identity").isNotEqualTo(DefinitionDigest.of(entry));
+            try (var run = kestrel.scenarios().start(managed(derived, target))) {
+                var result = run.await(Duration.ofMinutes(5));
+                Kestrel.assertPassed(result.scenario());
+                assertThat(run.provenance().revision()).as("never presented as the original exact definition").isEmpty();
+            }
+        }
+    }
+
     @Test void aGeneratedIdCompositeIsOneStableIdFormDefinition() throws Exception {
         try (var registry = BackendRegistry.of(List.of());
                 var kestrel = Kestrel.builder().sharedRegistry(registry).build()) {
             var entry = kestrel.catalogue().instantiate(LOST_RESPONSE, Arguments.of("topic", TOPIC));
-            var authored = kestrel.scenarios().derive(Derivation.from(entry).renamed("slotted").restateAll()
-                    .declareSlot(InsertionSlot.before(ActionRef.generated(7), READER, "neutrality/lost-response-reader")).build());
-            var extension = new ScenarioExtension("with-visible-check", List.of(),
-                    List.of(visibleCheck("visible", ActionRef.generated(7), List.of(record(0, "before")))), List.of(visibleStatement("visible", List.of(record(0, "before")))));
-            var first = kestrel.scenarios().compose(authored, extension);
-            var again = kestrel.scenarios().compose(authored, extension);
+            var extension = ScenarioExtension.named("with-visible-check").at("before-close", visibleCheck("visible", List.of(record(0, "before"))))
+                    .assertThat(visibleStatement("visible", List.of(record(0, "before")))).build();
+            var first = kestrel.scenarios().compose(entry, extension);
+            var again = kestrel.scenarios().compose(entry, extension);
             assertThat(first).as("composing is deterministic").isEqualTo(again);
             assertThat(DefinitionDigest.of(first)).isEqualTo(DefinitionDigest.of(again)).isPresent();
             // The base's actions keep their literal ids beside the named one: a frozen composite, not a renumbering.
             assertThat(first.actorPlan().orElseThrow().ids().stream().map(ActionId::value).toList())
                     .containsExactly("#1", "#2", "#3", "#4", "#5", "#6", "visible-read", "#7");
-            for (var original : authored.actorPlan().orElseThrow().actions())
+            for (var original : entry.definition().actorPlan().orElseThrow().actions())
                 assertThat(first.actorPlan().orElseThrow().resolve(new ActionRef(original.id()))).isEqualTo(original.action());
         }
     }

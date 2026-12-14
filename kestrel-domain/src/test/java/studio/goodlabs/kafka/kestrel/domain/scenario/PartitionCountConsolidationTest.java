@@ -38,7 +38,7 @@ class PartitionCountConsolidationTest {
             "fetch.abandoned-native-poll", new String[] {"3", "4"},
             "produce.after-append-replica-shortfall", new String[] {"6", "7"},
             "produce.duplicate-sequence-relay", new String[] {"4", "5"},
-            "produce.held-head-pipeline", new String[] {"5", "6"},
+            "produce.held-head-pipeline", new String[] {"5", "7"},
             "produce.invalid-epoch-recovery", new String[] {"4", "6"},
             "produce.leader-outage-bootstrap-up", new String[] {"3", "4"},
             "produce.mixed-topic-outcomes", new String[] {"2", "3"},

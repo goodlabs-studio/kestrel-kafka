@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // -- END LICENSE HEADER --------------------------------------
 
-package referencebinding
+package bindingsession
 
 import (
 	"sync"

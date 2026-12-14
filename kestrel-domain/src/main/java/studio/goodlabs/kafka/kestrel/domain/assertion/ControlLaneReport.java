@@ -10,14 +10,8 @@ import java.util.*;
 
 /** Action-indexed native client claims. No claim is independent backend evidence. */
 public record ControlLaneReport(List<Receipt> receipts) implements WorkloadObservations {
-    public sealed interface Receipt permits Acknowledged,Quiet,Assignment,PartitionBinding,Values,Revocations,Feature,Processed {
+    public sealed interface Receipt permits Quiet,Assignment,PartitionBinding,Values,Revocations,Feature,Processed {
         ActionId action();
-    }
-    public record Ack(int partition,long offset,String value,String error) {
-        public Ack {if(partition<0 || error.isEmpty() && offset< -1)throw new IllegalArgumentException("invalid callback observation");Objects.requireNonNull(value);}
-    }
-    public record Acknowledged(ActionId action,String actor,List<Ack> callbacks) implements Receipt {
-        public Acknowledged {callbacks=List.copyOf(callbacks);}
     }
     public record Quiet(ActionId action,String actor,long elapsedNanos,int completions) implements Receipt {}
     public record Member(String actor,List<Integer> partitions) {public Member{partitions=List.copyOf(partitions);}}

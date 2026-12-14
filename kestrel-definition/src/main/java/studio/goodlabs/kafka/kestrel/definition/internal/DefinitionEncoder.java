@@ -69,7 +69,7 @@ public final class DefinitionEncoder {
     }
 
     public static InsertionSlot slot(studio.goodlabs.kafka.kestrel.domain.scenario.InsertionSlot slot) {
-        var b = InsertionSlot.newBuilder().setCovers(footprint(slot.covers())).setFixture(slot.fixture());
+        var b = InsertionSlot.newBuilder().setId(slot.id()).setCovers(footprint(slot.covers())).setFixture(slot.fixture());
         if (slot.anchor() instanceof studio.goodlabs.kafka.kestrel.domain.scenario.InsertionSlot.ActionAnchor at) {
             b.setAction(ActionSlotAnchor.newBuilder().setAction(ActionRefs.encode(at.action())).setPosition(position(at.position())));
         } else {

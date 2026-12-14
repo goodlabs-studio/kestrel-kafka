@@ -48,7 +48,7 @@ final class PartitionRecoveryCatalogue {
                 for(int i=start;i<end;) {
                     var batch=new ArrayList<ActorWorkload.Record>();
                     for(int j=0;j<4 && i<end;j++,i++) {String v=String.format(java.util.Locale.ROOT,"v%04d",i);values.add(v);batch.add(record(v));}
-                    actions.add(new QueueProduce("writer",batch)); actions.add(new AwaitAcks("writer",60000));answers.allAcknowledged(ActionRef.generated(actions.size()));
+                    actions.add(new QueueProduce("writer",batch)); actions.add(new AwaitAcks("writer",60000));
                 }
                 if(segment>0) {
                     at("segment-"+segment,topology("terminal-"+segment));

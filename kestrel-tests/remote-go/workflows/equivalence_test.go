@@ -13,6 +13,7 @@ import (
 	"strings"
 	"testing"
 
+	bs "github.com/goodlabs-studio/kestrel-kafka/kestrel-tests/remote-go/bindingsession"
 	rb "github.com/goodlabs-studio/kestrel-kafka/kestrel-tests/remote-go/reference-binding"
 	"github.com/goodlabs-studio/kestrel-kafka/kestrel-tests/remote-go/remotev1"
 )
@@ -240,12 +241,6 @@ func shapeOf(experiment reference, run *remotev1.Run, events []*remotev1.RunEven
 	}
 	for _, receipt := range report.GetControlReceipts() {
 		switch o := receipt.GetObservation().(type) {
-		case *remotev1.ActorControlReceipt_Acknowledged:
-			var acks []string
-			for _, ack := range o.Acknowledged.GetCallbacks() {
-				acks = append(acks, fmt.Sprintf("%d@%d=%s%s", ack.GetPartition(), ack.GetOffset(), ack.GetValue(), ack.GetError()))
-			}
-			fmt.Fprintf(&out, "acknowledged %s [%s]\n", refText(receipt.GetAction()), strings.Join(acks, " "))
 		case *remotev1.ActorControlReceipt_Quiet:
 			fmt.Fprintf(&out, "quiet %s completions=%d\n", refText(receipt.GetAction()), o.Quiet.GetCompletions())
 		case *remotev1.ActorControlReceipt_Values:
@@ -461,7 +456,7 @@ func TestEquivalence_TheGoRemoteBindingIsJudgedLikeTheJavaLocalBinding(t *testin
 	type bound struct {
 		file           string
 		ref            reference
-		binding        *rb.Binding
+		binding        *bs.Binding
 		declaration    string
 		expectedToFail string
 		produceVersion uint32
@@ -525,7 +520,7 @@ func TestEquivalence_TheGoRemoteBindingIsJudgedLikeTheJavaLocalBinding(t *testin
 			observedOnly(t, d)
 		}
 		run := s.createBound(t, fmt.Sprintf("equivalence-%d", i), d, binding.Declaration(experiment.declaration, "1.0.0"))
-		ended := s.serve(s.scenarios, run, binding, rb.NewJournal())
+		ended := s.serve(s.scenarios, run, binding, bs.NewJournal())
 		result, events := s.finish(t, run.ID)
 		if err := <-ended; err != nil {
 			t.Fatalf("%s: %v", experiment.file, err)

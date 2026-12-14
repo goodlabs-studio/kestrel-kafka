@@ -1,5 +1,5 @@
 AbandonTransaction	VERDICT_BEARING	what the client did is stated by a ClientOperationOracle, or Observed
-AwaitAcks	VERDICT_BEARING	what its observation must show is stated by the definition (an ActionAnswerOracle answer, or Observed)
+AwaitAcks	VERDICT_BEARING	what the client did is stated by a ClientOperationOracle, or Observed
 AwaitAssignment	VERDICT_BEARING	what its observation must show is stated by the definition (an ActionAnswerOracle answer, or Observed)
 AwaitDirectFetch	NOT_VERDICT_BEARING	coordination: starts, joins or awaits another operation, or binds a name; the operation it coordinates is the one that is judged
 AwaitDiscovery	NOT_VERDICT_BEARING	coordination: starts, joins or awaits another operation, or binds a name; the operation it coordinates is the one that is judged

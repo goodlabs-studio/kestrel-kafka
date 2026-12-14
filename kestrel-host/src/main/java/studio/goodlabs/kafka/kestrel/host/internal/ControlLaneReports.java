@@ -15,7 +15,7 @@ import studio.goodlabs.kafka.kestrel.host.wire.RemoteProto;
 final class ControlLaneReports {
     private ControlLaneReports(){}
     static boolean requiresBinding(RemoteProto.ActorAction a){return switch(a.getKindCase()){
-        case QUEUE_PRODUCE,AWAIT_ACKS,NO_ACKS,AWAIT_ASSIGNMENT,BIND_PARTITION,AWAIT_VALUES,CHECK_REVOCATIONS,FINALIZED_FEATURE,PROCESS_ONE,PRODUCE_ATTEMPT -> true;
+        case NO_ACKS,AWAIT_ASSIGNMENT,BIND_PARTITION,AWAIT_VALUES,CHECK_REVOCATIONS,FINALIZED_FEATURE,PROCESS_ONE,PRODUCE_ATTEMPT -> true;
         case READ_VALUES_WINDOW -> !a.getReadValuesWindow().getLogWitness().isEmpty();
         case WIRE_PARTITION_READ -> a.getWirePartitionRead().getVersion()==13 || a.getWirePartitionRead().getVersion()==16;
         default -> false;
@@ -25,7 +25,6 @@ final class ControlLaneReports {
         for(var r:report.getControlReceiptsList()){
             var i=ActionRefs.idOf(r.getAction());
             receipts.add(switch(r.getObservationCase()){
-                case ACKNOWLEDGED -> {var x=r.getAcknowledged();yield new Acknowledged(i,x.getActor(),x.getCallbacksList().stream().map(v->{if(!v.hasPartition() || !v.hasOffset() || !v.hasValue())throw new IllegalArgumentException("missing callback field");return new Ack(v.getPartition(),v.getOffset(),v.getValue(),v.getError());}).toList());}
                 case QUIET -> {var x=r.getQuiet();if(!x.hasElapsedNanos() || !x.hasCompletions())throw new IllegalArgumentException("missing quiet observation");yield new Quiet(i,x.getActor(),x.getElapsedNanos(),x.getCompletions());}
                 case ASSIGNMENT -> new Assignment(i,r.getAssignment().getMembersList().stream().map(m->new Member(m.getActor(),m.getPartitionsList())).toList());
                 case PARTITION_BINDING -> {var x=r.getPartitionBinding();yield new PartitionBinding(i,x.getActor(),x.getName(),x.getOwnedList());}

@@ -76,9 +76,9 @@ Running an experiment the host selects is a declaration, a preflight, a creation
 | the effect of an outstanding invocation cannot be known | `InfrastructureError`, never repeated | `unknown outcome` |
 | `CancelRun` with an invocation outstanding | `Cancelled`; the consumer aborts and releases | |
 
-**What a reusable consumer costs.** The numbers below separate what is written once and reused from what is written per experiment. Per experiment, the consumer writes nothing: it is the six lines of orchestration. The reusable binding infrastructure (the session loop, the journal, reconnect, cancel and cleanup) is hundreds of lines in the reference and is not distributed: an unrelated consumer cannot import it today, and how it is obtained (a generated helper or a published library) is for the distribution and documentation slices (S11, S12); until then the reference is a worked example, not a dependency. A binding can be handed every kind of action except a checkpoint and a bare wait, which the engine performs itself, and the receipt of each kind is admitted as it is reported; a plan whose operation your application does not perform is refused before anything is provisioned, with the operation named.
+**What a reusable consumer costs.** The numbers below separate what is written once and reused from what is written per experiment. Per experiment, the consumer writes nothing: it is the six lines of orchestration. The reusable binding infrastructure (the session loop, the journal, reconnect, cancel and cleanup) is hundreds of lines and is distributed: it is the Go module `bindingsession` that travels in the pinned distribution beside the generated bindings (`kestrel-remote-go-binding-session`, unpublished, version-aligned with the host; it is not a Go SDK and promises nothing beyond the protocol), and the isolated consumer acceptance builds the reference product on the copy the pin carries. What stays the consumer's is its product: its client, its operations and its receipts (`kestrel-tests/remote-go/reference-binding` is the worked example, kept apart from the session on purpose). A binding can be handed every kind of action except a checkpoint and a bare wait, which the engine performs itself, and the receipt of each kind is admitted as it is reported; a plan whose operation your application does not perform is refused before anything is provisioned, with the operation named.
 
-**Measured, remote (#525 S7b).** The test-side orchestration of an experiment is six lines (select, declare, preflight, create, serve, read the verdict) and none of them is a lane, checkpoint, completion or assertion line; the baseline for the same workflow on the external lane is 44 control lines, 12 definition-load lines and 25 verdict lines, a poll loop and a final signal. The reference consumer is 313 lines of session machinery (`binding.go`), 118 of journal (`journal.go`) and the product's own 342 (`orderpublisher.go`); the target of 30 lines for the session loop is not met and is not a target that may omit the journal, `DeliveryAck`, `Resume`, epoch handling, cancellation and cleanup, which is what the lines are. They are written once and are the same for every experiment (see the design's [measured table](../../design/consumer-api-consolidation.md#144-measured-after-s7b-remote-operation-binding)). Measured again before S22, the same three files are 573, 207 and 648 lines ([review pack](../../design/consumer-api-review-pack.md#4-ergonomics-measurements)).
+**Measured, remote (#525 S7b).** The test-side orchestration of an experiment is six lines (select, declare, preflight, create, serve, read the verdict) and none of them is a lane, checkpoint, completion or assertion line; the baseline for the same workflow on the external lane is 44 control lines, 12 definition-load lines and 25 verdict lines, a poll loop and a final signal. The reference consumer is 313 lines of session machinery (`bindingsession/session.go`), 118 of journal (`bindingsession/journal.go`) and the product's own 342 (`orderpublisher.go`); the target of 30 lines for the session loop is not met and is not a target that may omit the journal, `DeliveryAck`, `Resume`, epoch handling, cancellation and cleanup, which is what the lines are. They are written once and are the same for every experiment (see the design's [measured table](../../design/consumer-api-consolidation.md#144-measured-after-s7b-remote-operation-binding)). Measured again before S22, the same three files (now `bindingsession/session.go`, `bindingsession/journal.go` and `orderpublisher.go`) are 573, 207 and 648 lines ([review pack](../../design/consumer-api-review-pack.md#4-ergonomics-measurements)).
 
 ## Product interventions
 
@@ -140,8 +140,11 @@ fires on the second matching request, change the request counts and order that t
 or add a connection to attribute. A wait changes timing, which is what absence evidence measures. So the effect of an action is only a first filter, and an insertion is
 accepted only when its interference footprint (the API keys it may send, the topics and partitions it touches, whether it uses an existing client, opens a connection or
 consumes time) is empty or covered by a slot that the experiment's author declared at that anchor. A slot is a contract its author states and an executable fixture
-exercises. It is not a proof that an arbitrary implementation, product code or timing cannot interfere, and KESTREL builds no interference analyser. No catalogue revision
-declares a slot today; the author of a revision does, in a new revision of their own:
+exercises. It is not a proof that an arbitrary implementation, product code or timing cannot interfere, and KESTREL builds no interference analyser. A consumer inserts
+*at a slot by its descriptive id* (for example `after-retry`) and never names a position inside the recipe's plan. A catalogue revision declares the insertion points its author
+offers: `Catalogue.Descriptor.slots()` lists them before anything is instantiated (remotely, `CatalogueDescriptor.slots`), and the instantiated entry carries them with the footprint
+each covers. The revisions of the lost acknowledgement of an idempotent Produce, the lost commit response of a transaction and the cooperative member churn of a group declare some;
+an insertion at a name that is not declared is refused, naming the ones that are:
 
 ```java
 --8<-- "kestrel-tests/kfake-backend/src/test/java/studio/goodlabs/kafka/kestrel/tests/kfake/ComposeWorkflowTest.java:compose-slot"
@@ -154,6 +157,10 @@ The reusable fragment is the ordinary Java function that builds an insertion, us
 ```
 
 A read inserted where no slot covers it is refused even though it is read-only, with "cannot be established as experiment-neutral for this definition; use a derived definition".
+
+A derived definition may also declare extra cluster topics (`Derivation.Builder.withTopic`, remotely `DeriveScenario.extra_topics` under `scenario.derivation-topics.v1`): a
+multi-topic experiment changes the topology, and a changed topology is a changed experiment, so it belongs to a derivation (new identity, explicit lineage, nothing inherited) and
+never to an extension. A derivation adds topics and never redefines one the base holds.
 
 **A derived definition** is the way to change what the experiment does: an effectful action, a fault, a product intervention, an extra witness or wait. It is a new experiment with
 recorded lineage and no inherited promise: it must be renamed, it judges only the base assertions you restate, it inherits no slot, and it is never presented as the original exact
@@ -169,7 +176,7 @@ occurred, and KESTREL cannot show that what the product does there leaves the ex
 Remotely, `ComposeScenario` takes either an `extension` or a `derive` and returns a new concrete definition (new name, no catalogue revision, no recipe identity) whose `lineage`
 holds the digest of the base it was made from, so the Java and the remote composition of the same inputs have the same definition and the same digest. Stated capability
 requirements, variants, premises, compatibility requirements and a declared client are all carried (`stated_capability_ids` needs the `scenario.stated-requirements.v1` feature);
-a definition the encoding cannot carry losslessly is refused, never approximated. Inserted actions need `scenario.insertion-slots.v1` and a derivation `scenario.derivation.v1`,
+a definition the encoding cannot carry losslessly is refused, never approximated. Inserted actions need `scenario.insertion-slots.v2` and a derivation `scenario.derivation.v1`,
 which the request lists.
 
 ## Author a new experiment

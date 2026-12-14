@@ -171,6 +171,8 @@ public final class HostCore {
     static final String FEATURE_INSERTION_SLOTS = studio.goodlabs.kafka.kestrel.definition.ScenarioFeatureRequirements.INSERTION_SLOTS;
     /** A definition records its lineage, and a request derives a definition (#525, S6). */
     static final String FEATURE_DERIVATION = studio.goodlabs.kafka.kestrel.definition.ScenarioFeatureRequirements.DERIVATION;
+    /** A request derives a definition with extra cluster topics (#525, S23b). */
+    static final String FEATURE_DERIVATION_TOPICS = studio.goodlabs.kafka.kestrel.definition.ScenarioFeatureRequirements.DERIVATION_TOPICS;
     static final int PROTOCOL_MINOR = 2;
 
     private final String instanceId = UUID.randomUUID().toString();
@@ -356,6 +358,7 @@ public final class HostCore {
             all.add(FEATURE_COMPOSE);
             all.add(FEATURE_INSERTION_SLOTS);
             all.add(FEATURE_DERIVATION);
+            all.add(FEATURE_DERIVATION_TOPICS);
             // Advertised only when this host actually has a locally installed provider to run on.
             if (!managed.descriptors().isEmpty()) all.add(FEATURE_MANAGED);
             all.add("scenario.definition-features.v1");
@@ -1757,7 +1760,8 @@ public final class HostCore {
         }
         var needed = new java.util.TreeSet<String>();
         if (request.hasDerive()) needed.add(FEATURE_DERIVATION);
-        if (request.hasExtension() && request.getExtension().getActionsCount() > 0) needed.add(FEATURE_INSERTION_SLOTS);
+        if (request.hasExtension() && request.getExtension().getSlotInsertionsCount() > 0) needed.add(FEATURE_INSERTION_SLOTS);
+        if (request.hasDerive() && request.getDerive().getExtraTopicsCount() > 0) needed.add(FEATURE_DERIVATION_TOPICS);
         var undeclared = ScenarioFeatureRequirements.missing(List.copyOf(needed), request.getRequiredFeaturesList());
         if (!undeclared.isEmpty()) throw RemoteErrors.undeclaredScenarioFeatures(undeclared);
         var base = admitScenario(request.getBase(), request.getRequiredFeaturesList());
