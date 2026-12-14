@@ -4,7 +4,6 @@
 // -- END LICENSE HEADER --------------------------------------
 
 package studio.goodlabs.kafka.kestrel.domain.scenario;
-import studio.goodlabs.kafka.kestrel.domain.identity.ActionRef;
 
 import java.time.Duration;
 import java.util.*;
@@ -25,8 +24,8 @@ final class PartitionRecoveryCatalogue {
     static final List<String> IDS=List.of(PLAIN_ROLL,IDEMPOTENT_ROLL,REPEATED,UNKNOWN,OVERSIZED,FENCED,FUTURE,GZIP,SNAPPY,LZ4,ZSTD);
     private static final Fragment.Parameter TOPIC=Fragment.Parameter.string("topic","[A-Za-z][A-Za-z0-9_-]{0,63}",Optional.of("orders"));
     private final String topic; private final TopicPartition partition;
-    private final List<Action> actions=new ArrayList<>();    private final WireExpectations wire=new WireExpectations(); private final List<Step> steps=new ArrayList<>(); private final List<Assertion> assertions=new ArrayList<>(); private final ActionAnswers answers=new ActionAnswers();
-    private final ReadExpectations reads=new ReadExpectations();
+    private final PlanBuilder plan=new PlanBuilder();
+    private final List<Step> steps=new ArrayList<>(); private final List<Assertion> assertions=new ArrayList<>();
     private final List<Actor> actors=new ArrayList<>(); private final List<String> values=new ArrayList<>();
     private PartitionRecoveryCatalogue(String topic) {this.topic=topic;partition=new TopicPartition(topic,0);}
     static Catalogue.Entry instantiate(String id,Map<String,String> args) {return new PartitionRecoveryCatalogue(Fragment.binding(List.of(TOPIC),args).apply("${topic}")).build(id);}
@@ -36,7 +35,7 @@ final class PartitionRecoveryCatalogue {
         int codec=List.of(GZIP,SNAPPY,LZ4,ZSTD).indexOf(id)+1;
         actors.add(codec>0?new Actor("writer",Role.IDEMPOTENT_PRODUCER,"",false,1,"","",codec):id.equals(PLAIN_ROLL)?Actor.producer("writer",1):Actor.idempotentProducer("writer"));
         steps.add(new Step.Mutate(new ClusterMutation.MoveLeader(partition,new BrokerId(0))));
-        steps.add(new Step.StartWorkload()); actions.add(new Open("writer")); actions.add(new Metadata("writer"));
+        steps.add(new Step.StartWorkload()); plan.operation(new Open("writer")); plan.operation(new Metadata("writer"));
         String description;
         if(roll) {
             write("warm"); int total=id.equals(REPEATED)?140:60, rolls=id.equals(REPEATED)?6:3;
@@ -48,7 +47,7 @@ final class PartitionRecoveryCatalogue {
                 for(int i=start;i<end;) {
                     var batch=new ArrayList<ActorWorkload.Record>();
                     for(int j=0;j<4 && i<end;j++,i++) {String v=String.format(java.util.Locale.ROOT,"v%04d",i);values.add(v);batch.add(record(v));}
-                    actions.add(new QueueProduce("writer",batch)); actions.add(new AwaitAcks("writer",60000));
+                    plan.operation(new QueueProduce("writer",batch)); plan.operation(new AwaitAcks("writer",60000));
                 }
                 if(segment>0) {
                     at("segment-"+segment,topology("terminal-"+segment));
@@ -69,7 +68,7 @@ final class PartitionRecoveryCatalogue {
             assertions.add(new CompressionRetryOracle(partition,"before","finished",codec,0));
             assertions.add(new PartitionTrafficOracle(KafkaApiKey.of(0),partition,"before","finished",6,Integer.MAX_VALUE,OptionalInt.empty(),true,Set.of(0,6)));
             assertions.add(new TopologyRecoveryOracle(partition,Optional.empty(),"leader-before","leader-after","leader-final"));
-            actions.add(new Readback(studio.goodlabs.kafka.kestrel.domain.state.ReadIsolation.READ_UNCOMMITTED,ActorWorkload.ReadExtent.of(java.util.stream.IntStream.range(0,values.size()).mapToObj(i->new Catalogue.ExpectedRecord(0,i,null,values.get(i))).toList())));reads.readback(ActionRef.generated(actions.size()),studio.goodlabs.kafka.kestrel.domain.state.ReadIsolation.READ_UNCOMMITTED,java.util.stream.IntStream.range(0,values.size()).mapToObj(i->new Catalogue.ExpectedRecord(0,i,null,values.get(i))).toList());
+            plan.operation(new Readback(studio.goodlabs.kafka.kestrel.domain.state.ReadIsolation.READ_UNCOMMITTED,ActorWorkload.ReadExtent.of(java.util.stream.IntStream.range(0,values.size()).mapToObj(i->new Catalogue.ExpectedRecord(0,i,null,values.get(i))).toList()))).expecting(Expect.readback(studio.goodlabs.kafka.kestrel.domain.state.ReadIsolation.READ_UNCOMMITTED,java.util.stream.IntStream.range(0,values.size()).mapToObj(i->new Catalogue.ExpectedRecord(0,i,null,values.get(i))).toList()));
             description="Request-triggered native leader move preserves codec "+codec+", retry batch identity and exact record values.";
         } else if(id.equals(UNKNOWN)) {
             write("r0");write("r1");write("r2");var rule=new RuleId("unknown-producer");
@@ -82,47 +81,47 @@ final class PartitionRecoveryCatalogue {
             // Deterministically generate high-entropy ASCII: compressible patterns would not reach the topic's limit.
             var random=new java.util.Random(0x5eeda11L); var payload=new StringBuilder();
             for(int i=0;i<6000;i++) payload.append((char)(33+random.nextInt(94)));
-            actions.add(new ProduceAttempt("writer",record(payload.toString()),30000,0));answers.outcome(ActionRef.generated(actions.size()),ActionAnswerOracle.AttemptOutcome.ERROR_CODES,Set.of(10));
+            plan.operation(new ProduceAttempt("writer",record(payload.toString()),30000,0)).expecting(Expect.outcome(ActionAnswerOracle.AttemptOutcome.ERROR_CODES,Set.of(10)));
             // The bounded read window proves that no extra record becomes visible and keeps the terminal retry observation open.
-            actions.add(new ReadValuesWindow(0,READ_UNCOMMITTED,3000));reads.window(ActionRef.generated(actions.size()),READ_UNCOMMITTED,"",0,List.of("small"));
+            plan.operation(new ReadValuesWindow(0,READ_UNCOMMITTED,3000)).expecting(Expect.window(READ_UNCOMMITTED,"",0,List.of("small")));
             at("rejected",offset("rejected"));
             assertions.add(new PartitionTrafficOracle(KafkaApiKey.of(0),partition,"before","rejected",1,1,OptionalInt.empty(),true,Set.of(10)));
             assertions.add(new StateInvariantOracle("oversized record was not appended",List.of(new StateInvariant.EndOffset("rejected",partition,Comparison.EXACTLY,1))));
             write("next");description="A real topic max.message.bytes limit rejects a high-entropy record once; same producer resumes and no oversized record is stored.";
         } else {
-            boolean fenced=id.equals(FENCED);write(fenced?"prime":"seed");actors.add(Actor.wire("wire"));actions.add(new Open("wire"));actions.add(new WireConnect("wire",0,20000));
+            boolean fenced=id.equals(FENCED);write(fenced?"prime":"seed");actors.add(Actor.wire("wire"));plan.operation(new Open("wire"));plan.operation(new WireConnect("wire",0,20000));
             if(fenced) {
-                actions.add(new WirePartitionRead("wire",0,PartitionReadOperation.FETCH,12,-1,20000)); wire.partitionRead(ActionRef.generated(actions.size()),0);
+                plan.operation(new WirePartitionRead("wire",0,PartitionReadOperation.FETCH,12,-1,20000)).expecting(Expect.wireError(ActorWireReport.Kind.PARTITION_READ,0));
                 at("before",offset("before"),new Step.Mutate(new ClusterMutation.MoveLeader(partition,new BrokerId(0))));
-                actions.add(new WirePartitionRead("wire",0,PartitionReadOperation.FETCH,12,0,20000)); wire.partitionRead(ActionRef.generated(actions.size()),74);
+                plan.operation(new WirePartitionRead("wire",0,PartitionReadOperation.FETCH,12,0,20000)).expecting(Expect.wireError(ActorWireReport.Kind.PARTITION_READ,74));
                 at("fenced",offset("fenced"));
                 assertions.add(new PartitionTrafficOracle(KafkaApiKey.of(1),partition,"before","fenced",1,1,OptionalInt.of(0),false,Set.of(74)));
-                actions.add(new WirePartitionRead("wire",0,PartitionReadOperation.FETCH,12,-1,20000)); wire.partitionRead(ActionRef.generated(actions.size()),0);
+                plan.operation(new WirePartitionRead("wire",0,PartitionReadOperation.FETCH,12,-1,20000)).expecting(Expect.wireError(ActorWireReport.Kind.PARTITION_READ,0));
             } else {
                 at("before",offset("before"));
-                actions.add(new WirePartitionRead("wire",0,PartitionReadOperation.FETCH,12,1000000,20000)); wire.partitionRead(ActionRef.generated(actions.size()),75);
-                actions.add(new WirePartitionRead("wire",0,PartitionReadOperation.LIST_OFFSETS,7,1000000,20000)); wire.partitionRead(ActionRef.generated(actions.size()),75);
+                plan.operation(new WirePartitionRead("wire",0,PartitionReadOperation.FETCH,12,1000000,20000)).expecting(Expect.wireError(ActorWireReport.Kind.PARTITION_READ,75));
+                plan.operation(new WirePartitionRead("wire",0,PartitionReadOperation.LIST_OFFSETS,7,1000000,20000)).expecting(Expect.wireError(ActorWireReport.Kind.PARTITION_READ,75));
                 at("future",offset("future"));
                 assertions.add(new PartitionTrafficOracle(KafkaApiKey.of(1),partition,"before","future",1,1,OptionalInt.of(0),false,Set.of(75)));
                 // ListOffsets has topic attribution but not partition attribution in the current backend trace. Its exact client response is checked by the binding.
             }
-            actions.add(new Close("wire")); actions.add(new Readback(studio.goodlabs.kafka.kestrel.domain.state.ReadIsolation.READ_UNCOMMITTED,ActorWorkload.ReadExtent.of(List.of(new Catalogue.ExpectedRecord(0,0,null,values.get(0))))));reads.readback(ActionRef.generated(actions.size()),studio.goodlabs.kafka.kestrel.domain.state.ReadIsolation.READ_UNCOMMITTED,List.of(new Catalogue.ExpectedRecord(0,0,null,values.get(0))));
+            plan.operation(new Close("wire")); plan.operation(new Readback(studio.goodlabs.kafka.kestrel.domain.state.ReadIsolation.READ_UNCOMMITTED,ActorWorkload.ReadExtent.of(List.of(new Catalogue.ExpectedRecord(0,0,null,values.get(0)))))).expecting(Expect.readback(studio.goodlabs.kafka.kestrel.domain.state.ReadIsolation.READ_UNCOMMITTED,List.of(new Catalogue.ExpectedRecord(0,0,null,values.get(0)))));
             description=fenced?"Native same-leader epoch advance: stale Fetch error is relayed, epoch-free Fetch succeeds and a normal consumer reads the record.":"Future epoch on exact Fetch and ListOffsets is relayed from the actual leader; normal consumer reads the record afterwards.";
         }
-        actions.add(new Close("writer"));steps.add(new Step.AwaitWorkload());
+        plan.operation(new Close("writer"));steps.add(new Step.AwaitWorkload());
         steps.add(new Step.Witness("complete-log",new StateRequest(new StateQuery.LogRead(partition,values.size()+1,READ_UNCOMMITTED),ConsistencyGuarantee.UNORDERED),Step.WitnessTiming.AFTER_WORKLOAD));
         assertions.add(new LogValuesOracle("complete-log",partition,values,Set.of()));
         steps.add(new Step.Witness("complete-offset",new StateRequest(new StateQuery.PartitionOffsets(Set.of(partition)),ConsistencyGuarantee.AT_LEAST_FRONTIER),Step.WitnessTiming.AFTER_WORKLOAD));
         assertions.add(new StateInvariantOracle("no missing or extra appends",List.of(new StateInvariant.EndOffset("complete-offset",partition,Comparison.EXACTLY,values.size()))));
-        reads.oracle(topic).ifPresent(assertions::add);
-        wire.oracle().ifPresent(assertions::add);
-        answers.oracle().ifPresent(assertions::add);
+        var compiled=plan.assertions(topic);compiled.reads().ifPresent(assertions::add);
+        compiled.wire().ifPresent(assertions::add);
+        compiled.answers().ifPresent(assertions::add);
         var scenario=new Scenario(id,new ClusterSpecification(2,List.of(spec),KafkaTarget.of(3,7)),Set.of(),steps,assertions,Duration.ofMinutes(6));
-        return new Catalogue.Entry(id,"1",description,scenario,List.of(TOPIC),Map.of("topic",topic),topic,"",List.of(description),Optional.of(PlanBuilder.generated(topic,actors,actions)));
+        return new Catalogue.Entry(id,"1",description,scenario,List.of(TOPIC),Map.of("topic",topic),topic,"",List.of(description),Optional.of(plan.build(topic,actors)));
     }
     private ActorWorkload.Record record(String v) {return new ActorWorkload.Record(new Fixed(0),v);}
-    private void write(String v) {values.add(v);actions.add(new Produce("writer",List.of(record(v)),45000));}
-    private void at(String n,Step... inside) {actions.add(new Checkpoint(n));steps.add(new Step.AwaitWorkloadCheckpoint(n));steps.addAll(List.of(inside));steps.add(new Step.ResumeWorkload(n));}
+    private void write(String v) {values.add(v);plan.operation(new Produce("writer",List.of(record(v)),45000));}
+    private void at(String n,Step... inside) {plan.operation(new Checkpoint(n));steps.add(new Step.AwaitWorkloadCheckpoint(n));steps.addAll(List.of(inside));steps.add(new Step.ResumeWorkload(n));}
     private Step.Witness offset(String n) {return new Step.Witness(n,new StateRequest(new StateQuery.PartitionOffsets(Set.of(partition)),ConsistencyGuarantee.AT_LEAST_FRONTIER),Step.WitnessTiming.WHEN_REACHED);}
     private Step.Witness topology(String n) {return new Step.Witness(n,new StateRequest(StateQuery.Topology.ofTopics(topic),ConsistencyGuarantee.AT_LEAST_FRONTIER),Step.WitnessTiming.WHEN_REACHED);}
 }
