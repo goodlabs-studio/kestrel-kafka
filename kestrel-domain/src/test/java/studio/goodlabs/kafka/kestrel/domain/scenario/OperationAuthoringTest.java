@@ -200,6 +200,40 @@ class OperationAuthoringTest {
         assertThrows(IllegalArgumentException.class, () -> plan.operation(rawProduce()).observedOnly(), "a wire request states Match.ANY instead");
     }
 
+    @Test void anOperationHandleOfAnotherPlanIsRefusedBecauseItsGeneratedIdentityMayNameADifferentActionHere() {
+        var local = new PlanBuilder();
+        local.operation(new Open("raw"));
+        var localInit = local.operation(rawProduce()).expecting(Expect.wireObserved(studio.goodlabs.kafka.kestrel.domain.assertion.ActorWireReport.Kind.PRODUCE));
+        var other = new PlanBuilder();
+        other.operation(new Open("raw"));
+        var foreignA = other.operation(rawProduce());
+        var foreignB = other.operation(rawProduce());
+        assertEquals(localInit.ref(), foreignA.ref(), "the identities collide: #2 is a different action in each plan");
+        assertThrows(IllegalArgumentException.class, () -> local.distinctIdentity(foreignB, localInit), "a foreign later handle");
+        assertThrows(IllegalArgumentException.class, () -> local.distinctIdentity(localInit, foreignA), "a foreign earlier handle");
+        assertThrows(IllegalArgumentException.class, () -> local.ref(foreignA), "a foreign handle asked for its identity");
+        assertEquals(localInit.ref(), local.ref(localInit));
+    }
+
+    @Test void aStatementFactoryCannotStateAnAssertionAboutAnotherActionThanTheOneItIsAttachedTo() {
+        var plan = new PlanBuilder();
+        plan.operation(new Open("w"));
+        var read = plan.operation(window());
+        var stray = ActionRef.generated(1);
+        assertThrows(IllegalArgumentException.class, () -> plan.operation(new NoAcks("w", 1)).expecting(Expect.answer(a -> new ActionAnswerOracle.NoCompletion(stray))), "an answer about #1");
+        assertThrows(IllegalArgumentException.class, () -> read.expecting(new Statement.Read((a, topic) -> new ActorReadOracle.Log(stray, READ_COMMITTED, "t", 0, "log"))), "a read about #1");
+        assertThrows(IllegalArgumentException.class, () -> plan.operation(rawProduce()).expecting(new Statement.Wire(a -> new studio.goodlabs.kafka.kestrel.domain.assertion.ActorWireOracle.Expected(stray,
+                studio.goodlabs.kafka.kestrel.domain.assertion.ActorWireReport.Kind.PRODUCE, studio.goodlabs.kafka.kestrel.domain.assertion.ActorWireOracle.Match.ANY, List.of(), java.util.OptionalLong.empty()))), "a wire response about #1");
+    }
+
+    @Test void aStatementFactoryThatChangesItsMindAfterAttachmentIsCaughtWhenTheAssertionsAreCompiled() {
+        var plan = new PlanBuilder();
+        plan.operation(new Open("w"));
+        var calls = new int[1];
+        plan.operation(new NoAcks("w", 1)).expecting(Expect.answer(a -> new ActionAnswerOracle.NoCompletion(calls[0]++ == 0 ? a : ActionRef.generated(1))));
+        assertThrows(IllegalArgumentException.class, () -> plan.assertions(TOPIC));
+    }
+
     @Test void everyAnswerFactoryOfTheCollectorHasAnEntryFormThatStatesTheSameAnswer() {
         var plan = new PlanBuilder();
         plan.operation(new ActorWorkload.PollNative("r", ActorWorkload.PollMode.ONE_CALL, "", true, 1000)).expecting(Expect.pollContains("x"));
