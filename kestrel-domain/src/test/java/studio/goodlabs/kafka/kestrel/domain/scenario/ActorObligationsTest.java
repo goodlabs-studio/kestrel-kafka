@@ -42,7 +42,7 @@ class ActorObligationsTest {
     @Test void thePlansTheOptionalNativeAdapterExecutesAreNativeOnly() {
         for (var id : List.of("produce.held-head-pipeline", "produce.before-apply-disconnect-idempotent",
                 "produce.before-apply-disconnect-plain", "fetch.compaction-offset-gaps")) {
-            var plan = Catalogue.instantiate(id, id.equals("fetch.compaction-offset-gaps") ? "4" : id.equals("produce.held-head-pipeline") ? "6" : "4", Map.of()).actorWorkload().orElseThrow();
+            var plan = Catalogue.instantiate(id, id.equals("fetch.compaction-offset-gaps") ? "4" : id.equals("produce.held-head-pipeline") ? "7" : "4", Map.of()).actorWorkload().orElseThrow();
             assertEquals(EnumSet.of(ActorObligations.Kind.NATIVE_CLIENT), ActorObligations.of(plan), id);
         }
     }

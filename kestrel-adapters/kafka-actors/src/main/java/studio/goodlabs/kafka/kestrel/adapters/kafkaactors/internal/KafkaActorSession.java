@@ -220,11 +220,14 @@ public final class KafkaActorSession implements OperationBinding.Session {
         return bound;
     }
 
+    /** One record queued by a {@code QueueProduce}, with the topic its action addressed. */
+    private record Queued(String topic, ActorWorkload.Record record) {}
+
     /** Actual callback order, not submission-order future iteration. */
     private final class Writer {
         final KafkaProducer<byte[],byte[]> producer;
-        final List<ControlLaneReport.Ack> callbacks = new ArrayList<>();
-        final List<ActorWorkload.Record> submitted = new ArrayList<>();
+        final List<ClientOperationReport.Ack> callbacks = new ArrayList<>();
+        final List<Queued> submitted = new ArrayList<>();
         int pending;
         /** Transactional identity is established by the first BeginTransaction: InitProducerId is that client's own exchange. */
         final boolean transactional;
@@ -236,7 +239,7 @@ public final class KafkaActorSession implements OperationBinding.Session {
         GroupInput input;
         Writer(KafkaProducer<byte[],byte[]> producer, boolean transactional) { this.producer = producer; this.transactional = transactional; }
         /** Records queued while the native identity is still being established; sent, in order, when the initialization completes. */
-        final DeferredQueue<ActorWorkload.Record> deferral = new DeferredQueue<>();
+        final DeferredQueue<Queued> deferral = new DeferredQueue<>();
         /** An owned initialization has been started and its outcome not yet taken by an action that needs the identity. */
         boolean initPending;
         /** Set by the worker once initTransactions and beginTransaction both returned: a later failure is a failure of dispatching the queued work, never of the begin. */
@@ -245,19 +248,22 @@ public final class KafkaActorSession implements OperationBinding.Session {
         /** The one budget of the initialization and of sending the work queued beside it, counted from when it began. */
         Deadline initBudget;
         void queue(String topic, ActorWorkload.Record record) {
+            var queued = new Queued(topic, record);
             synchronized (this) {
                 pending++;
-                submitted.add(record);
+                submitted.add(queued);
             }
-            if (!deferral.offer(record)) dispatch(topic, record);
+            if (!deferral.offer(queued)) dispatch(queued);
         }
-        void dispatch(String topic, ActorWorkload.Record record) {
+        void dispatch(Queued queued) {
+            var topic = queued.topic();
+            var record = queued.record();
             producer.send(new ProducerRecord<>(topic, fixed(record), bytes(record.key()), bytes(record.value())), (metadata, error) -> {
                 synchronized (this) {
                     // Failed callbacks are retained as failures; a successful callback must refer to the submitted entity.
                     boolean valid = metadata != null && topic.equals(metadata.topic()) && fixed(record) == metadata.partition();
-                    callbacks.add(new ControlLaneReport.Ack(valid ? metadata.partition() : fixed(record),
-                            valid ? metadata.offset() : -1, record.value(), error != null ? error.getClass().getName()
+                    callbacks.add(new ClientOperationReport.Ack(topic, valid ? metadata.partition() : fixed(record),
+                            valid ? metadata.offset() : -1, record.key(), record.value(), error != null ? error.getClass().getName()
                                     : valid ? "" : "callback entity differs"));
                     notifyAll();
                 }
@@ -268,8 +274,9 @@ public final class KafkaActorSession implements OperationBinding.Session {
          * {@code notAttempted} marks a record whose dispatch was never tried (an earlier one failed first, or the identity was never established) as against the one
          * whose dispatch threw.
          */
-        synchronized void refuse(ActorWorkload.Record record, String error) {
-            callbacks.add(new ControlLaneReport.Ack(fixed(record), -1, record.value(), error));
+        synchronized void refuse(Queued queued, String error) {
+            var record = queued.record();
+            callbacks.add(new ClientOperationReport.Ack(queued.topic(), fixed(record), -1, record.key(), record.value(), error));
             notifyAll();
         }
         synchronized int submittedCount() { return submitted.size(); }
@@ -278,7 +285,7 @@ public final class KafkaActorSession implements OperationBinding.Session {
             var deadline = new Deadline(millis);
             while (callbacks.size() < count) TimeUnit.NANOSECONDS.timedWait(this, deadline.remaining().toNanos());
         }
-        synchronized List<ControlLaneReport.Ack> await(int millis) throws Exception {
+        synchronized List<ClientOperationReport.Ack> await(int millis) throws Exception {
             require(pending > 0, "no queued operations");
             var deadline = new Deadline(millis);
             while (callbacks.size() < pending) TimeUnit.NANOSECONDS.timedWait(this, deadline.remaining().toNanos());
@@ -286,7 +293,7 @@ public final class KafkaActorSession implements OperationBinding.Session {
             require(callbacks.size() == pending, "queued callbacks differ");
             for (int i=0;i<submitted.size();i++) {
                 var expected=submitted.get(i);var actual=callbacks.get(i);
-                require(actual.partition()==fixed(expected)&&actual.value().equals(expected.value()),"callback order or entity differs");
+                require(actual.topic().equals(expected.topic())&&actual.partition()==fixed(expected.record())&&actual.value().equals(expected.record().value()),"callback order or entity differs");
             }
             var result = List.copyOf(callbacks);
             callbacks.clear(); submitted.clear(); pending = 0;
@@ -1326,7 +1333,7 @@ public final class KafkaActorSession implements OperationBinding.Session {
             establishAndFlush(new IdentitySteps() {
                 @Override public void initTransactions() { w.producer.initTransactions(); }
                 @Override public void beginTransaction() { w.producer.beginTransaction(); w.identityEstablished = true; }
-            }, w.deferral, w.initBudget, record -> w.dispatch(plan.topic(), record));
+            }, w.deferral, w.initBudget, queued -> w.dispatch(queued));
             return null;
         }, () -> { /* cancellation interrupts the thread; the client's own wait is interruptible */ }, submissionBound(actor));
     }
@@ -1664,8 +1671,8 @@ public final class KafkaActorSession implements OperationBinding.Session {
             var acks = new ArrayList<ClientOperationReport.Ack>();
             for (var r : a.records()) acks.add(acknowledgement(writer(a.actor()), addressed(a.topic()), r, deadline));
             sends.add(new ClientOperationReport.Produced(ordinal, a.actor(), acks));
-        } else if (action instanceof QueueProduce a) { for (var r : a.records()) writer(a.actor()).queue(plan.topic(),r); }
-        else if (action instanceof AwaitAcks a) controls.add(new ControlLaneReport.Acknowledged(ordinal,a.actor(),identifiedWriter(a.actor()).await(a.timeoutMillis())));
+        } else if (action instanceof QueueProduce a) { for (var r : a.records()) writer(a.actor()).queue(addressed(a.topic()),r); }
+        else if (action instanceof AwaitAcks a) sends.add(new ClientOperationReport.Produced(ordinal,a.actor(),identifiedWriter(a.actor()).await(a.timeoutMillis())));
         else if (action instanceof NoAcks a) controls.add(writer(a.actor()).quiet(ordinal,a.actor(),a.durationMillis()));
         else if (action instanceof ProduceAttempt a) attempt(ordinal,a);
         else if (action instanceof PollRecords a) pollRecords(ordinal,a);

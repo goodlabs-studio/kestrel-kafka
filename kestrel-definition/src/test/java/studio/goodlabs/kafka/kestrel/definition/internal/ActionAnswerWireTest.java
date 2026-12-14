@@ -16,13 +16,12 @@ import studio.goodlabs.kafka.kestrel.domain.assertion.ActionAnswerOracle;
 import studio.goodlabs.kafka.kestrel.domain.identity.ActionRef;
 import studio.goodlabs.kafka.kestrel.host.wire.RemoteProto;
 
-/** The answers that state what an await, a quiet interval, a staged offset, a feature, a timed Produce, a stable fetch, a resolution and a keyed Produce must show survive the wire unchanged (#525, S21). */
+/** The answers that state what a quiet interval, a staged offset, a feature, a timed Produce, a stable fetch, a resolution and a keyed Produce must show survive the wire unchanged (#525, S21). */
 class ActionAnswerWireTest {
     private static final ActionRef A = ActionRef.generated(1);
 
     @Test void everyAnswerOfTheFourthTrancheRoundTripsOverTheWire() {
         var answers = new ActionAnswerOracle(List.of(
-                new ActionAnswerOracle.AllAcknowledged(ActionRef.generated(1)),
                 new ActionAnswerOracle.NoCompletion(ActionRef.generated(2)),
                 new ActionAnswerOracle.OffsetStaged(ActionRef.generated(3)),
                 new ActionAnswerOracle.PipelineQuiet(ActionRef.generated(4)),

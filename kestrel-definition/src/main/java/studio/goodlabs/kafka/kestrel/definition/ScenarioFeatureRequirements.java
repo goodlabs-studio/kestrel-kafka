@@ -102,7 +102,7 @@ public final class ScenarioFeatureRequirements {
         if (actorWorkload.map(w -> w.operations().stream().anyMatch(x -> studio.goodlabs.kafka.kestrel.domain.scenario.ActorReadAdmission.kind(x) != null)).orElse(false)) features.add(ACTOR_READ);
         if (actorWorkload.map(w -> w.operations().stream().anyMatch(x -> studio.goodlabs.kafka.kestrel.domain.scenario.ActorWireAdmission.kind(x) != null)).orElse(false)) features.add(ACTOR_WIRE_RESPONSE);
         if (scenario.assertions().stream().anyMatch(studio.goodlabs.kafka.kestrel.domain.assertion.ActionAnswerOracle.class::isInstance)) features.add(ACTION_ANSWERS);
-        if (actorWorkload.map(w -> w.operations().stream().anyMatch(x -> x instanceof ActorWorkload.Produce || x instanceof ActorWorkload.SeedRecord)).orElse(false)
+        if (actorWorkload.map(w -> w.operations().stream().anyMatch(x -> x instanceof ActorWorkload.Produce || x instanceof ActorWorkload.AwaitAcks || x instanceof ActorWorkload.SeedRecord)).orElse(false)
                 || scenario.assertions().stream().anyMatch(studio.goodlabs.kafka.kestrel.domain.assertion.ClientOperationOracle.class::isInstance)) features.add(CLIENT_OPERATION_RECEIPTS);
         if (actorWorkload.map(studio.goodlabs.kafka.kestrel.domain.scenario.ClientOperationAdmission::movesTransaction).orElse(false)) features.add(TRANSACTION_RECEIPTS);
         if (actorWorkload.map(ActorWorkload::addressesNamedTopics).orElse(false)) features.add(TOPIC_ADDRESSING);

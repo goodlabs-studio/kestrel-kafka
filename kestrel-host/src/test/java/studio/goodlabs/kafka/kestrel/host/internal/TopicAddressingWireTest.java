@@ -44,6 +44,7 @@ class TopicAddressingWireTest {
         var record = new ActorWorkload.Record(new ActorWorkload.Fixed(1), "v");
         return List.of(
                 new ActorWorkload.Produce("p", List.of(record), 30_000, topic),
+                new ActorWorkload.QueueProduce("p", List.of(record), topic),
                 new ActorWorkload.WireProduce("w", 1, 7, "v", 20_000, topic),
                 new ActorWorkload.WireAcksProduce("w", 1, 7, 1, "v", false, 20_000, topic),
                 new ActorWorkload.WireListOffset("w", 1, 7, -1, 20_000, topic),
@@ -75,10 +76,12 @@ class TopicAddressingWireTest {
         }
     }
 
-    @Test void aQueuedProduceAddressesThePrimaryTopicOnlyAndAWireNamingAnotherIsRefused() {
+    @Test void aQueuedProduceNamesATopicLikeAProduceAndKeepsItsTimeoutWithTheAwait() {
         var queued = RemoteProto.ActorAction.newBuilder().setId("q").setQueueProduce(RemoteProto.ActorProduce.newBuilder().setActor("p")
                 .addRecords(RemoteProto.ActorRecordInput.newBuilder().setPartition(RemoteProto.WorkloadPartition.newBuilder().setFixed(0)).setValue("v")).setTopic("audit")).build();
-        assertThatThrownBy(() -> ActorWorkloadCodec.action(queued)).isInstanceOf(IllegalArgumentException.class).hasMessageContaining("primary topic");
+        assertThat(((ActorWorkload.QueueProduce) ActorWorkloadCodec.action(queued)).topic()).isEqualTo(AUDIT);
+        var timed = queued.toBuilder().setQueueProduce(queued.getQueueProduce().toBuilder().setTimeoutMillis(5)).build();
+        assertThatThrownBy(() -> ActorWorkloadCodec.action(timed)).isInstanceOf(IllegalArgumentException.class).hasMessageContaining("AwaitAcks");
     }
 
     private static PortableScenario definition(TopicRef second) {

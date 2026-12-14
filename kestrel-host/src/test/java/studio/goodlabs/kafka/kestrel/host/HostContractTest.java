@@ -9982,7 +9982,7 @@ class HostContractTest {
             }
         }
         var features = principal.host.getCapabilities(RemoteProto.GetCapabilitiesRequest.getDefaultInstance()).getSupportedFeaturesList();
-        for (var recipe : List.of(java.util.Map.entry("produce.held-head-pipeline", "6"), java.util.Map.entry("transaction.end-commit-response-loss", "5"),
+        for (var recipe : List.of(java.util.Map.entry("produce.held-head-pipeline", "7"), java.util.Map.entry("transaction.end-commit-response-loss", "5"),
                 java.util.Map.entry("consumer.cooperative-member-churn", "3"))) {
             var entry = principal.catalogue.instantiateScenario(RemoteProto.InstantiateScenarioRequest.newBuilder().addRequiredFeatures("scenario.workload-contract.v1")
                     .setId(recipe.getKey()).setRevision(recipe.getValue()).addAllRequiredFeatures(features).build());
@@ -10967,8 +10967,9 @@ class HostContractTest {
                 .addActions(boundAction("close-writer").setClose(writer()));
         var definition = definition("c256-quiet").addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep())
                 .addAssertions(RemoteProto.ScenarioAssertion.newBuilder().setActionAnswer(RemoteProto.ActionAnswerAssertion.newBuilder()
-                        .addAnswers(RemoteProto.ActionAnswer.newBuilder().setAction(idRef("quiet")).setNoCompletion(RemoteProto.ActionOutcomeAnswer.getDefaultInstance()))
-                        .addAnswers(RemoteProto.ActionAnswer.newBuilder().setAction(idRef("acks")).setAllAcknowledged(RemoteProto.ActionOutcomeAnswer.getDefaultInstance()))))
+                        .addAnswers(RemoteProto.ActionAnswer.newBuilder().setAction(idRef("quiet")).setNoCompletion(RemoteProto.ActionOutcomeAnswer.getDefaultInstance()))))
+                .addAssertions(RemoteProto.ScenarioAssertion.newBuilder().setClientOperation(RemoteProto.ClientOperationAssertion.newBuilder()
+                        .addOperations(RemoteProto.ClientOperationExpectation.newBuilder().setAction(idRef("acks")).setOutcome(MUST_ACKNOWLEDGE))))
                 .setWorkload(RemoteProto.WorkloadContract.newBuilder().setActorPlan(plan)).build();
         var quietDeclaration = RemoteProto.BindingDeclaration.newBuilder().addOperations("open").addOperations("queue_produce").addOperations("no_acks").addOperations("await_acks")
                 .addOperations("close").setImplementationName("order-publisher").setImplementationVersion("1.0.0");

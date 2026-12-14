@@ -63,7 +63,7 @@ final class OrderPublisherBinding implements OperationBinding {
         private final ActorWorkload plan;
         private final String topic, bootstrap;
         private final Map<String, OrderPublisher> publishers = new HashMap<>();
-        private record Queued(int partition, String value, Future<RecordMetadata> acknowledgement) {}
+        private record Queued(String topic, int partition, String key, String value, Future<RecordMetadata> acknowledgement) {}
 
         private final Map<String, List<Queued>> pending = new HashMap<>();
         private final List<ControlLaneReport.Receipt> control = new ArrayList<>();
@@ -89,8 +89,8 @@ final class OrderPublisherBinding implements OperationBinding {
                 sends.add(new ClientOperationReport.Produced(id, produce.actor(), acks));
             } else if (inputs instanceof ActorWorkload.QueueProduce queue) {
                 for (var record : queue.records())
-                    pending.computeIfAbsent(queue.actor(), actor -> new ArrayList<>()).add(new Queued(partition(record), record.value(),
-                            publishers.get(queue.actor()).send(topic, partition(record), record.key(), record.value())));
+                    pending.computeIfAbsent(queue.actor(), actor -> new ArrayList<>()).add(new Queued(plan.topicOf(queue.topic()), partition(record), record.key(), record.value(),
+                            publishers.get(queue.actor()).send(plan.topicOf(queue.topic()), partition(record), record.key(), record.value())));
             } else if (inputs instanceof ActorWorkload.NoAcks quiet) {
                 // Observe, for the interval, how many of the queued sends the client reports done.
                 long started = System.nanoTime();
@@ -98,16 +98,16 @@ final class OrderPublisherBinding implements OperationBinding {
                 int completed = (int) pending.getOrDefault(quiet.actor(), List.of()).stream().filter(q -> q.acknowledgement().isDone()).count();
                 control.add(new ControlLaneReport.Quiet(id, quiet.actor(), System.nanoTime() - started, completed));
             } else if (inputs instanceof ActorWorkload.AwaitAcks await) {
-                var acks = new ArrayList<ControlLaneReport.Ack>();
+                var acks = new ArrayList<ClientOperationReport.Ack>();
                 for (var queued : pending.getOrDefault(await.actor(), List.of())) {
                     try {
-                        acks.add(new ControlLaneReport.Ack(queued.partition(), queued.acknowledgement().get(await.timeoutMillis(), TimeUnit.MILLISECONDS).offset(), queued.value(), ""));
+                        acks.add(new ClientOperationReport.Ack(queued.topic(), queued.partition(), queued.acknowledgement().get(await.timeoutMillis(), TimeUnit.MILLISECONDS).offset(), queued.key(), queued.value(), ""));
                     } catch (java.util.concurrent.ExecutionException failed) {
-                        acks.add(new ControlLaneReport.Ack(queued.partition(), -1, queued.value(), String.valueOf(failed.getCause())));
+                        acks.add(new ClientOperationReport.Ack(queued.topic(), queued.partition(), -1, queued.key(), queued.value(), String.valueOf(failed.getCause())));
                     }
                 }
                 pending.remove(await.actor());
-                control.add(new ControlLaneReport.Acknowledged(id, await.actor(), acks));
+                sends.add(new ClientOperationReport.Produced(id, await.actor(), acks));
             } else if (inputs instanceof ActorWorkload.Readback readback) {
                 reads.add(new ActorReadReport.Read(id, ActorReadReport.Kind.READBACK, readback.isolation(), 0, readTopic(readback.isolation())));
             } else if (inputs instanceof ActorWorkload.Close close) {
