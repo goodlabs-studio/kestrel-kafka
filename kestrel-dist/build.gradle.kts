@@ -973,8 +973,9 @@ val acceptPinnedRemoteConsumer by tasks.registering(Exec::class) {
         File(pinDir.get().asFile, "consumed/repo/studio/goodlabs/kafka/kestrel/kestrel-remote-go-binding-session/$releaseVersion/bindingsession").also {
             if (!it.isDirectory) throw GradleException("the verified pin carries no Go binding session module: $it")
         }.copyRecursively(File(out, "bindingsession"))
-        File(out, "bindingsession/go.mod").let {
-            it.writeText(it.readText().replace("$kestrelModule/remotev1", "$consumerModule/remotev1").replace("$kestrelModule/bindingsession", "$consumerModule/bindingsession"))
+        // Only the module path is the consumer's own: the sources and the module file are otherwise the pin's.
+        for (file in File(out, "bindingsession").listFiles().orEmpty().filter { it.name == "go.mod" || it.name.endsWith(".go") }) {
+            file.writeText(file.readText().replace("$kestrelModule/remotev1", "$consumerModule/remotev1").replace("$kestrelModule/bindingsession", "$consumerModule/bindingsession"))
         }
         // The consumer's own product: the reference order publisher (its Kafka client and its operations), without the session machinery it no longer holds.
         File(out, "product").mkdirs()
