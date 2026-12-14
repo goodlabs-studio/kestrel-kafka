@@ -6360,7 +6360,7 @@ class HostContractTest {
     }
 
     private RemoteProto.Run signalWith(String runId, RemoteProto.WorkloadReport report) {
-        return signalRun(signalOf(runId).setLegacyCompletion(RemoteProto.LegacyCompletion.newBuilder().setReport(report))).getRun();
+        return signalRun(signalOf(runId).setUntypedCompletion(RemoteProto.UntypedCompletion.newBuilder().setReport(report))).getRun();
     }
 
     private RemoteProto.Run runToEnd(String key, RemoteProto.ScenarioDefinition definition) {
@@ -9647,9 +9647,9 @@ class HostContractTest {
                 () -> signalOf(id).setBarrier(RemoteProto.BarrierSignal.getDefaultInstance()).build(),
                 () -> signalOf(id).setCheckpointArrival(RemoteProto.CheckpointArrival.getDefaultInstance()).build(),
                 () -> signalOf(id).setCheckpointArrival(RemoteProto.CheckpointArrival.newBuilder().setName("unknown")).build(),
-                () -> signalOf(id).setLegacyCompletion(RemoteProto.LegacyCompletion.getDefaultInstance()).build(),
-                () -> signalOf(id).setLegacyCompletion(RemoteProto.LegacyCompletion.newBuilder().setReport(RemoteProto.WorkloadReport.getDefaultInstance())).build(),
-                () -> signalOf(id).setLegacyCompletion(RemoteProto.LegacyCompletion.newBuilder().setReport(report("a", 1))).build(),
+                () -> signalOf(id).setUntypedCompletion(RemoteProto.UntypedCompletion.getDefaultInstance()).build(),
+                () -> signalOf(id).setUntypedCompletion(RemoteProto.UntypedCompletion.newBuilder().setReport(RemoteProto.WorkloadReport.getDefaultInstance())).build(),
+                () -> signalOf(id).setUntypedCompletion(RemoteProto.UntypedCompletion.newBuilder().setReport(report("a", 1))).build(),
                 () -> signalOf(id).addRequiredFeatures(ACTOR_REPORT_FEATURE).setActorCompletion(RemoteProto.ActorCompletion.newBuilder().setReport(clientReport(false))).build(),
                 () -> signalOf(id).addRequiredFeatures(ACTOR_REPORT_FEATURE).setActorCompletion(RemoteProto.ActorCompletion.getDefaultInstance()).build());
         for (var request : refused) {
@@ -9714,7 +9714,7 @@ class HostContractTest {
         String reported = runIdOf(createRun("k2", reading));
         awaitPublished(reported);
         backend.last().request();
-        var legacy = signalOf(reported).setLegacyCompletion(RemoteProto.LegacyCompletion.newBuilder().setReport(report("a", 2)));
+        var legacy = signalOf(reported).setUntypedCompletion(RemoteProto.UntypedCompletion.newBuilder().setReport(report("a", 2)));
         assertThat(principal.scenarios.signalRun(legacy.build()).getDisposition()).isEqualTo(admitted);
         assertThat(principal.scenarios.signalRun(legacy.build()).getDisposition()).isEqualTo(replayed);
         awaitTerminal(reported);

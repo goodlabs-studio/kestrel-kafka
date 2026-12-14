@@ -41,14 +41,17 @@ import studio.goodlabs.kafka.kestrel.domain.scenario.*;
  * thread-safe; {@code arrive} and the receipts they record are serialised on one monitor.
  */
 public final class ExternalRun implements Run<WorkloadObservations> {
-    public sealed interface Completion permits Bare, Legacy, Actors {}
+    public sealed interface Completion permits Bare, Untyped, Actors {}
     public record Bare() implements Completion {}
     /**
-     * What a workload without a typed actor plan reports: the records it sent ({@code report}). A definition whose assertions read it
-     * judges it; one with no such assertion refuses it.
+     * The completion of an untyped external workload: the consumer's own application runs outside any plan KESTREL holds, so there is no action to attribute a receipt to
+     * and the one claim it can make is {@code report}: the records it sent under an identity, how often it sent each, whether each was acknowledged, and the delivery it
+     * promised. It is a claim, never independent evidence: only an assertion that also reads the backend's complete log (no loss, no unjustified duplicate) judges it. A
+     * definition whose assertions read it judges it; one with no such assertion refuses it. A workload with a typed plan completes with {@link Actors} and one that
+     * reports nothing with {@link Bare}.
      */
-    public record Legacy(KafkaWorkloadReport report) implements Completion {
-        public Legacy { Objects.requireNonNull(report); }
+    public record Untyped(KafkaWorkloadReport report) implements Completion {
+        public Untyped { Objects.requireNonNull(report); }
         WorkloadObservations observations() { return report; }
     }
     public record Actors(ActorReportContract.Completion report) implements Completion { public Actors { Objects.requireNonNull(report); } }
@@ -178,7 +181,7 @@ public final class ExternalRun implements Run<WorkloadObservations> {
     /**
      * Records the consumer's complete, immutable completion claim, once the workload is active and every checkpoint has
      * resumed. With a typed actor plan it must be {@link Actors} and is validated against the plan; without one it may be
-     * {@link Bare}, or {@link Legacy} only if a portable assertion reads the workload report. An identical replay does not
+     * {@link Bare}, or {@link Untyped} only if a portable assertion reads the workload report. An identical replay does not
      * change the run, also after termination. The claim is admitted, not trusted: the verdict still rests on the backend's
      * evidence.
      *
@@ -194,10 +197,10 @@ public final class ExternalRun implements Run<WorkloadObservations> {
             observations=actors.report().observations().orElse(null);
         } else {
             if (completion instanceof Actors) throw new IllegalArgumentException("actor report requires bound actor plan");
-            if (completion instanceof Legacy legacy) {
+            if (completion instanceof Untyped untyped) {
                 if (definition.scenario().assertions().stream().noneMatch(a -> a instanceof EvidenceAssertion e && e.requiresWorkload()))
                     throw new IllegalArgumentException("no portable assertion reads the workload report");
-                observations=legacy.observations();
+                observations=untyped.observations();
             }
         }
         control.complete(completion,observations);
