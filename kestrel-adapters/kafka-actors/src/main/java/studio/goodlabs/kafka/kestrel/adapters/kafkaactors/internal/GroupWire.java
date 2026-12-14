@@ -288,7 +288,8 @@ final class GroupWire {
             if (data == null) throw new IllegalStateException("batched OffsetFetch names no partition for group " + g);
             results.add(data.error.code() != 0
                     ? new studio.goodlabs.kafka.kestrel.domain.kafka.GroupOffsetResult(g, data.error.code(), java.util.OptionalLong.empty())
-                    : new studio.goodlabs.kafka.kestrel.domain.kafka.GroupOffsetResult(g, 0, java.util.OptionalLong.of(data.offset)));
+                    // a group with no commit is answered with no error and the offset -1: reported as the clean answer it is, with no offset
+                    : new studio.goodlabs.kafka.kestrel.domain.kafka.GroupOffsetResult(g, 0, data.offset < 0 ? java.util.OptionalLong.empty() : java.util.OptionalLong.of(data.offset)));
         }
         return results;
     }

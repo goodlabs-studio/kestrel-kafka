@@ -23,7 +23,9 @@ import org.apache.kafka.common.message.InitProducerIdResponseData;
 import org.apache.kafka.common.message.JoinGroupRequestData;
 import org.apache.kafka.common.message.LeaveGroupRequestData;
 import org.apache.kafka.common.message.OffsetCommitRequestData;
+import org.apache.kafka.common.message.OffsetCommitResponseData;
 import org.apache.kafka.common.message.OffsetFetchRequestData;
+import org.apache.kafka.common.message.OffsetFetchResponseData;
 import org.apache.kafka.common.message.SyncGroupRequestData;
 import org.apache.kafka.common.protocol.ApiKeys;
 import org.apache.kafka.common.protocol.Errors;
@@ -32,12 +34,14 @@ import studio.goodlabs.kafka.kestrel.domain.assertion.ActorWireReport;
 import studio.goodlabs.kafka.kestrel.domain.assertion.BatchOffsetFetchReport;
 import studio.goodlabs.kafka.kestrel.domain.assertion.CoordinatorDiscoveryReport;
 import studio.goodlabs.kafka.kestrel.domain.assertion.OutstandingRequestReport;
+import studio.goodlabs.kafka.kestrel.domain.assertion.PartitionedOffsetReport;
 import studio.goodlabs.kafka.kestrel.domain.assertion.ProducerOutcomeReport;
 import studio.goodlabs.kafka.kestrel.domain.identity.ActionId;
 import studio.goodlabs.kafka.kestrel.domain.identity.ActionRef;
 import studio.goodlabs.kafka.kestrel.domain.kafka.CoordinatorKind;
 import studio.goodlabs.kafka.kestrel.domain.kafka.CoordinatorRoute;
 import studio.goodlabs.kafka.kestrel.domain.kafka.GroupOffsetResult;
+import studio.goodlabs.kafka.kestrel.domain.kafka.PartitionOffsetResult;
 import studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload.*;
 
 /**
@@ -169,6 +173,32 @@ class CoordinatorSourceVerificationTest {
             h.run(new Close("w"));
             assertTrue(h.broker.requests(ApiKeys.INIT_PRODUCER_ID).isEmpty(), "an initialization was sent with no coordinator advertised");
             assertTrue(h.report(CoordinatorDiscoveryReport.class).inits().isEmpty());
+        }
+    }
+
+    @Test @SourceVerifies(InitAtCoordinator.class)
+    void theOtherRouteSendsTheInitializationToTheOneBrokerTheDirectoryNamesBesidesTheCoordinatorAndRefusesAnAmbiguousDirectory() throws Exception {
+        try (var h = new SourceHarness(List.of(Actor.wire("w")), openClose("w")).transactional(); var other = new FakeBroker(SourceHarness.TOPIC, 1)) {
+            other.on(ApiKeys.INIT_PRODUCER_ID, received -> new InitProducerIdResponseData().setErrorCode(Errors.NOT_COORDINATOR.code()).setProducerId(-1).setProducerEpoch((short) -1));
+            h.run(new Open("w"));
+            var found = h.run(lookup(CoordinatorKind.TRANSACTION, 4, false, TXN));
+            // a single-broker directory names no other broker: the route is refused and nothing is sent
+            assertThrows(IllegalStateException.class, () -> h.run(new InitAtCoordinator("w", new ActionRef(found), TXN, CoordinatorRoute.OTHER, 5_000)));
+            assertTrue(h.broker.requests(ApiKeys.INIT_PRODUCER_ID).isEmpty() && other.requests(ApiKeys.INIT_PRODUCER_ID).isEmpty());
+            // a directory of two brokers: the coordinator (node 0, advertised by the lookup) and one other
+            h.broker.advertiseBroker(1, other.address());
+            var init = h.run(new InitAtCoordinator("w", new ActionRef(found), TXN, CoordinatorRoute.OTHER, 5_000));
+            // a directory of three brokers makes "the other" ambiguous: refused, and nothing more is sent
+            h.broker.advertiseBroker(2, "127.0.0.1:1");
+            assertThrows(IllegalStateException.class, () -> h.run(new InitAtCoordinator("w", new ActionRef(found), TXN, CoordinatorRoute.OTHER, 5_000)));
+            h.run(new Close("w"));
+            assertTrue(h.broker.requests(ApiKeys.INIT_PRODUCER_ID).isEmpty(), "the coordinator was not the broker asked");
+            var sent = other.requests(ApiKeys.INIT_PRODUCER_ID);
+            assertEquals(1, sent.size());
+            assertEquals(1, sent.get(0).version());
+            assertEquals(TXN, ((InitProducerIdRequestData) sent.get(0).body()).transactionalId());
+            var receipt = h.report(CoordinatorDiscoveryReport.class).init("w", new ActionRef(init));
+            assertTrue(receipt.node() == 1 && receipt.endpoint().equals(other.address()) && receipt.error() == Errors.NOT_COORDINATOR.code(), String.valueOf(receipt));
         }
     }
 
@@ -341,6 +371,85 @@ class CoordinatorSourceVerificationTest {
             h.run(new Close("gw"));
             var receipt = h.report(BatchOffsetFetchReport.class).receipt("gw", new ActionRef(batch));
             assertEquals(List.of(new GroupOffsetResult("g1", 0, OptionalLong.of(5)), new GroupOffsetResult("g2", Errors.GROUP_AUTHORIZATION_FAILED.code(), OptionalLong.empty())), receipt.groups());
+        }
+    }
+
+    @Test @SourceVerifies(BatchOffsetFetch.class)
+    void aGroupThatHoldsNoCommitIsReportedAsAnswerCleanWithNoOffsetNotAsAFailureOrAnOffsetOfMinusOne() throws Exception {
+        try (var h = new SourceHarness(List.of(Actor.classicGroupWire("gw", GROUP)), openClose("gw"))) {
+            // g2 has never committed: a coordinator answers it with no error and the offset -1, and that is a legitimate answer.
+            new ConsumerPeer(h.broker, SourceHarness.TOPIC).committed("g1", 0, 5);
+            h.run(new Open("gw"));
+            h.run(group("gw", GroupOperation.DISCOVER));
+            var batch = h.run(new BatchOffsetFetch("gw", 0, List.of("g1", "g2"), 5_000));
+            h.run(new Close("gw"));
+            var receipt = h.report(BatchOffsetFetchReport.class).receipt("gw", new ActionRef(batch));
+            assertEquals(List.of(new GroupOffsetResult("g1", 0, OptionalLong.of(5)), new GroupOffsetResult("g2", 0, OptionalLong.empty())), receipt.groups());
+            assertTrue(receipt.groups().get(1).uncommitted(), "no commit is distinct from a refusal (an error code) and from a commit");
+            assertTrue(!receipt.groups().get(0).uncommitted());
+        }
+    }
+
+    // ---- PartitionedOffsetCommit / PartitionedOffsetFetch ------------------------------------------------------------------------------
+
+    @Test @SourceVerifies(PartitionedOffsetCommit.class)
+    void oneMemberlessCommitNamesEveryPartitionAndTheReceiptCarriesEachPartitionsOwnAnswerWhileARefusedOrIncompleteAnswerIsNeverASuccess() throws Exception {
+        try (var h = new SourceHarness(List.of(Actor.classicGroupWire("gw", GROUP)), openClose("gw"))) {
+            var peer = new ConsumerPeer(h.broker, SourceHarness.TOPIC);
+            h.run(new Open("gw"));
+            h.run(group("gw", GroupOperation.DISCOVER));
+            var commit = h.run(new PartitionedOffsetCommit("gw", List.of(new CommitOffset(1, 7), new CommitOffset(0, 3)), 5_000));
+            peer.refuseCommitsWith(Errors.GROUP_AUTHORIZATION_FAILED);
+            var refused = h.run(new PartitionedOffsetCommit("gw", List.of(new CommitOffset(0, 9)), 5_000));
+            // an answer that names only one of the two partitions asked about is no answer for the other
+            h.broker.on(ApiKeys.OFFSET_COMMIT, received -> new OffsetCommitResponseData().setTopics(List.of(new OffsetCommitResponseData.OffsetCommitResponseTopic().setName(SourceHarness.TOPIC)
+                    .setPartitions(List.of(new OffsetCommitResponseData.OffsetCommitResponsePartition().setPartitionIndex(0))))));
+            assertThrows(IllegalStateException.class, () -> h.run(new PartitionedOffsetCommit("gw", List.of(new CommitOffset(0, 1), new CommitOffset(1, 2)), 5_000)));
+            h.run(new Close("gw"));
+            var requests = h.broker.requests(ApiKeys.OFFSET_COMMIT);
+            assertEquals(3, requests.size(), "each action was one request, never split per partition");
+            assertEquals(7, requests.get(0).version());
+            var body = (OffsetCommitRequestData) requests.get(0).body();
+            assertEquals(GROUP, body.groupId());
+            assertEquals(-1, body.generationIdOrMemberEpoch(), "a memberless commit carries no generation");
+            assertEquals("", body.memberId());
+            assertEquals(SourceHarness.TOPIC, body.topics().get(0).name());
+            assertEquals(List.of(1, 0), body.topics().get(0).partitions().stream().map(OffsetCommitRequestData.OffsetCommitRequestPartition::partitionIndex).toList());
+            assertEquals(List.of(7L, 3L), body.topics().get(0).partitions().stream().map(OffsetCommitRequestData.OffsetCommitRequestPartition::committedOffset).toList());
+            var report = h.report(PartitionedOffsetReport.class);
+            assertEquals(List.of(new PartitionOffsetResult(1, 7, 0, false), new PartitionOffsetResult(0, 3, 0, false)), report.receipt("gw", new ActionRef(commit)).results());
+            assertEquals(List.of(new PartitionOffsetResult(0, 9, Errors.GROUP_AUTHORIZATION_FAILED.code(), false)), report.receipt("gw", new ActionRef(refused)).results(),
+                    "a refused commit is reported with its code");
+            assertEquals(2, report.receipts().size(), "the incomplete answer left no receipt");
+        }
+    }
+
+    @Test @SourceVerifies(PartitionedOffsetFetch.class)
+    void oneFetchNamesEveryPartitionAndReportsEachCommitAnUncommittedPartitionAsAbsentAndAGroupRefusalOnEveryPartition() throws Exception {
+        try (var h = new SourceHarness(List.of(Actor.classicGroupWire("gw", GROUP)), openClose("gw"))) {
+            new ConsumerPeer(h.broker, SourceHarness.TOPIC).committed(GROUP, 0, 5);
+            h.run(new Open("gw"));
+            h.run(group("gw", GroupOperation.DISCOVER));
+            var fetch = h.run(new PartitionedOffsetFetch("gw", List.of(1, 0), 5_000));
+            h.broker.on(ApiKeys.OFFSET_FETCH, received -> new OffsetFetchResponseData().setErrorCode(Errors.GROUP_AUTHORIZATION_FAILED.code()));
+            var refused = h.run(new PartitionedOffsetFetch("gw", List.of(0, 1), 5_000));
+            h.broker.on(ApiKeys.OFFSET_FETCH, received -> new OffsetFetchResponseData().setTopics(List.of(new OffsetFetchResponseData.OffsetFetchResponseTopic().setName(SourceHarness.TOPIC)
+                    .setPartitions(List.of(new OffsetFetchResponseData.OffsetFetchResponsePartition().setPartitionIndex(0).setCommittedOffset(5).setCommittedLeaderEpoch(-1).setMetadata(""))))));
+            assertThrows(IllegalStateException.class, () -> h.run(new PartitionedOffsetFetch("gw", List.of(0, 1), 5_000)), "a partition the answer does not name is not reported");
+            h.run(new Close("gw"));
+            var requests = h.broker.requests(ApiKeys.OFFSET_FETCH);
+            assertEquals(3, requests.size(), "each action was one request, never split per partition");
+            assertEquals(7, requests.get(0).version());
+            var body = (OffsetFetchRequestData) requests.get(0).body();
+            assertEquals(GROUP, body.groupId());
+            assertEquals(SourceHarness.TOPIC, body.topics().get(0).name());
+            assertEquals(List.of(1, 0), body.topics().get(0).partitionIndexes(), "the partitions are asked for in the order declared");
+            var report = h.report(PartitionedOffsetReport.class);
+            assertEquals(List.of(new PartitionOffsetResult(1, -1, 0, true), new PartitionOffsetResult(0, 5, 0, false)), report.receipt("gw", new ActionRef(fetch)).results(),
+                    "a partition with no commit answers absent, with no error and no offset");
+            assertEquals(List.of(new PartitionOffsetResult(0, -1, Errors.GROUP_AUTHORIZATION_FAILED.code(), false), new PartitionOffsetResult(1, -1, Errors.GROUP_AUTHORIZATION_FAILED.code(), false)),
+                    report.receipt("gw", new ActionRef(refused)).results(), "a refused group is an error on every partition, not an absence");
+            assertEquals(2, report.receipts().size());
         }
     }
 

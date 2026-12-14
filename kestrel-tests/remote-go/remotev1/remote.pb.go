@@ -25865,7 +25865,8 @@ func (x *ActorInitAtCoordinator) GetTimeoutMillis() uint32 {
 	return 0
 }
 
-// One exact OffsetFetch v8 on an existing group connection. Success carries one offset; group errors carry none.
+// One exact OffsetFetch v8 on an existing group connection. A clean answer (error_code 0) carries the committed offset, or none when the group holds no
+// commit for the partition (the coordinator's offset -1: error_code 0 with offset unset, an uncommitted group); a group error carries none.
 type GroupOffsetResult struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Group         string                 `protobuf:"bytes,1,opt,name=group,proto3" json:"group,omitempty"`

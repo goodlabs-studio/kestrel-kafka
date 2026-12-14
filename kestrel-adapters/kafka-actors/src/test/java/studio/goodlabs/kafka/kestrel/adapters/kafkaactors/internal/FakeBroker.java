@@ -46,6 +46,10 @@ final class FakeBroker implements AutoCloseable {
     private final List<Received> received = Collections.synchronizedList(new ArrayList<>());
     private final List<Socket> sockets = Collections.synchronizedList(new ArrayList<>());
     private final Thread accepting;
+    private final Map<Integer, String> otherBrokers = new java.util.concurrent.ConcurrentSkipListMap<>();
+    private final Map<String, Uuid> otherTopics = new java.util.concurrent.ConcurrentSkipListMap<>();
+    private volatile int leaderId = 0;
+    private volatile int leaderEpoch = 0;
 
     FakeBroker(String topic, int partitions) throws Exception {
         this.topic = topic;
@@ -131,9 +135,30 @@ final class FakeBroker implements AutoCloseable {
                 out.write(bytes.array());
                 out.flush();
             }
-        } catch (java.io.IOException closed) {
+        } catch (java.io.IOException | HangUp closed) {
             // the peer ended the connection
         }
+    }
+
+    /** Lists another broker in the Metadata directory (the peer does not serve it: a test that connects to it installs its own peer there). */
+    FakeBroker advertiseBroker(int nodeId, String address) { otherBrokers.put(nodeId, address); return this; }
+
+    /** Metadata also names this topic, with its own topic ID and the same single partition layout as the peer's topic. */
+    FakeBroker advertiseTopic(String name) { otherTopics.put(name, Uuid.randomUuid()); return this; }
+
+    /** The broker Metadata names as the leader of every partition; a negative id advertises none. */
+    FakeBroker leaderIs(int nodeId) { leaderId = nodeId; return this; }
+
+    /** The topic ID Metadata advertises for a topic the peer names. */
+    Uuid topicIdOf(String name) { return name.equals(topic) ? topicId : otherTopics.get(name); }
+
+    /** The leader epoch Metadata advertises for every partition. */
+    FakeBroker leaderEpochIs(int epoch) { leaderEpoch = epoch; return this; }
+
+    /** Thrown by a handler to end the connection without answering the request it just received, as a broker that closes its socket under an outstanding request does. */
+    static final class HangUp extends RuntimeException {
+        private static final long serialVersionUID = 1L;
+        HangUp() { super("the fake broker ends the connection", null, false, false); }
     }
 
     private ApiMessage answer(Received request) {
@@ -156,13 +181,20 @@ final class FakeBroker implements AutoCloseable {
     private MetadataResponseData metadata() {
         var data = new MetadataResponseData().setClusterId("fake-cluster").setControllerId(0);
         data.brokers().add(new MetadataResponseData.MetadataResponseBroker().setNodeId(0).setHost("127.0.0.1").setPort(server.getLocalPort()));
-        var topicData = new MetadataResponseData.MetadataResponseTopic().setName(topic).setTopicId(topicId);
-        for (int p = 0; p < partitions; p++) {
-            topicData.partitions().add(new MetadataResponseData.MetadataResponsePartition().setPartitionIndex(p).setLeaderId(0)
-                    .setLeaderEpoch(0).setReplicaNodes(List.of(0)).setIsrNodes(List.of(0)));
-        }
-        data.topics().add(topicData);
+        otherBrokers.forEach((node, address) -> data.brokers().add(new MetadataResponseData.MetadataResponseBroker().setNodeId(node)
+                .setHost(address.substring(0, address.lastIndexOf(':'))).setPort(Integer.parseInt(address.substring(address.lastIndexOf(':') + 1)))));
+        data.topics().add(topicMetadata(topic, topicId));
+        otherTopics.forEach((name, id) -> data.topics().add(topicMetadata(name, id)));
         return data;
+    }
+
+    private MetadataResponseData.MetadataResponseTopic topicMetadata(String name, Uuid id) {
+        var topicData = new MetadataResponseData.MetadataResponseTopic().setName(name).setTopicId(id);
+        for (int p = 0; p < partitions; p++) {
+            topicData.partitions().add(new MetadataResponseData.MetadataResponsePartition().setPartitionIndex(p).setLeaderId(leaderId)
+                    .setLeaderEpoch(leaderEpoch).setReplicaNodes(List.of(0)).setIsrNodes(List.of(0)));
+        }
+        return topicData;
     }
 
     @Override public void close() throws java.io.IOException {

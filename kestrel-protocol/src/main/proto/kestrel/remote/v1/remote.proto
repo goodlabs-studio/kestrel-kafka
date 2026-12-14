@@ -3070,7 +3070,8 @@ message ActorInitAtCoordinator {
   uint32 timeout_millis = 6;
   reserved 2; reserved "lookup_ordinal";
 }
-// One exact OffsetFetch v8 on an existing group connection. Success carries one offset; group errors carry none.
+// One exact OffsetFetch v8 on an existing group connection. A clean answer (error_code 0) carries the committed offset, or none when the group holds no
+// commit for the partition (the coordinator's offset -1: error_code 0 with offset unset, an uncommitted group); a group error carries none.
 message GroupOffsetResult { string group = 1; optional int32 error_code = 2; optional int64 offset = 3; }
 message ActorBatchOffsetFetch { string actor = 1; uint32 partition = 2; reserved 3; reserved "groups"; uint32 timeout_millis = 4; repeated string group_names = 5; }
 message ActorBatchOffsetObservation { ActionRef action = 101; repeated GroupOffsetResult groups = 2;  reserved 1; reserved "action_ordinal"; }
