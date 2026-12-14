@@ -66,7 +66,7 @@ public final class PlanBuilder {
     }
 
     private Operation track() {
-        var operation = new Operation(planned.get(planned.size() - 1));
+        var operation = new Operation(this, planned.get(planned.size() - 1));
         operations.add(operation);
         return operation;
     }
@@ -100,10 +100,10 @@ public final class PlanBuilder {
             if (outcomesStated && ClientOperationAdmission.supports(action) && !outcome && !observed) throw unjudged(operation, "how it ended");
             if (observed) answers.add(new ActionAnswerOracle.Observed(operation.ref()));
             for (var statement : statements) {
-                if (statement instanceof Statement.Answer a) answers.add(a.of().apply(operation.ref()));
-                else if (statement instanceof Statement.Read r) reads.add(r.of().apply(operation.ref(), planTopic));
+                if (statement instanceof Statement.Answer a) { var built = a.of().apply(operation.ref()); operation.bound(built.action()); answers.add(built); }
+                else if (statement instanceof Statement.Read r) { var built = r.of().apply(operation.ref(), planTopic); operation.bound(built.action()); reads.add(built); }
                 else if (statement instanceof Statement.Outcome o) outcomes.add(new ClientOperationOracle.Expected(operation.ref(), o.outcome()));
-                else if (statement instanceof Statement.Wire w) wire.add(w.of().apply(operation.ref()));
+                else if (statement instanceof Statement.Wire w) { var built = w.of().apply(operation.ref()); operation.bound(built.action()); wire.add(built); }
             }
         }
         return new Compiled(answers.isEmpty() ? Optional.empty() : Optional.of(new ActionAnswerOracle(answers)),
@@ -119,8 +119,19 @@ public final class PlanBuilder {
      * {@code earlier}. It is keyed by the two operations' identities, so an insertion between them cannot re-aim it.
      */
     public PlanBuilder distinctIdentity(Operation later, Operation earlier) {
-        distinct.add(new ActorWireOracle.Distinct(later.ref(), earlier.ref()));
+        distinct.add(new ActorWireOracle.Distinct(ref(later), ref(earlier)));
         return this;
+    }
+
+    /**
+     * The identity of an operation of this plan, for a bespoke oracle that keys its statement by action. A handle belongs to the plan that added it: the
+     * generated identities of two plans collide (both have a {@code #1}), and once an identity is a plain reference nothing can tell which plan it was
+     * meant for, so a handle of another plan is refused here.
+     */
+    public ActionRef ref(Operation operation) {
+        Objects.requireNonNull(operation, "operation");
+        if (!operation.ownedBy(this)) throw new IllegalArgumentException("operation '" + operation.id() + "' (" + operation.action().getClass().getSimpleName() + ") belongs to another plan, whose identity '" + operation.id() + "' may name a different action here");
+        return operation.ref();
     }
 
     private static IllegalArgumentException unjudged(Operation operation, String what) {

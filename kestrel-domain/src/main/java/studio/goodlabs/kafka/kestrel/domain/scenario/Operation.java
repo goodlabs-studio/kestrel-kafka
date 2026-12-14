@@ -20,11 +20,24 @@ import studio.goodlabs.kafka.kestrel.domain.identity.ActionRef;
  * {@link #observedOnly observed only}; omission is never read as consent ({@link PlanBuilder#assertions} refuses an operation that is neither).
  */
 public final class Operation {
+    private final PlanBuilder owner;
     private final PlannedAction planned;
     private final List<Statement> statements = new ArrayList<>();
     private boolean observedOnly;
 
-    Operation(PlannedAction planned) { this.planned = planned; }
+    Operation(PlanBuilder owner, PlannedAction planned) { this.owner = owner; this.planned = planned; }
+
+    /** Whether the plan {@code plan} added this operation: a handle is an identity of one plan and means nothing, or something else, in another. */
+    boolean ownedBy(PlanBuilder plan) { return owner == plan; }
+
+    /**
+     * Requires that what a statement built names the action it is attached to. A statement factory receives the operation's identity and must state its
+     * assertion about exactly that action; one that returns an assertion about another action would judge something the author never attached it to, and
+     * once it is canonical data nothing could tell.
+     */
+    void bound(ActionRef stated) {
+        require(ref().equals(stated), "a statement attached to the " + describe() + " states an assertion about action '" + stated + "', not about the operation it is attached to");
+    }
 
     /** The identity of the action in the plan. */
     public ActionRef ref() { return new ActionRef(planned.id()); }
@@ -44,12 +57,16 @@ public final class Operation {
             if (statement instanceof Statement.Answer a) {
                 var admitted = ActionAnswerAdmission.kind(planned.action());
                 var answer = a.of().apply(ref());
+                bound(answer.action());
                 // An explicit observation is the author's own waiver and fits any operation, including setup that needs no judgment.
                 require(answer instanceof studio.goodlabs.kafka.kestrel.domain.assertion.ActionAnswerOracle.Observed || admitted != null && admitted.isInstance(answer), "the " + describe() + " cannot carry that answer: " + kindOf(admitted));
             } else if (statement instanceof Statement.Wire w) {
                 var kind = ActorWireAdmission.judgedKind(planned.action());
-                require(kind != null && kind == w.of().apply(ref()).kind(), "the " + describe() + " is not an exact-wire request of the kind that statement states a response for");
-            } else if (statement instanceof Statement.Read) {
+                var response = w.of().apply(ref());
+                bound(response.action());
+                require(kind != null && kind == response.kind(), "the " + describe() + " is not an exact-wire request of the kind that statement states a response for");
+            } else if (statement instanceof Statement.Read r) {
+                bound(r.of().apply(ref(), "topic").action());
                 require(ActorReadAdmission.supports(planned.action()), "the " + describe() + " is not a data read, so it cannot state the records a read returned");
             } else if (statement instanceof Statement.Outcome) {
                 require(ClientOperationAdmission.supports(planned.action()), "the " + describe() + " is not a send or a transaction transition, so it cannot state an acknowledgement outcome");
