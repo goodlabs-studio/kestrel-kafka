@@ -102,6 +102,16 @@ func (o Opened) TransactionalID(actor string) string {
 	return ""
 }
 
+// InputTopic is the topic the plan declares the actor consumes its input from (a transactional group client's), empty when it declares none or the host sent no configuration.
+func (o Opened) InputTopic(actor string) string {
+	for _, a := range o.Actors {
+		if a.GetId() == actor {
+			return a.GetInputTopic()
+		}
+	}
+	return ""
+}
+
 // Role is the kind of client the plan declares the actor to be (a producer, a member of a consumer group, a directly assigned consumer, an exact-wire
 // connection); unspecified when the host sent no configuration of it.
 func (o Opened) Role(actor string) remotev1.WorkloadActorRole {
