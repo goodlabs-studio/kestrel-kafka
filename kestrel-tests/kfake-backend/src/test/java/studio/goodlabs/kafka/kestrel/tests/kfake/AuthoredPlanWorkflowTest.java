@@ -29,6 +29,7 @@ import studio.goodlabs.kafka.kestrel.domain.identity.ActionRef;
 import studio.goodlabs.kafka.kestrel.domain.kafka.BrokerId;
 import studio.goodlabs.kafka.kestrel.domain.kafka.TopicPartition;
 import studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload;
+import studio.goodlabs.kafka.kestrel.domain.scenario.Expect;
 import studio.goodlabs.kafka.kestrel.domain.scenario.PlanBuilder;
 import studio.goodlabs.kafka.kestrel.domain.scenario.PortableScenario;
 import studio.goodlabs.kafka.kestrel.domain.scenario.Step;
@@ -44,21 +45,22 @@ class AuthoredPlanWorkflowTest {
     // --8<-- [start:author-ids]
     /** A reusable sequence with parameters: the actor's view of the leader epoch, optionally an increment after an earlier capture. */
     private static ActionRef epochProbe(PlanBuilder.Scope scope, Optional<ActionRef> prior, int increment) {
-        return scope.add("capture", new ActorWorkload.CaptureLeaderEpoch("probe", 0, prior, increment, 20_000));
+        return scope.operation("capture", new ActorWorkload.CaptureLeaderEpoch("probe", 0, prior, increment, 20_000)).ref();
     }
 
     private static PortableScenario experiment(boolean withWarmUp) {
         var plan = new PlanBuilder();
-        plan.add("open-writer", new ActorWorkload.Open("writer"));
-        if (withWarmUp) plan.add("warm-up", new ActorWorkload.Metadata("writer")); // added later: no reference moves
-        var writeA = plan.add("write-a", new ActorWorkload.Produce("writer", List.of(new ActorWorkload.Record(new ActorWorkload.Fixed(0), "a")), 30_000));
-        plan.add("open-probe", new ActorWorkload.Open("probe"));
+        plan.operation("open-writer", new ActorWorkload.Open("writer"));
+        if (withWarmUp) plan.operation("warm-up", new ActorWorkload.Metadata("writer")); // added later: no reference moves
+        // what the send must have done is stated where it is added: here, that the record was acknowledged
+        plan.operation("write-a", new ActorWorkload.Produce("writer", List.of(new ActorWorkload.Record(new ActorWorkload.Fixed(0), "a")), 30_000)).expecting(Expect.acknowledged());
+        plan.operation("open-probe", new ActorWorkload.Open("probe"));
         ActionRef before = epochProbe(plan.scoped("old"), Optional.empty(), 0);
-        plan.add("pause-old", new ActorWorkload.Checkpoint("old-epoch"));
+        plan.operation("pause-old", new ActorWorkload.Checkpoint("old-epoch"));
         ActionRef after = epochProbe(plan.scoped("new"), Optional.of(before), 1);
-        plan.add("pause-new", new ActorWorkload.Checkpoint("new-epoch"));
-        plan.add("close-probe", new ActorWorkload.Close("probe"));
-        plan.add("close-writer", new ActorWorkload.Close("writer"));
+        plan.operation("pause-new", new ActorWorkload.Checkpoint("new-epoch"));
+        plan.operation("close-probe", new ActorWorkload.Close("probe"));
+        plan.operation("close-writer", new ActorWorkload.Close("writer"));
         var workload = plan.build("orders", List.of(ActorWorkload.Actor.producer("writer", 1), ActorWorkload.Actor.wire("probe")));
 
         var move = new Step.Mutate(new ClusterMutation.MoveLeader(PARTITION, new BrokerId(0)));
@@ -73,10 +75,8 @@ class AuthoredPlanWorkflowTest {
                         Step.Witness.of("log", new StateQuery.LogRead(PARTITION, 16, studio.goodlabs.kafka.kestrel.domain.state.ReadIsolation.READ_UNCOMMITTED),
                                 Step.WitnessTiming.AFTER_WORKLOAD).step())
                 .assertions(new LeaderEpochHistoryOracle("probe", PARTITION, before, after, "old", "new", "final", 0, 4),
-                        new LogValuesOracle("log", PARTITION, List.of("a"), Set.of()),
-                        // what each send must have done: here, that the record was acknowledged
-                        new studio.goodlabs.kafka.kestrel.domain.assertion.ClientOperationOracle(List.of(new studio.goodlabs.kafka.kestrel.domain.assertion.ClientOperationOracle.Expected(
-                                writeA, studio.goodlabs.kafka.kestrel.domain.assertion.ClientOperationOracle.Outcome.ACKNOWLEDGED))))
+                        new LogValuesOracle("log", PARTITION, List.of("a"), Set.of()))
+                .assertions(plan.assertions("orders"))
                 .deadline(Duration.ofMinutes(5))
                 .buildPortable(workload);
     }
@@ -100,6 +100,15 @@ class AuthoredPlanWorkflowTest {
                     .isEqualTo(plain.actorPlan().orElseThrow().resolve(history.afterCapture()));
             assertThat(inserted.actorPlan().orElseThrow().actions()).hasSize(plain.actorPlan().orElseThrow().actions().size() + 1);
         }
+    }
+
+    @Test void anOperationThatMustBeJudgedAndStatesNothingIsRefusedBeforeTheDefinitionIsAssembled() {
+        var plan = new PlanBuilder();
+        plan.operation("open-reader", new ActorWorkload.Open("reader"));
+        plan.operation("read", new ActorWorkload.ReadValuesWindow(0, studio.goodlabs.kafka.kestrel.domain.state.ReadIsolation.READ_COMMITTED, 4_000));
+        plan.operation("close-reader", new ActorWorkload.Close("reader"));
+        assertThatThrownBy(() -> plan.assertions("orders")).isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("'read'").hasMessageContaining("observed only");
     }
 
     @Test void aReferenceToAnActionOfAnotherKindIsRefusedWhenThePlanIsBuilt() {

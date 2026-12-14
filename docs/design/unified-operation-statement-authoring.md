@@ -1,6 +1,6 @@
 # Unified operation and statement authoring (#525, S23b design record)
 
-**Status:** Design record for decision 2 of the holistic API review of 2026-12-14. It is a design, not an implementation: it must follow the evidence consolidation (receipt families, reads and acknowledgements, evidence judgment and their wire), because it compiles into those structures and must not fix a shape the consolidation is still changing. Nothing here changes policy; it is evaluated against [API_VISION.md](../policy/API_VISION.md) and [API_DESIGN.md](../policy/API_DESIGN.md), and the record of the approved programme remains [consumer-api-consolidation.md](consumer-api-consolidation.md).
+**Status:** Design record for decision 2 of the holistic API review of 2026-12-14. The first slice is implemented (see [Status of the first slice](#status-of-the-first-slice)); the rest follows the recipe there. It had to follow the evidence consolidation (receipt families, reads and acknowledgements, evidence judgment and their wire), because it compiles into those structures and must not fix a shape the consolidation is still changing. Nothing here changes policy; it is evaluated against [API_VISION.md](../policy/API_VISION.md) and [API_DESIGN.md](../policy/API_DESIGN.md), and the record of the approved programme remains [consumer-api-consolidation.md](consumer-api-consolidation.md).
 
 ## The problem
 
@@ -31,6 +31,25 @@ The compiled plan and assertions are the data a recipe builds by hand today, in 
 ## What it does not do
 
 It does not add an expectation to a request, an action kind, a wire message or a capability. It does not infer an expectation from a plan (the extension states what an inserted read must return; the composition never derives it, as recorded in the design of composition). It does not give a consumer a way to see another operation's answer before it acts. It does not replace the assertion vocabulary: it is only how a plan and its statements are written together.
+
+## Status of the first slice
+
+**Implemented (#525, S23h).** `PlanBuilder.operation` (generated and named, and `Scope.operation` for a fragment), `Operation.expecting`, `Operation.observedOnly`, `PlanBuilder.assertions(topic)` (compiled assertions of the three statement kinds, with `Compiled.all()` in the order a hand-written definition states them) and `ScenarioBuilder.assertions(compiled)`, in Java. The statement kinds the entry carries are data reads, the outcome of a send or transaction transition, and answers (`Statement.Answer`, so any `ActionAnswerOracle.Answer` can be stated through `Expect.answer` without a new builder). `ReadExpectations` is now the explicit-reference form of the same read statements (it delegates to `Expect`), kept for a definition that names actions another plan added. The remote surface is unchanged on purpose: the wire already states requests and assertions separately, by action identity.
+
+Two rules the design left open are decided here. A statement is checked against the action when it is attached, so a read statement on a send is refused at the line that wrote it. The outcome of sends is opt-in per plan: a plan that states the outcome of any send or transition states it for all of them (an omitted one is refused), and a plan that states none leaves them to the acknowledgement that `Catalogue.Entry` derives as the common case, which is how every catalogue recipe is authored today.
+
+Proof: `OperationAuthoringTest` (the compiled assertions equal the hand-written ones, identities survive an insertion, a fragment carries its statements, and each refusal above), `AuthoredPlanWorkflowTest` (the consumer-facing example, through `ScenarioBuilder`), and the digest baseline: `transaction.broker-timeout-recovery`, `transaction.abortable-produce-recovery`, `transaction.abortable-end-recovery` and the four `metadata.*` topic-lifecycle recipes were migrated and `DefinitionDigestGoldenTest` is unchanged.
+
+**What remains, and the recipe.** Whatever still states a judgment by pairing an `ActionRef` with an action is not yet converted; the executable derivation of what remains is the compiler, because the last step below deletes the pairing form. Convert a recipe (or a test, or a consumer example) in this order, and check each one against the golden baseline before moving on:
+
+1. Replace the recipe's `List<Action> actions` (or the field of a helper class) with a `PlanBuilder plan`, and every `actions.add(x)` with `plan.operation(x)`. A helper that took the list takes the plan.
+2. Where `actions.add(x)` is followed by `answers.<kind>(ActionRef.generated(actions.size()), ...)` or `reads.<kind>(...)`, write `plan.operation(x).expecting(Expect.<kind>(...))`. A statement factory that has no `Expect` form yet is moved there as a one-line `Expect.answer(a -> new ActionAnswerOracle.<Kind>(a, ...))`, and the `ActionAnswers` method it replaces is deleted once its last caller is converted.
+3. Where a recipe kept `int n = actions.size()` to give an oracle a reference, keep the `Operation` and pass `operation.ref()`.
+4. Replace `answers.oracle()`, `reads.oracle(topic)` and the derived client-operation oracle with `plan.assertions(topic)`, placing `Compiled.answers()`, `reads()` and `clientOperations()` where the recipe stated them (the order of the assertions is part of the digest; `all()` is reads, answers, client operations).
+5. Replace `PlanBuilder.generated(topic, actors, actions...)` with `plan.build(topic, actors...)`.
+6. Run the golden test. A digest that moves means the conversion changed an identity, an order or a statement, which is a defect of the conversion and not a justified edit.
+
+Not covered by the entry yet, each by the same recipe once a statement type exists: the exact-wire expectations (`WireExpectations`, a statement of `ActorWireOracle.Expected`), the paired and bespoke independent-evidence oracles that key their statement by action (`MetadataTopologyOracle`, `LeaderEpochHistoryOracle`, the overlapping-init, keyed-log and similar), the statements about a set of operations (`plan.expecting(statement(a, b))`, keyed by handles), and the remaining `ActionAnswers` factories. When the last caller of `ActionAnswers`, `WireExpectations` and `PlanBuilder.add`/`addGenerated` is converted they are deleted, which removes the positional pairing from authoring (the identity form stays: it is the canonical wire form).
 
 ## Order of work
 

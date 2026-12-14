@@ -11,7 +11,12 @@ import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
+import studio.goodlabs.kafka.kestrel.domain.assertion.ActionAnswerOracle;
+import studio.goodlabs.kafka.kestrel.domain.assertion.ActorReadOracle;
+import studio.goodlabs.kafka.kestrel.domain.assertion.Assertion;
+import studio.goodlabs.kafka.kestrel.domain.assertion.ClientOperationOracle;
 
 /**
  * Assembles an {@link ActorWorkload} so that every action has a stable identity (consolidation design 5.2, #525 S5).
@@ -26,6 +31,7 @@ import java.util.Set;
 public final class PlanBuilder {
     private final List<PlannedAction> planned = new ArrayList<>();
     private final Set<String> names = new HashSet<>();
+    private final List<Operation> operations = new ArrayList<>();
 
     /** Adds a named action; the returned reference is what a later action or oracle holds. */
     public ActionRef add(String id, ActorWorkload.Action action) {
@@ -40,6 +46,84 @@ public final class PlanBuilder {
         var id = ActionId.generated(planned.size() + 1);
         planned.add(new PlannedAction(id, Objects.requireNonNull(action, "action")));
         return new ActionRef(id);
+    }
+
+    /**
+     * Adds an action under the id generated for its position, {@code #<n>}, and returns the {@link Operation}: the action together with what the experiment
+     * requires of its receipt, answer or read ({@link Operation#expecting}). This is the authoring entry (#525, S23h): the author never writes an identity
+     * and never pairs a statement with a position.
+     */
+    public Operation operation(ActorWorkload.Action action) {
+        addGenerated(action);
+        return track();
+    }
+
+    /** As {@link #operation(ActorWorkload.Action)}, under a name the author chooses (a reusable fragment names its actions so no generated identity is needed inside it). */
+    public Operation operation(String id, ActorWorkload.Action action) {
+        add(id, action);
+        return track();
+    }
+
+    private Operation track() {
+        var operation = new Operation(planned.get(planned.size() - 1));
+        operations.add(operation);
+        return operation;
+    }
+
+    /**
+     * What the statements attached to the operations state, compiled into the one assertion of each kind the definition holds, each in the order of the
+     * operations (and of the statements of one operation), so the result is exactly the assertion an author would write by hand. {@code planTopic} is the plan's
+     * topic, which a read that names no other topic addresses.
+     *
+     * <p>Every operation that has a result an experiment must judge states it, or states that it is {@link Operation#observedOnly observed only}; an operation
+     * that does neither is refused here, when the definition is assembled, and never read as consent. A plan that states the outcome of any send or transaction
+     * transition states it for all of them; a plan that states none leaves them to the acknowledgement the definition derives as the common case.
+     *
+     * @throws IllegalArgumentException when an operation that must be judged states nothing
+     */
+    public Compiled assertions(String planTopic) {
+        boolean outcomesStated = operations.stream().anyMatch(o -> o.statements().stream().anyMatch(Statement.Outcome.class::isInstance));
+        var answers = new ArrayList<ActionAnswerOracle.Answer>();
+        var reads = new ArrayList<ActorReadOracle.Expected>();
+        var outcomes = new ArrayList<ClientOperationOracle.Expected>();
+        for (var operation : operations) {
+            var action = operation.action();
+            var statements = operation.statements();
+            boolean answered = statements.stream().anyMatch(Statement.Answer.class::isInstance), read = statements.stream().anyMatch(Statement.Read.class::isInstance),
+                    outcome = statements.stream().anyMatch(Statement.Outcome.class::isInstance);
+            boolean observed = operation.isObservedOnly();
+            if (ActionAnswerAdmission.supports(action) && !answered && !observed) throw unjudged(operation, "its answer");
+            if (ActorReadAdmission.supports(action) && !read) throw unjudged(operation, "the records it returned");
+            if (outcomesStated && ClientOperationAdmission.supports(action) && !outcome && !observed) throw unjudged(operation, "how it ended");
+            if (observed) answers.add(new ActionAnswerOracle.Observed(operation.ref()));
+            for (var statement : statements) {
+                if (statement instanceof Statement.Answer a) answers.add(a.of().apply(operation.ref()));
+                else if (statement instanceof Statement.Read r) reads.add(r.of().apply(operation.ref(), planTopic));
+                else if (statement instanceof Statement.Outcome o) outcomes.add(new ClientOperationOracle.Expected(operation.ref(), o.outcome()));
+            }
+        }
+        return new Compiled(answers.isEmpty() ? Optional.empty() : Optional.of(new ActionAnswerOracle(answers)),
+                reads.isEmpty() ? Optional.empty() : Optional.of(new ActorReadOracle(reads)),
+                outcomes.isEmpty() ? Optional.empty() : Optional.of(new ClientOperationOracle(outcomes)));
+    }
+
+    private static IllegalArgumentException unjudged(Operation operation, String what) {
+        return new IllegalArgumentException("the plan declares operation '" + operation.id() + "' (" + operation.action().getClass().getSimpleName() + ") but states nothing about "
+                + what + ": state it with expecting, or state explicitly that it is observed only");
+    }
+
+    /**
+     * The assertions the statements of a plan compile to, one of each kind at most. {@link #all} lists them in the order a hand-written definition states them
+     * (reads, answers, client operations); a definition that orders them otherwise places the three itself.
+     */
+    public record Compiled(Optional<ActionAnswerOracle> answers, Optional<ActorReadOracle> reads, Optional<ClientOperationOracle> clientOperations) {
+        public List<Assertion> all() {
+            var all = new ArrayList<Assertion>();
+            reads.ifPresent(all::add);
+            answers.ifPresent(all::add);
+            clientOperations.ifPresent(all::add);
+            return all;
+        }
     }
 
     /** The reference to the action added last. */
@@ -82,6 +166,9 @@ public final class PlanBuilder {
         }
 
         public ActionRef add(String local, ActorWorkload.Action action) { return PlanBuilder.this.add(prefix + "-" + local, action); }
+
+        /** The operation form of {@link #add}: the action under {@code <prefix>-<local>}, with what its receipt must show attached by the fragment itself. */
+        public Operation operation(String local, ActorWorkload.Action action) { return PlanBuilder.this.operation(prefix + "-" + local, action); }
 
         /** The reference of an action this scope added earlier. */
         public ActionRef ref(String local) {

@@ -5,7 +5,6 @@
 package studio.goodlabs.kafka.kestrel.domain.scenario;
 
 import java.time.Duration;
-import studio.goodlabs.kafka.kestrel.domain.identity.ActionRef;
 import java.util.*;
 import studio.goodlabs.kafka.kestrel.domain.assertion.*;
 import studio.goodlabs.kafka.kestrel.domain.cluster.*;
@@ -26,28 +25,28 @@ final class AbortableTransactionCatalogue {
         boolean produce=id.equals(PRODUCE);
         if(!produce && !id.equals(END)) throw new IllegalArgumentException("unknown abortable transaction recipe");
         var p=new TopicPartition(topic,0); var rule=new RuleId("abortable"); var api=KafkaApiKey.of(produce?0:26);
-        var actions=new ArrayList<Action>(); var steps=new ArrayList<Step>(); var assertions=new ArrayList<Assertion>(); var answers=new ActionAnswers(); var reads=new ReadExpectations();
+        var plan=new PlanBuilder(); var steps=new ArrayList<Step>(); var assertions=new ArrayList<Assertion>();
         steps.add(new Step.Mutate(new ClusterMutation.MoveLeader(p,new BrokerId(0))));
         steps.add(new Step.StartWorkload());
-        actions.add(new FinalizedFeature("transaction.version",20000));answers.featureLevel(ActionRef.generated(actions.size()),2);
-        actions.add(new Open("writer")); actions.add(new BeginTransaction("writer"));
-        actions.add(write("warm")); actions.add(new EndTransaction("writer",true,60000,0));
+        plan.operation(new FinalizedFeature("transaction.version",20000)).expecting(Expect.featureLevel(2));
+        plan.operation(new Open("writer")); plan.operation(new BeginTransaction("writer"));
+        plan.operation(write("warm")); plan.operation(new EndTransaction("writer",true,60000,0));
         var selector=produce?RequestSelector.of(api,topic,0,new Occurrence(1,OccurrenceScope.CLUSTER)):
                 new RequestSelector(api,Optional.empty(),Optional.empty(),new Occurrence(1,OccurrenceScope.CLUSTER));
-        at(actions,steps,"routing-before",offset("before",p),topology("leader-before",topic),
+        at(plan,steps,"routing-before",offset("before",p),topology("leader-before",topic),
                 new Step.Inject(new FaultRule(rule,selector,RequestPhase.BEFORE_APPLY,new RuleAction.ReturnError(KafkaErrorCode.of(120)))));
-        actions.add(new BeginTransaction("writer"));
-        if(produce) { actions.add(new ProduceAttempt("writer",new ActorWorkload.Record(new Fixed(0),"doomed"),45000,0,topic));answers.outcome(ActionRef.generated(actions.size()),ActionAnswerOracle.AttemptOutcome.ERROR_CODES,Set.of(120)); }
-        else { actions.add(write("doomed")); actions.add(new CommitAttempt("writer",60000));answers.commitRefused(ActionRef.generated(actions.size()),120); }
+        plan.operation(new BeginTransaction("writer"));
+        if(produce) plan.operation(new ProduceAttempt("writer",new ActorWorkload.Record(new Fixed(0),"doomed"),45000,0,topic)).expecting(Expect.outcome(ActionAnswerOracle.AttemptOutcome.ERROR_CODES,Set.of(120)));
+        else { plan.operation(write("doomed")); plan.operation(new CommitAttempt("writer",60000)).expecting(Expect.commitRefused(120)); }
         steps.add(new Step.AwaitFaultApplied(rule,Duration.ofSeconds(10)));
-        at(actions,steps,"refused",offset("refused",p));
-        actions.add(new EndTransaction("writer",false,60000,0));
-        at(actions,steps,"aborted",log("aborted-log",p));
-        actions.add(new ReadValuesWindow(0,READ_COMMITTED,4000));reads.window(ActionRef.generated(actions.size()),READ_COMMITTED,"",0,List.of("warm"));
-        actions.add(new BeginTransaction("writer")); actions.add(write("next")); actions.add(new EndTransaction("writer",true,60000,0));
-        at(actions,steps,"routing-after",offset("recovered",p),topology("leader-after",topic),log("committed-log",p));
-        actions.add(new ReadValuesWindow(0,READ_COMMITTED,20000));reads.window(ActionRef.generated(actions.size()),READ_COMMITTED,"",0,List.of("warm","next"));
-        actions.add(new Close("writer")); steps.add(new Step.AwaitWorkload());
+        at(plan,steps,"refused",offset("refused",p));
+        plan.operation(new EndTransaction("writer",false,60000,0));
+        at(plan,steps,"aborted",log("aborted-log",p));
+        plan.operation(new ReadValuesWindow(0,READ_COMMITTED,4000)).expecting(Expect.window(READ_COMMITTED,"",0,List.of("warm")));
+        plan.operation(new BeginTransaction("writer")); plan.operation(write("next")); plan.operation(new EndTransaction("writer",true,60000,0));
+        at(plan,steps,"routing-after",offset("recovered",p),topology("leader-after",topic),log("committed-log",p));
+        plan.operation(new ReadValuesWindow(0,READ_COMMITTED,20000)).expecting(Expect.window(READ_COMMITTED,"",0,List.of("warm","next")));
+        plan.operation(new Close("writer")); steps.add(new Step.AwaitWorkload());
         assertions.add(new FaultAppliedAssertion(rule,1));
         assertions.add(new TransactionRequestOracle(api,txn,produce?Optional.empty():Optional.of(true),"before",1,Integer.MAX_VALUE,Optional.of(rule),1,"refused",OptionalInt.of(120)));
         // The pinned native client (transaction.version 2) aborts an EndTxn-refused transaction locally and recovers by bumping its epoch with InitProducerID,
@@ -59,13 +58,12 @@ final class AbortableTransactionCatalogue {
         assertions.add(new LogValuesOracle("aborted-log",p,List.of("warm"),Set.of()));
         assertions.add(new LogValuesOracle("committed-log",p,List.of("warm","next"),Set.of()));
         String description="KIP-890 "+(produce?"Produce":"EndTxn")+" returns TRANSACTION_ABORTABLE before apply. The same native producer explicitly aborts, commits its next transaction and retains its leader and coordinator routes; independent read_committed logs and optional product counter overlays establish the verdict.";
-        reads.oracle(topic).ifPresent(assertions::add);
-        answers.oracle().ifPresent(assertions::add);
+        assertions.addAll(plan.assertions(topic).all());
         var scenario=new Scenario(id,new ClusterSpecification(2,List.of(new TopicSpec(topic,1)),KafkaTarget.of(4,1)),Set.of(),steps,assertions,Duration.ofMinutes(2));
-        return new Catalogue.Entry(id,"1",description,scenario,List.of(TOPIC),Map.of("topic",topic),topic,"",List.of(description),Optional.of(PlanBuilder.generated(topic,List.of(Actor.transactionalProducer("writer",txn)),actions,List.of("routing-before","routing-after"))));
+        return new Catalogue.Entry(id,"1",description,scenario,List.of(TOPIC),Map.of("topic",topic),topic,"",List.of(description),Optional.of(plan.build(topic,List.of(Actor.transactionalProducer("writer",txn)),List.of("routing-before","routing-after"))));
     }
     private static Produce write(String value) {return new Produce("writer",List.of(new ActorWorkload.Record(new Fixed(0),value)),45000);}
-    private static void at(List<Action> actions,List<Step> steps,String name,Step... inside) {actions.add(new Checkpoint(name));steps.add(new Step.AwaitWorkloadCheckpoint(name));steps.addAll(List.of(inside));steps.add(new Step.ResumeWorkload(name));}
+    private static void at(PlanBuilder plan,List<Step> steps,String name,Step... inside) {plan.operation(new Checkpoint(name));steps.add(new Step.AwaitWorkloadCheckpoint(name));steps.addAll(List.of(inside));steps.add(new Step.ResumeWorkload(name));}
     private static Step.Witness offset(String name,TopicPartition p) {return new Step.Witness(name,new StateRequest(new StateQuery.PartitionOffsets(Set.of(p)),ConsistencyGuarantee.AT_LEAST_FRONTIER),Step.WitnessTiming.WHEN_REACHED);}
     private static Step.Witness topology(String name,String topic) {return new Step.Witness(name,new StateRequest(StateQuery.Topology.ofTopics(topic),ConsistencyGuarantee.AT_LEAST_FRONTIER),Step.WitnessTiming.WHEN_REACHED);}
     private static Step.Witness log(String name,TopicPartition p) {return new Step.Witness(name,new StateRequest(new StateQuery.LogRead(p,32,READ_COMMITTED),ConsistencyGuarantee.UNORDERED),Step.WitnessTiming.WHEN_REACHED);}

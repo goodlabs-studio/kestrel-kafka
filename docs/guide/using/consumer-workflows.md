@@ -103,16 +103,13 @@ When your code must own the sequence (a product loop KESTREL cannot invoke opera
 
 ## Author an experiment with stable action ids
 
-A typed plan names its actions. Write the name once, keep the reference `PlanBuilder.add` returns, and hand it to every later action and
-assertion that refers to the action: a reference never says where the action is, so adding an action later cannot re-point it, a
-reference to an action of the wrong kind is refused when the plan is built, and the same definition means the same thing to Java and to a
-remote client (the wire carries the ids).
+A typed plan names its actions. Add each with `PlanBuilder.operation`, which returns the operation; state what its receipt, answer or read must show beside it with `expecting(Expect...)`, and hand `operation.ref()` to any bespoke assertion that refers to the action. A reference never says where the action is, so adding an action later cannot re-point it, a reference to an action of the wrong kind is refused when the plan is built, an operation that must be judged and states nothing is refused when you ask the plan for its assertions (state it, or say `observedOnly()`), and the same definition means the same thing to Java and to a remote client (the wire carries the ids).
 
 ```java
 --8<-- "kestrel-tests/kfake-backend/src/test/java/studio/goodlabs/kafka/kestrel/tests/kfake/AuthoredPlanWorkflowTest.java:author-ids"
 ```
 
-The `epochProbe` sequence is added twice with different parameters (`old` and `new`), each in its own scope, and the oracle holds the two references it returned. The line that adds `warm-up` shows the edit this is for: it moves every later action one place and leaves every reference where it was.
+The `epochProbe` sequence is added twice with different parameters (`old` and `new`), each in its own scope, and the oracle holds the two references it returned. The acknowledgement the send must have is stated on the send (`Expect.acknowledged()`), compiled by `plan.assertions` and added with `ScenarioBuilder.assertions`. The line that adds `warm-up` shows the edit this is for: it moves every later action one place and leaves every reference where it was.
 
 Before this, the same plan identified an action by its position, an assertion held that number, and inserting one action silently pointed
 the assertion at another. The catalogue revisions that were authored that way keep their positions as frozen `#<n>` ids, so their digests do
