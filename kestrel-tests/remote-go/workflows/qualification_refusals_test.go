@@ -31,6 +31,9 @@ var unperformable = []struct {
 	{reference{"client.sarama-broker-roll", "2"}, "ExternalOpen"},
 	{reference{"client.throttle-response-and-recovery", "4"}, "NativeTimedProduce"},
 	{reference{"metadata.controller-advertisement-follow", "1"}, "ControllerExchange"},
+	// the scoped topic exchange declares an intervention checkpoint (the limited principal it needs on a SASL target) the application does not bind, and the paired protocol probe is not yet an operation of the application
+	{reference{"authorization.scoped-topic-batch", "1"}, "intervention checkpoints"},
+	{reference{"protocol.unknown-tag-equivalence", "1"}, "ProtocolProbePair"},
 	// the recipes whose operations the application does not perform at all, refused with the operation it lacks (the exact reason is the operation's)
 	{reference{"metadata.topic-incarnation", "5"}, "intervention checkpoints"},
 	{reference{"fetch.triggered-leader-move", "4"}, "PollNative"},

@@ -1,0 +1,106 @@
+schema_version: 1
+name: "probe.api-versions"
+cluster {
+  brokers: 1
+  topics {
+    name: "orders"
+    partitions: 1
+  }
+  kafka_release {
+    major: 3
+    minor: 7
+  }
+}
+steps {
+  witness {
+    name: "start"
+    timing: WITNESS_TIMING_WHEN_REACHED
+    query {
+      partition_offsets {
+        partitions {
+          topic: "orders"
+        }
+      }
+    }
+    minimum: STATE_GUARANTEE_AT_LEAST_FRONTIER
+  }
+}
+steps {
+  start_workload {
+  }
+}
+steps {
+  await_workload_checkpoint {
+    name: "done"
+  }
+}
+steps {
+  witness {
+    name: "end"
+    timing: WITNESS_TIMING_WHEN_REACHED
+    query {
+      partition_offsets {
+        partitions {
+          topic: "orders"
+        }
+      }
+    }
+    minimum: STATE_GUARANTEE_AT_LEAST_FRONTIER
+  }
+}
+steps {
+  resume_workload {
+    name: "done"
+  }
+}
+steps {
+  await_workload {
+  }
+}
+assertions {
+  negotiated_versions {
+    actor: "probe"
+    before: "start"
+    after: "end"
+    api: 18
+    action {
+      id: "probe-versions"
+    }
+  }
+}
+deadline_millis: 120000
+workload {
+  actor_plan {
+    topic: "orders"
+    actors {
+      id: "probe"
+      role: WORKLOAD_ACTOR_ROLE_WIRE
+    }
+    actions {
+      open {
+        actor: "probe"
+      }
+      id: "open-probe"
+    }
+    actions {
+      probe_api_versions {
+        actor: "probe"
+        apis: 18
+        timeout_millis: 20000
+      }
+      id: "probe-versions"
+    }
+    actions {
+      checkpoint {
+        name: "done"
+      }
+      id: "done"
+    }
+    actions {
+      close {
+        actor: "probe"
+      }
+      id: "close-probe"
+    }
+  }
+}

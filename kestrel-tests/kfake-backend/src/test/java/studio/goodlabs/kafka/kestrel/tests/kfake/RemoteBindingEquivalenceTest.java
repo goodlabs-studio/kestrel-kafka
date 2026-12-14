@@ -53,13 +53,13 @@ class RemoteBindingEquivalenceTest {
      * {@code expectedToFail} names a send the definition states is expected to fail (empty: every send must be acknowledged, as the catalogue states it). The
      * Go side applies the same change to the instantiated definition, so the digest, the verdict and the receipts are the same file.
      */
-    private record Case(String file, Catalogue.Reference reference, java.util.function.Supplier<studio.goodlabs.kafka.kestrel.api.OperationBinding> binding, String expectedToFail,
-            int produceVersion, boolean observedOnly) {
-        Case(String file, Catalogue.Reference reference, java.util.function.Supplier<studio.goodlabs.kafka.kestrel.api.OperationBinding> binding, String expectedToFail) { this(file, reference, binding, expectedToFail, 0, false); }
-        Case(String file, Catalogue.Reference reference, java.util.function.Supplier<studio.goodlabs.kafka.kestrel.api.OperationBinding> binding) { this(file, reference, binding, "", 0, false); }
-        Case(String file, Catalogue.Reference reference, java.util.function.Supplier<studio.goodlabs.kafka.kestrel.api.OperationBinding> binding, String expectedToFail, int produceVersion) { this(file, reference, binding, expectedToFail, produceVersion, false); }
+    record Case(String file, Catalogue.Reference reference, java.util.function.Supplier<studio.goodlabs.kafka.kestrel.api.OperationBinding> binding, String expectedToFail,
+            int produceVersion, boolean observedOnly, String derivation) {
+        Case(String file, Catalogue.Reference reference, java.util.function.Supplier<studio.goodlabs.kafka.kestrel.api.OperationBinding> binding, String expectedToFail) { this(file, reference, binding, expectedToFail, 0, false, ""); }
+        Case(String file, Catalogue.Reference reference, java.util.function.Supplier<studio.goodlabs.kafka.kestrel.api.OperationBinding> binding) { this(file, reference, binding, "", 0, false, ""); }
+        Case(String file, Catalogue.Reference reference, java.util.function.Supplier<studio.goodlabs.kafka.kestrel.api.OperationBinding> binding, String expectedToFail, int produceVersion) { this(file, reference, binding, expectedToFail, produceVersion, false, ""); }
         /** The same experiment with every answer it states turned into the statement that the answer is observed only (the receipts are still required). */
-        static Case observedOnly(String file, Catalogue.Reference reference, java.util.function.Supplier<studio.goodlabs.kafka.kestrel.api.OperationBinding> binding) { return new Case(file, reference, binding, "", 0, true); }
+        static Case observedOnly(String file, Catalogue.Reference reference, java.util.function.Supplier<studio.goodlabs.kafka.kestrel.api.OperationBinding> binding) { return new Case(file, reference, binding, "", 0, true, ""); }
     }
 
     private static java.util.function.Supplier<studio.goodlabs.kafka.kestrel.api.OperationBinding> publisher(boolean resilient) { return () -> new OrderPublisherBinding(resilient); }
@@ -188,11 +188,12 @@ class RemoteBindingEquivalenceTest {
     /** Partitions as the Go side prints them: space separated in brackets. */
     private static String partitionsText(List<Integer> partitions) { return "[" + String.join(" ", partitions.stream().map(String::valueOf).toList()) + "]"; }
 
-    private static String shapeOf(Case c, RunHandle<?> run, RunHandle.Result<?> result) {
+    static String shapeOf(Case c, RunHandle<?> run, RunHandle.Result<?> result) {
         var out = new StringBuilder();
         out.append("experiment ").append(c.reference().id()).append(' ').append(c.reference().revision()).append('\n');
         if (c.produceVersion() != 0) out.append("derived every exact Produce at v").append(c.produceVersion()).append('\n');
         if (c.observedOnly()) out.append("derived every answer observed only\n");
+        if (!c.derivation().isEmpty()) out.append("derived ").append(c.derivation()).append('\n');
         out.append("digest ").append(run.provenance().definitionDigest().orElseThrow()).append('\n');
         var outcome = result.scenario().outcome();
         List<AssertionResult> assertions = outcome instanceof ScenarioOutcome.Passed p ? p.assertions()
@@ -223,6 +224,15 @@ class RemoteBindingEquivalenceTest {
                     }
                 }
             }
+        }
+        // What the probes report: the throttle one exact Produce carried and the ranges one ApiVersions request advertised (operation-family qualification, S21).
+        for (var report : reports) {
+            if (report instanceof studio.goodlabs.kafka.kestrel.domain.assertion.ProtocolExchangeReport exchanges)
+                for (var receipt : exchanges.receipts())
+                    if (receipt instanceof studio.goodlabs.kafka.kestrel.domain.assertion.ProtocolExchangeReport.Throttle t) answers.add("throttle " + t.action().value() + " millis=" + t.millis());
+            if (report instanceof studio.goodlabs.kafka.kestrel.domain.assertion.ApiVersionReport versions)
+                for (var probe : versions.probes())
+                    answers.add("apiversions " + probe.action().value() + " " + probe.ranges().stream().map(r -> r.api() + ":" + r.minimum() + "-" + r.maximum()).toList());
         }
         // The exact-wire group answers, the coordinator lookups and the multi-partition offset answers the client reports (sorted: the order of the families is not part of the shape).
         for (var report : reports) {

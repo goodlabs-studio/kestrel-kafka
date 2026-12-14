@@ -151,6 +151,17 @@ func shapeOf(experiment reference, run *remotev1.Run, events []*remotev1.RunEven
 			answers = append(answers, fmt.Sprintf("lookup %s %s v%d attempts=%d preceding=[%s] keys=[%s]", refText(lookup.GetAction()),
 				strings.TrimPrefix(lookup.GetKind().String(), "COORDINATOR_KIND_"), lookup.GetVersion(), lookup.GetAttempts(), strings.Join(preceding, ", "), strings.Join(keys, ", ")))
 		}
+		// what the probes report: the throttle one exact Produce carried and the ranges one ApiVersions request advertised (operation-family qualification, S21)
+		for _, receipt := range actor.GetThrottleProbes() {
+			answers = append(answers, fmt.Sprintf("throttle %s millis=%d", refText(receipt.GetAction()), receipt.GetMillis()))
+		}
+		for _, receipt := range actor.GetApiVersions() {
+			var ranges []string
+			for _, r := range receipt.GetRanges() {
+				ranges = append(ranges, fmt.Sprintf("%d:%d-%d", r.GetApi(), r.GetMinimum(), r.GetMaximum()))
+			}
+			answers = append(answers, fmt.Sprintf("apiversions %s [%s]", refText(receipt.GetAction()), strings.Join(ranges, ", ")))
+		}
 		for _, receipt := range actor.GetTopicAdminObservations() {
 			var verdicts []string
 			for _, v := range receipt.GetVerdicts() {
