@@ -509,3 +509,49 @@ func TestC302_aDerivationDeclaresExtraClusterTopicsOnlyWhenTheRequestListsItsFea
 		t.Fatalf("an extension keeps the base's cluster: %v", extended.GetDefinition().GetCluster())
 	}
 }
+
+// S23g: the duplicate and loss obligations are stated over the typed receipts of the operations that sent the records and a complete log witness, so a typed catalogue
+// entry can state them by composition. The composed definition holds each with the witnesses it names and the entry's own obligations unchanged; an empty witness list is refused.
+func TestC305_theDuplicateAndLossObligationsAreStatedOverTheTypedReceiptsOfTheSendsAndALogWitnessAndComposeLosslessly(t *testing.T) {
+	f := newFixture(t)
+	features := f.hostFeatures(t)
+	base := f.workflowBase(t, features).GetDefinition()
+	witness := ""
+	for _, a := range base.GetAssertions() {
+		if a.GetExactLog() != nil {
+			witness = a.GetExactLog().GetWitness()
+			break
+		}
+	}
+	if witness == "" {
+		t.Fatalf("the entry states an exact log")
+	}
+	duplicates := &remotev1.ScenarioAssertion{Kind: &remotev1.ScenarioAssertion_NoUnjustifiedDuplicates{NoUnjustifiedDuplicates: &remotev1.NoUnjustifiedDuplicatesAssertion{LogWitnesses: []string{witness}}}}
+	loss := &remotev1.ScenarioAssertion{Kind: &remotev1.ScenarioAssertion_NoLoss{NoLoss: &remotev1.NoLossAssertion{LogWitnesses: []string{witness}}}}
+	composed, err := f.extend(base, &remotev1.ScenarioExtension{Name: "duplicates-and-loss", Assertions: []*remotev1.ScenarioAssertion{duplicates, loss}}, features)
+	if err != nil {
+		t.Fatalf("composing the duplicate and loss obligations: %v", err)
+	}
+	got := composed.GetDefinition().GetAssertions()
+	n := len(base.GetAssertions())
+	if len(got) != n+2 {
+		t.Fatalf("the entry's %d obligations are kept and two are added: %d", n, len(got))
+	}
+	for i, a := range base.GetAssertions() {
+		if !proto.Equal(a, got[i]) {
+			t.Fatalf("the entry's own obligation %d is unchanged: %v", i, got[i])
+		}
+	}
+	if !proto.Equal(got[n], duplicates) || !proto.Equal(got[n+1], loss) {
+		t.Fatalf("each is held with exactly the witnesses it names: %v", got[n:])
+	}
+	for _, empty := range []*remotev1.ScenarioAssertion{
+		{Kind: &remotev1.ScenarioAssertion_NoUnjustifiedDuplicates{NoUnjustifiedDuplicates: &remotev1.NoUnjustifiedDuplicatesAssertion{}}},
+		{Kind: &remotev1.ScenarioAssertion_NoLoss{NoLoss: &remotev1.NoLossAssertion{}}}} {
+		_, err := f.extend(base, &remotev1.ScenarioExtension{Name: "empty", Assertions: []*remotev1.ScenarioAssertion{empty}}, features)
+		if err == nil {
+			t.Fatalf("an oracle that reads no log witness was admitted: %v", empty)
+		}
+		mustBeRefusedWith(t, err, remotev1.ErrorKind_ERROR_KIND_INVALID_ARGUMENT)
+	}
+}

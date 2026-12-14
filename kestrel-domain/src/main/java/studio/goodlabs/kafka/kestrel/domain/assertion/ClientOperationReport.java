@@ -92,14 +92,23 @@ public record ClientOperationReport(List<Receipt> receipts) implements WorkloadO
     /**
      * The outcome of sending one record. {@code offset} is the acknowledged offset (-1 when the broker acknowledged without one, as a relayed duplicate sequence number does), and -1 with a non-empty {@code error} when the send failed; a failed
      * send is an honest observation, judged by the definition's independent evidence, never a missing one. A null key is not an empty key.
+     * {@code attempted} is whether the client tried to send the record at all: a record the client was never asked to dispatch (an earlier one failed first, or the
+     * transactional identity was never established) is a failed acknowledgement that was definitively {@code not attempted}, which is different from an attempted
+     * send whose outcome was a failure or a timeout, because the latter may have reached the log and the former cannot have. An unattempted record carries an error
+     * and no offset; it is a stated field and never read from the text of the error.
      */
-    public record Ack(String topic, int partition, long offset, String key, String value, String error) {
+    public record Ack(String topic, int partition, long offset, String key, String value, String error, boolean attempted) {
         public Ack {
             Objects.requireNonNull(topic, "topic");
             Objects.requireNonNull(value, "value");
             Objects.requireNonNull(error, "error");
-            if (topic.isEmpty() || partition < 0 || (error.isEmpty() ? offset < -1 : offset != -1))
+            if (topic.isEmpty() || partition < 0 || (error.isEmpty() ? offset < -1 : offset != -1) || (!attempted && error.isEmpty()))
                 throw new IllegalArgumentException("invalid record acknowledgement");
+        }
+
+        /** An acknowledgement of a send the client attempted. */
+        public Ack(String topic, int partition, long offset, String key, String value, String error) {
+            this(topic, partition, offset, key, value, error, true);
         }
 
         public boolean acknowledged() { return error.isEmpty(); }

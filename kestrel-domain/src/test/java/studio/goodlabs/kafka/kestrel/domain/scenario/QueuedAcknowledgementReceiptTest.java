@@ -108,7 +108,7 @@ class QueuedAcknowledgementReceiptTest {
 
     @Test void aFailedAcknowledgementIsAnObservationAndNeverAnAdmissionFailure() {
         var refused = new Ack("orders", 0, -1, "k", "a", "org.apache.kafka.common.errors.TimeoutException");
-        var skipped = new Ack("audit", 1, -1, null, "c", "not-attempted: org.apache.kafka.common.errors.TimeoutException");
+        var skipped = new Ack("audit", 1, -1, null, "c", "org.apache.kafka.common.errors.TimeoutException", false);
         assertDoesNotThrow(() -> validate(drained(refused, B, skipped)));
     }
 

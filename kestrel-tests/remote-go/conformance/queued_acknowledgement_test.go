@@ -90,6 +90,9 @@ func TestC293_theRecordsAQueueHoldsAreAcknowledgedByTheReceiptOfTheAwaitThatDrai
 	mustBeRefusedWith(t, report(id, producedReceipt(ord(4), "writer", audit, orders)), remotev1.ErrorKind_ERROR_KIND_INVALID_ARGUMENT)
 	mustBeRefusedWith(t, report(id, producedReceipt(ord(4), "other", orders, audit)), remotev1.ErrorKind_ERROR_KIND_INVALID_ARGUMENT)
 	mustBeRefusedWith(t, report(id, producedReceipt(ord(4), "writer", orders, audit), producedReceipt(ord(4), "writer", orders, audit)), remotev1.ErrorKind_ERROR_KIND_INVALID_ARGUMENT)
+	// a record that was never attempted cannot claim the offset it was acknowledged at, and cannot have failed with no error
+	mustBeRefusedWith(t, report(id, producedReceipt(ord(4), "writer", orders, &remotev1.ActorSentRecord{Topic: "audit", Partition: 1, Offset: audit.Offset, Value: "b", NotAttempted: true})), remotev1.ErrorKind_ERROR_KIND_INVALID_ARGUMENT)
+	mustBeRefusedWith(t, report(id, producedReceipt(ord(4), "writer", orders, &remotev1.ActorSentRecord{Topic: "audit", Partition: 1, Value: "b", NotAttempted: true})), remotev1.ErrorKind_ERROR_KIND_INVALID_ARGUMENT)
 	if got := f.getRun(t, id); got.GetState() == remotev1.RunState_RUN_STATE_TERMINAL {
 		t.Fatalf("a refused report changes nothing: %v", got)
 	}
@@ -104,7 +107,7 @@ func TestC293_theRecordsAQueueHoldsAreAcknowledgedByTheReceiptOfTheAwaitThatDrai
 	// a record the client saw refused, and one that was never attempted, are honest observations: admitted, and judged by the statement the definition made
 	failing := start("c293-failed")
 	refused := &remotev1.ActorSentRecord{Topic: "t", Partition: 0, Value: "a", Error: "org.apache.kafka.common.errors.TimeoutException"}
-	skipped := &remotev1.ActorSentRecord{Topic: "audit", Partition: 1, Value: "b", Error: "not-attempted: org.apache.kafka.common.errors.TimeoutException"}
+	skipped := &remotev1.ActorSentRecord{Topic: "audit", Partition: 1, Value: "b", Error: "org.apache.kafka.common.errors.TimeoutException", NotAttempted: true}
 	if err := report(failing, producedReceipt(ord(4), "writer", refused, skipped)); err != nil {
 		t.Fatalf("a failed acknowledgement is an honest observation and is admitted: %v", err)
 	}

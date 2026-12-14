@@ -32,7 +32,8 @@ final class ClientOperationReports {
 
     private static ClientOperationReport.Ack ack(RemoteProto.ActorSentRecord r) {
         if (r.hasOffset() != r.getError().isEmpty()) throw new IllegalArgumentException("a sent record is acknowledged at an offset or failed with an error, never both or neither");
-        return new ClientOperationReport.Ack(r.getTopic(), r.getPartition(), r.hasOffset() ? r.getOffset() : -1, r.hasKey() ? r.getKey() : null, r.getValue(), r.getError());
+        if (r.getNotAttempted() && r.getError().isEmpty()) throw new IllegalArgumentException("a record that was never attempted failed with an error");
+        return new ClientOperationReport.Ack(r.getTopic(), r.getPartition(), r.hasOffset() ? r.getOffset() : -1, r.hasKey() ? r.getKey() : null, r.getValue(), r.getError(), !r.getNotAttempted());
     }
 
     /** The receipts of a report, decoded and not yet admitted against a plan; empty when it reports none. Malformed is an invalid argument. */
@@ -80,7 +81,7 @@ final class ClientOperationReports {
     }
 
     private static RemoteProto.ActorSentRecord.Builder encode(ClientOperationReport.Ack a) {
-        var wire = RemoteProto.ActorSentRecord.newBuilder().setTopic(a.topic()).setPartition(a.partition()).setValue(a.value()).setError(a.error());
+        var wire = RemoteProto.ActorSentRecord.newBuilder().setTopic(a.topic()).setPartition(a.partition()).setValue(a.value()).setError(a.error()).setNotAttempted(!a.attempted());
         if (a.acknowledged()) wire.setOffset(a.offset());
         if (a.key() != null) wire.setKey(a.key());
         return wire;

@@ -93,7 +93,9 @@ class EstablishAndFlushTest {
         var unsent = queue.abandon();
         assertThat(unsent).as("B and C are still held, in order").containsExactly("B", "C");
         assertThat(KafkaActorSession.unsentErrors(established.get(), unsent.size(), refusal))
-                .containsExactly("org.apache.kafka.common.KafkaException", "not-attempted: org.apache.kafka.common.KafkaException");
+                .containsExactly("org.apache.kafka.common.KafkaException", "org.apache.kafka.common.KafkaException");
+        assertThat(KafkaActorSession.unsentAttempted(established.get(), 0)).as("B's dispatch threw: it was attempted").isTrue();
+        assertThat(KafkaActorSession.unsentAttempted(established.get(), 1)).as("C was never attempted").isFalse();
     }
 
     @Test void aFailedInitOrBeginLeavesEveryQueuedRecordUnattemptedAndTheBeginFailed() {
@@ -110,6 +112,8 @@ class EstablishAndFlushTest {
         var unsent = queue.abandon();
         assertThat(unsent).containsExactly("A", "B");
         assertThat(KafkaActorSession.unsentErrors(established.get(), unsent.size(), refusal))
-                .containsExactly("not-attempted: org.apache.kafka.common.KafkaException", "not-attempted: org.apache.kafka.common.KafkaException");
+                .containsExactly("org.apache.kafka.common.KafkaException", "org.apache.kafka.common.KafkaException");
+        assertThat(KafkaActorSession.unsentAttempted(established.get(), 0)).as("no record was ever attempted").isFalse();
+        assertThat(KafkaActorSession.unsentAttempted(established.get(), 1)).isFalse();
     }
 }

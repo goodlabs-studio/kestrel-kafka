@@ -66,8 +66,18 @@ class QueuedAcknowledgementWireTest {
 
     @Test void aFailedAndANotAttemptedRecordAreHonestObservationsAndAreAdmitted() {
         var refused = RemoteProto.ActorSentRecord.newBuilder().setTopic("orders").setPartition(0).setValue("a").setError("org.apache.kafka.common.errors.TimeoutException");
-        var skipped = RemoteProto.ActorSentRecord.newBuilder().setTopic("audit").setPartition(1).setValue("b").setError("not-attempted: org.apache.kafka.common.errors.TimeoutException");
-        assertThat(ClientOperationReports.domain(plan(), report("await", "w", refused, skipped))).isPresent();
+        var skipped = RemoteProto.ActorSentRecord.newBuilder().setTopic("audit").setPartition(1).setValue("b").setError("org.apache.kafka.common.errors.TimeoutException").setNotAttempted(true);
+        var decoded = ClientOperationReports.domain(plan(), report("await", "w", refused, skipped));
+        assertThat(decoded).isPresent();
+        var acks = ((studio.goodlabs.kafka.kestrel.domain.assertion.ClientOperationReport.Produced) decoded.get().receipts().get(0)).acks();
+        assertThat(acks).extracting(studio.goodlabs.kafka.kestrel.domain.assertion.ClientOperationReport.Ack::attempted).as("the failed send was attempted, the other was not").containsExactly(true, false);
+    }
+
+    @Test void aNotAttemptedRecordThatClaimsAnOffsetOrFailedWithNoErrorIsNotAnAcknowledgement() {
+        var claimsAnOffset = RemoteProto.ActorSentRecord.newBuilder().setTopic("audit").setPartition(1).setValue("b").setOffset(3).setNotAttempted(true);
+        var noError = RemoteProto.ActorSentRecord.newBuilder().setTopic("audit").setPartition(1).setValue("b").setNotAttempted(true);
+        org.junit.jupiter.api.Assertions.assertThrows(RuntimeException.class, () -> ClientOperationReports.domain(plan(), report("await", "w", claimsAnOffset)));
+        org.junit.jupiter.api.Assertions.assertThrows(RuntimeException.class, () -> ClientOperationReports.domain(plan(), report("await", "w", noError)));
     }
 
     @Test void everyReceiptThatDoesNotAnswerTheQueueIsRefused() {
