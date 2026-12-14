@@ -174,14 +174,14 @@ class ManagedProviderTest {
                 assertInstanceOf(ScenarioOutcome.Unsupported.class, result.scenario().outcome());
                 var provenance = run.provenance();
                 assertEquals("produce.before-apply-disconnect-idempotent", provenance.definitionName());
-                assertEquals(Optional.of("4"), provenance.revision());
+                assertEquals(Optional.of("5"), provenance.revision());
                 assertEquals(Map.of("topic", "orders"), provenance.parameters());
                 assertEquals(Optional.of(kestrel.scenarios().executors().get(0)), provenance.managedExecutor());
             }
             assertEquals(0, provider.created.get(), "an unsupported managed plan provisions nothing");
             try (var run = kestrel.scenarios().startExternal(ExecutionRequest.of(entry).on(target).external(ExternalWorkloadBinding.untyped(ExternalRunCases.CLIENT)))) {
                 var provenance = run.provenance();
-                assertEquals(Optional.of("4"), provenance.revision());
+                assertEquals(Optional.of("5"), provenance.revision());
                 assertEquals(Map.of("topic", "orders"), provenance.parameters());
                 assertEquals(Optional.empty(), provenance.managedExecutor(), "the external lane has no provider");
             }
