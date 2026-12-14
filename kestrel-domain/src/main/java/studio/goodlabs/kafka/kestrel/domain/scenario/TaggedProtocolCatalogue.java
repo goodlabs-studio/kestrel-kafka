@@ -32,7 +32,7 @@ final class TaggedProtocolCatalogue {
             String plain=prefix+"-"+i+"-plain",tagged=prefix+"-"+i+"-tagged";i++;
             topics.add(new TopicSpec(plain,1));topics.add(new TopicSpec(tagged,1));
             var op=new ProtocolProbePair("probe",api,version,ProbeRoute.valueOf(f[2]),plain,tagged,new UnknownBodyTag(65000,"unknown-extension".getBytes(java.nio.charset.StandardCharsets.UTF_8)),20000);
-            actions.add(op);assertions.add(new ProtocolProbeOracle(op.expectation(),ActionRef.legacy(actions.size())));
+            actions.add(op);assertions.add(new ProtocolProbeOracle(op.expectation(),ActionRef.generated(actions.size())));
         }
         actions.add(new Close("probe"));String topic=topics.get(0).name();
         var steps=new ArrayList<Step>();
@@ -44,7 +44,7 @@ final class TaggedProtocolCatalogue {
         steps.add(new Step.StartWorkload());steps.add(new Step.AwaitWorkload());
         String desc="Compare exact flexible Kafka request outcomes with and without an actual unknown body tag on separately established topic, group and transaction identities. Matrix cells are declared by the consumer; neither transport failure nor missing error evidence is equivalence.";
         var scenario=new Scenario(ID,new ClusterSpecification(2,topics,KafkaTarget.of(4,1)),Set.of(),steps,assertions,Duration.ofMinutes(5));
-        var workload=PlanBuilder.legacy(topic,List.of(Actor.wire("probe")),actions);workload.validateTopics(topics);
+        var workload=PlanBuilder.generated(topic,List.of(Actor.wire("probe")),actions);workload.validateTopics(topics);
         return new Catalogue.Entry(ID,"1",desc,scenario,PARAMS,Map.of("prefix",prefix,"matrix",matrix),topic,"",List.of(desc),Optional.of(workload));
     }
 }

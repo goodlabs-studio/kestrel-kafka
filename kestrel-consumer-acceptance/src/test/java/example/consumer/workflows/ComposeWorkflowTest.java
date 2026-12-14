@@ -128,12 +128,12 @@ class ComposeWorkflowTest {
             // The experiment's author declares where an independent read may be added: a contract, supported by the neutrality
             // fixture below (this test), not a proof about any implementation. The revision restates every obligation of the original.
             var authored = kestrel.scenarios().derive(Derivation.from(entry).renamed("lost-response-with-reader-slots").restateAll()
-                    .declareSlot(InsertionSlot.before(ActionRef.legacy(5), READER, "neutrality/lost-response-reader"))
-                    .declareSlot(InsertionSlot.before(ActionRef.legacy(7), READER, "neutrality/lost-response-reader")).build());
+                    .declareSlot(InsertionSlot.before(ActionRef.generated(5), READER, "neutrality/lost-response-reader"))
+                    .declareSlot(InsertionSlot.before(ActionRef.generated(7), READER, "neutrality/lost-response-reader")).build());
             // The same fragment, used twice with different parameters: each use has its own identity and its own evidence reference.
             var composed = kestrel.scenarios().compose(authored, new ScenarioExtension("lost-response-with-visible-checks", List.of(),
-                    List.of(visibleCheck("early", ActionRef.legacy(5), List.of(record(0, "before"), record(1, "retried"))),
-                            visibleCheck("late", ActionRef.legacy(7), List.of(record(0, "before")))),
+                    List.of(visibleCheck("early", ActionRef.generated(5), List.of(record(0, "before"), record(1, "retried"))),
+                            visibleCheck("late", ActionRef.generated(7), List.of(record(0, "before")))),
                     List.of(visibleStatement("early", List.of(record(0, "before"), record(1, "retried"))), visibleStatement("late", List.of(record(0, "before"))))));
 
             var ids = composed.actorPlan().orElseThrow().ids().stream().map(ActionId::value).toList();
@@ -166,7 +166,7 @@ class ComposeWorkflowTest {
         try (var kestrel = Kestrel.builder().defaultTarget(target(cache)).build()) {
             var entry = kestrel.catalogue().instantiate(LOST_RESPONSE, Arguments.of("topic", TOPIC));
             var read = new ScenarioExtension("with-visible-check", List.of(),
-                    List.of(visibleCheck("visible", ActionRef.legacy(7), List.of(record(0, "before")))), List.of(visibleStatement("visible", List.of(record(0, "before")))));
+                    List.of(visibleCheck("visible", ActionRef.generated(7), List.of(record(0, "before")))), List.of(visibleStatement("visible", List.of(record(0, "before")))));
             // The negative control: the effect filter alone would let it through (a read changes no log, offset, membership or topology).
             assertThatThrownBy(() -> kestrel.scenarios().compose(entry, read)).isInstanceOf(IllegalArgumentException.class)
                     .hasMessageContaining("action 'visible-read' " + NOT_NEUTRAL);
@@ -174,7 +174,7 @@ class ComposeWorkflowTest {
             for (var narrow : List.of(Footprint.requests(1, 2, 3).onTopics("payments").openingConnection(), Footprint.requests(1, 3).onTopics(TOPIC).openingConnection(),
                     Footprint.requests(1, 2, 3).onTopics(TOPIC))) {
                 var authored = kestrel.scenarios().derive(Derivation.from(entry).renamed("narrow-slot").restateAll()
-                        .declareSlot(InsertionSlot.before(ActionRef.legacy(7), narrow, "neutrality/lost-response-reader")).build());
+                        .declareSlot(InsertionSlot.before(ActionRef.generated(7), narrow, "neutrality/lost-response-reader")).build());
                 assertThatThrownBy(() -> kestrel.scenarios().compose(authored, read)).hasMessageContaining(NOT_NEUTRAL);
             }
         }
@@ -188,16 +188,16 @@ class ComposeWorkflowTest {
                     List.of(new ActorWorkload.Record(new ActorWorkload.Fixed(0), "extra")), 30_000));
             // The same change is refused as an extension and is a derivation: it changes what the experiment does.
             var slotted = kestrel.scenarios().derive(Derivation.from(entry).renamed("slotted").restateAll()
-                    .declareSlot(InsertionSlot.before(ActionRef.legacy(7), READER, "neutrality/lost-response-reader")).build());
+                    .declareSlot(InsertionSlot.before(ActionRef.generated(7), READER, "neutrality/lost-response-reader")).build());
             assertThatThrownBy(() -> kestrel.scenarios().compose(slotted, new ScenarioExtension("with-extra-write", List.of(),
-                    List.of(new ScenarioExtension.ActionInsertion(ActionRef.legacy(7), ScenarioExtension.Position.BEFORE, List.of(extraWrite))), List.of())))
+                    List.of(new ScenarioExtension.ActionInsertion(ActionRef.generated(7), ScenarioExtension.Position.BEFORE, List.of(extraWrite))), List.of())))
                     .hasMessageContaining(NOT_NEUTRAL).hasMessageContaining("WRITES_LOG");
 
             // Restating every base assertion is a choice, and the derived experiment is judged on them as its own: the extra record
             // is exactly what the base's exact-log obligation did not expect, so a derivation that restates it fails. Nothing the original
             // established is inherited.
             var restatedAll = kestrel.scenarios().derive(Derivation.from(entry).renamed("lost-response-with-extra-write").restateAll()
-                    .insertActions(ActionRef.legacy(7), ScenarioExtension.Position.BEFORE, extraWrite).build());
+                    .insertActions(ActionRef.generated(7), ScenarioExtension.Position.BEFORE, extraWrite).build());
             try (var run = kestrel.scenarios().start(managed(restatedAll, target))) {
                 var outcome = run.await(Duration.ofMinutes(5)).scenario().outcome();
                 assertThat(outcome).isInstanceOf(ScenarioOutcome.Failed.class);
@@ -208,7 +208,7 @@ class ComposeWorkflowTest {
             // A derivation that restates what still holds of the experiment it now is, and adds its own obligation, is judged on those.
             var derived = kestrel.scenarios().derive(Derivation.from(entry).renamed("lost-response-with-extra-write")
                     .restate("idempotent retry identity for retry-fault", "one append per acknowledged operation", "required actor reads")
-                    .insertActions(ActionRef.legacy(7), ScenarioExtension.Position.BEFORE, extraWrite).build());
+                    .insertActions(ActionRef.generated(7), ScenarioExtension.Position.BEFORE, extraWrite).build());
             assertThat(derived.lineage()).contains(Lineage.derivedFrom(DefinitionDigest.of(entry).orElseThrow()));
             assertThat(derived.slots()).as("no slot is inherited").isEmpty();
             assertThat(DefinitionDigest.of(derived)).isNotEqualTo(DefinitionDigest.of(entry));
@@ -229,9 +229,9 @@ class ComposeWorkflowTest {
         try (var kestrel = Kestrel.builder().defaultTarget(target(cache)).build()) {
             var entry = kestrel.catalogue().instantiate(LOST_RESPONSE, Arguments.of("topic", TOPIC));
             var authored = kestrel.scenarios().derive(Derivation.from(entry).renamed("slotted").restateAll()
-                    .declareSlot(InsertionSlot.before(ActionRef.legacy(7), READER, "neutrality/lost-response-reader")).build());
+                    .declareSlot(InsertionSlot.before(ActionRef.generated(7), READER, "neutrality/lost-response-reader")).build());
             var extension = new ScenarioExtension("with-visible-check", List.of(),
-                    List.of(visibleCheck("visible", ActionRef.legacy(7), List.of(record(0, "before")))), List.of(visibleStatement("visible", List.of(record(0, "before")))));
+                    List.of(visibleCheck("visible", ActionRef.generated(7), List.of(record(0, "before")))), List.of(visibleStatement("visible", List.of(record(0, "before")))));
             var first = kestrel.scenarios().compose(authored, extension);
             var again = kestrel.scenarios().compose(authored, extension);
             assertThat(first).as("composing is deterministic").isEqualTo(again);

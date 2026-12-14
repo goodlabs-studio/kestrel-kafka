@@ -51,6 +51,10 @@ type Intervention func(ctx context.Context, call *InterventionCall) error
 // ErrUnknownOutcome says the operation may or may not have been performed: the run ends as an unknown outcome and the operation is never repeated.
 var ErrUnknownOutcome = errors.New("unknown outcome")
 
+// ErrUnsupported says the operation, as it was asked (an API, a version, a route), is not one the application performs: the invocation fails as UNSUPPORTED naming it, and nothing
+// is sent in its place.
+var ErrUnsupported = errors.New("unsupported")
+
 // ErrFenced says a session of a higher epoch replaced this one: it stops, and does not reconnect.
 var ErrFenced = errors.New("fenced by a session of a higher epoch")
 
@@ -504,6 +508,9 @@ func (s *session) invoke(in *remotev1.BindingInvoke) {
 			kind := remotev1.BindingFailureKind_BINDING_FAILURE_KIND_INTERNAL
 			if errors.Is(err, ErrUnknownOutcome) {
 				kind = remotev1.BindingFailureKind_BINDING_FAILURE_KIND_UNKNOWN_OUTCOME
+			}
+			if errors.Is(err, ErrUnsupported) {
+				kind = remotev1.BindingFailureKind_BINDING_FAILURE_KIND_UNSUPPORTED
 			}
 			s.report(id, nil, nil, failure(id, kind, err.Error()).Failure)
 			return

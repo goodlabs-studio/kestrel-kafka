@@ -229,8 +229,8 @@ public final class ScenarioComposition {
             for (int i = 0; i < result.size(); i++) if (result.get(i).id().equals(insertion.anchor().id())) at = i;
             if (at < 0) throw new IllegalArgumentException("action insertion anchor '" + insertion.anchor() + "' is not an action of the plan");
             for (PlannedAction planned : insertion.actions()) {
-                if (planned.id().isLegacy())
-                    throw new IllegalArgumentException("inserted action id '" + planned.id() + "' is the reserved legacy form; an inserted action has a name");
+                if (planned.id().isGenerated())
+                    throw new IllegalArgumentException("inserted action id '" + planned.id() + "' is a generated id, which numbers a position of the plan it was made for; an inserted action has a name");
                 if (!ids.add(planned.id())) throw new IllegalArgumentException("inserted action id '" + planned.id() + "' is already an action of the plan");
                 if (planned.action() instanceof ActorWorkload.Checkpoint)
                     throw new IllegalArgumentException("action '" + planned.id() + "' is a checkpoint: an insertion cannot add a synchronization point");

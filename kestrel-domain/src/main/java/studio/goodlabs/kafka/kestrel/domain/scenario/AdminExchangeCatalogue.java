@@ -74,7 +74,7 @@ final class AdminExchangeCatalogue {
         assertions.add(new StateInvariantOracle("independent topic layouts",states));
         answers.oracle().ifPresent(assertions::add);
         var scenario=new Scenario(id,new ClusterSpecification(2,topics,KafkaTarget.of(3,7)),Set.of(),steps,assertions,Duration.ofMinutes(5));
-        return new Catalogue.Entry(id,"1",description,scenario,List.of(TOPIC),Map.of("topic",topic),topic,"",List.of(description),Optional.of(PlanBuilder.legacy(topic,actors,actions)));
+        return new Catalogue.Entry(id,"1",description,scenario,List.of(TOPIC),Map.of("topic",topic),topic,"",List.of(description),Optional.of(PlanBuilder.generated(topic,actors,actions)));
     }
     private void scoped(TopicAdminKind kind,int apiNumber,String target,int count,boolean initiallyExists){
         String decoy=target+"-decoy",prefix=kind.name().toLowerCase(Locale.ROOT),before=prefix+"-before",middle=prefix+"-decoy",after=prefix+"-after";
@@ -103,7 +103,7 @@ final class AdminExchangeCatalogue {
     private static Res resource(String topic,int partitions,int error){return new Res(new TopicAdminResource(topic,partitions,"",""),ActionAnswers.verdict(topic,error));}
     private void exact(String actor,TopicAdminKind kind,boolean validate,int version,AdminRoute route,Res... resources){actions.add(new TopicAdmin(actor,kind,Arrays.stream(resources).map(Res::request).toList(),60000,validate,route,OptionalInt.of(version)));states(resources);}
     private void nativeAdmin(TopicAdminKind kind,Res... resources){actions.add(new TopicAdmin("admin",kind,Arrays.stream(resources).map(Res::request).toList(),60000));states(resources);}
-    private void states(Res... resources){answers.topics(ActionRef.legacy(actions.size()),Arrays.stream(resources).map(Res::verdict).toArray(ActionAnswerOracle.TopicVerdict[]::new));}
+    private void states(Res... resources){answers.topics(ActionRef.generated(actions.size()),Arrays.stream(resources).map(Res::verdict).toArray(ActionAnswerOracle.TopicVerdict[]::new));}
     private void state(String witness,String name,int count){states.add(new StateInvariant.TopicLayout(witness,name,count==0?OptionalInt.empty():OptionalInt.of(count)));}
     private Step.Witness offsets(String name){return new Step.Witness(name,new StateRequest(new StateQuery.PartitionOffsets(Set.of(anchor)),ConsistencyGuarantee.AT_LEAST_FRONTIER),Step.WitnessTiming.WHEN_REACHED);}
     private static Step.Witness layout(String name,String... topics){return new Step.Witness(name,new StateRequest(StateQuery.Topology.ofTopics(topics),ConsistencyGuarantee.AT_LEAST_FRONTIER),Step.WitnessTiming.WHEN_REACHED);}

@@ -152,7 +152,7 @@ final class GroupWireCatalogue {
                     traffic("rediscovered","done",false,List.of(8,8,9),e(8,2,"new",0),e(9,1,"new",0)); offset("baseline",3); offset("rejected-offset",3); offset("final",5); }
                 case 9 -> { fetch(7); checkpoint("done",topology("done"),committed("final"));
                     traffic("rediscovered","done",false,List.of(9),e(9,1,"new",0)); offset("final",7);
-                    actors.add(Actor.consumer("reader",group,false)); actions.add(new Open("reader")); actions.add(new AwaitValues("reader",List.of("r7","r8","r9"),45000));answers.valuesExactly(ActionRef.legacy(actions.size()),List.of("r7","r8","r9")); actions.add(new Close("reader")); }
+                    actors.add(Actor.consumer("reader",group,false)); actions.add(new Open("reader")); actions.add(new AwaitValues("reader",List.of("r7","r8","r9"),45000));answers.valuesExactly(ActionRef.generated(actions.size()),List.of("r7","r8","r9")); actions.add(new Close("reader")); }
                 case 13 -> { op(LEAVE,0); checkpoint("departed",topology("departed"),membership("empty"));
                     traffic("rediscovered","departed",false,List.of(13),e(13,1,"new",0));
                     join(); op(SYNC,0); op(HEARTBEAT,0); checkpoint("done",topology("done"),membership("stable"));
@@ -169,16 +169,16 @@ final class GroupWireCatalogue {
         wire.oracle().ifPresent(assertions::add);
         answers.oracle().ifPresent(assertions::add);
         var scenario=new Scenario(id,new ClusterSpecification(2,List.of(new TopicSpec(topic,1)),KafkaTarget.of(3,7)),Set.of(),steps,assertions,Duration.ofMinutes(4));
-        return new Catalogue.Entry(id,"1",description,scenario,parameters,bound,topic,group,List.of(description),Optional.of(PlanBuilder.legacy(topic,actors,actions)));
+        return new Catalogue.Entry(id,"1",description,scenario,parameters,bound,topic,group,List.of(description),Optional.of(PlanBuilder.generated(topic,actors,actions)));
     }
     private Step.Inject fault(RuleId id,int api,int error,RequestPhase phase) {
         return new Step.Inject(new FaultRule(id,RequestSelector.ofGroup(KafkaApiKey.of(api),group,new Occurrence(1,OccurrenceScope.CLUSTER)),phase,new RuleAction.ReturnError(KafkaErrorCode.of(error))));
     }
-    private void discover(String witness) { actions.add(new GroupExchange("member",DISCOVER,OptionalLong.empty(),false,20000,witness)); wire.group(ActionRef.legacy(actions.size()),0); }
+    private void discover(String witness) { actions.add(new GroupExchange("member",DISCOVER,OptionalLong.empty(),false,20000,witness)); wire.group(ActionRef.generated(actions.size()),0); }
     private void join() { op(JOIN_PHASE_ONE,79); op(JOIN,0); }
-    private void op(GroupOperation op,int error) { actions.add(new GroupExchange("member",op,OptionalLong.empty(),false,op==JOIN_STABLE||op==SYNC_OR_REJOIN?100000:20000,"")); wire.group(ActionRef.legacy(actions.size()),error); }
-    private void commit(long offset,boolean memberless,int error) { actions.add(new GroupExchange("member",COMMIT,OptionalLong.of(offset),memberless,20000,"")); wire.group(ActionRef.legacy(actions.size()),error); }
-    private void fetch(long offset) { actions.add(new GroupExchange("member",FETCH,OptionalLong.empty(),false,20000,"")); wire.groupOffset(ActionRef.legacy(actions.size()),offset); }
+    private void op(GroupOperation op,int error) { actions.add(new GroupExchange("member",op,OptionalLong.empty(),false,op==JOIN_STABLE||op==SYNC_OR_REJOIN?100000:20000,"")); wire.group(ActionRef.generated(actions.size()),error); }
+    private void commit(long offset,boolean memberless,int error) { actions.add(new GroupExchange("member",COMMIT,OptionalLong.of(offset),memberless,20000,"")); wire.group(ActionRef.generated(actions.size()),error); }
+    private void fetch(long offset) { actions.add(new GroupExchange("member",FETCH,OptionalLong.empty(),false,20000,"")); wire.groupOffset(ActionRef.generated(actions.size()),offset); }
     private void checkpoint(String name,Step... inside) { actions.add(new Checkpoint(name)); steps.add(new Step.AwaitWorkloadCheckpoint(name)); steps.addAll(List.of(inside)); steps.add(new Step.ResumeWorkload(name)); }
     private Step.Witness witness(String name,StateQuery q) { return new Step.Witness(name,new StateRequest(q,ConsistencyGuarantee.AT_LEAST_FRONTIER),Step.WitnessTiming.WHEN_REACHED); }
     private Step.Witness topology(String name) { return witness(name,new StateQuery.Topology(Set.of(topic),Set.of(group))); }

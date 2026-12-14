@@ -25,11 +25,11 @@ import studio.goodlabs.kafka.kestrel.domain.identity.ActionId;
  * receipt is refused, so a skipped operation is invalid and not a pass. {@code Metadata} is audited and stays ordinal-only by design.
  */
 class ClientOperationReceiptTest {
-    private static final ActionId OPEN = ActionId.legacy(1), PRODUCE = ActionId.legacy(2), SEED = ActionId.legacy(3), CLOSE = ActionId.legacy(4);
+    private static final ActionId OPEN = ActionId.generated(1), PRODUCE = ActionId.generated(2), SEED = ActionId.generated(3), CLOSE = ActionId.generated(4);
     private static final List<String> ACTORS = List.of("w");
 
     private static ActorWorkload plan() {
-        return PlanBuilder.legacy("t", List.of(ActorWorkload.Actor.idempotentProducer("w")), List.of(
+        return PlanBuilder.generated("t", List.of(ActorWorkload.Actor.idempotentProducer("w")), List.of(
                 new ActorWorkload.Open("w"),
                 new ActorWorkload.Produce("w", List.of(new ActorWorkload.Record(new ActorWorkload.Fixed(0), "a", "k"), new ActorWorkload.Record(new ActorWorkload.Fixed(1), "b"))),
                 new ActorWorkload.SeedRecord("t", 1, "seed", 5000),

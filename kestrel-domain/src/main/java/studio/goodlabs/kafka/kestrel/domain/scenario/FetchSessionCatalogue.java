@@ -35,7 +35,7 @@ final class FetchSessionCatalogue {
         actions.add(new Open("writer"));
         for(var value:first) actions.add(new Produce("writer",List.of(new ActorWorkload.Record(new Fixed(0),value))));
         actions.add(new Open("reader"));
-        actions.add(new PollRecords("reader",first.size(),45000));answers.delivered(ActionRef.legacy(actions.size()),records(first,0));
+        actions.add(new PollRecords("reader",first.size(),45000));answers.delivered(ActionRef.generated(actions.size()),records(first,0));
         actions.add(new Checkpoint("established"));
         steps.add(new Step.AwaitWorkloadCheckpoint("established",Step.CheckpointMode.LIVE_CONTROL_LANE));
         steps.add(new Step.AwaitIncrementalFetch(0,Duration.ofSeconds(45)));
@@ -50,8 +50,8 @@ final class FetchSessionCatalogue {
             steps.add(new Step.AwaitWorkloadCheckpoint("produced",Step.CheckpointMode.LIVE_CONTROL_LANE));
             steps.add(new Step.AwaitFaultApplied(rule,Duration.ofSeconds(30)));
             steps.add(new Step.ResumeWorkload("produced"));
-            actions.add(new PollNative("reader",PollMode.CONTAINS_VALUE,"after",true,60000));answers.pollContains(ActionRef.legacy(actions.size()),"after");
-        } else {actions.add(new PollRecords("reader",second.size(),45000));answers.delivered(ActionRef.legacy(actions.size()),records(second,first.size()));}
+            actions.add(new PollNative("reader",PollMode.CONTAINS_VALUE,"after",true,60000));answers.pollContains(ActionRef.generated(actions.size()),"after");
+        } else {actions.add(new PollRecords("reader",second.size(),45000));answers.delivered(ActionRef.generated(actions.size()),records(second,first.size()));}
         actions.add(new Close("reader"));actions.add(new Close("writer"));
         steps.add(new Step.AwaitWorkload());
         steps.add(new Step.Witness("durable",new StateRequest(new StateQuery.LogRead(p,16,ReadIsolation.READ_UNCOMMITTED),ConsistencyGuarantee.UNORDERED),Step.WitnessTiming.AFTER_WORKLOAD));
@@ -60,7 +60,7 @@ final class FetchSessionCatalogue {
         answers.oracle().ifPresent(assertions::add);
         var scenario=new Scenario(id,new ClusterSpecification(2,List.of(new TopicSpec(topic,1)),KafkaTarget.of(3,7)),Set.of(),steps,assertions,Duration.ofMinutes(5));
         String description=code==0?"One native subscriber establishes and reuses a Fetch session on the partition leader, consumes both ordered record batches, and agrees with the independent log.":"One native subscriber establishes an incremental Fetch session before arming a single pending-eligible top-level error "+code+". A correlated applied error and fresh session on the same leader precede the successful verdict; the same consumer receives the post-error record and the independent log is exact.";
-        return new Catalogue.Entry(id,"1",description,scenario,List.of(TOPIC),Map.of("topic",topic),topic,"",List.of(description),Optional.of(PlanBuilder.legacy(topic,List.of(Actor.idempotentProducer("writer"),Actor.subscribedConsumer("reader")),actions)));
+        return new Catalogue.Entry(id,"1",description,scenario,List.of(TOPIC),Map.of("topic",topic),topic,"",List.of(description),Optional.of(PlanBuilder.generated(topic,List.of(Actor.idempotentProducer("writer"),Actor.subscribedConsumer("reader")),actions)));
     }
     private static List<ActionAnswerOracle.DeliveredRecord> records(List<String> values,int start){return ActionAnswers.run(0,start,values);}
 }

@@ -36,11 +36,11 @@ class ActorWireAdmissionTest {
 
     private static Map<ActionId, Action> indexed() {
         var all = new java.util.LinkedHashMap<ActionId, Action>();
-        for (int i = 0; i < ACTIONS.size(); i++) all.put(ActionId.legacy(i + 1), ACTIONS.get(i));
+        for (int i = 0; i < ACTIONS.size(); i++) all.put(ActionId.generated(i + 1), ACTIONS.get(i));
         return all;
     }
     private static ActorWireReport.Response got(int ordinal, Kind kind, long offset, Integer... errors) {
-        return new ActorWireReport.Response(ActionId.legacy(ordinal), kind, List.of(errors), offset < 0 ? OptionalLong.empty() : OptionalLong.of(offset));
+        return new ActorWireReport.Response(ActionId.generated(ordinal), kind, List.of(errors), offset < 0 ? OptionalLong.empty() : OptionalLong.of(offset));
     }
     private static List<ActorWireReport.Response> valid() {
         return List.of(got(2, Kind.PRODUCE, -1, 10), got(3, Kind.LIST_OFFSET, 4, 0), got(4, Kind.ROUTING, -1, 0, 0), got(5, Kind.TRANSACTION, -1, 48),
@@ -57,11 +57,11 @@ class ActorWireAdmissionTest {
         throw new AssertionError("a misattributed or malformed wire receipt was admitted");
     }
 
-    private static ActionRef ref(int ordinal) { return ActionRef.legacy(ordinal); }
+    private static ActionRef ref(int ordinal) { return ActionRef.generated(ordinal); }
     private static List<PlannedAction> plan() { return plannedLegacy(ACTIONS); }
     private static List<PlannedAction> plannedLegacy(List<Action> actions) {
         var all = new ArrayList<PlannedAction>();
-        for (int i = 0; i < actions.size(); i++) all.add(new PlannedAction(ActionId.legacy(i + 1), actions.get(i)));
+        for (int i = 0; i < actions.size(); i++) all.add(new PlannedAction(ActionId.generated(i + 1), actions.get(i)));
         return all;
     }
     /** What an author states for every request of {@link #ACTIONS}: the request itself holds none of it (#525, S21). */
@@ -78,7 +78,7 @@ class ActorWireAdmissionTest {
         OperationJudgment.require(plan(), List.of(authored().oracle().orElseThrow()));
         var stated = authored().oracle().orElseThrow().responses();
         var byOrdinal = new java.util.HashMap<Integer, ActorWireOracle.Expected>();
-        stated.forEach(e -> byOrdinal.put(e.action().id().legacyOrdinal(), e));
+        stated.forEach(e -> byOrdinal.put(e.action().id().generatedOrdinal(), e));
         if (!byOrdinal.containsKey(8)) throw new AssertionError("a Fetch v16 answers in its own receipt, but its error is stated like any partition read's");
         if (byOrdinal.containsKey(1)) throw new AssertionError("an Open is no exact-wire request");
         if (!byOrdinal.get(6).offset().equals(OptionalLong.of(3))) throw new AssertionError("a fetched committed offset is part of the response");
@@ -86,7 +86,7 @@ class ActorWireAdmissionTest {
 
     @Test void aRequestWithNoStatedExpectationIsRefusedNotJudgedAsSuccess() {
         var all = new java.util.ArrayList<>(authored().oracle().orElseThrow().responses());
-        all.removeIf(e -> e.action().id().legacyOrdinal() == 2);
+        all.removeIf(e -> e.action().id().generatedOrdinal() == 2);
         refused(List.of(new ActorWireOracle(all)), "the Produce at 2 states no expectation, so the plan could pass without its response being judged");
         refused(List.of(), "a plan with exact-wire requests and no assertion was admitted");
     }
@@ -100,7 +100,7 @@ class ActorWireAdmissionTest {
         foreign.add(new ActorWireOracle.Expected(ref(1), Kind.PRODUCE, Match.EXACT, List.of(0), OptionalLong.empty()));
         refused(List.of(new ActorWireOracle(foreign)), "an expectation for an Open was admitted");
         var unstated = new java.util.ArrayList<>(all);
-        unstated.removeIf(e -> e.action().id().legacyOrdinal() == 8);
+        unstated.removeIf(e -> e.action().id().generatedOrdinal() == 8);
         refused(List.of(new ActorWireOracle(unstated)), "a Fetch v16 with no stated error was admitted");
     }
 

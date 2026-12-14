@@ -37,8 +37,8 @@ final class LogLifecycleCatalogue {
         }
         actions.add(new Checkpoint("seeded"));
         actions.add(new OpenDirectConsumer("reader",List.of(new DirectPartition(0,0)),ResetPolicy.EARLIEST,0));
-        actions.add(new PollRecords("reader",3,45000));answers.delivered(ActionRef.legacy(actions.size()),List.of(ActionAnswers.at(0,2,"2"),ActionAnswers.at(0,3,"2"),ActionAnswers.at(0,4,"3")));
-        actions.add(new NativeListOffset("reader",0,-1,15000));answers.listOffset(ActionRef.legacy(actions.size()),5);
+        actions.add(new PollRecords("reader",3,45000));answers.delivered(ActionRef.generated(actions.size()),List.of(ActionAnswers.at(0,2,"2"),ActionAnswers.at(0,3,"2"),ActionAnswers.at(0,4,"3")));
+        actions.add(new NativeListOffset("reader",0,-1,15000));answers.listOffset(ActionRef.generated(actions.size()),5);
         actions.add(new Close("reader"));actions.add(new Close("writer"));
         steps.add(new Step.StartWorkload());
         steps.add(new Step.AwaitWorkloadCheckpoint("seeded"));
@@ -55,7 +55,7 @@ final class LogLifecycleCatalogue {
         var judged=new ArrayList<>(assertions);answers.oracle().ifPresent(judged::add);
         var scenario=new Scenario(id,new ClusterSpecification(2,List.of(spec),KafkaTarget.of(3,7)),Set.of(),steps,judged,Duration.ofMinutes(3));
         String description="Five keyed records are independently witnessed before compaction. The same native reader observes exactly the surviving offsets 2,3,4 and latest offset 5, with no poll error. Independent high watermarks are unchanged.";
-        return new Catalogue.Entry(id,"1",description,scenario,List.of(TOPIC),Map.of("topic",topic),topic,"",List.of(description),Optional.of(PlanBuilder.legacy(topic,List.of(Actor.producer("writer",1),Actor.directConsumer("reader")),actions)));
+        return new Catalogue.Entry(id,"1",description,scenario,List.of(TOPIC),Map.of("topic",topic),topic,"",List.of(description),Optional.of(PlanBuilder.generated(topic,List.of(Actor.producer("writer",1),Actor.directConsumer("reader")),actions)));
     }
     private static Step.Witness offset(String name,TopicPartition p,Step.WitnessTiming timing) {
         return new Step.Witness(name,new StateRequest(new StateQuery.PartitionOffsets(Set.of(p)),ConsistencyGuarantee.AT_LEAST_FRONTIER),timing);

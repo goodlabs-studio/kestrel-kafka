@@ -45,7 +45,7 @@ class DefinitionDigestGoldenTest {
         return digests;
     }
 
-    /** Fixed legacy-shaped definitions that touch fields a catalogue entry may not: they are part of the baseline and never edited. */
+    /** Fixed definitions of generated ids that touch fields a catalogue entry may not: they are part of the baseline and never edited. */
     static Map<String, RemoteProto.ScenarioDefinition> handBuilt() {
         Map<String, RemoteProto.ScenarioDefinition> all = new LinkedHashMap<>();
         var empty = RemoteProto.ScenarioDefinition.newBuilder().setSchemaVersion(1).setName("golden-empty").setRevision("1")

@@ -91,6 +91,7 @@ func (c *ConsumerClient) Binding() *bs.Binding {
 	binding.Operations["wire_produce"] = c.wireProduce
 	binding.Operations["probe_api_versions"] = c.probeApiVersions
 	binding.Operations["wire_throttle_probe"] = c.wireThrottleProbe
+	binding.Operations["protocol_probe_pair"] = c.protocolProbePair
 	binding.Operations["wire_partition_read"] = c.wirePartitionRead
 	binding.Operations["create_topics"] = c.createTopics
 	binding.Operations["topic_admin"] = c.topicAdmin

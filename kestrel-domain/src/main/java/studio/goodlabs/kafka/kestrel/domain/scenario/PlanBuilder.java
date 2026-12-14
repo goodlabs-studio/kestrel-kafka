@@ -19,31 +19,25 @@ import java.util.Set;
  * <p>{@link #add} takes a name the author chooses and returns the {@link ActionRef} that later actions and oracles hold; inserting an
  * action anywhere then never re-points a reference, because a reference never says where the action is. {@link #scoped} gives a
  * reusable sequence its own namespace, so the same sequence can be added twice with different parameters without its ids colliding.
- * {@link #addLegacy} assigns the frozen {@code #<n>} id of the current position and exists for catalogue revisions whose digest
- * must not change; a plan is either named or legacy, never a hand-written mix (a mix arises only from freezing a legacy base and
- * inserting named actions, which the composition of {@link ScenarioExtension} does, not an author).
+ * {@link #addGenerated} generates the id {@code #<n>} of the current position, for a fixed sequence that nothing edits by position (the
+ * catalogue's recipes). Named and generated actions are alternatives of one plan and may be added in any order: a name never spells a
+ * generated id, so the two cannot collide.
  */
 public final class PlanBuilder {
     private final List<PlannedAction> planned = new ArrayList<>();
     private final Set<String> names = new HashSet<>();
-    private boolean named;
-    private boolean legacy;
 
     /** Adds a named action; the returned reference is what a later action or oracle holds. */
     public ActionRef add(String id, ActorWorkload.Action action) {
-        if (legacy) throw new IllegalStateException("a legacy plan cannot gain a named action; derive a new plan");
         var actionId = ActionId.named(id);
         if (!names.add(id)) throw new IllegalArgumentException("duplicate action id '" + id + "'");
         planned.add(new PlannedAction(actionId, Objects.requireNonNull(action, "action")));
-        named = true;
         return new ActionRef(actionId);
     }
 
-    /** Adds an action under the frozen legacy id of its position: only for catalogue revisions whose digest is fixed. */
-    public ActionRef addLegacy(ActorWorkload.Action action) {
-        if (named) throw new IllegalStateException("a named plan cannot gain a legacy action");
-        legacy = true;
-        var id = ActionId.legacy(planned.size() + 1);
+    /** Adds an action under the id generated for its position, {@code #<n>}; the returned reference is what a later action or oracle holds. */
+    public ActionRef addGenerated(ActorWorkload.Action action) {
+        var id = ActionId.generated(planned.size() + 1);
         planned.add(new PlannedAction(id, Objects.requireNonNull(action, "action")));
         return new ActionRef(id);
     }
@@ -67,14 +61,14 @@ public final class PlanBuilder {
         return new ActorWorkload(topic, actors, List.copyOf(planned), interventionCheckpoints, initiallyAbsentPartitions);
     }
 
-    /** A catalogue revision's plan: every action under its frozen {@code #<n>} id, in order. */
-    public static ActorWorkload legacy(String topic, List<ActorWorkload.Actor> actors, List<ActorWorkload.Action> actions) { return legacy(topic, actors, actions, List.of(), 0); }
+    /** A fixed sequence's plan: every action under the id generated for its position, {@code #<n>}, in order. */
+    public static ActorWorkload generated(String topic, List<ActorWorkload.Actor> actors, List<ActorWorkload.Action> actions) { return generated(topic, actors, actions, List.of(), 0); }
 
-    public static ActorWorkload legacy(String topic, List<ActorWorkload.Actor> actors, List<ActorWorkload.Action> actions, List<String> interventionCheckpoints) { return legacy(topic, actors, actions, interventionCheckpoints, 0); }
+    public static ActorWorkload generated(String topic, List<ActorWorkload.Actor> actors, List<ActorWorkload.Action> actions, List<String> interventionCheckpoints) { return generated(topic, actors, actions, interventionCheckpoints, 0); }
 
-    public static ActorWorkload legacy(String topic, List<ActorWorkload.Actor> actors, List<ActorWorkload.Action> actions, List<String> interventionCheckpoints, int initiallyAbsentPartitions) {
+    public static ActorWorkload generated(String topic, List<ActorWorkload.Actor> actors, List<ActorWorkload.Action> actions, List<String> interventionCheckpoints, int initiallyAbsentPartitions) {
         var plan = new PlanBuilder();
-        actions.forEach(plan::addLegacy);
+        actions.forEach(plan::addGenerated);
         return plan.build(topic, actors, interventionCheckpoints, initiallyAbsentPartitions);
     }
 

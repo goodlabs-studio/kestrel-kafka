@@ -62,7 +62,7 @@ class ElapsedIntervalsTest {
     }
 
     @Test void theFloorOfACompletionIsTheSumOfTheIntervalsOfThePlanWhichRunOneAfterAnother() {
-        var plan = PlanBuilder.legacy("t", List.of(ActorWorkload.Actor.producer("writer", 1)), List.of(
+        var plan = PlanBuilder.generated("t", List.of(ActorWorkload.Actor.producer("writer", 1)), List.of(
                 new ActorWorkload.Open("writer"), new ActorWorkload.WaitInterval(1500), new ActorWorkload.NoCommittedRecords(0, 500),
                 new ActorWorkload.QueueProduce("writer", List.of(new ActorWorkload.Record(new ActorWorkload.Fixed(0), "v"))),
                 new ActorWorkload.NoAcks("writer", 250), new ActorWorkload.AwaitAcks("writer", 1000), new ActorWorkload.Close("writer")), List.of());
@@ -71,16 +71,16 @@ class ElapsedIntervalsTest {
     }
 
     @Test void anIntervalThatEndedBeforeItsDeclaredTimeIsNotAReceiptAndTheReceiptKeepsBothTimes() {
-        var interval = new IntervalReport.Interval(ActionId.legacy(2), 5000, 5003);
+        var interval = new IntervalReport.Interval(ActionId.generated(2), 5000, 5003);
         assertEquals(5000, interval.requestedMillis());
         assertEquals(5003, interval.elapsedMillis());
-        assertThrows(IllegalArgumentException.class, () -> new IntervalReport.Interval(ActionId.legacy(2), 5000, 4999));
+        assertThrows(IllegalArgumentException.class, () -> new IntervalReport.Interval(ActionId.generated(2), 5000, 4999));
         assertThrows(IllegalArgumentException.class, () -> new IntervalReport(List.of()));
     }
 
     /** The consumer-supplied completion is the external lane's; it cannot carry the engine's measurement, so it cannot report that time passed. */
     @Test void aConsumerCannotSupplyTheEnginesMeasurementInACompletion() {
-        var plan = PlanBuilder.legacy("t", List.of(ActorWorkload.Actor.producer("writer", 1)), List.of(
+        var plan = PlanBuilder.generated("t", List.of(ActorWorkload.Actor.producer("writer", 1)), List.of(
                 new ActorWorkload.Open("writer"), new ActorWorkload.WaitInterval(60_000), new ActorWorkload.Close("writer")), List.of());
         var ids = plan.ids();
         var honest = new ActorReportContract.Completion(ids, List.of("writer"), List.of());

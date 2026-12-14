@@ -211,7 +211,6 @@ class ConsumerBindingWorkflowTest {
             Map.entry("client.sarama-broker-roll", "sarama:3.6-profile"),
             // the recipes this application does not perform, refused with the operation it lacks (the exact reason is the operation's: nothing here is worked around)
             Map.entry("authorization.scoped-topic-batch", "intervention checkpoints"),
-            Map.entry("protocol.unknown-tag-equivalence", "ProtocolProbePair"),
             Map.entry("metadata.topic-incarnation", "intervention checkpoints"),
             Map.entry("fetch.triggered-leader-move", "ungrouped subscription"),
             Map.entry("transaction.overlapping-init-fencing", "StartTransactionInit"),

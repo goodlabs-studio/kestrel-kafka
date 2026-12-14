@@ -95,12 +95,12 @@ class KafkaActorExecutorTest {
                 var expectedRecords = java.util.stream.IntStream.range(0, values.size())
                         .mapToObj(i -> new studio.goodlabs.kafka.kestrel.domain.scenario.Catalogue.ExpectedRecord(0, i, null, values.get(i))).toList();
                 actions.add(new studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload.Readback(r.isolation(), studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload.ReadExtent.of(expectedRecords)));
-                reads.readback(studio.goodlabs.kafka.kestrel.domain.identity.ActionRef.legacy(actions.size()), r.isolation(), expectedRecords);
+                reads.readback(studio.goodlabs.kafka.kestrel.domain.identity.ActionRef.generated(actions.size()), r.isolation(), expectedRecords);
             } else actions.add(action);
         }
         var expectedLog = java.util.stream.IntStream.range(0, values.size()).mapToObj(i -> new studio.goodlabs.kafka.kestrel.domain.state.StateValue.LogRecord(
                 i, null, values.get(i).getBytes(java.nio.charset.StandardCharsets.UTF_8))).toList();
-        var authoredPlan = studio.goodlabs.kafka.kestrel.domain.scenario.PlanBuilder.legacy(workload.topic(), workload.actors(), actions);
+        var authoredPlan = studio.goodlabs.kafka.kestrel.domain.scenario.PlanBuilder.generated(workload.topic(), workload.actors(), actions);
         var assertions = new java.util.ArrayList<studio.goodlabs.kafka.kestrel.domain.assertion.Assertion>();
         for (var assertion : base.scenario().assertions()) {
             // the reads the authored plan declares are its own, not those of the plan it was derived from

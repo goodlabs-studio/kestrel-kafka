@@ -25,11 +25,11 @@ import studio.goodlabs.kafka.kestrel.domain.state.ReadIsolation;
  * explained away by a later one.
  */
 class ActorReportAdmitTest {
-    private static final ActionId OPEN = ActionId.legacy(1), SEND = ActionId.legacy(2), ACKS = ActionId.legacy(3), READ = ActionId.legacy(4),
-            PRODUCE = ActionId.legacy(5), CLOSE = ActionId.legacy(6);
+    private static final ActionId OPEN = ActionId.generated(1), SEND = ActionId.generated(2), ACKS = ActionId.generated(3), READ = ActionId.generated(4),
+            PRODUCE = ActionId.generated(5), CLOSE = ActionId.generated(6);
 
     private static ActorWorkload plan() {
-        return PlanBuilder.legacy("t", List.of(ActorWorkload.Actor.idempotentProducer("w")), List.of(
+        return PlanBuilder.generated("t", List.of(ActorWorkload.Actor.idempotentProducer("w")), List.of(
                 new ActorWorkload.Open("w"),
                 new ActorWorkload.QueueProduce("w", List.of(new ActorWorkload.Record(new ActorWorkload.Fixed(0), "a"))),
                 new ActorWorkload.AwaitAcks("w", 5000),
@@ -92,8 +92,8 @@ class ActorReportAdmitTest {
     @Test void anExactMetadataAnswerIsAdmittedAsItIsReportedWhateverItShowsAndJudgedByTheDefinition() {
         var probe = ActorWorkload.Actor.wire("probe");
         var expected = new ActorWorkload.WireMetadata("probe","t",12,20000);
-        var plan = PlanBuilder.legacy("t", List.of(probe), List.of(new ActorWorkload.Open("probe"), expected, new ActorWorkload.Close("probe")));
-        var meta = ActionId.legacy(2);
+        var plan = PlanBuilder.generated("t", List.of(probe), List.of(new ActorWorkload.Open("probe"), expected, new ActorWorkload.Close("probe")));
+        var meta = ActionId.generated(2);
         assertTrue(ActorReportContract.admitsIncrementally(expected));
         java.util.function.Function<Integer, WorkloadObservations> answer = errorOfPartition -> new studio.goodlabs.kafka.kestrel.domain.assertion.ProtocolExchangeReport(List.of(
                 new studio.goodlabs.kafka.kestrel.domain.assertion.ProtocolExchangeReport.Metadata("probe", meta, "t", 0, List.of(
@@ -109,15 +109,15 @@ class ActorReportAdmitTest {
      * and whether that is the code the experiment requires is the definition's assertion, so a refusal is an honest observation and never an invalid report.
      */
     @Test void anExactWireResponseIsAdmittedAsItIsReportedWhateverItsErrorAndIsNeverSynthesised() {
-        var plan = PlanBuilder.legacy("t", List.of(ActorWorkload.Actor.wire("w")), List.of(new ActorWorkload.Open("w"), new ActorWorkload.WireConnect("w", 0, 1000),
+        var plan = PlanBuilder.generated("t", List.of(ActorWorkload.Actor.wire("w")), List.of(new ActorWorkload.Open("w"), new ActorWorkload.WireConnect("w", 0, 1000),
                 new ActorWorkload.WireProduce("w", 0, 7, "v", 1000), new ActorWorkload.Close("w")));
-        var produce = ActionId.legacy(3);
+        var produce = ActionId.generated(3);
         java.util.function.Function<Integer, WorkloadObservations> response = code -> new studio.goodlabs.kafka.kestrel.domain.assertion.ActorWireReport(List.of(
                 new studio.goodlabs.kafka.kestrel.domain.assertion.ActorWireReport.Response(produce, studio.goodlabs.kafka.kestrel.domain.assertion.ActorWireReport.Kind.PRODUCE, List.of(code), java.util.OptionalLong.empty())));
         assertDoesNotThrow(() -> ActorReportContract.admit(plan, produce, List.of(response.apply(0))));
         assertDoesNotThrow(() -> ActorReportContract.admit(plan, produce, List.of(response.apply(10))), "a refusal is observed, not malformed");
         assertThrows(IllegalArgumentException.class, () -> ActorReportContract.admit(plan, produce, List.of()), "a skipped exchange has no response");
-        assertThrows(IllegalArgumentException.class, () -> ActorReportContract.admit(plan, ActionId.legacy(2), List.of(response.apply(0))), "a response for an action that has none");
+        assertThrows(IllegalArgumentException.class, () -> ActorReportContract.admit(plan, ActionId.generated(2), List.of(response.apply(0))), "a response for an action that has none");
         assertThrows(IllegalArgumentException.class, () -> ActorReportContract.admit(plan, produce, List.of(new studio.goodlabs.kafka.kestrel.domain.assertion.ActorWireReport(List.of(
                 new studio.goodlabs.kafka.kestrel.domain.assertion.ActorWireReport.Response(produce, studio.goodlabs.kafka.kestrel.domain.assertion.ActorWireReport.Kind.GROUP, List.of(0), java.util.OptionalLong.empty()))))),
                 "a response of another kind");
@@ -125,11 +125,11 @@ class ActorReportAdmitTest {
 
     /** The multi-partition offset requests name partitions (and the offsets a commit asks for) and nothing else: the answer each must give is the definition's assertion (#525, S21). */
     @Test void aPartitionedOffsetReceiptIsAdmittedForExactlyTheRequestsPartitionsWhateverTheyAnswered() {
-        var plan = PlanBuilder.legacy("t", List.of(ActorWorkload.Actor.classicGroupWire("c", "g")), List.of(new ActorWorkload.Open("c"),
+        var plan = PlanBuilder.generated("t", List.of(ActorWorkload.Actor.classicGroupWire("c", "g")), List.of(new ActorWorkload.Open("c"),
                 new ActorWorkload.GroupExchange("c", ActorWorkload.GroupOperation.DISCOVER, java.util.OptionalLong.empty(), false, 1000, "w"),
                 new ActorWorkload.PartitionedOffsetCommit("c", List.of(new ActorWorkload.CommitOffset(0, 5), new ActorWorkload.CommitOffset(1, 6)), 1000), new ActorWorkload.Close("c")));
-        var commit = ActionId.legacy(3);
-        assertTrue(ActorReportContract.admitsIncrementally(plan.find(studio.goodlabs.kafka.kestrel.domain.identity.ActionRef.legacy(3)).orElseThrow()));
+        var commit = ActionId.generated(3);
+        assertTrue(ActorReportContract.admitsIncrementally(plan.find(studio.goodlabs.kafka.kestrel.domain.identity.ActionRef.generated(3)).orElseThrow()));
         java.util.function.Function<Integer, WorkloadObservations> receipt = secondError -> new studio.goodlabs.kafka.kestrel.domain.assertion.PartitionedOffsetReport(List.of(
                 new studio.goodlabs.kafka.kestrel.domain.assertion.PartitionedOffsetReport.Receipt("c", commit, List.of(
                         new studio.goodlabs.kafka.kestrel.domain.kafka.PartitionOffsetResult(0, 5, 0, false), new studio.goodlabs.kafka.kestrel.domain.kafka.PartitionOffsetResult(1, 6, secondError, false)))));
@@ -141,16 +141,16 @@ class ActorReportAdmitTest {
     }
 
     @Test void anUnknownActionIsRefused() {
-        assertThrows(IllegalArgumentException.class, () -> ActorReportContract.admit(plan(), ActionId.legacy(99), List.of()));
+        assertThrows(IllegalArgumentException.class, () -> ActorReportContract.admit(plan(), ActionId.generated(99), List.of()));
     }
     /**
      * The outcome of a native Produce attempt is admitted as it is reported (#525, S21): the receipt must answer its own attempt, name the topic and partition the
      * request addressed and never claim success from the client's own failure callback; whether the attempt had to succeed is the definition's statement.
      */
     @Test void aProduceAttemptsOutcomeIsAdmittedAsItIsReportedForItsOwnRequestWhateverBecameOfItAndRefusedWhenMalformedOrMissing() {
-        var plan = PlanBuilder.legacy("t", List.of(ActorWorkload.Actor.idempotentProducer("w")), List.of(new ActorWorkload.Open("w"),
+        var plan = PlanBuilder.generated("t", List.of(ActorWorkload.Actor.idempotentProducer("w")), List.of(new ActorWorkload.Open("w"),
                 new ActorWorkload.ProduceAttempt("w", new ActorWorkload.Record(new ActorWorkload.Fixed(0), "x"), 5000, 0), new ActorWorkload.Close("w")));
-        var attempt = ActionId.legacy(2);
+        var attempt = ActionId.generated(2);
         assertTrue(ActorReportContract.admitsIncrementally(new ActorWorkload.ProduceAttempt("w", new ActorWorkload.Record(new ActorWorkload.Fixed(0), "x"), 5000, 0)));
         java.util.function.BiFunction<String, Boolean, WorkloadObservations> outcome = (topic, succeeded) -> new studio.goodlabs.kafka.kestrel.domain.assertion.ProducerOutcomeReport(List.of(
                 new studio.goodlabs.kafka.kestrel.domain.assertion.ProducerOutcomeReport.Attempt("w", attempt, topic, 0, succeeded, succeeded ? "" : "boom", java.util.OptionalInt.empty(), false)));
@@ -158,14 +158,14 @@ class ActorReportAdmitTest {
         assertDoesNotThrow(() -> ActorReportContract.admit(plan, attempt, List.of(outcome.apply("t", false))), "a failed attempt is an honest observation");
         assertThrows(IllegalArgumentException.class, () -> ActorReportContract.admit(plan, attempt, List.of()), "an attempt that was never reported is a skipped one");
         assertThrows(IllegalArgumentException.class, () -> ActorReportContract.admit(plan, attempt, List.of(outcome.apply("another", true))), "an attempt at another topic than the request addressed");
-        assertThrows(IllegalArgumentException.class, () -> ActorReportContract.admit(plan, ActionId.legacy(1), List.of(outcome.apply("t", true))), "an outcome for an action that has none");
+        assertThrows(IllegalArgumentException.class, () -> ActorReportContract.admit(plan, ActionId.generated(1), List.of(outcome.apply("t", true))), "an outcome for an action that has none");
     }
     /** A poll window is admitted when it is joined: its receipt names its own start, which a prefix of the plan carries, and covers at least the interval it was started for (#525, S21). */
     @Test void aPollWindowIsAdmittedWhenItIsJoinedForItsOwnStartAndItsWholeIntervalAndRefusedOtherwise() {
-        var plan = PlanBuilder.legacy("t", List.of(ActorWorkload.Actor.subscribedConsumer("r")), List.of(new ActorWorkload.Open("r"), new ActorWorkload.StartPollWindow("r", 4000),
+        var plan = PlanBuilder.generated("t", List.of(ActorWorkload.Actor.subscribedConsumer("r")), List.of(new ActorWorkload.Open("r"), new ActorWorkload.StartPollWindow("r", 4000),
                 new ActorWorkload.JoinPollWindow("r"), new ActorWorkload.Close("r")));
-        var start = ActionId.legacy(2);
-        var join = ActionId.legacy(3);
+        var start = ActionId.generated(2);
+        var join = ActionId.generated(3);
         assertTrue(ActorReportContract.admitsIncrementally(new ActorWorkload.StartPollWindow("r", 4000)));
         assertTrue(ActorReportContract.admitsIncrementally(new ActorWorkload.JoinPollWindow("r")));
         java.util.function.BiFunction<ActionId, Long, WorkloadObservations> window = (from, elapsed) -> new studio.goodlabs.kafka.kestrel.domain.assertion.NativeConsumerReport(List.of(
@@ -174,13 +174,13 @@ class ActorReportAdmitTest {
         assertDoesNotThrow(() -> ActorReportContract.admit(plan, join, List.of(window.apply(start, 4000L))));
         assertThrows(IllegalArgumentException.class, () -> ActorReportContract.admit(plan, join, List.of()), "a window that was never joined");
         assertThrows(IllegalArgumentException.class, () -> ActorReportContract.admit(plan, join, List.of(window.apply(start, 3999L))), "a window shorter than the interval it was started for");
-        assertThrows(IllegalArgumentException.class, () -> ActorReportContract.admit(plan, join, List.of(window.apply(ActionId.legacy(1), 4000L))), "a window that names another action as its start");
+        assertThrows(IllegalArgumentException.class, () -> ActorReportContract.admit(plan, join, List.of(window.apply(ActionId.generated(1), 4000L))), "a window that names another action as its start");
     }
     /** A window compared with a named witness of the log reports the values it read for that witness; it is admitted when it is read for its whole interval, whatever it saw (#525, S21). */
     @Test void aWindowAgainstANamedLogWitnessIsAdmittedForItsOwnWitnessAndItsWholeIntervalWhateverItSawAndRefusedOtherwise() {
         var window = new ActorWorkload.ReadValuesWindow(0, ReadIsolation.READ_UNCOMMITTED, 4000, "durable");
-        var plan = PlanBuilder.legacy("t", List.of(ActorWorkload.Actor.producer("w", 1)), List.of(new ActorWorkload.Open("w"), window, new ActorWorkload.Close("w")));
-        var read = ActionId.legacy(2);
+        var plan = PlanBuilder.generated("t", List.of(ActorWorkload.Actor.producer("w", 1)), List.of(new ActorWorkload.Open("w"), window, new ActorWorkload.Close("w")));
+        var read = ActionId.generated(2);
         assertTrue(ActorReportContract.admitsIncrementally(window));
         java.util.function.BiFunction<String, Long, WorkloadObservations> report = (witness, elapsed) -> new studio.goodlabs.kafka.kestrel.domain.assertion.NamedLogReadReport(List.of(
                 new studio.goodlabs.kafka.kestrel.domain.assertion.NamedLogReadReport.Read(witness, new studio.goodlabs.kafka.kestrel.domain.kafka.TopicPartition("t", 0), ReadIsolation.READ_UNCOMMITTED, elapsed, List.of("a"))));
@@ -195,10 +195,10 @@ class ActorReportAdmitTest {
      * stands, and the receipt names no settling action because that is a fact of the plan and no observation.
      */
     @Test void theReceiptOfANativeResolutionIsReportedByItsSettlementAndNeverWhereTheResolutionStands() {
-        var plan = PlanBuilder.legacy("t", List.of(ActorWorkload.Actor.transactionalProducer("w", "tx")), List.of(new ActorWorkload.Open("w"), new ActorWorkload.BeginTransaction("w"),
-                new ActorWorkload.ResolveTransaction("w", java.util.Optional.empty(), 0, 0, 5000, false, 5000), new ActorWorkload.SettleTransaction("w", studio.goodlabs.kafka.kestrel.domain.identity.ActionRef.legacy(3)),
+        var plan = PlanBuilder.generated("t", List.of(ActorWorkload.Actor.transactionalProducer("w", "tx")), List.of(new ActorWorkload.Open("w"), new ActorWorkload.BeginTransaction("w"),
+                new ActorWorkload.ResolveTransaction("w", java.util.Optional.empty(), 0, 0, 5000, false, 5000), new ActorWorkload.SettleTransaction("w", studio.goodlabs.kafka.kestrel.domain.identity.ActionRef.generated(3)),
                 new ActorWorkload.Close("w")));
-        var begin = ActionId.legacy(2); var resolve = ActionId.legacy(3); var settle = ActionId.legacy(4);
+        var begin = ActionId.generated(2); var resolve = ActionId.generated(3); var settle = ActionId.generated(4);
         var began = new studio.goodlabs.kafka.kestrel.domain.assertion.ClientOperationReport(List.of(new studio.goodlabs.kafka.kestrel.domain.assertion.ClientOperationReport.Began(begin, "w", java.util.Optional.empty(), "")));
         var resolution = new studio.goodlabs.kafka.kestrel.domain.assertion.TransactionResolutionReport(List.of(new studio.goodlabs.kafka.kestrel.domain.assertion.TransactionResolutionReport.Resolution(
                 "w", resolve, false, "", true, true, "", false, "")), List.of());
@@ -213,8 +213,8 @@ class ActorReportAdmitTest {
     /** The receipt of an outstanding request is known only when its await joins it, so the await reports it and the start reports nothing. */
     @Test void theReceiptOfAnOutstandingRequestIsReportedByItsAwaitAndNeverByItsStart() {
         var startAction = new ActorWorkload.MemberRequest("c", ActorWorkload.MemberOperation.JOIN, "m", "", true, 5000);
-        var awaitAction = new ActorWorkload.AwaitMemberRequest("c", studio.goodlabs.kafka.kestrel.domain.identity.ActionRef.legacy(1));
-        var start = ActionId.legacy(1); var await = ActionId.legacy(2);
+        var awaitAction = new ActorWorkload.AwaitMemberRequest("c", studio.goodlabs.kafka.kestrel.domain.identity.ActionRef.generated(1));
+        var start = ActionId.generated(1); var await = ActionId.generated(2);
         var started = new java.util.LinkedHashMap<ActionId, ActorWorkload.Action>(); started.put(start, startAction);
         var awaited = new java.util.LinkedHashMap<>(started); awaited.put(await, awaitAction);
         var member = new studio.goodlabs.kafka.kestrel.domain.assertion.OutstandingRequestReport.Member("c", start, "m", java.util.OptionalInt.empty(), 0, "m", java.util.OptionalInt.of(1));
