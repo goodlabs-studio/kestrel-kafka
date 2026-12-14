@@ -221,14 +221,15 @@ public final class KafkaActorSession implements OperationBinding.Session {
     }
 
     /** One record queued by a {@code QueueProduce}, with the topic its action addressed. */
-    private record Queued(String topic, ActorWorkload.Record record) {}
+    private record Queued(int index, String topic, ActorWorkload.Record record) {}
 
-    /** Actual callback order, not submission-order future iteration. */
+    /**
+     * Each callback is correlated with the record it answers by that record's submission index, so the receipt is in the order the records were queued whatever order
+     * Kafka completes them in across partitions and topics; the order callbacks actually arrived in is kept by the settlement as evidence.
+     */
     private final class Writer {
         final KafkaProducer<byte[],byte[]> producer;
-        final List<ClientOperationReport.Ack> callbacks = new ArrayList<>();
-        final List<Queued> submitted = new ArrayList<>();
-        int pending;
+        final QueueSettlement settlement = new QueueSettlement();
         /** Transactional identity is established by the first BeginTransaction: InitProducerId is that client's own exchange. */
         final boolean transactional;
         boolean identified;
@@ -248,11 +249,7 @@ public final class KafkaActorSession implements OperationBinding.Session {
         /** The one budget of the initialization and of sending the work queued beside it, counted from when it began. */
         Deadline initBudget;
         void queue(String topic, ActorWorkload.Record record) {
-            var queued = new Queued(topic, record);
-            synchronized (this) {
-                pending++;
-                submitted.add(queued);
-            }
+            var queued = new Queued(settlement.submit(topic, fixed(record), record.value()), topic, record);
             if (!deferral.offer(queued)) dispatch(queued);
         }
         void dispatch(Queued queued) {
@@ -262,7 +259,7 @@ public final class KafkaActorSession implements OperationBinding.Session {
                 synchronized (this) {
                     // Failed callbacks are retained as failures; a successful callback must refer to the submitted entity.
                     boolean valid = metadata != null && topic.equals(metadata.topic()) && fixed(record) == metadata.partition();
-                    callbacks.add(new ClientOperationReport.Ack(topic, valid ? metadata.partition() : fixed(record),
+                    settlement.complete(queued.index(), new ClientOperationReport.Ack(topic, fixed(record),
                             valid ? metadata.offset() : -1, record.key(), record.value(), error != null ? error.getClass().getName()
                                     : valid ? "" : "callback entity differs"));
                     notifyAll();
@@ -276,42 +273,37 @@ public final class KafkaActorSession implements OperationBinding.Session {
          */
         synchronized void refuse(Queued queued, String error) {
             var record = queued.record();
-            callbacks.add(new ClientOperationReport.Ack(queued.topic(), fixed(record), -1, record.key(), record.value(), error));
+            settlement.complete(queued.index(), new ClientOperationReport.Ack(queued.topic(), fixed(record), -1, record.key(), record.value(), error));
             notifyAll();
         }
-        synchronized int submittedCount() { return submitted.size(); }
-        /** Waits for the callbacks of the records that were dispatched, so that a refusal recorded after them keeps the order the queue was submitted in. */
+        synchronized int submittedCount() { return settlement.size(); }
+        /** Waits for the callbacks of the records that were dispatched; a refusal of an unsent record is recorded at that record's own index, so the order is never an arrival order. */
         synchronized void awaitCallbacks(int count, int millis) throws Exception {
             var deadline = new Deadline(millis);
-            while (callbacks.size() < count) TimeUnit.NANOSECONDS.timedWait(this, deadline.remaining().toNanos());
+            while (settlement.completed() < count) TimeUnit.NANOSECONDS.timedWait(this, deadline.remaining().toNanos());
         }
         synchronized List<ClientOperationReport.Ack> await(int millis) throws Exception {
-            require(pending > 0, "no queued operations");
+            require(settlement.size() > 0, "no queued operations");
             var deadline = new Deadline(millis);
-            while (callbacks.size() < pending) TimeUnit.NANOSECONDS.timedWait(this, deadline.remaining().toNanos());
+            while (!settlement.isSettled()) TimeUnit.NANOSECONDS.timedWait(this, deadline.remaining().toNanos());
             interrupted();
-            require(callbacks.size() == pending, "queued callbacks differ");
-            for (int i=0;i<submitted.size();i++) {
-                var expected=submitted.get(i);var actual=callbacks.get(i);
-                require(actual.topic().equals(expected.topic())&&actual.partition()==fixed(expected.record())&&actual.value().equals(expected.record().value()),"callback order or entity differs");
-            }
-            var result = List.copyOf(callbacks);
-            callbacks.clear(); submitted.clear(); pending = 0;
+            var result = settlement.settle();
+            settlement.clear();
             return result;
         }
         synchronized ControlLaneReport.Quiet quiet(ActionId ordinal, String actor, int millis) throws InterruptedException {
-            require(pending > 0, "quiet interval requires queued operations");
+            require(settlement.size() > 0, "quiet interval requires queued operations");
             long start = System.nanoTime(), budget = TimeUnit.MILLISECONDS.toNanos(millis);
             while (true) {
                 interrupted();
                 long remaining = budget - (System.nanoTime() - start);
                 // a send that completes during the interval is what the receipt reports (whether the experiment allowed it is the definition's judgment); the interval then ends
-                if (!callbacks.isEmpty()) return new ControlLaneReport.Quiet(ordinal, actor, Math.max(budget - remaining, 0), callbacks.size());
-                if (remaining <= 0) return new ControlLaneReport.Quiet(ordinal, actor, System.nanoTime()-start, callbacks.size());
+                if (settlement.completed() > 0) return new ControlLaneReport.Quiet(ordinal, actor, Math.max(budget - remaining, 0), settlement.completed());
+                if (remaining <= 0) return new ControlLaneReport.Quiet(ordinal, actor, System.nanoTime()-start, settlement.completed());
                 TimeUnit.NANOSECONDS.timedWait(this, remaining);
             }
         }
-        synchronized boolean drained() { return pending == 0 && callbacks.isEmpty(); }
+        synchronized boolean drained() { return settlement.size() == 0; }
     }
 
     private Map<String,Object> common(String id) {
@@ -1241,7 +1233,7 @@ public final class KafkaActorSession implements OperationBinding.Session {
     /** The producer's first exchange for this topic: partitionsFor on a client that has never fetched it sends Metadata. */
     private void metadata(Metadata a) {
         var w = writer(a.actor());
-        require(!w.identified && !w.inTransaction && w.pending == 0 && !w.used, "Metadata is only the first exchange of a fresh producer");
+        require(!w.identified && !w.inTransaction && w.settlement.size() == 0 && !w.used, "Metadata is only the first exchange of a fresh producer");
         var partitions = w.producer.partitionsFor(plan.topic());
         require(partitions != null && !partitions.isEmpty(), "Metadata returned no partitions for " + plan.topic());
         w.used = true;
@@ -1293,7 +1285,7 @@ public final class KafkaActorSession implements OperationBinding.Session {
     }
     private void begin(ActionId ordinal, BeginTransaction a) {
         var w = writer(a.actor());
-        require(w.transactional && !w.inTransaction && w.pending == 0, "BeginTransaction needs an idle transactional producer");
+        require(w.transactional && !w.inTransaction && w.settlement.size() == 0, "BeginTransaction needs an idle transactional producer");
         if (!w.identified && deferredBegins.contains(ordinal)) { startIdentity(ordinal, a.actor(), w); return; }
         try {
             if (!w.identified) { w.producer.initTransactions(); w.identified = true; }
