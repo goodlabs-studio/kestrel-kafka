@@ -43,6 +43,22 @@ class BatchOffsetFetchOracleTest {
         assertThrows(IllegalArgumentException.class,()->new GroupOffsetResult("a",14,OptionalLong.of(10)));
         assertThrows(IllegalArgumentException.class,()->new BatchOffsetFetch("reader",0,List.of(MIXED.get(0).group(),MIXED.get(0).group()),20000));
     }
+    @Test void aCleanAnswerWithNoCommitIsAnUncommittedGroupDistinctFromARefusalAndFromACommit(){
+        var none=new GroupOffsetResult("a",0,OptionalLong.empty());
+        assertTrue(none.uncommitted());
+        assertFalse(new GroupOffsetResult("a",0,OptionalLong.of(0)).uncommitted());
+        assertFalse(new GroupOffsetResult("a",14,OptionalLong.empty()).uncommitted());
+        assertNotEquals(none,new GroupOffsetResult("a",14,OptionalLong.empty()));
+        assertNotEquals(none,new GroupOffsetResult("a",0,OptionalLong.of(0)));
+        assertThrows(IllegalArgumentException.class,()->new GroupOffsetResult("a",0,OptionalLong.of(-1)));
+        assertThrows(IllegalArgumentException.class,()->new GroupOffsetResult("a",14,OptionalLong.of(3)));
+        // the oracle judges the declaration against the response: an uncommitted group is a clean group and partition answer
+        var oracle=new BatchOffsetFetchOracle("reader",ActionRef.generated(1),P,0,"before","after",List.of(none),Optional.empty(),Optional.empty());
+        var r=request(1,List.of("a"),"conn");
+        var clean=response(2,1,List.of(group("a",0),part("a",0)));
+        assertTrue(oracle.evaluate(evidence(List.of(r,clean),List.of(none))).passed());
+        assertFalse(oracle.evaluate(evidence(List.of(r,clean),List.of(new GroupOffsetResult("a",0,OptionalLong.of(0))))).passed(), "a receipt with an offset does not satisfy a declared uncommitted group");
+    }
     private static ScenarioEvent.RequestObserved request(long n,List<String> groups,String conn){return new ScenarioEvent.RequestObserved(new EventId("e"+n),n,Instant.EPOCH,new RequestId("r"+n),KafkaApiKey.of(9),(short)8,0,List.of(),false,Optional.empty(),Optional.empty(),Optional.empty(),OptionalInt.empty(),false,Optional.of(new ConnectionId(conn)),OptionalInt.empty(),RequestDetails.ofGroups(new RequestGroups(groups,false)),Optional.empty());}
     private static ScenarioEvent.ResponseWritten response(long n,long r,List<ResponseErrors.EntityError> codes){return new ScenarioEvent.ResponseWritten(new EventId("e"+n),n,Instant.EPOCH,new RequestId("r"+r),Optional.empty(),Optional.of(new ResponseErrors(Optional.empty(),codes,false)),OptionalInt.empty(),Optional.empty(),Optional.of(new EventId("e"+r)));}
     private static ScenarioEvent.FaultApplied applied(RuleId rule,RequestPhase phase,long r){return new ScenarioEvent.FaultApplied(new EventId("e2"),2,Instant.EPOCH,rule,new RequestId("r"+r),phase,"return-partition-error",Optional.of(new EventId("e1")));}
