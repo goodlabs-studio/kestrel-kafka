@@ -116,6 +116,8 @@ class OperationBindingTest {
         boolean skipSends;
         /** Reports every send as failed with the error the product saw: an honest observation the definition judges. */
         boolean failSends;
+        /** Replaces the send it was admitted for with a different observation of it at a later invocation. */
+        boolean rewritesAdmittedSend;
 
         @Override public ClientProfile clientProfile() { return ExternalRunCases.CLIENT; }
         @Override public Capabilities capabilities() { return capabilities; }
@@ -131,6 +133,12 @@ class OperationBindingTest {
                     handed.add(inputs);
                     entered.countDown();
                     if (inputs instanceof ActorWorkload.Readback) readId = id;
+                    // the defect: at a later invocation the binding replaces the send it was already admitted for with another observation of the same send
+                    if (rewritesAdmittedSend && inputs instanceof ActorWorkload.Readback && !sent.isEmpty()) {
+                        var earlier = (studio.goodlabs.kafka.kestrel.domain.assertion.ClientOperationReport.Produced) sent.remove(0);
+                        sent.add(new studio.goodlabs.kafka.kestrel.domain.assertion.ClientOperationReport.Produced(earlier.action(), earlier.actor(),
+                                earlier.acks().stream().map(a -> new studio.goodlabs.kafka.kestrel.domain.assertion.ClientOperationReport.Ack(a.topic(), a.partition(), a.offset() + 1, a.key(), a.value(), a.error())).toList()));
+                    }
                     if (operation == Behaviour.THROW && inputs instanceof ActorWorkload.Produce) throw new IllegalStateException("the product failed to send");
                     if (operation == Behaviour.HANG && inputs instanceof ActorWorkload.Produce) new CountDownLatch(1).await();
                     // The receipt of a send: what the product saw, record by record. A claim; the log is the evidence.
@@ -387,6 +395,17 @@ class OperationBindingTest {
             assertInstanceOf(ScenarioOutcome.InfrastructureError.class, outcome);
             assertEquals(0, binding.opened.get(), "a binding is never invoked with an unsatisfied connection requirement");
             assertTrue(binding.calls.isEmpty());
+        });
+    }
+
+    @Test void aCumulativeSnapshotCannotRetrospectivelyReplaceAnObservationTheEngineAlreadyAdmitted() throws Exception {
+        withKestrel((kestrel, backend, target) -> {
+            var honest = new Script();
+            assertInstanceOf(ScenarioOutcome.Passed.class, run(kestrel, target, definition(), honest));
+            var rewriting = new Script();
+            rewriting.rewritesAdmittedSend = true;
+            var outcome = assertInstanceOf(ScenarioOutcome.Invalid.class, run(kestrel, target, definition(), rewriting));
+            assertTrue(outcome.detail().contains("replaced a claim"), outcome.detail());
         });
     }
 

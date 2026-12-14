@@ -241,6 +241,7 @@ public final class ManagedActorExecution {
                 long started = System.nanoTime();
                 final ActorReportContract.Completion completion;
                 var done = new ArrayList<ActionId>();
+                var admittedClaims = new AdmittedClaims();
                 var time = checkpoints.time();
                 var intervals = new ArrayList<IntervalReport.Interval>();
                 try (var session = binding.open(plan, endpoints, context)) {
@@ -264,7 +265,12 @@ public final class ManagedActorExecution {
                             session.execute(planned.id(), action);
                             // The receipt of the invocation is admitted as the invocation returns, as the host admits a remote binding's receipt as it arrives: a claim that is
                             // malformed, misattributed or missing for an action that must report one ends the run here and not at the end of the plan.
-                            if (hosting.consumerOwned()) admittedInvocation(plan, planned.id(), session.reports());
+                            if (hosting.consumerOwned()) {
+                                var snapshot = session.reports();
+                                admittedInvocation(plan, planned.id(), snapshot);
+                                try { admittedClaims.admit(snapshot); }
+                                catch (IllegalArgumentException replaced) { throw new WorkloadDriver.Rejected(replaced.getMessage(), replaced); }
+                            }
                             // An observation interval is performed by the binding and measured by the engine around the call: a binding that
                             // returns early cannot make the time pass by reporting that it did.
                             var requested = ElapsedIntervals.requestedMillis(action);
