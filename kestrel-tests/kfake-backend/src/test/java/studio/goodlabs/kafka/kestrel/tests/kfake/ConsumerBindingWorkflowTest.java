@@ -54,7 +54,7 @@ class ConsumerBindingWorkflowTest {
     static final Catalogue.Reference EXPAND_TOPIC = new Catalogue.Reference("admin.expand-alter-topic", "2");
     static final Catalogue.Reference NOT_CONTROLLER = new Catalogue.Reference("admin.not-controller-recovery", "3");
     /** Two members of one consumer group: the cooperative rebalance that revokes one partition of one member, and the explicit leave that hands every partition to the one that stays. */
-    static final Catalogue.Reference COOPERATIVE_CHURN = new Catalogue.Reference("consumer.cooperative-member-churn", "3");
+    static final Catalogue.Reference COOPERATIVE_CHURN = new Catalogue.Reference("consumer.cooperative-member-churn", "4");
     static final Catalogue.Reference MEMBER_LEAVE = new Catalogue.Reference("consumer.explicit-member-leave", "3");
     /** A classic transactional writer that speaks the transaction protocol itself: the commit and the abort on one identity, the refusals the broker gives a stale or a competing writer, and the recovery. */
     static final Catalogue.Reference TXN_CONTINUITY = new Catalogue.Reference("transaction.wire-commit-abort-continuity", "5");

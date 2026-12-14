@@ -13,6 +13,7 @@ import java.util.Optional;
 import studio.goodlabs.kafka.kestrel.domain.assertion.ClientOperationOracle;
 import studio.goodlabs.kafka.kestrel.domain.assertion.ActorReadOracle;
 import studio.goodlabs.kafka.kestrel.domain.assertion.Assertion;
+import studio.goodlabs.kafka.kestrel.domain.cluster.ClusterSpecification;
 import studio.goodlabs.kafka.kestrel.domain.identity.ActionId;
 import studio.goodlabs.kafka.kestrel.domain.identity.ActionRef;
 import studio.goodlabs.kafka.kestrel.domain.outcome.ScenarioOutcome;
@@ -72,8 +73,25 @@ public final class ScenarioComposition {
             }
             for (var step : checkpoint.beforeResume()) requireNeutral(step, checkpoint.name(), base.slots());
         }
-        var actions = extension.actions().isEmpty() ? plan : Optional.of(insertActions(base, extension.actions(), true));
-        return compose(base, extension.name(), extension.checkpoints(), actions, List.of(), extension.assertions(), base.slots(), lineage, true);
+        var actions = extension.insertions().isEmpty() ? plan : Optional.of(insertActions(base, resolve(base, extension.insertions()), true));
+        return compose(base, extension.name(), extension.checkpoints(), actions, List.of(), extension.assertions(), base.slots(), lineage, true, base.scenario().cluster());
+    }
+
+    /** Each insertion names a slot of the base; the slot's anchor is the only place the recipe's internal identities are read, never an author's concern. */
+    private static List<ScenarioExtension.ActionInsertion> resolve(PortableScenario base, List<ScenarioExtension.SlotInsertion> insertions) {
+        var resolved = new ArrayList<ScenarioExtension.ActionInsertion>();
+        var used = new HashSet<String>();
+        for (var insertion : insertions) {
+            if (!used.add(insertion.slot()))
+                throw new IllegalArgumentException("slot '" + insertion.slot() + "' is inserted at twice, so the order of the insertions is ambiguous; state one insertion with all of its actions");
+            var slot = base.slots().stream().filter(s -> s.id().equals(insertion.slot())).findFirst().orElseThrow(() -> new IllegalArgumentException(
+                    notNeutral("slot '" + insertion.slot() + "'", "the definition declares no such insertion slot; it declares "
+                            + (base.slots().isEmpty() ? "none" : base.slots().stream().map(InsertionSlot::id).sorted().toList()))));
+            if (!(slot.anchor() instanceof InsertionSlot.ActionAnchor at))
+                throw new IllegalArgumentException("slot '" + slot.id() + "' is a pause of the definition: insert steps at its checkpoint, not actions");
+            resolved.add(new ScenarioExtension.ActionInsertion(at.action(), at.position(), insertion.actions()));
+        }
+        return resolved;
     }
 
     private static void requireNeutral(Step step, String checkpoint, List<InsertionSlot> slots) {
@@ -113,7 +131,22 @@ public final class ScenarioComposition {
             throw new IllegalArgumentException("a derived definition states its own obligations: restate base assertions or add some");
         // The base's slots are a contract about the base: they are not inherited. The derivation declares its own.
         return compose(base, derivation.name(), derivation.checkpoints(), edited, restated, derivation.assertions(), derivation.slots(),
-                Lineage.derivedFrom(baseDigest), false);
+                Lineage.derivedFrom(baseDigest), false, withTopics(base, derivation));
+    }
+
+    /** The base's cluster with the topics the derivation declares added: a new topic only, never a change to one the base holds. */
+    private static ClusterSpecification withTopics(PortableScenario base, Derivation derivation) {
+        var cluster = base.scenario().cluster();
+        if (derivation.topics().isEmpty()) return cluster;
+        var names = new HashSet<String>();
+        cluster.topics().forEach(t -> names.add(t.name()));
+        var topics = new ArrayList<>(cluster.topics());
+        for (var topic : derivation.topics()) {
+            if (!names.add(topic.name())) throw new IllegalArgumentException("derived topic '" + topic.name()
+                    + "' is already a topic of the cluster or is declared twice: a derivation adds topics and never redefines one");
+            topics.add(topic);
+        }
+        return new ClusterSpecification(cluster.brokers(), topics, cluster.target(), cluster.endpoints(), cluster.autoCreation(), cluster.security());
     }
 
     // ---- shared ------------------------------------------------------------------------------------------------------------------
@@ -124,7 +157,7 @@ public final class ScenarioComposition {
      */
     private static PortableScenario compose(PortableScenario base, String name, List<ScenarioExtension.Checkpoint> checkpoints,
             Optional<ActorWorkload> plan, List<Assertion> carried, List<Assertion> appended, List<InsertionSlot> slots, Lineage lineage,
-            boolean additive) {
+            boolean additive, ClusterSpecification cluster) {
         var scenario = base.scenario();
         var seen = new HashSet<String>();
         for (var checkpoint : checkpoints) {
@@ -175,10 +208,10 @@ public final class ScenarioComposition {
                 variants.add(new ScenarioVariant(variant.name(), variant.applicability(),
                         insertSteps(variant.steps(), checkpoints, "variant '" + variant.name() + "'"), variant.premises()));
             }
-            composed = new Scenario(name, scenario.cluster(), scenario.requirements(), scenario.steps(), assertions, scenario.deadline(),
+            composed = new Scenario(name, cluster, scenario.requirements(), scenario.steps(), assertions, scenario.deadline(),
                     scenario.compatibility(), variants);
         } else {
-            composed = new Scenario(name, scenario.cluster(), scenario.requirements(), insertSteps(scenario.steps(), checkpoints, "the definition"),
+            composed = new Scenario(name, cluster, scenario.requirements(), insertSteps(scenario.steps(), checkpoints, "the definition"),
                     assertions, scenario.deadline(), scenario.compatibility(), List.of());
         }
         final PortableScenario output;

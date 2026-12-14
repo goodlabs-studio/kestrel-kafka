@@ -55,6 +55,7 @@ final class RemoteCatalogue {
         var b = CatalogueDescriptor.newBuilder().setId(d.reference().id()).setRevision(d.reference().revision())
                 .setDescription(d.description()).setWorkloadForm(CatalogueWorkloadForm.valueOf("CATALOGUE_WORKLOAD_FORM_" + d.workloadForm().name()));
         d.parameters().forEach(p -> b.addParameters(DefinitionEncoder.parameter(p)));
+        d.slots().forEach(s -> b.addSlots(CatalogueSlotDescriptor.newBuilder().setId(s.id()).setFixture(s.fixture())));
         return b.build();
     }
 

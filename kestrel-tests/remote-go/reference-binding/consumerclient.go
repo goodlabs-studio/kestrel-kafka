@@ -23,6 +23,9 @@ import (
 	"github.com/goodlabs-studio/kestrel-kafka/kestrel-tests/remote-go/remotev1"
 )
 
+// memberJoinTimeout bounds the wait for a member to join its group: it bounds a run, it is never what orders the members.
+const memberJoinTimeout = 45 * time.Second
+
 // ConsumerDefect is what a faulty consumer does. ConsumerHonest is the consumer that reports what it received.
 type ConsumerDefect int
 
@@ -177,6 +180,16 @@ func (c *ConsumerClient) open(ctx context.Context, call *bs.Call) (*remotev1.Act
 		c.mu.Lock()
 		c.members[actor] = member
 		c.mu.Unlock()
+		// A member is open once it has joined its group. Members opened one after another therefore join in that order, and which of them holds which partition
+		// is then the group's decision about that order and not a race between the clients' own start-up: sticky assignment keeps what the member that joined
+		// first already holds, so the partition a later member receives depends on who was first.
+		joined, err := member.await(ctx, func() bool { return member.joined }, memberJoinTimeout)
+		if err != nil {
+			return nil, err
+		}
+		if !joined {
+			return nil, fmt.Errorf("member %s did not join group %s within %s", actor, call.Opened.Group(actor), memberJoinTimeout)
+		}
 		return nil, nil
 	case remotev1.WorkloadActorRole_WORKLOAD_ACTOR_ROLE_GROUP_TRANSACTION:
 		g, err := newGroupTxn(call, actor)

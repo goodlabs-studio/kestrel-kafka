@@ -137,7 +137,7 @@ class ManagedHostWorkflowTest {
             assertThat(providers.getExecutors(0).getReference()).isEqualTo(reference());
             assertThat(providers.getExecutors(0).getClientProfile().getLibrary()).startsWith("apache-kafka-java/");
 
-            var definition = definition(wire, LOST_RESPONSE, "4");
+            var definition = definition(wire, LOST_RESPONSE, "5");
             var ready = wire.scenarios().preflightRun(RemoteProto.PreflightRunRequest.newBuilder().setDefinition(definition).addRequiredFeatures("scenario.workload-contract.v1")
                     .setTarget(target()).setManagedExecutor(reference()).addAllRequiredFeatures(wire.features()).build());
             // At target depth the host asked the real kfake backend its static question: established, never qualification.
@@ -175,7 +175,7 @@ class ManagedHostWorkflowTest {
 
     @Test void theSameKeyWithAnotherModeOrProviderConflictsAndAnUnknownProviderCreatesNothing() throws Exception {
         withHost(List.of(new KafkaActorExecutorProvider()), wire -> {
-            var definition = definition(wire, LOST_RESPONSE, "4");
+            var definition = definition(wire, LOST_RESPONSE, "5");
             var managed = RemoteProto.CreateManagedRunRequest.newBuilder().setIdempotencyKey("conflict-1").setDefinition(definition).addRequiredFeatures("scenario.workload-contract.v1")
                     .setTarget(target()).setExecutor(reference()).addAllRequiredFeatures(wire.features()).build();
             var created = wire.scenarios().createManagedRun(managed);
@@ -255,7 +255,7 @@ class ManagedHostWorkflowTest {
     @Test void cancellingAManagedRunStopsItsProviderCleansUpAndRetainsNoCompletion() throws Exception {
         var blocking = new BlockingProvider();
         withHost(List.of(blocking), wire -> {
-            var definition = definition(wire, LOST_RESPONSE, "4");
+            var definition = definition(wire, LOST_RESPONSE, "5");
             var ref = RemoteProto.ManagedExecutorReference.newBuilder().setId("blocking-test").setRevision("1").build();
             var created = wire.scenarios().createManagedRun(RemoteProto.CreateManagedRunRequest.newBuilder().setIdempotencyKey("cancel-1")
                     .setDefinition(definition).addRequiredFeatures("scenario.workload-contract.v1").setTarget(target()).setExecutor(ref).addAllRequiredFeatures(wire.features()).build());

@@ -75,19 +75,83 @@ class ComposeScenarioTest {
 
     /** The catalogue's lost-response experiment as the host instantiates it: its definition carries the revision and arguments. */
     private RemoteProto.ScenarioDefinition baseWire() {
-        return RemoteCatalogue.instantiate(core, "produce.before-apply-disconnect-idempotent", "4", Map.of("topic", "orders"), core.features()).getDefinition();
+        return RemoteCatalogue.instantiate(core, "produce.before-apply-disconnect-idempotent", "5", Map.of("topic", "orders"), core.features()).getDefinition();
     }
 
+    /** The registered recipe with the slots its revision declares removed, so the cases below declare exactly the slots they exercise. */
     private static PortableScenario catalogue() {
-        return Catalogue.instantiate("produce.before-apply-disconnect-idempotent", "4", Map.of("topic", "orders")).definition();
+        var registered = Catalogue.instantiate("produce.before-apply-disconnect-idempotent", "5", Map.of("topic", "orders")).definition();
+        return new PortableScenario(registered.scenario(), registered.workload(), List.of(), Optional.empty());
+    }
+
+    // ---- named catalogue extension points, and a derivation's extra topics: Java and remote are one transformation ----------------------------
+
+    @Test void theCatalogueRevisionDeclaresNamedSlotsInItsDescriptorAndItsInstantiatedDefinitionAndAnExtensionAtOneComposesIdenticallyInJavaAndRemote() {
+        var descriptor = RemoteCatalogue.describeDescriptor("produce.before-apply-disconnect-idempotent", "5");
+        assertThat(descriptor.getSlotsList()).extracting(RemoteProto.CatalogueSlotDescriptor::getId).containsExactly("after-retry", "before-close");
+        assertThat(descriptor.getSlotsList()).allSatisfy(slot -> assertThat(slot.getFixture()).startsWith("neutrality/"));
+        var wireBase = baseWire();
+        assertThat(wireBase.getInsertionSlotsList()).extracting(RemoteProto.InsertionSlot::getId).containsExactly("after-retry", "before-close");
+
+        var wire = RemoteProto.ScenarioExtension.newBuilder().setName("with-diagnostic-read").addSlotInsertions(slotInsertion("after-retry", readback("diagnostic-read")))
+                .addAssertions(wireReadStatement("diagnostic-read"));
+        var response = core.composeScenario(request(wireBase, wire).build());
+        var entry = Catalogue.instantiate("produce.before-apply-disconnect-idempotent", "5", Map.of("topic", "orders"));
+        var javaComposed = ScenarioComposition.extend(entry.definition(), ScenarioExtension.named("with-diagnostic-read").at("after-retry", readback("diagnostic-read"))
+                .assertThat(readStatement("diagnostic-read")).build(), DefinitionDigest.of(entry).orElseThrow());
+        assertThat(response.getDefinition()).as("one canonical definition, whoever composed it").isEqualTo(DefinitionEncoder.authored(javaComposed));
+        assertThat(response.getInspection().getDefinitionDigest()).isEqualTo(DefinitionDigest.of(javaComposed).orElseThrow());
+        assertThat(response.getDefinition().getWorkload().getActorPlan().getActionsList().stream().map(RemoteProto.ActorAction::getId))
+                .containsExactly("#1", "#2", "#3", "#4", "diagnostic-read", "#5", "#6", "#7");
+    }
+
+    @Test void aSlotTheDefinitionDoesNotDeclareIsRefusedRemotelyAsNotNeutralNamingTheDeclaredOnes() {
+        var wire = RemoteProto.ScenarioExtension.newBuilder().setName("with-diagnostic-read").addSlotInsertions(slotInsertion("before-retry", readback("diagnostic-read")));
+        assertThatThrownBy(() -> core.composeScenario(request(baseWire(), wire).build())).isInstanceOfSatisfying(StatusRuntimeException.class, e -> {
+            assertThat(kind(e)).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+            assertThat(message(e)).contains("slot 'before-retry' " + REFUSED).contains("after-retry").contains("before-close");
+        });
+        var write = new PlannedAction(ActionId.named("extra-write"), new ActorWorkload.Produce("writer", List.of(new ActorWorkload.Record(new ActorWorkload.Fixed(0), "extra")), 1000));
+        var interfering = RemoteProto.ScenarioExtension.newBuilder().setName("with-write").addSlotInsertions(slotInsertion("after-retry", write));
+        assertThatThrownBy(() -> core.composeScenario(request(baseWire(), interfering).build())).isInstanceOfSatisfying(StatusRuntimeException.class,
+                e -> assertThat(message(e)).contains(REFUSED).contains("WRITES_LOG"));
+    }
+
+    @Test void aDerivationDeclaresExtraTopicsIdenticallyInJavaAndRemoteAndNeedsItsFeature() {
+        var base = slotted();
+        var wire = RemoteProto.DeriveScenario.newBuilder().setName("lost-response-with-audit").setRestateAllAssertions(true)
+                .addExtraTopics(RemoteProto.TopicSpec.newBuilder().setName("audit").setPartitions(3).putConfigs("retention.ms", "60000"));
+        var baseWire = DefinitionEncoder.authored(base);
+        var response = core.composeScenario(derive(baseWire, wire).build());
+        var javaDerived = ScenarioComposition.derive(Derivation.from(base).renamed("lost-response-with-audit").restateAll()
+                .withTopic(new studio.goodlabs.kafka.kestrel.domain.cluster.TopicSpec("audit", 3, Map.of("retention.ms", "60000"))).build(), DefinitionDigest.of(base).orElseThrow());
+        assertThat(response.getDefinition()).isEqualTo(DefinitionEncoder.authored(javaDerived));
+        assertThat(response.getInspection().getDefinitionDigest()).isEqualTo(DefinitionDigest.of(javaDerived).orElseThrow());
+        assertThat(response.getDefinition().getCluster().getTopicsList()).extracting(RemoteProto.TopicSpec::getName).containsExactly("orders", "audit");
+        assertThat(response.getDefinition().getLineage().getKind()).isEqualTo(RemoteProto.LineageKind.LINEAGE_KIND_DERIVATION);
+        assertThat(response.getInspection().getDefinitionDigest()).as("the topology is part of identity").isNotEqualTo(response.getBaseDefinitionDigest());
+
+        var withoutFeature = derive(baseWire, wire).clearRequiredFeatures()
+                .addAllRequiredFeatures(core.features().stream().filter(f -> !f.equals("scenario.derivation-topics.v1")).toList()).build();
+        assertThatThrownBy(() -> core.composeScenario(withoutFeature)).isInstanceOfSatisfying(StatusRuntimeException.class,
+                e -> assertThat(kind(e)).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED));
+        for (var clash : List.of("orders", "audit")) {
+            var twice = RemoteProto.DeriveScenario.newBuilder().setName("clash").setRestateAllAssertions(true)
+                    .addExtraTopics(RemoteProto.TopicSpec.newBuilder().setName("audit").setPartitions(1))
+                    .addExtraTopics(RemoteProto.TopicSpec.newBuilder().setName(clash).setPartitions(1));
+            assertThatThrownBy(() -> core.composeScenario(derive(baseWire, twice).build())).isInstanceOfSatisfying(StatusRuntimeException.class, e -> {
+                assertThat(kind(e)).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+                assertThat(message(e)).contains("never redefines");
+            });
+        }
     }
 
     /** The same experiment revised by its author to declare where an independent witness and an independent read may be added. */
     private static PortableScenario slotted() {
         var base = catalogue();
         return new PortableScenario(base.scenario(), base.workload(), List.of(
-                InsertionSlot.atCheckpoint(CheckpointRef.of("baseline"), READER, "neutrality/lost-response-witness"),
-                InsertionSlot.before(ActionRef.generated(7), READER, "neutrality/lost-response-reader")), Optional.empty());
+                InsertionSlot.atCheckpoint("at-baseline", CheckpointRef.of("baseline"), READER, "neutrality/lost-response-witness"),
+                InsertionSlot.before("before-slot-7", ActionRef.generated(7), READER, "neutrality/lost-response-reader")), Optional.empty());
     }
 
     private static Step.Witness witness(String name) {
@@ -114,8 +178,14 @@ class ComposeScenarioTest {
         return RemoteProto.ComposeScenarioRequest.newBuilder().setBase(base).setDerive(derive).addAllRequiredFeatures(core.features());
     }
 
-    private static RemoteProto.ActionInsertion.Builder insertion(ActionRef anchor, ScenarioExtension.Position position, PlannedAction... actions) {
+    private static RemoteProto.ActionInsertion.Builder actionInsertion(ActionRef anchor, ScenarioExtension.Position position, PlannedAction... actions) {
         var wire = RemoteProto.ActionInsertion.newBuilder().setAnchor(ActionRefs.encode(anchor)).setPosition(DefinitionEncoder.position(position));
+        for (var action : actions) wire.addActions(ActorWorkloadCodec.action(action));
+        return wire;
+    }
+
+    private static RemoteProto.SlotInsertion.Builder slotInsertion(String slot, PlannedAction... actions) {
+        var wire = RemoteProto.SlotInsertion.newBuilder().setSlot(slot);
         for (var action : actions) wire.addActions(ActorWorkloadCodec.action(action));
         return wire;
     }
@@ -167,20 +237,20 @@ class ComposeScenarioTest {
         assertThat(out.getLineage().getBaseDigest()).isEqualTo(response.getBaseDefinitionDigest());
         assertThat(response.getInspection().getRequiredCapabilityIdsList()).isEqualTo(ScenarioValidation.inspect(javaComposed).union().stream()
                 .map(r -> r.id().value()).sorted().toList());
-        assertThat(response.getInspection().getRequiredFeatureIdsList()).contains("scenario.insertion-slots.v1", "scenario.derivation.v1");
+        assertThat(response.getInspection().getRequiredFeatureIdsList()).contains("scenario.insertion-slots.v2", "scenario.derivation.v1");
         // The returned concrete definition is an ordinary definition: it validates and runs through the same decoder.
         assertThat(digestOf(out)).isEqualTo(response.getInspection().getDefinitionDigest());
     }
 
     @Test void anInsertionAtADeclaredSlotGivesTheSameFrozenCompositeInJavaAndRemoteAndItRoundTripsInIdForm() {
         var javaBase = slotted();
-        var insertion = insertion(ActionRef.generated(7), ScenarioExtension.Position.BEFORE, readback("visible-read"));
-        var wire = RemoteProto.ScenarioExtension.newBuilder().setName("with-visible-check").addActions(insertion).addAssertions(wireReadStatement("visible-read"));
+        var insertion = slotInsertion("before-slot-7", readback("visible-read"));
+        var wire = RemoteProto.ScenarioExtension.newBuilder().setName("with-visible-check").addSlotInsertions(insertion).addAssertions(wireReadStatement("visible-read"));
         var response = core.composeScenario(request(DefinitionEncoder.authored(javaBase), wire).build());
         var out = response.getDefinition();
 
         var javaComposed = ScenarioComposition.extend(javaBase, new ScenarioExtension("with-visible-check", List.of(),
-                List.of(new ScenarioExtension.ActionInsertion(ActionRef.generated(7), ScenarioExtension.Position.BEFORE, List.of(readback("visible-read")))), List.of(readStatement("visible-read"))),
+                List.of(new ScenarioExtension.SlotInsertion("before-slot-7", List.of(readback("visible-read")))), List.of(readStatement("visible-read"))),
                 DefinitionDigest.of(javaBase).orElseThrow());
         assertThat(out).as("one canonical definition, whoever composed it").isEqualTo(DefinitionEncoder.authored(javaComposed));
         assertThat(response.getInspection().getDefinitionDigest()).isEqualTo(DefinitionDigest.of(javaComposed).orElseThrow());
@@ -207,14 +277,14 @@ class ComposeScenarioTest {
 
     @Test void aReadInsertionWithoutASlotIsRefusedRemotelyEvenThoughItIsReadOnly() {
         var wire = RemoteProto.ScenarioExtension.newBuilder().setName("with-visible-check")
-                .addActions(insertion(ActionRef.generated(7), ScenarioExtension.Position.BEFORE, readback("visible-read")));
+                .addSlotInsertions(slotInsertion("before-slot-7", readback("visible-read")));
         assertThatThrownBy(() -> core.composeScenario(request(baseWire(), wire).build())).isInstanceOfSatisfying(StatusRuntimeException.class, e -> {
             assertThat(kind(e)).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
-            assertThat(message(e)).contains("action 'visible-read' " + REFUSED);
+            assertThat(message(e)).contains("slot 'before-slot-7' " + REFUSED);
         });
         // the same read under a slot that states another topic is refused too
         var other = new PortableScenario(catalogue().scenario(), catalogue().workload(),
-                List.of(InsertionSlot.before(ActionRef.generated(7), Footprint.requests(1, 2, 3).onTopics("payments").openingConnection(), "neutrality/x")), Optional.empty());
+                List.of(InsertionSlot.before("before-slot-7", ActionRef.generated(7), Footprint.requests(1, 2, 3).onTopics("payments").openingConnection(), "neutrality/x")), Optional.empty());
         assertThatThrownBy(() -> core.composeScenario(request(DefinitionEncoder.authored(other), wire).build())).isInstanceOfSatisfying(StatusRuntimeException.class,
                 e -> assertThat(message(e)).contains(REFUSED));
     }
@@ -235,7 +305,7 @@ class ComposeScenarioTest {
         var extra = new PlannedAction(ActionId.named("extra-write"), new ActorWorkload.Produce("writer",
                 List.of(new ActorWorkload.Record(new ActorWorkload.Fixed(0), "extra")), 1000));
         var wire = RemoteProto.DeriveScenario.newBuilder().setName("lost-response-with-extra-write")
-                .addActions(insertion(ActionRef.generated(7), ScenarioExtension.Position.BEFORE, extra))
+                .addActions(actionInsertion(ActionRef.generated(7), ScenarioExtension.Position.BEFORE, extra))
                 .addAssertions(DefinitionEncoder.assertion(new StateInvariantOracle("two records at least", List.of(new StateInvariant.EndOffset("retry", PARTITION, Comparison.EXACTLY, 2)))))
                 .addRestatedAssertions("idempotent retry identity for retry-fault").addRestatedAssertions("required actor reads");
         var baseWire = DefinitionEncoder.authored(javaBase);
@@ -267,9 +337,9 @@ class ComposeScenarioTest {
         }
         // a host never reads a request for less than it states: the features of an insertion and of a derivation must be listed
         var insertion = RemoteProto.ScenarioExtension.newBuilder().setName("with-visible-check")
-                .addActions(insertion(ActionRef.generated(7), ScenarioExtension.Position.BEFORE, readback("visible-read")));
+                .addSlotInsertions(slotInsertion("before-slot-7", readback("visible-read")));
         var withoutSlots = request(base, insertion).clearRequiredFeatures()
-                .addAllRequiredFeatures(core.features().stream().filter(f -> !f.equals("scenario.insertion-slots.v1")).toList()).build();
+                .addAllRequiredFeatures(core.features().stream().filter(f -> !f.equals("scenario.insertion-slots.v2")).toList()).build();
         assertThatThrownBy(() -> core.composeScenario(withoutSlots)).isInstanceOfSatisfying(StatusRuntimeException.class,
                 e -> assertThat(kind(e)).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED));
         var withoutDerivation = derive(base, RemoteProto.DeriveScenario.newBuilder().setName("x").setRestateAllAssertions(true)).clearRequiredFeatures()
@@ -321,7 +391,7 @@ class ComposeScenarioTest {
         assertThat(Fingerprint.ofDefinition(withSlots)).isNotEqualTo(Fingerprint.ofDefinition(plain));
         assertThat(Fingerprint.ofDefinition(plain)).as("a definition with neither keeps the digest it had")
                 .isEqualTo(Fingerprint.ofDefinition(plain.toBuilder().clearInsertionSlots().clearLineage().build()));
-        var withoutFeature = core.features().stream().filter(f -> !f.equals("scenario.insertion-slots.v1")).toList();
+        var withoutFeature = core.features().stream().filter(f -> !f.equals("scenario.insertion-slots.v2")).toList();
         assertThatThrownBy(() -> core.validateScenario(RemoteProto.ValidateScenarioRequest.newBuilder().setDefinition(withSlots).addAllRequiredFeatures(withoutFeature).build()))
                 .isInstanceOfSatisfying(StatusRuntimeException.class, e -> assertThat(kind(e)).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED));
         var lineaged = plain.toBuilder().setLineage(RemoteProto.DefinitionLineage.newBuilder().setKind(RemoteProto.LineageKind.LINEAGE_KIND_DERIVATION)
@@ -350,7 +420,7 @@ class ComposeScenarioTest {
                         new studio.goodlabs.kafka.kestrel.domain.scenario.ScenarioVariant("b", studio.goodlabs.kafka.kestrel.domain.compatibility.CompatibilityRequirements.none(), paused)));
         var base = DefinitionEncoder.authored(new studio.goodlabs.kafka.kestrel.domain.scenario.PortableScenario(scenario,
                 new studio.goodlabs.kafka.kestrel.domain.scenario.WorkloadContract.Untyped(),
-                List.of(InsertionSlot.atCheckpoint(CheckpointRef.of("pause"), READER, "neutrality/variants")), Optional.empty()));
+                List.of(InsertionSlot.atCheckpoint("at-pause", CheckpointRef.of("pause"), READER, "neutrality/variants")), Optional.empty()));
         var ext = RemoteProto.ScenarioExtension.newBuilder().setName("extended").addCheckpoints(RemoteProto.CheckpointExtension.newBuilder()
                 .setCheckpoint("pause").addBeforeResume(DefinitionEncoder.step(witness("check")))).build();
         var out = core.composeScenario(RemoteProto.ComposeScenarioRequest.newBuilder().setBase(base).setExtension(ext).addAllRequiredFeatures(core.features()).build());

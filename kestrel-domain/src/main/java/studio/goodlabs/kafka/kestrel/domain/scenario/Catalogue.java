@@ -63,12 +63,25 @@ public final class Catalogue {
      * parameters need not have defaults, so a descriptor is not necessarily instantiable without arguments.
      */
     public record Descriptor(Reference reference, String description, List<Fragment.Parameter> parameters,
-                             WorkloadForm workloadForm) {
+                             WorkloadForm workloadForm, List<SlotDescriptor> slots) {
         public Descriptor {
             Objects.requireNonNull(reference, "reference");
             Objects.requireNonNull(description, "description");
             parameters = List.copyOf(parameters);
             Objects.requireNonNull(workloadForm, "workloadForm");
+            slots = List.copyOf(slots);
+        }
+    }
+
+    /**
+     * A place the revision's author offers for an additive extension, discoverable before anything is instantiated: its descriptive id and the
+     * committed neutrality fixture that supports it. The interference footprint it covers and its anchor are part of the instantiated definition's
+     * {@linkplain PortableScenario#slots() slots}, because they depend on the bound arguments (the topic).
+     */
+    public record SlotDescriptor(String id, String fixture) {
+        public SlotDescriptor {
+            Objects.requireNonNull(id, "id");
+            Objects.requireNonNull(fixture, "fixture");
         }
     }
 
@@ -122,6 +135,8 @@ public final class Catalogue {
             if (definition.actorPlan().isPresent() && !definition.actorPlan().orElseThrow().topic().equals(topic))
                 throw new IllegalArgumentException("actor workload must match the recipe topic");
         }
+        /** The insertion slots the revision declares, by descriptive id: where {@link ScenarioExtension#named(String)} may add an independent read. */
+        public List<InsertionSlot> slots() { return definition.slots(); }
         public Scenario scenario() { return definition.scenario(); }
         public Optional<ActorWorkload> actorWorkload() { return definition.actorPlan(); }
     }
@@ -460,7 +475,7 @@ public final class Catalogue {
     private static final Set<String> RECOVERY_REQUEST_INPUT_REMOVED_IDS = Set.of("transaction.group-coordinator-move-atomicity");
     private static int enforcements(String id) {
         return (ACTOR_READ_IDS.contains(id) ? 1 : 0) + (ACTOR_WIRE_IDS.contains(id) ? 1 : 0) + (ACTOR_SEND_IDS.contains(id) ? 1 : 0) + (ACTOR_TRANSACTION_IDS.contains(id) ? 1 : 0)
-                + (STATE_FACT_IDS.contains(id) ? 1 : 0) + (EXPECTATION_IDS.contains(id) ? 1 : 0) + (ACTION_ANSWER_IDS.contains(id) ? 1 : 0) + (MANDATORY_JUDGMENT_IDS.contains(id) ? 1 : 0) + (READ_INPUT_IDS.contains(id) ? 1 : 0) + (OUTCOME_ANSWER_IDS.contains(id) ? 1 : 0) + (SEPARATED_OUTCOME_IDS.contains(id) ? 1 : 0) + (OBSERVATION_IDS.contains(id) ? 1 : 0) + (PARTITION_COUNT_IDS.contains(id) ? 1 : 0) + (RECOVERY_JUDGMENT_IDS.contains(id) ? 1 : 0) + (RECOVERY_REQUEST_INPUT_REMOVED_IDS.contains(id) ? 1 : 0);
+                + (STATE_FACT_IDS.contains(id) ? 1 : 0) + (EXPECTATION_IDS.contains(id) ? 1 : 0) + (ACTION_ANSWER_IDS.contains(id) ? 1 : 0) + (MANDATORY_JUDGMENT_IDS.contains(id) ? 1 : 0) + (READ_INPUT_IDS.contains(id) ? 1 : 0) + (OUTCOME_ANSWER_IDS.contains(id) ? 1 : 0) + (SEPARATED_OUTCOME_IDS.contains(id) ? 1 : 0) + (OBSERVATION_IDS.contains(id) ? 1 : 0) + (PARTITION_COUNT_IDS.contains(id) ? 1 : 0) + (RECOVERY_JUDGMENT_IDS.contains(id) ? 1 : 0) + (RECOVERY_REQUEST_INPUT_REMOVED_IDS.contains(id) ? 1 : 0) + (CatalogueSlots.IDS.contains(id) ? 1 : 0);
     }
     private static String enforcedRevision(String id, String recipeRevision) {
         return Integer.toString(Integer.parseInt(recipeRevision) + enforcements(id));
@@ -553,7 +568,7 @@ public final class Catalogue {
             // Registered metadata is the declaration of the registered recipe; no default is bound into the descriptor.
             var entry = instantiate(reference.id(), reference.revision(), Map.of());
             var form = entry.actorWorkload().isPresent() ? WorkloadForm.ACTOR_PLAN : WorkloadForm.EXTERNAL;
-            return new Descriptor(reference, entry.description(), entry.parameters(), form);
+            return new Descriptor(reference, entry.description(), entry.parameters(), form, CatalogueSlots.descriptors(entry));
         }
     }
 
@@ -613,6 +628,9 @@ public final class Catalogue {
      * The entry retains every canonical bound argument, defaults included. An unknown id or revision, or a missing,
      * unknown or invalid argument, is {@link IllegalArgumentException}. */
     public static Entry instantiate(String id, String revision, Map<String,String> arguments) {
+        return CatalogueSlots.declare(instantiateWithoutSlots(id, revision, arguments));
+    }
+    private static Entry instantiateWithoutSlots(String id, String revision, Map<String,String> arguments) {
         if (!contains(id,revision)) throw new IllegalArgumentException("unknown catalogue id or revision");
         if (enforcements(id) == 0) return instantiateRegistered(id, revision, arguments);
         var built = instantiateRegistered(id, Integer.toString(Integer.parseInt(revision) - enforcements(id)), arguments);
