@@ -11584,6 +11584,67 @@ class HostContractTest {
         assertThat(run.apply(consuming.apply(null)).getOutcome().getKind()).isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_INVALID);
     }
 
+    /**
+     * #525, S24b: a transactional group client reports the resolution of its transaction at the resolve_transaction invocation itself (no settlement follows it) and the recovery
+     * at the recover_transaction invocation, and each receipt is admitted as it is reported: a receipt that contradicts the request it answers (a final record that was never
+     * asked for, an abort that was never asked for) or the branch the recovery takes (a recovery that acts after the original committed, one that is skipped after it did not)
+     * is INVALID, never a pass, and a recovery that is skipped because the original committed consumed none and holds.
+     */
+    @Test
+    void c304_theResolutionAndRecoveryOfAGroupTransactionAreAdmittedAsTheClientReportsThemAndAReceiptThatContradictsTheRequestOrTheBranchIsInvalid() {
+        var declaration = RemoteProto.BindingDeclaration.newBuilder().addOperations("open").addOperations("begin_transaction").addOperations("resolve_transaction").addOperations("recover_transaction").addOperations("close")
+                .setImplementationName("group-transaction").setImplementationVersion("1.0.0");
+        var plan = RemoteProto.ActorWorkload.newBuilder().setTopic("t")
+                .addActors(RemoteProto.WorkloadActor.newBuilder().setId("writer").setRole(RemoteProto.WorkloadActorRole.WORKLOAD_ACTOR_ROLE_GROUP_TRANSACTION).setGroup("g").setTransactionalId("txn").setInputTopic("in"))
+                .addActors(RemoteProto.WorkloadActor.newBuilder().setId("next").setRole(RemoteProto.WorkloadActorRole.WORKLOAD_ACTOR_ROLE_GROUP_TRANSACTION).setGroup("g").setTransactionalId("txn").setInputTopic("in"))
+                .addActions(RemoteProto.ActorAction.newBuilder().setId("#1").setOpen(RemoteProto.ActorRef.newBuilder().setActor("writer")))
+                .addActions(RemoteProto.ActorAction.newBuilder().setId("#2").setBeginTransaction(RemoteProto.ActorRef.newBuilder().setActor("writer")))
+                .addActions(RemoteProto.ActorAction.newBuilder().setId("#3").setResolveTransaction(RemoteProto.ActorResolveTransaction.newBuilder().setActor("writer").setCommitMillis(30000).setRetryCommit(false)))
+                .addActions(RemoteProto.ActorAction.newBuilder().setId("#4").setClose(RemoteProto.ActorRef.newBuilder().setActor("writer")))
+                .addActions(RemoteProto.ActorAction.newBuilder().setId("#5").setRecoverTransaction(RemoteProto.ActorRecoverTransaction.newBuilder().setActor("next").setPriorActor("writer").setPrior(ordinalRef(3))
+                        .setOutput("processed").setTimeoutMillis(30000)));
+        var statement = RemoteProto.ActionAnswerAssertion.newBuilder()
+                .addAnswers(RemoteProto.ActionAnswer.newBuilder().setAction(ordinalRef(2)).setObservedOnly(RemoteProto.ObservedOnlyAnswer.getDefaultInstance()))
+                .addAnswers(RemoteProto.ActionAnswer.newBuilder().setAction(ordinalRef(3)).setObservedOnly(RemoteProto.ObservedOnlyAnswer.getDefaultInstance()))
+                .addAnswers(RemoteProto.ActionAnswer.newBuilder().setAction(ordinalRef(5)).setProcessedInput(RemoteProto.ProcessedInputAnswer.newBuilder().setInput("to-process")));
+        var built = definition("c304");
+        built.getClusterBuilder().addTopics(RemoteProto.TopicSpec.newBuilder().setName("in").setPartitions(1));
+        var definition = built.addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep()).setWorkload(RemoteProto.WorkloadContract.newBuilder().setActorPlan(plan))
+                .addAssertions(RemoteProto.ScenarioAssertion.newBuilder().setActionAnswer(statement)).build();
+        // the resolution the client reports (committed, and what it claims besides) and the recovery it reports (skipped, and the value it consumed when it acted)
+        record Report(boolean committed, boolean produced, boolean abortAttempted, boolean skipped) {}
+        java.util.function.Function<Report, RemoteProto.Run> run = report -> {
+            String id = createBound("group-transaction-" + java.util.UUID.randomUUID(), definition, declaration);
+            serve(attach(id, 1, "process-1"), new java.util.HashMap<>(), invoke -> {
+                if (invoke.getRequest().hasBeginTransaction())
+                    return RemoteProto.ActorCompletionReport.newBuilder().addOperationReceipts(RemoteProto.ActorClientOperationReceipt.newBuilder().setAction(invoke.getAction())
+                            .setBegin(RemoteProto.ActorBeginReceipt.newBuilder().setActor("writer"))).build();
+                if (invoke.getRequest().hasResolveTransaction()) {
+                    var resolution = RemoteProto.ActorTransactionResolutionObservation.newBuilder().setAction(invoke.getAction()).setProduced(report.produced()).setCommitAttempted(true).setCommitted(report.committed())
+                            .setAbortAttempted(report.abortAttempted());
+                    if (!report.committed()) resolution.setCommitError("refused");
+                    return RemoteProto.ActorCompletionReport.newBuilder().addActors(RemoteProto.ActorObservation.newBuilder().setActor("writer").addTransactionResolutions(resolution)).build();
+                }
+                if (invoke.getRequest().hasRecoverTransaction()) {
+                    var recovery = RemoteProto.ActorTransactionRecoveryObservation.newBuilder().setAction(invoke.getAction()).setPrior(ordinalRef(3)).setSkipped(report.skipped()).setCommitted(!report.skipped());
+                    if (!report.skipped()) recovery.setConsumed("to-process");
+                    return RemoteProto.ActorCompletionReport.newBuilder().addActors(RemoteProto.ActorObservation.newBuilder().setActor("next").addTransactionRecoveries(recovery)).build();
+                }
+                return null;
+            });
+            return awaitTerminal(id);
+        };
+        // the original did not commit and the fresh session acts; the original committed and the recovery is skipped: both pass
+        assertThat(RUNS.isRunPass(run.apply(new Report(false, false, false, false)))).isTrue();
+        assertThat(RUNS.isRunPass(run.apply(new Report(true, false, false, true)))).isTrue();
+        // a recovery that acts after the original committed, and one that is skipped after it did not, disagree with the resolution they answer
+        assertThat(run.apply(new Report(true, false, false, false)).getOutcome().getKind()).isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_INVALID);
+        assertThat(run.apply(new Report(false, false, false, true)).getOutcome().getKind()).isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_INVALID);
+        // a resolution that reports a final record the request never asked for, or an abort it never asked for, contradicts its request
+        assertThat(run.apply(new Report(false, true, false, false)).getOutcome().getKind()).isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_INVALID);
+        assertThat(run.apply(new Report(false, false, true, false)).getOutcome().getKind()).isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_INVALID);
+    }
+
     @Test
     void c262_aRemoteBindingIsHandedTheTopicEachSendAddressesAndAReceiptForAnotherTopicOrNoReceiptOfItsOwnIsInvalidNeverAPass() {
         var declaration = RemoteProto.BindingDeclaration.newBuilder().addOperations("open").addOperations("produce").addOperations("close")

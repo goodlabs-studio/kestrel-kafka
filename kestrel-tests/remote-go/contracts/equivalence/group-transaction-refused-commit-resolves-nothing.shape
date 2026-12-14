@@ -1,0 +1,7 @@
+experiment transaction.group-coordinator-move-atomicity 8
+derived the offset commit of the original transaction is refused (INVALID_PRODUCER_EPOCH) instead of the coordinator moved
+digest sha-256:81a79a716a522458f4ff2c8a88b8396ee00b377f1c4abf7897abe28bdab9eceb
+outcome FAILED
+lane arrived:arm
+lane resumed:arm
+lane arrived:decision

@@ -62,6 +62,7 @@ import studio.goodlabs.kafka.kestrel.domain.assertion.NativeConsumerReport;
 import studio.goodlabs.kafka.kestrel.domain.assertion.ProducerOutcomeReport;
 import studio.goodlabs.kafka.kestrel.domain.assertion.ProtocolExchangeReport;
 import studio.goodlabs.kafka.kestrel.domain.assertion.ProtocolProbeReport;
+import studio.goodlabs.kafka.kestrel.domain.assertion.TransactionResolutionReport;
 import studio.goodlabs.kafka.kestrel.domain.assertion.WorkloadObservations;
 import studio.goodlabs.kafka.kestrel.domain.cluster.BootstrapEndpoints;
 import studio.goodlabs.kafka.kestrel.domain.compatibility.ClientProfile;
@@ -79,7 +80,11 @@ import studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload;
  * by one, and one that says every exact Produce was accepted although the broker answered another code, never pass. A consumer that reports nothing is the {@link UnreportingBinding} around it.
  */
 final class ConsumerClientBinding implements OperationBinding {
-    enum Defect { NONE, SKIPS_THE_POLL, REPORTS_SHIFTED_OFFSETS, ACCEPTS_EVERY_PRODUCE, ACCEPTS_EVERY_READ, ACCEPTS_EVERY_ADMIN_REQUEST, SKIPS_THE_ADMIN_REQUEST, ACCEPTS_EVERY_TRANSACTION_REQUEST, SKIPS_THE_TRANSACTION_REQUEST, CLAIMS_EVERY_PARTITION, HIDES_THE_REVOCATIONS, REPORTS_A_WRONG_PROBE_ANSWER, PROBES_NOTHING }
+    enum Defect { NONE, SKIPS_THE_POLL, REPORTS_SHIFTED_OFFSETS, ACCEPTS_EVERY_PRODUCE, ACCEPTS_EVERY_READ, ACCEPTS_EVERY_ADMIN_REQUEST, SKIPS_THE_ADMIN_REQUEST, ACCEPTS_EVERY_TRANSACTION_REQUEST, SKIPS_THE_TRANSACTION_REQUEST, CLAIMS_EVERY_PARTITION, HIDES_THE_REVOCATIONS, REPORTS_A_WRONG_PROBE_ANSWER, PROBES_NOTHING,
+        /** The transactional group client reports its resolution committed and never ends the transaction. */
+        RESOLVES_NOTHING,
+        /** The recovering session reports it consumed another value than it consumed, an empty value, or none at all. */
+        REPORTS_A_WRONG_CONSUMED_VALUE, REPORTS_AN_EMPTY_CONSUMED_VALUE, OMITS_THE_CONSUMED_VALUE }
 
     private final Defect defect;
 
@@ -94,11 +99,40 @@ final class ConsumerClientBinding implements OperationBinding {
                 ActorWorkload.ReadValuesWindow.class, ActorWorkload.Readback.class, ActorWorkload.WirePartitionRead.class,
                 ActorWorkload.CreateTopics.class, ActorWorkload.TopicAdmin.class, ActorWorkload.TransactionExchange.class,
                 ActorWorkload.AwaitAssignment.class, ActorWorkload.BindPartition.class, ActorWorkload.CheckRevocations.class,
-                ActorWorkload.ProbeApiVersions.class, ActorWorkload.WireThrottleProbe.class, ActorWorkload.ProtocolProbePair.class);
+                ActorWorkload.ProbeApiVersions.class, ActorWorkload.WireThrottleProbe.class, ActorWorkload.ProtocolProbePair.class,
+                // the transactional group client (S24b): a session that consumes a record of its input and commits the output and the consumed position in one transaction
+                ActorWorkload.SeedRecord.class, ActorWorkload.BeginTransaction.class, ActorWorkload.ProcessOne.class, ActorWorkload.ResolveTransaction.class, ActorWorkload.RecoverTransaction.class);
+    }
+
+    /**
+     * Why the transactional operations of a plan are not performed by this application, empty when they are. They are performed for a transactional group client (a session that consumes
+     * from its input topic and commits the output with the consumed position) and for nothing else: a transactional producer's begin, resolution and recovery are another client, and the
+     * settlement of a resolution (the abort that follows a restoration of the cluster) is not an operation of this application, so a plan that asks either is refused by name and never run
+     * on a substitute.
+     */
+    private static java.util.Optional<String> transactionProblem(studio.goodlabs.kafka.kestrel.domain.scenario.OperationRequest request) {
+        var roles = new HashMap<String, ActorWorkload.Role>();
+        for (var actor : request.plan().actors()) roles.put(actor.id(), actor.role());
+        for (var operation : request.plan().operations())
+            if (operation instanceof ActorWorkload.SettleTransaction)
+                return java.util.Optional.of("the consumer client performs no SettleTransaction: it resolves and recovers the transaction of a group client and never settles a resolution after the cluster is restored");
+        for (var operation : request.plan().operations()) {
+            String actor = operation instanceof ActorWorkload.BeginTransaction b ? b.actor() : operation instanceof ActorWorkload.ProcessOne p ? p.actor()
+                    : operation instanceof ActorWorkload.ResolveTransaction r ? r.actor() : operation instanceof ActorWorkload.RecoverTransaction r ? r.actor() : null;
+            if (actor == null) continue;
+            if (roles.get(actor) != ActorWorkload.Role.GROUP_TRANSACTION)
+                return java.util.Optional.of("the consumer client performs " + operation.getClass().getSimpleName() + " for a transactional group client only: actor " + actor + " is a " + roles.get(actor));
+            if (operation instanceof ActorWorkload.ResolveTransaction r && (r.abortMillis() != 0 || r.lastRecord().isPresent()))
+                return java.util.Optional.of("the consumer client resolves a group client's transaction by committing the consumed position and the output: a final record or an abort budget of the resolution is not performed");
+            if (operation instanceof ActorWorkload.RecoverTransaction r && r.record().isPresent())
+                return java.util.Optional.of("the consumer client recovers a group client's transaction by reprocessing the input: a recovery that sends a record of its own is not performed");
+        }
+        return java.util.Optional.empty();
     }
 
     /** The Java client has no setting for a minimum interval between metadata refreshes: a plan that declares one is not performed faithfully, so it is refused and never run. */
     @Override public java.util.Optional<String> unsupported(studio.goodlabs.kafka.kestrel.domain.scenario.OperationRequest request, studio.goodlabs.kafka.kestrel.api.ExecutionTarget target) {
+        if (transactionProblem(request).isPresent()) return transactionProblem(request);
         for (var actor : request.plan().actors())
             if (actor.role() == ActorWorkload.Role.SUBSCRIBED_CONSUMER) return java.util.Optional.of("the consumer client cannot subscribe to a topic without a group (actor " + actor.id() + "): the Java client has no ungrouped subscription");
         for (var actor : request.plan().actors())
@@ -191,6 +225,11 @@ final class ConsumerClientBinding implements OperationBinding {
         private final List<ProtocolExchangeReport.Receipt> exchanges = new ArrayList<>();
         private final List<ApiVersionReport.Probe> versions = new ArrayList<>();
         private final List<ProtocolProbeReport.Receipt> probePairs = new ArrayList<>();
+        private final Map<String, GroupTransactionClient> groupTransactions = new HashMap<>();
+        private final List<TransactionResolutionReport.Resolution> resolutions = new ArrayList<>();
+        private final List<TransactionResolutionReport.Recovery> recoveries = new ArrayList<>();
+        /** Whether each resolution the client made committed, by the action that made it: a recovery acts on what its original did. */
+        private final Map<ActionId, Boolean> resolved = new HashMap<>();
 
         Run(ActorWorkload plan, String bootstrap) { this.plan = plan; this.bootstrap = bootstrap; }
 
@@ -216,6 +255,11 @@ final class ConsumerClientBinding implements OperationBinding {
             else if (inputs instanceof ActorWorkload.CreateTopics create) createTopics(id, create);
             else if (inputs instanceof ActorWorkload.TopicAdmin admin) topicAdmin(id, admin);
             else if (inputs instanceof ActorWorkload.TransactionExchange exchange) transactionExchange(id, exchange);
+            else if (inputs instanceof ActorWorkload.SeedRecord seed) seed(id, seed);
+            else if (inputs instanceof ActorWorkload.BeginTransaction begin) beginTransaction(id, begin);
+            else if (inputs instanceof ActorWorkload.ProcessOne process) processOne(id, process);
+            else if (inputs instanceof ActorWorkload.ResolveTransaction resolve) resolveTransaction(id, resolve);
+            else if (inputs instanceof ActorWorkload.RecoverTransaction recover) recoverTransaction(id, recover);
             else if (inputs instanceof ActorWorkload.ProduceAttempt attempt) attempt(id, attempt);
             else if (inputs instanceof ActorWorkload.ReadValuesWindow window) window(id, window);
             else if (inputs instanceof ActorWorkload.Readback readback) reads.add(new ActorReadReport.Read(id, ActorReadReport.Kind.READBACK, readback.isolation(), 0, readTopic(readback.isolation())));
@@ -240,6 +284,7 @@ final class ConsumerClientBinding implements OperationBinding {
                 }
                 case WIRE -> wires.put(actor, ProtocolWire.open(bootstrap, 20_000));
                 case CLASSIC_TRANSACTION_WIRE -> transactions.put(actor, new TransactionWireClient(declared.transactionalId(), plan.topic(), ProtocolWire.open(bootstrap, 20_000)));
+                case GROUP_TRANSACTION -> groupTransactions.put(actor, groupTransaction(declared));
                 case CONSUMER -> {
                     // a member of the group the plan declares for it: it joins as it polls, and keeps its membership by the client's own heartbeat
                     var config = common(actor);
@@ -284,6 +329,87 @@ final class ConsumerClientBinding implements OperationBinding {
             if (wire != null) wire.close();
             var transaction = transactions.remove(actor);
             if (transaction != null) transaction.close();
+            var groupTransaction = groupTransactions.remove(actor);
+            if (groupTransaction != null) groupTransaction.close();
+        }
+
+        /** The longest operation the plan declares for transactions: the client's own calls take no deadline of their own, so this bounds how long one may block. */
+        private long transactionBlockMillis() {
+            long longest = 0;
+            for (var operation : plan.operations()) {
+                if (operation instanceof ActorWorkload.ProcessOne p) longest = Math.max(longest, p.timeoutMillis());
+                if (operation instanceof ActorWorkload.ResolveTransaction r) longest = Math.max(longest, r.commitMillis());
+                if (operation instanceof ActorWorkload.RecoverTransaction r) longest = Math.max(longest, r.timeoutMillis());
+            }
+            return longest == 0 ? 60_000 : longest;
+        }
+
+        private GroupTransactionClient groupTransaction(ActorWorkload.Actor declared) {
+            return new GroupTransactionClient(bootstrap, declared.id(), declared.group(), declared.transactionalId(), declared.inputTopic(), declared.transactionTimeoutMillis(), transactionBlockMillis());
+        }
+
+        /** An independent producer of the application's setup places one record where the plan says and reports where it was acknowledged. */
+        private void seed(ActionId id, ActorWorkload.SeedRecord request) throws Exception {
+            var config = common("seed");
+            config.put(ProducerConfig.ACKS_CONFIG, "all");
+            config.put(ProducerConfig.MAX_BLOCK_MS_CONFIG, request.timeoutMillis());
+            try (var producer = new KafkaProducer<byte[], byte[]>(config, new ByteArraySerializer(), new ByteArraySerializer())) {
+                ClientOperationReport.Ack ack;
+                try {
+                    var metadata = producer.send(new ProducerRecord<>(request.topic(), request.partition(), null, request.value().getBytes(StandardCharsets.UTF_8))).get(request.timeoutMillis(), TimeUnit.MILLISECONDS);
+                    ack = new ClientOperationReport.Ack(request.topic(), metadata.partition(), metadata.offset(), null, request.value(), "");
+                } catch (java.util.concurrent.ExecutionException failed) {
+                    ack = new ClientOperationReport.Ack(request.topic(), request.partition(), -1, null, request.value(), String.valueOf(failed.getCause()));
+                }
+                sends.add(new ClientOperationReport.Seeded(id, ack));
+            }
+        }
+
+        /** Initialises the transactional identity of the client on first use and begins a transaction, reporting whether it began or what the client saw. */
+        private void beginTransaction(ActionId id, ActorWorkload.BeginTransaction request) {
+            try {
+                groupTransactions.get(request.actor()).begin();
+                sends.add(new ClientOperationReport.Began(id, request.actor(), java.util.Optional.empty(), ""));
+            } catch (KafkaException refused) {
+                sends.add(new ClientOperationReport.Began(id, request.actor(), java.util.Optional.empty(), String.valueOf(refused)));
+            }
+        }
+
+        /** Consumes the next record of the group's input inside the open transaction and sends the declared output in it, reporting the record it consumed and where the output landed. */
+        private void processOne(ActionId id, ActorWorkload.ProcessOne request) throws Exception {
+            var done = groupTransactions.get(request.actor()).processOne(plan.topic(), request.output(), request.timeoutMillis());
+            control.add(new ControlLaneReport.Processed(id, request.actor(), done.inputTopic(), done.inputPartition(), done.inputOffset(), done.input(), done.outputTopic(), done.outputPartition(), done.outputOffset(), request.output()));
+        }
+
+        /** Commits the output and the consumed position as one transaction and reports what the client saw: whether it committed and the error it met. */
+        private void resolveTransaction(ActionId id, ActorWorkload.ResolveTransaction request) {
+            // the defect claims a commit it never made: the transaction stays open and nothing the broker shows is the commit that is reported
+            var commit = defect == Defect.RESOLVES_NOTHING ? new GroupTransactionClient.Commit(true, "")
+                    : groupTransactions.get(request.actor()).resolve(request.commitMillis(), request.retryCommit());
+            resolved.put(id, commit.committed());
+            resolutions.add(new TransactionResolutionReport.Resolution(request.actor(), id, false, "", true, commit.committed(), commit.commitError(), false, ""));
+        }
+
+        /**
+         * A fresh session of the declared recovering actor, under the transactional identity and the group of the original, acts only when the original did not commit: it reprocesses
+         * the input, writes its output and commits. It reports whether it acted and the value it consumed, exactly as it received it.
+         */
+        private void recoverTransaction(ActionId id, ActorWorkload.RecoverTransaction request) throws Exception {
+            boolean skipped = resolved.get(request.prior().id());
+            java.util.Optional<String> consumed = java.util.Optional.empty();
+            if (!skipped) {
+                var declared = plan.actors().stream().filter(a -> a.id().equals(request.actor())).findFirst().orElseThrow();
+                try (var fresh = groupTransaction(declared)) {
+                    String value = GroupTransactionClient.recover(fresh, plan.topic(), request.output(), request.timeoutMillis());
+                    consumed = switch (defect) {
+                        case REPORTS_A_WRONG_CONSUMED_VALUE -> java.util.Optional.of(value + "-and-another");
+                        case REPORTS_AN_EMPTY_CONSUMED_VALUE -> java.util.Optional.of("");
+                        case OMITS_THE_CONSUMED_VALUE -> java.util.Optional.empty();
+                        default -> java.util.Optional.of(value);
+                    };
+                }
+            }
+            recoveries.add(new TransactionResolutionReport.Recovery(request.actor(), id, request.prior().id(), skipped, !skipped, consumed));
         }
 
         private void produce(ActionId id, ActorWorkload.Produce produce) throws Exception {
@@ -752,6 +878,7 @@ final class ConsumerClientBinding implements OperationBinding {
             if (!exchanges.isEmpty()) reports.add(new ProtocolExchangeReport(exchanges));
             if (!versions.isEmpty()) reports.add(new ApiVersionReport(versions));
             if (!probePairs.isEmpty()) reports.add(new ProtocolProbeReport(probePairs));
+            if (!resolutions.isEmpty() || !recoveries.isEmpty()) reports.add(new TransactionResolutionReport(resolutions, recoveries));
             return reports;
         }
 
@@ -768,6 +895,8 @@ final class ConsumerClientBinding implements OperationBinding {
             admins.clear();
             transactions.values().forEach(TransactionWireClient::close);
             transactions.clear();
+            groupTransactions.values().forEach(GroupTransactionClient::close);
+            groupTransactions.clear();
         }
     }
 }

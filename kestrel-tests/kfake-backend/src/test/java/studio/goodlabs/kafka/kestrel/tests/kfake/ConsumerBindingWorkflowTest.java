@@ -64,9 +64,14 @@ class ConsumerBindingWorkflowTest {
     static final Catalogue.Reference TXN_WRONG_EPOCH = new Catalogue.Reference("transaction.wire-wrong-epoch-recovery", "5");
     static final Catalogue.Reference TXN_FENCED_END = new Catalogue.Reference("transaction.wire-fenced-end-relay", "5");
     static final List<Catalogue.Reference> TRANSACTION_RECIPES = List.of(TXN_CONTINUITY, TXN_REPEATED_ABORT, TXN_COMPETING, TXN_REINIT, TXN_WRONG_EPOCH, TXN_FENCED_END);
+    /**
+     * A transactional group client: it consumes a seeded record of its input as a member of a group and writes what it made of it, the move of the group's coordinator on its offset commit
+     * decides whether that transaction commits, and a fresh session under the same transactional identity reprocesses the input if it did not (S24b).
+     */
+    static final Catalogue.Reference GROUP_TRANSACTION = new Catalogue.Reference("transaction.group-coordinator-move-atomicity", "8");
     /** Exactly the recipes the Java consumer application performs in this suite, and so the ones whose qualification {@link SuccessorQualificationTest} holds to recorded runs. */
     static final List<Catalogue.Reference> RECIPES = java.util.stream.Stream.concat(
-            List.of(RETENTION, LIFECYCLE, SHORTFALL, DUPLICATE, FENCED_EPOCH, FUTURE_EPOCH, DELETE_TOPICS, EXPAND_TOPIC, COOPERATIVE_CHURN, MEMBER_LEAVE).stream(), TRANSACTION_RECIPES.stream()).toList();
+            List.of(RETENTION, LIFECYCLE, SHORTFALL, DUPLICATE, FENCED_EPOCH, FUTURE_EPOCH, DELETE_TOPICS, EXPAND_TOPIC, COOPERATIVE_CHURN, MEMBER_LEAVE, GROUP_TRANSACTION).stream(), TRANSACTION_RECIPES.stream()).toList();
 
     private static ExecutionTarget target(SidecarProcess sidecar) { return new ExecutionTarget("kfake", Map.of("address", sidecar.address())); }
 
@@ -193,6 +198,38 @@ class ConsumerBindingWorkflowTest {
     }
 
     /**
+     * The recipe itself commits on kfake (the client retries its offset commit at the coordinator that took the group over), so the recovery is never reached there: the same experiment
+     * with the fault that moves the coordinator replaced by one that refuses the offset commit (INVALID_PRODUCER_EPOCH) is the one whose original cannot commit and whose recovery
+     * reprocesses the input. It is derived by this test and claims nothing for the revision it was derived from; the Go binding is held to the same recorded runs.
+     */
+    static final int REFUSED_OFFSET_COMMIT = 47;
+    static final String REFUSED_COMMIT_DERIVATION = "the offset commit of the original transaction is refused (INVALID_PRODUCER_EPOCH) instead of the coordinator moved";
+
+    @Test void aTransactionalGroupClientThatResolvesNothingOrMisreportsWhatItConsumedIsFailedOrInvalidNeverAPass() throws Exception {
+        try (var sidecar = new SidecarProcess(0);
+                var registry = BackendRegistry.of(List.of(new KfakeBackendProvider()));
+                var kestrel = Kestrel.builder().sharedRegistry(registry).build()) {
+            var recipe = kestrel.catalogue().instantiate(GROUP_TRANSACTION, Arguments.of());
+            var refused = DerivedDefinitions.refusedOffsetCommit(recipe.definition(), REFUSED_OFFSET_COMMIT);
+            // a resolution that does not happen: nothing is sent, so the coordinator never sees the offset commit the experiment's fault waits for, and no transaction is ever ended
+            for (var definition : List.of(recipe.definition(), refused)) {
+                var nothing = kestrel.scenarios().run(ExecutionRequest.of(definition).on(target(sidecar)).policy(JUDGED).operations(new ConsumerClientBinding(ConsumerClientBinding.Defect.RESOLVES_NOTHING)), BOUND).scenario().outcome();
+                assertThat(nothing).as("a commit that was never made: %s", nothing).isInstanceOf(ScenarioOutcome.Failed.class);
+            }
+            java.util.function.Function<ConsumerClientBinding.Defect, ScenarioOutcome> run = defect -> {
+                try { return kestrel.scenarios().run(ExecutionRequest.of(refused).on(target(sidecar)).policy(JUDGED).operations(new ConsumerClientBinding(defect)), BOUND).scenario().outcome(); }
+                catch (Exception failed) { throw new IllegalStateException(failed); }
+            };
+            var honest = run.apply(ConsumerClientBinding.Defect.NONE);
+            assertThat(honest).as("the original cannot commit and the fresh session reprocesses the input: %s", honest).isInstanceOf(ScenarioOutcome.Passed.class);
+            // the value a recovery consumed is the definition's judgment (ProcessedInputAnswer): another value and an empty one are failed claims, none reported is an omitted observation
+            for (var defect : List.of(ConsumerClientBinding.Defect.REPORTS_A_WRONG_CONSUMED_VALUE, ConsumerClientBinding.Defect.REPORTS_AN_EMPTY_CONSUMED_VALUE))
+                assertThat(run.apply(defect)).as("%s", defect).isInstanceOf(ScenarioOutcome.Failed.class);
+            assertThat(run.apply(ConsumerClientBinding.Defect.OMITS_THE_CONSUMED_VALUE)).as("a recovery that reports no value where one is due").isInstanceOf(ScenarioOutcome.Invalid.class);
+        }
+    }
+
+    /**
      * The recipes the Java consumer cannot perform faithfully, and the blocker each is refused with at preflight (never run): a deliberate and tested property of the binding, not
      * a gap in the admission of receipts. The Java client has no ungrouped topic subscription and no setting for a minimum interval between metadata refreshes; its Admin client cannot decode
      * what kfake answers a creation with; the application performs no exact administration exchange with the controller (a plan that addresses the controller directly is refused by the engine's negotiation of the controller endpoint, which this application does not declare).
@@ -213,6 +250,11 @@ class ConsumerBindingWorkflowTest {
             Map.entry("authorization.scoped-topic-batch", "intervention checkpoints"),
             Map.entry("metadata.topic-incarnation", "intervention checkpoints"),
             Map.entry("fetch.triggered-leader-move", "ungrouped subscription"),
+            // the transactional operations are performed for a transactional group client only (S24b): a transactional producer's begin, resolution and recovery are another client
+            Map.entry("transaction.leader-crash-atomicity", "performs no SettleTransaction"),
+            Map.entry("transaction.coordinator-restart-atomicity", "performs no SettleTransaction"),
+            Map.entry("transaction.coordinator-restart-abort", "transactional group client only"),
+            Map.entry("transaction.unknown-producer-recovery", "performs no SettleTransaction"),
             Map.entry("transaction.overlapping-init-fencing", "StartTransactionInit"),
             Map.entry("consumer.transactional-offset-stability", "StageTransactionalOffset"));
 
