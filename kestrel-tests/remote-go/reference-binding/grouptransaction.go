@@ -71,6 +71,48 @@ func (g *groupTxn) produceOutput(ctx context.Context, topic, output string) (*kg
 	return results[0].Record, nil
 }
 
+// groupTransactionProblem is why this application does not perform a transactional operation as it was asked, empty when it does. The operations are performed for a transactional
+// group client and for nothing else, and a resolution is the commit of the output and the consumed position: a final record, an abort budget and a commit that is retried by the
+// plan's policy are not performed (franz-go retries a retriable error itself and offers no policy to honour; the Java application honours the request's retry), and a recovery
+// reprocesses the input and never sends a record of its own. The same meaning as the Java application's refusals; it is decided before any effect of the invocation.
+func groupTransactionProblem(call *bs.Call) string {
+	var actor, name string
+	switch {
+	case call.Action.GetBeginTransaction() != nil:
+		actor, name = call.Action.GetBeginTransaction().GetActor(), "BeginTransaction"
+	case call.Action.GetProcessOne() != nil:
+		actor, name = call.Action.GetProcessOne().GetActor(), "ProcessOne"
+	case call.Action.GetResolveTransaction() != nil:
+		actor, name = call.Action.GetResolveTransaction().GetActor(), "ResolveTransaction"
+	case call.Action.GetRecoverTransaction() != nil:
+		actor, name = call.Action.GetRecoverTransaction().GetActor(), "RecoverTransaction"
+	default:
+		return ""
+	}
+	if role := call.Opened.Role(actor); role != remotev1.WorkloadActorRole_WORKLOAD_ACTOR_ROLE_GROUP_TRANSACTION {
+		return fmt.Sprintf("the consumer application performs %s for a transactional group client only: actor %s is a %s", name, actor, role)
+	}
+	if r := call.Action.GetResolveTransaction(); r != nil {
+		if r.GetLastRecord() != nil || r.GetAbortMillis() != 0 {
+			return "the consumer application resolves a group client's transaction by committing the consumed position and the output: a final record or an abort budget of the resolution is not performed"
+		}
+		if r.GetRetryCommit() {
+			return "the consumer application does not retry a refused commit by the plan's policy (its client retries a retriable error itself): a resolution that asks for the commit to be retried is not performed"
+		}
+	}
+	if r := call.Action.GetRecoverTransaction(); r != nil && r.GetRecord() != nil {
+		return "the consumer application recovers a group client's transaction by reprocessing the input: a recovery that sends a record of its own is not performed"
+	}
+	return ""
+}
+
+func refuseGroupTransaction(call *bs.Call) error {
+	if problem := groupTransactionProblem(call); problem != "" {
+		return fmt.Errorf("%w: %s", bs.ErrUnsupported, problem)
+	}
+	return nil
+}
+
 func (c *ConsumerClient) groupTxnOf(actor string) (*groupTxn, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -83,6 +125,9 @@ func (c *ConsumerClient) groupTxnOf(actor string) (*groupTxn, error) {
 
 // beginGroupTransaction begins a transaction (the client establishes its transactional identity with its first produce) and reports whether it began or what the client saw.
 func (c *ConsumerClient) beginGroupTransaction(_ context.Context, call *bs.Call) (*remotev1.ActorCompletionReport, error) {
+	if err := refuseGroupTransaction(call); err != nil {
+		return nil, err
+	}
 	actor := call.Action.GetBeginTransaction().GetActor()
 	g, err := c.groupTxnOf(actor)
 	if err != nil {
@@ -98,6 +143,9 @@ func (c *ConsumerClient) beginGroupTransaction(_ context.Context, call *bs.Call)
 // processOne consumes the next record of the group's input inside the open transaction and sends the declared output in it, reporting the record it consumed and where the
 // output was acknowledged.
 func (c *ConsumerClient) processOne(ctx context.Context, call *bs.Call) (*remotev1.ActorCompletionReport, error) {
+	if err := refuseGroupTransaction(call); err != nil {
+		return nil, err
+	}
 	action := call.Action.GetProcessOne()
 	g, err := c.groupTxnOf(action.GetActor())
 	if err != nil {
@@ -123,6 +171,9 @@ func (c *ConsumerClient) processOne(ctx context.Context, call *bs.Call) (*remote
 // resolveTransaction commits the output and the consumed position as one transaction and reports what the client saw: whether it committed and the error it met. The client
 // retries a retriable error itself; a transaction it could not commit it aborts, which is reported as not committed.
 func (c *ConsumerClient) resolveTransaction(ctx context.Context, call *bs.Call) (*remotev1.ActorCompletionReport, error) {
+	if err := refuseGroupTransaction(call); err != nil {
+		return nil, err
+	}
 	action := call.Action.GetResolveTransaction()
 	g, err := c.groupTxnOf(action.GetActor())
 	if err != nil {
@@ -153,6 +204,9 @@ func (c *ConsumerClient) resolveTransaction(ctx context.Context, call *bs.Call) 
 // recoverTransaction is a fresh session of the declared recovering actor, under the transactional identity and the group of the original: it acts only when the original
 // did not commit, reprocessing the input, writing its output and committing. It reports whether it acted and the value it consumed, exactly as it received it.
 func (c *ConsumerClient) recoverTransaction(ctx context.Context, call *bs.Call) (*remotev1.ActorCompletionReport, error) {
+	if err := refuseGroupTransaction(call); err != nil {
+		return nil, err
+	}
 	action := call.Action.GetRecoverTransaction()
 	c.mu.Lock()
 	committedBefore, known := c.resolved[action.GetPrior().GetId()]
