@@ -39,7 +39,7 @@ class PartitionCountConsolidationTest {
             "produce.after-append-replica-shortfall", new String[] {"6", "7"},
             "produce.duplicate-sequence-relay", new String[] {"4", "5"},
             "produce.held-head-pipeline", new String[] {"5", "6"},
-            "produce.invalid-epoch-recovery", new String[] {"4", "5"},
+            "produce.invalid-epoch-recovery", new String[] {"4", "6"},
             "produce.leader-outage-bootstrap-up", new String[] {"3", "4"},
             "produce.mixed-topic-outcomes", new String[] {"2", "3"},
             "transaction.competing-producer-fencing", new String[] {"6", "7"}));
@@ -98,6 +98,8 @@ class PartitionCountConsolidationTest {
             int index = 0;
             for (var a : entry.scenario().assertions()) {
                 if (a instanceof ActionAnswerOracle) continue;
+                // the comparison of a window with the log witness it names (S23) is a later addition that the predecessors could not have recorded
+                if (a instanceof studio.goodlabs.kafka.kestrel.domain.assertion.ActorReadOracle o && o.reads().stream().allMatch(r -> r instanceof studio.goodlabs.kafka.kestrel.domain.assertion.ActorReadOracle.Log)) continue;
                 var evidence = a instanceof EvidenceAssertion e ? e : null;
                 String witnesses = evidence == null ? "-" : evidence.witnesses().stream().map(r -> r.name() + ":" + r.kind() + ":" + r.minimum()).collect(Collectors.joining(","));
                 String needs = evidence == null ? "-" : evidence.requires().stream().map(r -> String.valueOf(r.id().value())).sorted().collect(Collectors.joining(","));

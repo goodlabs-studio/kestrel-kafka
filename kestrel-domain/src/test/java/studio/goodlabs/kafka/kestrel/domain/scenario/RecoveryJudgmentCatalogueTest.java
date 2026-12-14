@@ -45,6 +45,7 @@ class RecoveryJudgmentCatalogueTest {
         assertFalse(Catalogue.contains(id, "6"), "revision 6 compared the consumed record in admission");
         // revision 7 stated the judgment in the definition but its recovery request still carried the record it must have consumed; revision 8 states it once, in the definition
         assertFalse(Catalogue.contains(id, "7"), "revision 7 still carried the consumed record in the request");
-        assertTrue(Catalogue.contains(id, "8"));
+        assertFalse(Catalogue.contains(id, "8"), "revision 8 left the comparison of its windows with the independent log witness to the engine");
+        assertTrue(Catalogue.contains(id, "9"));
     }
 }

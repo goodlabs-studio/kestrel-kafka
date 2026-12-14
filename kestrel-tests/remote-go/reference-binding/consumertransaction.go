@@ -241,8 +241,8 @@ func (c *ConsumerClient) transactionExchange(_ context.Context, call *Call) (*re
 	return &remotev1.ActorCompletionReport{WireResponses: []*remotev1.ActorWireObservation{observed}}, nil
 }
 
-// readValuesWindow reads one partition from its start with a fresh consumer for the whole interval it is asked to, under the isolation it names: the values received, reported
-// against the witness the request names, or as the client's own read of the partition when it names none.
+// readValuesWindow reads one partition from its start with a fresh consumer for the whole interval it is asked to, under the isolation it names: the records received with
+// their offsets, reported as the client's own read of the partition whether or not the request names an independent log witness (the definition compares it with the witness).
 func (c *ConsumerClient) readValuesWindow(ctx context.Context, call *Call) (*remotev1.ActorCompletionReport, error) {
 	action := call.Action.GetReadValuesWindow()
 	topic := call.Opened.Topic
@@ -261,7 +261,6 @@ func (c *ConsumerClient) readValuesWindow(ctx context.Context, call *Call) (*rem
 	defer client.Close()
 	started := time.Now()
 	end := started.Add(millis(action.GetDurationMillis()))
-	var values []string
 	var records []*remotev1.ActorObservedRecord
 	for time.Now().Before(end) {
 		slice, cancel := context.WithTimeout(ctx, minDuration(200*time.Millisecond, time.Until(end)))
@@ -271,7 +270,6 @@ func (c *ConsumerClient) readValuesWindow(ctx context.Context, call *Call) (*rem
 			return nil, ctx.Err()
 		}
 		fetches.EachRecord(func(r *kgo.Record) {
-			values = append(values, string(r.Value))
 			observed := &remotev1.ActorObservedRecord{Topic: r.Topic, Partition: uint32(r.Partition), Offset: uint64(r.Offset)}
 			if r.Key != nil {
 				key := string(r.Key)
@@ -283,12 +281,9 @@ func (c *ConsumerClient) readValuesWindow(ctx context.Context, call *Call) (*rem
 		})
 	}
 	elapsed := uint64(time.Since(started) / time.Millisecond)
-	if action.GetLogWitness() == "" {
-		sort.SliceStable(records, func(i, j int) bool { return records[i].Offset < records[j].Offset })
-		return &remotev1.ActorCompletionReport{Reads: []*remotev1.ActorReadObservation{{Action: call.Ref, Kind: remotev1.ActorReadKind_ACTOR_READ_KIND_READ_WINDOW, Isolation: action.GetIsolation(),
-			ElapsedMillis: elapsed, Records: records}}}, nil
-	}
-	return &remotev1.ActorCompletionReport{Logs: []*remotev1.ActorLogObservation{{Witness: action.GetLogWitness(), Values: values, ElapsedMillis: elapsed}}}, nil
+	sort.SliceStable(records, func(i, j int) bool { return records[i].Offset < records[j].Offset })
+	return &remotev1.ActorCompletionReport{Reads: []*remotev1.ActorReadObservation{{Action: call.Ref, Kind: remotev1.ActorReadKind_ACTOR_READ_KIND_READ_WINDOW, Isolation: action.GetIsolation(),
+		ElapsedMillis: elapsed, Records: records}}}, nil
 }
 
 func minDuration(a, b time.Duration) time.Duration {

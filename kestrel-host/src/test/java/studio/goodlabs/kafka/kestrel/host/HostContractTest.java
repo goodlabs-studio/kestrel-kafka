@@ -4785,12 +4785,12 @@ class HostContractTest {
 
     @Test
     void nativeProducerDefinitionsRequireExplicitFeatureNegotiation() {
-        var request=RemoteProto.InstantiateScenarioRequest.newBuilder().addRequiredFeatures("scenario.workload-contract.v1").setId("produce.delivery-timeout-outage").setRevision("3")
-                .addRequiredFeatures("scenario.actor-workload.v1").addRequiredFeatures("scenario.action-ids.v1").addRequiredFeatures(ACTOR_REPORT_FEATURE).addRequiredFeatures("scenario.producer-outcomes.v1").addRequiredFeatures("scenario.action-answers.v1");
+        var request=RemoteProto.InstantiateScenarioRequest.newBuilder().addRequiredFeatures("scenario.workload-contract.v1").setId("produce.delivery-timeout-outage").setRevision("4")
+                .addRequiredFeatures("scenario.actor-workload.v1").addRequiredFeatures("scenario.action-ids.v1").addRequiredFeatures(ACTOR_REPORT_FEATURE).addRequiredFeatures("scenario.producer-outcomes.v1").addRequiredFeatures("scenario.actor-read.v1").addRequiredFeatures("scenario.action-answers.v1");
         assertThat(refusedWith(()->principal.catalogue.instantiateScenario(request.build()))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED);
         var entry=principal.catalogue.instantiateScenario(request.addRequiredFeatures("scenario.native-producer.v1").build());
         var validate=RemoteProto.ValidateScenarioRequest.newBuilder().setDefinition(entry.getDefinition()).addRequiredFeatures("scenario.workload-contract.v1")
-                .addRequiredFeatures("scenario.actor-workload.v1").addRequiredFeatures("scenario.action-ids.v1").addRequiredFeatures(ACTOR_REPORT_FEATURE).addRequiredFeatures("scenario.producer-outcomes.v1").addRequiredFeatures("scenario.action-answers.v1");
+                .addRequiredFeatures("scenario.actor-workload.v1").addRequiredFeatures("scenario.action-ids.v1").addRequiredFeatures(ACTOR_REPORT_FEATURE).addRequiredFeatures("scenario.producer-outcomes.v1").addRequiredFeatures("scenario.actor-read.v1").addRequiredFeatures("scenario.action-answers.v1");
         assertThat(refusedWith(()->principal.scenarios.validateScenario(validate.build()))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED);
         assertThat(principal.scenarios.validateScenario(validate.addRequiredFeatures("scenario.native-producer.v1").build()).getDefinitionDigest()).isEqualTo(entry.getDefinitionDigest());
         assertThat(backend.sessions).isEmpty();
@@ -6885,6 +6885,39 @@ class HostContractTest {
         for (var stated : java.util.List.of(statingReads, statingWire)) {
             principal.scenarios.validateScenario(RemoteProto.ValidateScenarioRequest.newBuilder().setDefinition(stated).addRequiredFeatures("scenario.workload-contract.v1").addAllRequiredFeatures(features).build());
         }
+    }
+
+    /**
+     * #525, S23: a window that names an independent log witness has the receipt every read has, and its agreement with the witness is the definition's own statement
+     * (ActorReadExpectation.log_witness). The request that names the witness requires it: a definition that omits it, or states it for another witness, is refused before
+     * any run, and the one that states it is accepted. (The verdicts against a served log are the Go suite's, on the kfake backend; the scripted backend serves no log.)
+     */
+    @Test
+    void c292_aWindowThatNamesALogWitnessIsComparedWithItInTheDefinitionsOwnAssertionAndAnOmittedComparisonIsRefused() {
+        var committed = RemoteProto.ReadIsolation.READ_ISOLATION_READ_COMMITTED;
+        var writer = RemoteProto.ActorRef.newBuilder().setActor("writer");
+        var plan = RemoteProto.ActorWorkload.newBuilder().setTopic("t")
+                .addActors(RemoteProto.WorkloadActor.newBuilder().setId("writer").setRole(RemoteProto.WorkloadActorRole.WORKLOAD_ACTOR_ROLE_PRODUCER).setMaxInflight(1))
+                .addActions(RemoteProto.ActorAction.newBuilder().setId("#1").setOpen(writer))
+                .addActions(RemoteProto.ActorAction.newBuilder().setId("#2").setReadValuesWindow(RemoteProto.ActorReadValuesWindow.newBuilder().setPartition(0).setIsolation(committed)
+                        .setDurationMillis(100).setLogWitness("log")))
+                .addActions(RemoteProto.ActorAction.newBuilder().setId("#3").setClose(writer)).build();
+        java.util.function.Function<String, RemoteProto.ScenarioAssertion> statement = witness -> RemoteProto.ScenarioAssertion.newBuilder().setActorRead(RemoteProto.ActorReadAssertion.newBuilder()
+                .addReads(RemoteProto.ActorReadExpectation.newBuilder().setAction(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.ActionRef.newBuilder().setId("#2"))
+                        .setKind(RemoteProto.ActorReadKind.ACTOR_READ_KIND_READ_WINDOW).setIsolation(committed).setTopic("t").setPartition(0).setLogWitness(witness))).build();
+        var features = java.util.List.of("scenario.actor-workload.v1", "scenario.action-ids.v1", ACTOR_REPORT_FEATURE, "scenario.actor-read.v1", "scenario.transaction-actors.v1", "scenario.producer-outcomes.v1");
+        var omitting = definition("c292").addSteps(witnessQuery("log", logQuery("t", 0), RemoteProto.StateGuarantee.STATE_GUARANTEE_UNORDERED)).addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep())
+                .setWorkload(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.WorkloadContract.newBuilder().setActorPlan(plan)).build();
+        java.util.function.Function<RemoteProto.ScenarioDefinition, RemoteProto.ValidateScenarioRequest> validate = d -> RemoteProto.ValidateScenarioRequest.newBuilder().setDefinition(d)
+                .addRequiredFeatures("scenario.workload-contract.v1").addAllRequiredFeatures(features).build();
+        assertThat(refusedWith(() -> principal.scenarios.validateScenario(validate.apply(omitting)))).as("the comparison the request requires is omitted")
+                .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        var create = RemoteProto.CreateRunRequest.newBuilder().setIdempotencyKey("c292").setDefinition(omitting).addRequiredFeatures("scenario.workload-contract.v1").setTarget(target("scripted"))
+                .addAllRequiredFeatures(features).setActorBinding(RemoteProto.ActorBinding.newBuilder().setClientProfile("scripted-native")).build();
+        assertThat(refusedWith(() -> principal.scenarios.createRun(create))).as("no run exists for it").isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        assertThat(refusedWith(() -> principal.scenarios.validateScenario(validate.apply(omitting.toBuilder().addAssertions(statement.apply("other")).build()))))
+                .as("the comparison names another witness than the request").isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        principal.scenarios.validateScenario(validate.apply(omitting.toBuilder().addAssertions(statement.apply("log")).build()));
     }
 
     /**

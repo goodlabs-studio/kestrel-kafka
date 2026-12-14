@@ -105,7 +105,7 @@ final class RecoveryContinuationCatalogue {
             steps.add(new Step.AwaitFaultApplied(nativeRule,Duration.ofSeconds(60)));
             at("native-done",false,offsets("native-after"),topology("leader-after"));actions.add(new Close("native"));
             at("log",false,new Step.Witness("durable",new StateRequest(new StateQuery.LogRead(p,32,ReadIsolation.READ_UNCOMMITTED),ConsistencyGuarantee.UNORDERED),Step.WitnessTiming.WHEN_REACHED));
-            actions.add(new ReadValuesWindow(0,ReadIsolation.READ_UNCOMMITTED,30000,"durable",topic));
+            actions.add(new ReadValuesWindow(0,ReadIsolation.READ_UNCOMMITTED,30000,"durable",topic));reads.agreesWithLog(ActionRef.generated(actions.size()),ReadIsolation.READ_UNCOMMITTED,topic,0,"durable");
             assertions.add(new FaultAppliedAssertion(raw,1));assertions.add(new FaultAppliedAssertion(nativeRule,2));
             assertions.add(new StateInvariantOracle("unchanged leader and one durable raw record",List.of(new StateInvariant.EndOffset("native-before",p,Comparison.EXACTLY,1),new StateInvariant.LeaderIs("leader-before",p,0),new StateInvariant.LeaderIs("leader-after",p,0))));
             assertions.add(new PartitionTrafficOracle(KafkaApiKey.of(0),p,"native-before","native-after",3,8,OptionalInt.of(0),true,Set.of()));

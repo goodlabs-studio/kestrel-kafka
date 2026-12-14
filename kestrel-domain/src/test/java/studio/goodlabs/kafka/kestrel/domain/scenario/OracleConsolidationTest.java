@@ -49,8 +49,8 @@ class OracleConsolidationTest {
             Map.entry("consumer.group-capacity-retained", new String[] {"2", "5"}),
             Map.entry("consumer.late-join-after-removal", new String[] {"2", "5"}),
             Map.entry("consumer.retired-generation-late-heartbeat", new String[] {"2", "5"}),
-            Map.entry("transaction.leader-crash-atomicity", new String[] {"3", "7"}),
-            Map.entry("transaction.coordinator-restart-atomicity", new String[] {"3", "6"}),
+            Map.entry("transaction.leader-crash-atomicity", new String[] {"3", "8"}),
+            Map.entry("transaction.coordinator-restart-atomicity", new String[] {"3", "7"}),
             Map.entry("transaction.coordinator-restart-abort", new String[] {"4", "6"}),
             Map.entry("consumer.duplicate-static-fencing", new String[] {"2", "5"}),
             Map.entry("consumer.coordinator-outage-expiry", new String[] {"2", "4"})));
@@ -89,6 +89,8 @@ class OracleConsolidationTest {
             for (var a : entry.scenario().assertions()) {
                 // the statement of what each client operation must answer (S21) is a later addition that the predecessors could not have recorded
                 if (a instanceof studio.goodlabs.kafka.kestrel.domain.assertion.ActionAnswerOracle) continue;
+                // the comparison of a window with the log witness it names (S23) is a later addition that the predecessors could not have recorded
+                if (a instanceof studio.goodlabs.kafka.kestrel.domain.assertion.ActorReadOracle o && o.reads().stream().allMatch(r -> r instanceof studio.goodlabs.kafka.kestrel.domain.assertion.ActorReadOracle.Log)) continue;
                 var evidence = a instanceof studio.goodlabs.kafka.kestrel.domain.assertion.EvidenceAssertion e ? e : null;
                 String witnesses = evidence == null ? "-" : evidence.witnesses().stream().map(r -> r.name() + ":" + r.kind() + ":" + r.minimum())
                         .collect(java.util.stream.Collectors.joining(","));

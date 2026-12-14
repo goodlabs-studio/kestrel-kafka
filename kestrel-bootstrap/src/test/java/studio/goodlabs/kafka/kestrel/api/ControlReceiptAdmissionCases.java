@@ -66,22 +66,25 @@ final class ControlReceiptAdmissionCases {
         reject(()->TopicIdFetchAdmission.validate("topic",a,List.of(retired,new TopicIdFetchReport.Receipt("r",ActionId.generated(3),0,other,0,0,0,""),next),List.of(meta)));
     }
     static void namedReads(){
-        var p=new TopicPartition("topic",0);var iso=ReadIsolation.READ_COMMITTED;
+        var iso=ReadIsolation.READ_COMMITTED;
         var a=actions(new ReadValuesWindow(0,iso,1000,"log"));
-        var read=new NamedLogReadReport.Read("log",p,iso,1000,List.of("a","b"));var report=new NamedLogReadReport(List.of(read));
-        pass(()->NamedLogReadAdmission.validate("topic",a,List.of(read)));
-        reject(()->NamedLogReadAdmission.validate("topic",a,List.of()));
-        // a named window carries the same temporal evidence as an unnamed one: a snapshot returned at once is not a window read for its duration
-        reject(()->NamedLogReadAdmission.validate("topic",a,List.of(new NamedLogReadReport.Read("log",p,iso,999,List.of("a","b")))));
-        // which values the window shows is not the request's: the report is compared with the independent log witness, so admission checks only its scope
-        pass(()->NamedLogReadAdmission.validate("topic",a,List.of(new NamedLogReadReport.Read("log",p,iso,1000,List.of("b")))));
-        reject(()->NamedLogReadAdmission.validate("topic",a,List.of(new NamedLogReadReport.Read("log",new TopicPartition("other",0),iso,1000,List.of("a")))));
+        ActorReadReport.Read window=new ActorReadReport.Read(ActionId.generated(1),ActorReadReport.Kind.READ_WINDOW,iso,1000,List.of(new ActorReadReport.ObservedRecord("topic",0,0,null,"a"),new ActorReadReport.ObservedRecord("topic",0,1,null,"b")));
+        // a window that names a witness has the receipt every window has, keyed by its action
+        pass(()->ActorReadAdmission.validate("topic",a,List.of(window)));
+        // a window carries the same temporal evidence whether or not it names a witness: a snapshot returned at once is not a window read for its duration
+        reject(()->ActorReadAdmission.validate("topic",a,List.of(new ActorReadReport.Read(ActionId.generated(1),ActorReadReport.Kind.READ_WINDOW,iso,999,List.of()))));
+        // which values the window shows is not the request's: admission checks only its scope
+        pass(()->ActorReadAdmission.validate("topic",a,List.of(new ActorReadReport.Read(ActionId.generated(1),ActorReadReport.Kind.READ_WINDOW,iso,1000,List.of(new ActorReadReport.ObservedRecord("topic",0,0,null,"b"))))));
+        reject(()->ActorReadAdmission.validate("topic",a,List.of(new ActorReadReport.Read(ActionId.generated(1),ActorReadReport.Kind.READ_WINDOW,iso,1000,List.of(new ActorReadReport.ObservedRecord("other",0,0,null,"a"))))));
+        var p=new TopicPartition("topic",0);
         var q=new StateQuery.LogRead(p,10,iso);var records=List.of(new StateValue.LogRecord(0,null,"a".getBytes(StandardCharsets.UTF_8)),new StateValue.LogRecord(1,null,"b".getBytes(StandardCharsets.UTF_8)));
         var complete=StateSnapshot.unordered(q,new StateValue.LogValue(0,2,records,true),"test");var incomplete=StateSnapshot.unordered(q,new StateValue.LogValue(0,2,records,false),"test");
-        pass(()->{if(!report.compare(new Evidence(List.of(),Map.of("log",complete),Optional.of(report))).get(0).passed())throw new AssertionError("matching witness failed");});
-        pass(()->{var r=new NamedLogReadReport(List.of(new NamedLogReadReport.Read("log",p,iso,1000,List.of("a"))));if(r.compare(new Evidence(List.of(),Map.of("log",complete),Optional.of(r))).get(0).passed())throw new AssertionError("mismatch passed");});
-        reject(()->report.compare(new Evidence(List.of(),Map.of(),Optional.of(report))));
-        reject(()->report.compare(new Evidence(List.of(),Map.of("log",incomplete),Optional.of(report))));
+        var oracle=new ActorReadOracle(List.of(new ActorReadOracle.Log(ActionRef.generated(1),iso,"topic",0,"log")));
+        var report=new ActorReadReport(List.of(window));
+        pass(()->{if(!oracle.evaluate(new Evidence(List.of(),Map.of("log",complete),Optional.of(report))).passed())throw new AssertionError("matching witness failed");});
+        pass(()->{var r=new ActorReadReport(List.of(new ActorReadReport.Read(ActionId.generated(1),ActorReadReport.Kind.READ_WINDOW,iso,1000,List.of(new ActorReadReport.ObservedRecord("topic",0,0,null,"a")))));if(oracle.evaluate(new Evidence(List.of(),Map.of("log",complete),Optional.of(r))).passed())throw new AssertionError("mismatch passed");});
+        reject(()->oracle.evaluate(new Evidence(List.of(),Map.of(),Optional.of(report))));
+        reject(()->oracle.evaluate(new Evidence(List.of(),Map.of("log",incomplete),Optional.of(report))));
     }
     public static void main(String[] args){controlLane();fetch();namedReads();System.out.println("PASS "+checks+" control-lane, Fetch and independent named-read checks");}
 }

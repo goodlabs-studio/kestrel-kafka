@@ -51,6 +51,8 @@ public final class AssertionWireCodec {
                     }
                     e.addTopics(t);
                 }
+            } else if (read instanceof ActorReadOracle.Log agreement) {
+                e.setTopic(agreement.topic()).setPartition(agreement.partition()).setLogWitness(agreement.witness());
             } else if (read instanceof ActorReadOracle.Window window) {
                 e.setTopic(window.topic()).setPartition(window.partition()).addAllValues(window.values());
             }

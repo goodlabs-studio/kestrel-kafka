@@ -356,17 +356,17 @@ class ActorWorkloadCodecTest {
         fail("missing disarm step");
     }
     @Test void nativeProducerSettingsTargetsAndClosedWindowAreDigestBound() {
-        var d=DefinitionEncoder.definition(Catalogue.instantiate("produce.delivery-timeout-outage","3",Map.of()));
+        var d=DefinitionEncoder.definition(Catalogue.instantiate("produce.delivery-timeout-outage","4",Map.of()));
         var actor=d.getWorkload().getActorPlan().toBuilder();
         actor.getActorsBuilder(0).getProducerProfileBuilder().setDeliveryMillis(5000);
         assertNotEquals(Fingerprint.ofDefinition(d),Fingerprint.ofDefinition(d.toBuilder().setWorkload(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.WorkloadContract.newBuilder().setActorPlan(actor)).build()));
-        var multi=DefinitionEncoder.definition(Catalogue.instantiate("produce.two-topic-leader-move","3",Map.of()));
+        var multi=DefinitionEncoder.definition(Catalogue.instantiate("produce.two-topic-leader-move","4",Map.of()));
         var plan=multi.getWorkload().getActorPlan().toBuilder();
         for(int i=0;i<plan.getActionsCount();i++) if(plan.getActions(i).hasProduceAttempt()) {
             plan.getActionsBuilder(i).getProduceAttemptBuilder().setTopic("another-topic"); break;
         }
         assertNotEquals(Fingerprint.ofDefinition(multi),Fingerprint.ofDefinition(multi.toBuilder().setWorkload(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.WorkloadContract.newBuilder().setActorPlan(plan)).build()));
-        var unknown=DefinitionEncoder.definition(Catalogue.instantiate("produce.spurious-unknown-topic","3",Map.of()));
+        var unknown=DefinitionEncoder.definition(Catalogue.instantiate("produce.spurious-unknown-topic","4",Map.of()));
         var changed=unknown.toBuilder();
         for(int i=0;i<changed.getAssertionsCount();i++) if(changed.getAssertions(i).hasCount()) {
             changed.getAssertionsBuilder(i).getCountBuilder().clearThroughWitness(); break;

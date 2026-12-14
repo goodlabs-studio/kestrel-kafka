@@ -235,6 +235,13 @@ final class JudgmentFamilies {
             if (plan.topic().isEmpty()) return;
             ActorReadAdmission.shape(plan.topic(), planned.id(), planned.action(), (ActorReadOracle.Expected) statement.body());
         }
+        /** One independent witness answers one window: two windows that name the same witness would be compared with a log that is the other's. */
+        @Override public void whole(Context plan, List<? extends Assertion> assertions) {
+            var named = new java.util.HashSet<String>();
+            for (var planned : plan.actions())
+                if (planned.action() instanceof ReadValuesWindow w && !w.logWitness().isEmpty())
+                    require(named.add(w.logWitness()), "two windows name the log witness '" + w.logWitness() + "'");
+        }
     };
 
     static final List<Family> ALL = List.of(WIRE, ANSWERS, READS, CLIENT_OPERATION, PARTITIONED_OFFSET, COORDINATOR_LOOKUP, COORDINATOR_INIT, GROUP_BINDING, BATCH_OFFSET,

@@ -67,7 +67,6 @@ public final class KafkaActorSession implements OperationBinding.Session {
     private final List<ClientOperationReport.Receipt> sends = new ArrayList<>();
     private final List<ProducerOutcomeReport.Receipt> outcomes = new ArrayList<>();
     private final List<NativeConsumerReport.Receipt> polls = new ArrayList<>();
-    private final List<NamedLogReadReport.Read> reads = new ArrayList<>();
     private final List<ActorReadReport.Read> actorReads = new ArrayList<>();
     private final List<ActorWireReport.Response> wireResponses = new ArrayList<>();
     // Exact-wire component: sockets carrying stated request fields, owned by this session like every native client.
@@ -1545,28 +1544,6 @@ public final class KafkaActorSession implements OperationBinding.Session {
         } finally { closeConsumer(client,CLOSE); }
         actorReads.add(new ActorReadReport.Read(ordinal,kind,isolation,TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started),seen));
     }
-    private void window(ReadValuesWindow a) throws Exception {
-        String topic = a.topic().isEmpty() ? plan.topic() : a.topic();
-        var entity = tp(topic,a.partition());
-        var got = new ArrayList<String>(); var seen = new HashSet<String>(); long started = System.nanoTime();
-        var client = consumer("read-window",a.isolation(),ResetPolicy.EARLIEST,0,0);
-        try {
-            client.assign(List.of(entity)); client.seek(entity,0);
-            var deadline = new Deadline(a.durationMillis());
-            while (deadline.left() > 0) {
-                interrupted();
-                long remaining = deadline.left(); if (remaining == 0) break;
-                for (var record : client.poll(Duration.ofNanos(remaining))) {
-                    require(topic.equals(record.topic()) && a.partition() == record.partition(), "foreign read-window entity");
-                    require(got.size() < MAX_RECORDS, "excessive window records");
-                    got.add(text(record.value()));
-                }
-            }
-            interrupted();
-            if (!a.logWitness().isEmpty()) reads.add(new NamedLogReadReport.Read(a.logWitness(),
-                    new studio.goodlabs.kafka.kestrel.domain.kafka.TopicPartition(topic,a.partition()),a.isolation(),TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started),got));
-        } finally { closeConsumer(client,CLOSE); }
-    }
     @Override public void execute(ActionId ordinal, Action action) throws Exception {
         interrupted();
         if (action instanceof Open a) open(a.actor());
@@ -1646,7 +1623,6 @@ public final class KafkaActorSession implements OperationBinding.Session {
             if (a.paused()) client.pause(partitions); else client.resume(partitions);
         } else if (action instanceof Readback a) readback(ordinal, a);
         else if (action instanceof ReadTopics a) readTopics(ordinal, a);
-        else if (action instanceof ReadValuesWindow a && !a.logWitness().isEmpty()) window(a);
         else if (action instanceof ReadValuesWindow a) readWindow(ordinal, ActorReadReport.Kind.READ_WINDOW, a.topic().isEmpty() ? plan.topic() : a.topic(), a.partition(), a.isolation(), a.durationMillis());
         else if (action instanceof NoCommittedRecords a) readWindow(ordinal, ActorReadReport.Kind.NO_COMMITTED_RECORDS, addressed(a.topic()), a.partition(), ReadIsolation.READ_COMMITTED, a.durationMillis());
         // WaitInterval is the engine's: it waits and measures on the run's own clock and never reaches an executor (slice S16).
@@ -1660,7 +1636,6 @@ public final class KafkaActorSession implements OperationBinding.Session {
         if (!controls.isEmpty()) result.add(new ControlLaneReport(controls));
         if (!outcomes.isEmpty()) result.add(new ProducerOutcomeReport(outcomes));
         if (!polls.isEmpty()) result.add(new NativeConsumerReport(polls));
-        if (!reads.isEmpty()) result.add(new NamedLogReadReport(reads));
         if (!actorReads.isEmpty()) result.add(new ActorReadReport(actorReads));
         if (!wireResponses.isEmpty()) result.add(new ActorWireReport(wireResponses));
         if (!lookups.isEmpty()) result.add(new CoordinatorDiscoveryReport(lookups, inits, groupBindings));

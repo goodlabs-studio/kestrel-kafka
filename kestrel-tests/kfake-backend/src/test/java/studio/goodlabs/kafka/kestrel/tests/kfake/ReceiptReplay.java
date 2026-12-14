@@ -38,7 +38,7 @@ final class ReceiptReplay {
             var subject = ActorReportContract.receiptSubject(planned.id(), action);
             var slices = new ArrayList<WorkloadObservations>();
             for (var report : completion) {
-                var slice = slice(report, subject.map(Set::of).orElse(Set.of()), action instanceof ActorWorkload.ReadValuesWindow w ? w.logWitness() : "");
+                var slice = slice(report, subject.map(Set::of).orElse(Set.of()));
                 if (slice != null) slices.add(slice);
             }
             var before = List.copyOf(delivered);
@@ -71,12 +71,8 @@ final class ReceiptReplay {
         return receipts.stream().filter(keep).toList();
     }
 
-    /** The part of a claim that answers these actions (or the log window of this witness), or null when it holds none. */
-    private static WorkloadObservations slice(WorkloadObservations claim, Set<ActionId> ids, String witness) {
-        if (claim instanceof NamedLogReadReport r) {
-            var kept = keep(r.reads(), x -> !witness.isEmpty() && x.witness().equals(witness));
-            return kept.isEmpty() ? null : new NamedLogReadReport(kept);
-        }
+    /** The part of a claim that answers these actions, or null when it holds none. */
+    private static WorkloadObservations slice(WorkloadObservations claim, Set<ActionId> ids) {
         if (ids.isEmpty()) return null;
         if (claim instanceof ActorReadReport r) { var k = keep(r.reads(), x -> ids.contains(x.action())); return k.isEmpty() ? null : new ActorReadReport(k); }
         if (claim instanceof ActorWireReport r) { var k = keep(r.responses(), x -> ids.contains(x.action())); return k.isEmpty() ? null : new ActorWireReport(k); }

@@ -458,9 +458,29 @@ public final class Catalogue {
      * still held it; that revision is retired.
      */
     private static final Set<String> RECOVERY_REQUEST_INPUT_REMOVED_IDS = Set.of("transaction.group-coordinator-move-atomicity");
+    /**
+     * The entries whose plan has a window read that names an independent log witness (#525, S23: one read receipt). The comparison of that window with the witness was added
+     * to the verdict by the engine and stated by no assertion of the definition; the definition now states it in an {@code ActorReadAssertion}, which the request that names the
+     * witness requires. They are registered only as the revision that states it, one revision after the one whose definition left it implicit; the earlier revision is retired.
+     * A test holds this set equal to the entries whose plan has such a window.
+     */
+    private static final Set<String> WINDOW_AGREEMENT_IDS = Set.of(
+            "metadata.broker-directory-omission",
+            "produce.acknowledgment-modes",
+            "produce.delivery-timeout-outage",
+            "produce.inflight-backend-disconnect",
+            "produce.invalid-epoch-recovery",
+            "produce.replica-shortfall-before-apply",
+            "produce.spurious-unknown-topic",
+            "produce.topic-authorization-isolation",
+            "produce.two-topic-leader-move",
+            "transaction.coordinator-restart-atomicity",
+            "transaction.group-coordinator-move-atomicity",
+            "transaction.leader-crash-atomicity",
+            "transaction.unknown-producer-recovery");
     private static int enforcements(String id) {
         return (ACTOR_READ_IDS.contains(id) ? 1 : 0) + (ACTOR_WIRE_IDS.contains(id) ? 1 : 0) + (ACTOR_SEND_IDS.contains(id) ? 1 : 0) + (ACTOR_TRANSACTION_IDS.contains(id) ? 1 : 0)
-                + (STATE_FACT_IDS.contains(id) ? 1 : 0) + (EXPECTATION_IDS.contains(id) ? 1 : 0) + (ACTION_ANSWER_IDS.contains(id) ? 1 : 0) + (MANDATORY_JUDGMENT_IDS.contains(id) ? 1 : 0) + (READ_INPUT_IDS.contains(id) ? 1 : 0) + (OUTCOME_ANSWER_IDS.contains(id) ? 1 : 0) + (SEPARATED_OUTCOME_IDS.contains(id) ? 1 : 0) + (OBSERVATION_IDS.contains(id) ? 1 : 0) + (PARTITION_COUNT_IDS.contains(id) ? 1 : 0) + (RECOVERY_JUDGMENT_IDS.contains(id) ? 1 : 0) + (RECOVERY_REQUEST_INPUT_REMOVED_IDS.contains(id) ? 1 : 0);
+                + (STATE_FACT_IDS.contains(id) ? 1 : 0) + (EXPECTATION_IDS.contains(id) ? 1 : 0) + (ACTION_ANSWER_IDS.contains(id) ? 1 : 0) + (MANDATORY_JUDGMENT_IDS.contains(id) ? 1 : 0) + (READ_INPUT_IDS.contains(id) ? 1 : 0) + (OUTCOME_ANSWER_IDS.contains(id) ? 1 : 0) + (SEPARATED_OUTCOME_IDS.contains(id) ? 1 : 0) + (OBSERVATION_IDS.contains(id) ? 1 : 0) + (PARTITION_COUNT_IDS.contains(id) ? 1 : 0) + (RECOVERY_JUDGMENT_IDS.contains(id) ? 1 : 0) + (RECOVERY_REQUEST_INPUT_REMOVED_IDS.contains(id) ? 1 : 0) + (WINDOW_AGREEMENT_IDS.contains(id) ? 1 : 0);
     }
     private static String enforcedRevision(String id, String recipeRevision) {
         return Integer.toString(Integer.parseInt(recipeRevision) + enforcements(id));

@@ -3757,7 +3757,7 @@ message MemberRequestAssertion { string group = 1; string actor = 2; ActionRef a
 message HeldMemberResponseAssertion { string group = 1; string rule_id = 2; string actor = 3; ActionRef action = 104; uint32 api = 5; string remover = 6; ActionRef removal = 107; string before = 8; string held = 9; string removed = 10; string release_after = 11; string after = 12; optional bool replacement = 13;  reserved 4, 7; reserved "ordinal", "removal_ordinal"; }
 message RawDisconnectAssertion { string rule_id = 1; string actor = 2; ActionRef action = 103; TopicPartitionRef partition = 4; string before = 5; string completed = 6; string after = 7; optional int32 response_error = 8; uint32 timeout_millis = 9;  reserved 3; reserved "ordinal"; }
 message WireAcksAssertion { string actor = 1; ActionRef action = 102; string before = 3; string after = 4; TopicPartitionRef partition = 5; optional int32 broker = 6; uint32 version = 7; optional int32 acks = 8; optional bool unavailable = 9;  reserved 2; reserved "ordinal"; }
-message ResolutionLog { string witness = 1; TopicPartitionRef partition = 2; repeated string committed = 3; repeated string uncommitted = 4; }
+message ResolutionLog { string witness = 1; TopicPartitionRef partition = 2; repeated string committed = 3; repeated string uncommitted = 4; ActionRef read = 101; /* the window read whose values must be the verdict of the resolution (its receipt is an ordinary read) */ }
 message ResolutionOffset { string witness = 1; string group = 2; TopicPartitionRef partition = 3; int64 committed_offset = 4; }
 message TransactionResolutionAssertion { string actor = 1; ActionRef action = 102; repeated ResolutionLog logs = 3; ResolutionOffset offset = 4;  reserved 2; reserved "ordinal"; }
 message GroupMoveTriggerAssertion { string group = 1; uint32 api = 2; string before = 3; string after = 4; string rule_id = 5; }
@@ -4982,7 +4982,6 @@ message ActorObservation {
   repeated ActorProduceAttemptObservation produce_attempts = 12; // scenario.native-producer.v1
 }
 message ActorCoordinatorObservation { string witness = 1; string group = 2; int32 node = 3; }
-message ActorLogObservation { string witness = 1; repeated string values = 2; uint64 elapsed_millis = 3; /* how long the window was read: refused when less than its declared duration, like an unnamed window (#525, S21) */ }
 message ActorControlAck { optional int32 partition = 1; optional int64 offset = 2; optional string value = 3; string error = 4; }
 message ActorQueuedCallbacks { string actor = 1; repeated ActorControlAck callbacks = 2; }
 message ActorQuietCallbacks { string actor = 1; optional uint64 elapsed_nanos = 2; optional uint32 completions = 3; }
@@ -5014,10 +5013,10 @@ message ActorCompletionReport {
   repeated ActionRef completed = 101;
   repeated ActorObservation actors = 2;
   repeated ActorCoordinatorObservation coordinators = 3;
-  repeated ActorLogObservation logs = 4;
+  reserved 4; reserved "logs";  // a window that names a log witness is reported as an ordinary read (S23): its agreement with the witness is the definition's ActorReadAssertion
   repeated ActorControlReceipt control_receipts = 5;
   // Feature scenario.actor-read.v1: what the client actually read for each data read action the plan declares (Readback, ReadTopics,
-  // ReadValuesWindow without a log witness, NoCommittedRecords). Omitting one is never a pass: the run is INVALID.
+  // ReadValuesWindow whether or not it names a log witness, NoCommittedRecords). Omitting one is never a pass: the run is INVALID.
   repeated ActorReadObservation reads = 6;
   // Feature scenario.actor-wire-response.v1: the response the client actually received for each exact-wire request the plan declares
   // (Produce, ListOffsets, a partition read below Fetch v13 and other than v16, a classic group or transaction request, the routing
@@ -5292,6 +5291,10 @@ message ActorReadExpectation {
   string topic = 5;
   uint32 partition = 6;
   repeated string values = 7;
+  // A READ_WINDOW that must agree with an independent log witness (S23): the values read are exactly the values of the complete log the witness of this
+  // name took of the same topic partition at the same isolation. The request that names the witness (ActorReadValuesWindow.log_witness) requires this
+  // statement, and a window that names none cannot have it. Set instead of `values`, never beside them.
+  string log_witness = 8;
   reserved 1; reserved "action_ordinal";
 }
 

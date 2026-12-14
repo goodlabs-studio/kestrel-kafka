@@ -14,7 +14,6 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 import studio.goodlabs.kafka.kestrel.domain.assertion.ControlLaneReport;
 import studio.goodlabs.kafka.kestrel.domain.assertion.CoordinatorDiscoveryReport;
-import studio.goodlabs.kafka.kestrel.domain.assertion.NamedLogReadReport;
 import studio.goodlabs.kafka.kestrel.domain.assertion.NativeConsumerReport;
 import studio.goodlabs.kafka.kestrel.domain.assertion.ProducerOutcomeReport;
 import studio.goodlabs.kafka.kestrel.domain.assertion.ProtocolExchangeReport;
@@ -231,8 +230,6 @@ final class ManagedCompletions {
                             .setPartition(TopicPartitionRef.newBuilder().setTopic(tp.topic()).setPartition(tp.partition())).setErrorCode(error)));
                     actor(actors, receipt.actor()).addBatchProduces(wire);
                 }
-            } else if (claim instanceof NamedLogReadReport reads) {
-                for (var read : reads.reads()) report.addLogs(ActorLogObservation.newBuilder().setWitness(read.witness()).setElapsedMillis(read.elapsedMillis()).addAllValues(read.values()));
             } else if (claim instanceof studio.goodlabs.kafka.kestrel.domain.assertion.ActorReadReport reads) {
                 for (var read : reads.reads()) report.addReads(ActorReadReports.encode(read));
             } else if (claim instanceof studio.goodlabs.kafka.kestrel.domain.assertion.ClientOperationReport operations) {

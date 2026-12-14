@@ -114,11 +114,6 @@ final class BoundSession {
                 for (var claim : decoded)
                     for (var named : ReportedReceipts.actions(claim))
                         if (!owner.equals(java.util.Optional.of(named))) return "a receipt for '" + named + "' was reported as the receipt of '" + id + "'";
-                for (var claim : decoded)
-                    if (claim instanceof studio.goodlabs.kafka.kestrel.domain.assertion.NamedLogReadReport logs)
-                        for (var r : logs.reads())
-                            if (!(invoked instanceof studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload.ReadValuesWindow w && w.logWitness().equals(r.witness())))
-                                return "a window read for '" + r.witness() + "' was reported as the receipt of '" + id + "'";
                 var all = new ArrayList<WorkloadObservations>(admitted);
                 all.addAll(decoded);
                 ActorReportContract.admit(plan, id, all);

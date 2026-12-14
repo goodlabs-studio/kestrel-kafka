@@ -83,8 +83,8 @@ class ActorReadAdmissionTest {
         if (!window.action().equals(ActionRef.generated(4)) || window.partition() != 1 || !window.values().equals(List.of("p"))) throw new AssertionError(window.toString());
         var none = (ActorReadOracle.Window) expected.get(3);
         if (!none.action().equals(ActionRef.generated(5)) || none.isolation() != C || !none.values().isEmpty()) throw new AssertionError(none.toString());
-        // the named window is judged through its log witness, not here
-        if (ActorReadAdmission.kind(ACTIONS.get(5)) != null) throw new AssertionError("the named read witness is not an actor read");
+        // a window that names a log witness has the receipt of any window; its agreement with the witness is the definition's statement
+        if (ActorReadAdmission.kind(ACTIONS.get(5)) != Kind.READ_WINDOW) throw new AssertionError("a named window has the window receipt");
         // the request asks for a read to be performed, and nothing in it says what it must return
         if (ACTIONS.stream().anyMatch(a -> a instanceof Readback r && r.extent().isEmpty())) throw new AssertionError();
     }
@@ -129,7 +129,6 @@ class ActorReadAdmissionTest {
         rejected(replacing(2, new ActorReadReport.Read(ActionId.generated(9), Kind.READBACK, C, 0, List.of())));       // no such action
         rejected(replacing(2, new ActorReadReport.Read(ActionId.generated(2), Kind.READ_TOPICS, C, 0, List.of())));    // another kind
         rejected(replacing(5, new ActorReadReport.Read(ActionId.generated(5), Kind.READ_WINDOW, C, 3000, List.of()))); // another kind
-        rejected(replacing(4, new ActorReadReport.Read(ActionId.generated(6), Kind.READ_WINDOW, U, 1000, List.of()))); // a named witness read
     }
 
     @Test void aRecordOfAnUndeclaredTopicOrPartitionIsRejected() {

@@ -41,7 +41,7 @@ class ActorReadCatalogueTest {
             assertThrows(IllegalArgumentException.class, () -> Catalogue.instantiate(id, "1", Map.of()), id);
         }
         assertFalse(Catalogue.contains("produce.acknowledgment-modes", "2"));
-        assertTrue(Catalogue.contains("produce.acknowledgment-modes", "5"));
+        assertTrue(Catalogue.contains("produce.acknowledgment-modes", "6"));
         // an entry that also moves a transaction is one revision further on again (see ClientOperationCatalogueTest)
         for (var id : List.of("transaction.invalid-epoch-end", "transaction.classic-coordinator-move")) {
             for (var retired : List.of("1", "2", "3", "4", "5")) assertFalse(Catalogue.contains(id, retired), id + "@" + retired);
