@@ -43,7 +43,9 @@ public final class Operation {
             require(!observedOnly, "the " + describe() + " is stated as observed only, so it can state no judgment");
             if (statement instanceof Statement.Answer a) {
                 var admitted = ActionAnswerAdmission.kind(planned.action());
-                require(admitted != null && admitted.isInstance(a.of().apply(ref())), "the " + describe() + " cannot carry that answer: " + kindOf(admitted));
+                var answer = a.of().apply(ref());
+                // An explicit observation is the author's own waiver and fits any operation, including setup that needs no judgment.
+                require(answer instanceof studio.goodlabs.kafka.kestrel.domain.assertion.ActionAnswerOracle.Observed || admitted != null && admitted.isInstance(answer), "the " + describe() + " cannot carry that answer: " + kindOf(admitted));
             } else if (statement instanceof Statement.Wire w) {
                 var kind = ActorWireAdmission.judgedKind(planned.action());
                 require(kind != null && kind == w.of().apply(ref()).kind(), "the " + describe() + " is not an exact-wire request of the kind that statement states a response for");

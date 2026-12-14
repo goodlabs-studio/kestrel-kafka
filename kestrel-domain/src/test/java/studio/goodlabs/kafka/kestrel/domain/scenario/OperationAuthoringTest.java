@@ -148,6 +148,16 @@ class OperationAuthoringTest {
         assertThrows(IllegalArgumentException.class, () -> plan.operation(new NoAcks("w", 1)).expecting(Expect.featureLevel(2)), "an answer of another kind");
     }
 
+    @Test void anExplicitObservationStatementIsAcceptedForAnOperationThatNeedsNoJudgmentAndStillCompilesToTheObservedAnswer() {
+        var plan = new PlanBuilder();
+        var lookup = plan.operation(new ActorWorkload.Open("w"));
+        var bind = plan.operation(new ActorWorkload.BindGroupCoordinator("g", "w", lookup.ref(), 20000)).expecting(Expect.observed());
+        assertEquals(new ActionAnswerOracle(List.of(new ActionAnswerOracle.Observed(bind.ref()))), plan.assertions(TOPIC).answers().orElseThrow());
+        // negative controls: an observation cannot sit beside a judgment of the same operation, nor be added after it was waived
+        assertThrows(IllegalArgumentException.class, () -> plan.operation(new ActorWorkload.NoAcks("n", 1)).expecting(Expect.noCompletion(), Expect.observed()), "observed beside a judged answer");
+        assertThrows(IllegalArgumentException.class, () -> plan.operation(new ActorWorkload.NoAcks("m", 1)).observedOnly().expecting(Expect.observed()), "observed after observedOnly");
+    }
+
     @Test void anOperationStatesAtMostOneStatementOfEachKindAndIsNeverBothJudgedAndObserved() {
         var plan = new PlanBuilder();
         var read = plan.operation(window()).expecting(Expect.window(READ_COMMITTED, "", 0, List.of()));

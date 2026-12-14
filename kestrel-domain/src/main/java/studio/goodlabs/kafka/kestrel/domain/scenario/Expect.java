@@ -68,6 +68,8 @@ public final class Expect {
     public static Statement answer(Function<ActionRef, ActionAnswerOracle.Answer> answer) { return new Statement.Answer(answer); }
 
     /** No send may have completed during the interval. */
+    /** The explicit statement that nothing is required of what this operation answered: it is performed and its receipt reported (setup the experiment does not judge). */
+    public static Statement observed() { return answer(ActionAnswerOracle.Observed::new); }
     public static Statement noCompletion() { return answer(ActionAnswerOracle.NoCompletion::new); }
 
     /** The commit must have been refused, with exactly this Kafka error. */
