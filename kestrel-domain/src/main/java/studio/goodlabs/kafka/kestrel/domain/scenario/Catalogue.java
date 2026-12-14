@@ -452,9 +452,15 @@ public final class Catalogue {
      * to the entries that plan such a recovery.
      */
     private static final Set<String> RECOVERY_JUDGMENT_IDS = Set.of("transaction.group-coordinator-move-atomicity");
+    /**
+     * The entries whose recovery of a transaction no longer carries, in its request, the record it must have consumed (#525, S21, twelfth tranche): the request holds the
+     * value to write only, and the record it must have consumed is stated once, by the definition's processed input answer. One revision after the one whose request
+     * still held it; that revision is retired.
+     */
+    private static final Set<String> RECOVERY_REQUEST_INPUT_REMOVED_IDS = Set.of("transaction.group-coordinator-move-atomicity");
     private static int enforcements(String id) {
         return (ACTOR_READ_IDS.contains(id) ? 1 : 0) + (ACTOR_WIRE_IDS.contains(id) ? 1 : 0) + (ACTOR_SEND_IDS.contains(id) ? 1 : 0) + (ACTOR_TRANSACTION_IDS.contains(id) ? 1 : 0)
-                + (STATE_FACT_IDS.contains(id) ? 1 : 0) + (EXPECTATION_IDS.contains(id) ? 1 : 0) + (ACTION_ANSWER_IDS.contains(id) ? 1 : 0) + (MANDATORY_JUDGMENT_IDS.contains(id) ? 1 : 0) + (READ_INPUT_IDS.contains(id) ? 1 : 0) + (OUTCOME_ANSWER_IDS.contains(id) ? 1 : 0) + (SEPARATED_OUTCOME_IDS.contains(id) ? 1 : 0) + (OBSERVATION_IDS.contains(id) ? 1 : 0) + (PARTITION_COUNT_IDS.contains(id) ? 1 : 0) + (RECOVERY_JUDGMENT_IDS.contains(id) ? 1 : 0);
+                + (STATE_FACT_IDS.contains(id) ? 1 : 0) + (EXPECTATION_IDS.contains(id) ? 1 : 0) + (ACTION_ANSWER_IDS.contains(id) ? 1 : 0) + (MANDATORY_JUDGMENT_IDS.contains(id) ? 1 : 0) + (READ_INPUT_IDS.contains(id) ? 1 : 0) + (OUTCOME_ANSWER_IDS.contains(id) ? 1 : 0) + (SEPARATED_OUTCOME_IDS.contains(id) ? 1 : 0) + (OBSERVATION_IDS.contains(id) ? 1 : 0) + (PARTITION_COUNT_IDS.contains(id) ? 1 : 0) + (RECOVERY_JUDGMENT_IDS.contains(id) ? 1 : 0) + (RECOVERY_REQUEST_INPUT_REMOVED_IDS.contains(id) ? 1 : 0);
     }
     private static String enforcedRevision(String id, String recipeRevision) {
         return Integer.toString(Integer.parseInt(recipeRevision) + enforcements(id));

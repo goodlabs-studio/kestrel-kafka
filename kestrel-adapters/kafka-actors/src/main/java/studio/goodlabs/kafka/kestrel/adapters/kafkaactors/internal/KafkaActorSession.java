@@ -672,7 +672,7 @@ public final class KafkaActorSession implements OperationBinding.Session {
         var prior = Objects.requireNonNull(resolutions.get(a.prior().id()), "no resolution at " + a.prior());
         require(prior.actor.equals(a.priorActor()), "recovery names another prior actor");
         boolean skipped = prior.committed;
-        String consumed = "";
+        java.util.Optional<String> consumed = java.util.Optional.empty();
         if (!skipped) {
             var actor = declarations.get(a.actor());
             var producer = producer(actor);
@@ -688,7 +688,7 @@ public final class KafkaActorSession implements OperationBinding.Session {
                     // A consume-transform-produce session reprocesses its input under the same transactional ID.
                     input = groupInput(actor);
                     var record = input.consume(deadline);
-                    consumed = record.value() == null ? "" : new String(record.value(), StandardCharsets.UTF_8);
+                    consumed = java.util.Optional.of(record.value() == null ? "" : new String(record.value(), StandardCharsets.UTF_8));
                     producer.send(new ProducerRecord<>(plan.topic(), 0, null, bytes(a.output()))).get(deadline.remaining().toMillis(), TimeUnit.MILLISECONDS);
                     input.stage(producer);
                 }

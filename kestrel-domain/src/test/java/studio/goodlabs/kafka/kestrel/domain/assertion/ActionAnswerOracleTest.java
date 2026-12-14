@@ -329,8 +329,11 @@ class ActionAnswerOracleTest {
     @Test void aRecoveryThatReprocessesMustHaveConsumedTheStatedInput() {
         var prior = ActionId.legacy(2);
         var required = new ActionAnswerOracle.ProcessedInput(A, "to-process");
-        assertTrue(passes(required, new TransactionResolutionReport(List.of(), List.of(new TransactionResolutionReport.Recovery("next", ID, prior, false, true, "to-process")))));
-        assertFalse(passes(required, new TransactionResolutionReport(List.of(), List.of(new TransactionResolutionReport.Recovery("next", ID, prior, false, true, "another")))));
-        assertTrue(passes(required, new TransactionResolutionReport(List.of(), List.of(new TransactionResolutionReport.Recovery("next", ID, prior, true, false, "")))));
+        java.util.function.Function<java.util.Optional<String>, Boolean> consumed = value -> passes(required, new TransactionResolutionReport(List.of(), List.of(new TransactionResolutionReport.Recovery("next", ID, prior, false, true, value))));
+        assertTrue(consumed.apply(java.util.Optional.of("to-process")), "the required record passes");
+        assertFalse(consumed.apply(java.util.Optional.of("another")), "another record is failed");
+        assertFalse(consumed.apply(java.util.Optional.of("")), "an empty value is an observation, and not the required one");
+        assertFalse(consumed.apply(java.util.Optional.of("   ")), "a whitespace-only value is an observation, and not the required one");
+        assertTrue(passes(required, new TransactionResolutionReport(List.of(), List.of(new TransactionResolutionReport.Recovery("next", ID, prior, true, false, java.util.Optional.empty())))));
     }
 }

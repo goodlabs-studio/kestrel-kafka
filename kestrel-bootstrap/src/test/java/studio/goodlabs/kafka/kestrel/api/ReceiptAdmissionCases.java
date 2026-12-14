@@ -109,10 +109,10 @@ final class ReceiptAdmissionCases {
         reject(()->ActorReceiptFamilies.outstanding(plan,List.of(new OutstandingRequestReport.Member("member",ActionId.legacy(1),"id",OptionalInt.empty(),25,"",OptionalInt.empty())),List.of(raw)));
     }
     static void transaction(){
-        var plan=actions(new ResolveTransaction("writer",Optional.empty(),0,0,BOUND,false,BOUND),new SettleTransaction("writer",ActionRef.legacy(1)),new RecoverTransaction("next","writer",ActionRef.legacy(1),Optional.of(new ActorWorkload.Record(new Fixed(0),"v")),"","",BOUND),new ReadValuesWindow(0,ReadIsolation.READ_COMMITTED,BOUND,"read"));
+        var plan=actions(new ResolveTransaction("writer",Optional.empty(),0,0,BOUND,false,BOUND),new SettleTransaction("writer",ActionRef.legacy(1)),new RecoverTransaction("next","writer",ActionRef.legacy(1),Optional.of(new ActorWorkload.Record(new Fixed(0),"v")),"",BOUND),new ReadValuesWindow(0,ReadIsolation.READ_COMMITTED,BOUND,"read"));
         var committed=new TransactionResolutionReport.Resolution("writer",ActionId.legacy(1),false,"",true,true,"",false,"");
         var failed=new TransactionResolutionReport.Resolution("writer",ActionId.legacy(1),false,"",true,false,"error",true,"");
-        var skipped=new TransactionResolutionReport.Recovery("next",ActionId.legacy(3),ActionId.legacy(1),true,false,"");var recovered=new TransactionResolutionReport.Recovery("next",ActionId.legacy(3),ActionId.legacy(1),false,true,"");
+        var skipped=new TransactionResolutionReport.Recovery("next",ActionId.legacy(3),ActionId.legacy(1),true,false,Optional.empty());var recovered=new TransactionResolutionReport.Recovery("next",ActionId.legacy(3),ActionId.legacy(1),false,true,Optional.empty());
         pass(()->ActorReceiptFamilies.transactionResolution(plan,List.of(committed),List.of(skipped)));
         pass(()->ActorReceiptFamilies.transactionResolution(plan,List.of(failed),List.of(recovered)));
         reject(()->ActorReceiptFamilies.transactionResolution(plan,List.of(committed),List.of(recovered)));
@@ -120,10 +120,10 @@ final class ReceiptAdmissionCases {
         reject(()->ActorReceiptFamilies.transactionResolution(plan,List.of(committed),List.of()));
         // a recovery that reprocesses an input reports the record it consumed: that it is the request's input is the definition's judgment (ActionAnswerOracle.ProcessedInput), so a
         // validly attributed receipt for another record is an honest observation, admitted and then Failed; a receipt that reports none is an omitted observation and refused
-        var reprocess=actions(new ResolveTransaction("writer",Optional.empty(),0,0,BOUND,false,BOUND),new SettleTransaction("writer",ActionRef.legacy(1)),new RecoverTransaction("next","writer",ActionRef.legacy(1),Optional.empty(),"in","out",BOUND));
-        pass(()->ActorReceiptFamilies.transactionResolution(reprocess,List.of(failed),List.of(new TransactionResolutionReport.Recovery("next",ActionId.legacy(3),ActionId.legacy(1),false,true,"in"))));
-        pass(()->ActorReceiptFamilies.transactionResolution(reprocess,List.of(failed),List.of(new TransactionResolutionReport.Recovery("next",ActionId.legacy(3),ActionId.legacy(1),false,true,"other"))));
-        reject(()->ActorReceiptFamilies.transactionResolution(reprocess,List.of(failed),List.of(new TransactionResolutionReport.Recovery("next",ActionId.legacy(3),ActionId.legacy(1),false,true,""))));
+        var reprocess=actions(new ResolveTransaction("writer",Optional.empty(),0,0,BOUND,false,BOUND),new SettleTransaction("writer",ActionRef.legacy(1)),new RecoverTransaction("next","writer",ActionRef.legacy(1),Optional.empty(),"out",BOUND));
+        pass(()->ActorReceiptFamilies.transactionResolution(reprocess,List.of(failed),List.of(new TransactionResolutionReport.Recovery("next",ActionId.legacy(3),ActionId.legacy(1),false,true,Optional.of("in")))));
+        pass(()->ActorReceiptFamilies.transactionResolution(reprocess,List.of(failed),List.of(new TransactionResolutionReport.Recovery("next",ActionId.legacy(3),ActionId.legacy(1),false,true,Optional.of("other")))));
+        reject(()->ActorReceiptFamilies.transactionResolution(reprocess,List.of(failed),List.of(new TransactionResolutionReport.Recovery("next",ActionId.legacy(3),ActionId.legacy(1),false,true,Optional.empty()))));
         // a failed abort is an honest observation: admitted, judged by ActionAnswerOracle.ResolutionAbort
         pass(()->ActorReceiptFamilies.transactionResolution(plan,List.of(new TransactionResolutionReport.Resolution("writer",ActionId.legacy(1),false,"",true,false,"error",true,"abort failed")),List.of(recovered)));
     }

@@ -667,7 +667,7 @@ public record ActionAnswerOracle(List<Answer> answers) implements EvidenceAssert
         if (answer instanceof ProcessedInput a && recoveries.stream().anyMatch(r -> r.action().equals(id))) {
             // a recovery that reprocessed the input: the record it consumed is the claim, a recovery that was skipped (the prior transaction committed) consumed none
             var recovered = recoveries.stream().filter(r -> r.action().equals(id)).findFirst().orElseThrow();
-            return recovered.skipped() || recovered.consumed().equals(a.input()) ? null : "the recovery consumed " + recovered.consumed() + ", not the required " + a.input();
+            return recovered.skipped() || recovered.consumed().filter(a.input()::equals).isPresent() ? null : "the recovery consumed " + recovered.consumed().map(v -> "\"" + v + "\"").orElse("nothing") + ", not the required \"" + a.input() + "\"";
         }
         if (answer instanceof ProcessedInput a) {
             var seen = evidence.workload(ControlLaneReport.class).receipts().stream().filter(r -> r.action().equals(id) && r instanceof ControlLaneReport.Processed)
