@@ -40,7 +40,7 @@ final class NativeProducerCatalogue {
         if(id.equals(DELIVERY)) {
             write(topic,"before",10000,0);
             boundary("down",new Step.Mutate(new ClusterMutation.SetBrokerAvailability(new BrokerId(0),BrokerAvailability.UNAVAILABLE)));
-            actions.add(new ProduceAttempt("writer",record("lost"),30000,0));answers.outcome(ActionRef.legacy(actions.size()),ActionAnswerOracle.AttemptOutcome.CLIENT_FAILURE,Set.of());
+            actions.add(new ProduceAttempt("writer",record("lost"),30000,0));answers.outcome(ActionRef.generated(actions.size()),ActionAnswerOracle.AttemptOutcome.CLIENT_FAILURE,Set.of());
             boundary("restore",new Step.Mutate(new ClusterMutation.SetBrokerAvailability(new BrokerId(0),BrokerAvailability.AVAILABLE)));
             write(topic,"after",10000,60000);
             read(topic,"primary-log",List.of("before","after"));
@@ -69,7 +69,7 @@ final class NativeProducerCatalogue {
             write(topic,"before",20000,0); write(other,"ok-before",20000,0);
             var rule=new RuleId("topic-authorization-denied");
             boundary("deny",offsets("before-denial"),new Step.Inject(new FaultRule(rule,RequestSelector.of(KafkaApiKey.of(0),topic,0,new Occurrence(1,OccurrenceScope.CLUSTER)),RequestPhase.BEFORE_APPLY,new RuleAction.ReturnError(KafkaErrorCode.of(29)))));
-            actions.add(new ProduceAttempt("writer",record("denied"),20000,0,topic));answers.outcome(ActionRef.legacy(actions.size()),ActionAnswerOracle.AttemptOutcome.ERROR_CODES,Set.of(29));
+            actions.add(new ProduceAttempt("writer",record("denied"),20000,0,topic));answers.outcome(ActionRef.generated(actions.size()),ActionAnswerOracle.AttemptOutcome.ERROR_CODES,Set.of(29));
             steps.add(new Step.AwaitFaultApplied(rule,Duration.ofSeconds(5)));
             write(other,"ok-during",20000,0);
             boundary("restoring",offsets("after-denial"));
@@ -88,10 +88,10 @@ final class NativeProducerCatalogue {
         reads.oracle(topic).ifPresent(assertions::add);
         answers.oracle().ifPresent(assertions::add);
         var scenario=new Scenario(id,new ClusterSpecification(2,topics,KafkaTarget.of(3,7)),Set.of(),steps,assertions,Duration.ofMinutes(8));
-        return new Catalogue.Entry(id,"1",description,scenario,List.of(TOPIC),Map.of("topic",topic),topic,"",List.of(description),Optional.of(PlanBuilder.legacy(topic,List.of(writer),actions)));
+        return new Catalogue.Entry(id,"1",description,scenario,List.of(TOPIC),Map.of("topic",topic),topic,"",List.of(description),Optional.of(PlanBuilder.generated(topic,List.of(writer),actions)));
     }
     private static ActorWorkload.Record record(String value) {return new ActorWorkload.Record(new Fixed(0),value);}
-    private void write(String target,String value,int timeout,int retry) {actions.add(new ProduceAttempt("writer",record(value),timeout,retry,target));answers.outcome(ActionRef.legacy(actions.size()),ActionAnswerOracle.AttemptOutcome.SUCCESS,Set.of());}
+    private void write(String target,String value,int timeout,int retry) {actions.add(new ProduceAttempt("writer",record(value),timeout,retry,target));answers.outcome(ActionRef.generated(actions.size()),ActionAnswerOracle.AttemptOutcome.SUCCESS,Set.of());}
     private void read(String target,String witness,List<String> values) {actions.add(new ReadValuesWindow(0,ReadIsolation.READ_UNCOMMITTED,30000,witness,target));}
     private void boundary(String name,Step... work) {actions.add(new Checkpoint(name));steps.add(new Step.AwaitWorkloadCheckpoint(name));steps.addAll(List.of(work));steps.add(new Step.ResumeWorkload(name));}
     private Step.Witness topology(String name) {return new Step.Witness(name,new StateRequest(new StateQuery.Topology(Set.of(topic),Set.of()),ConsistencyGuarantee.AT_LEAST_FRONTIER),Step.WitnessTiming.WHEN_REACHED);}

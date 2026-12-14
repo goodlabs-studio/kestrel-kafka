@@ -95,7 +95,7 @@ class CatalogueVerifyTest {
         var plan = e.actorWorkload().orElseThrow();
         var actors = new ArrayList<>(plan.actors());
         actors.set(0, actors.get(0).withMetadataMaxAge(actors.get(0).metadataMaxAgeMillis() + 1000));
-        var reordered = PlanBuilder.legacy(plan.topic(), actors, plan.operations(), plan.interventionCheckpoints(), plan.initiallyAbsentPartitions());
+        var reordered = PlanBuilder.generated(plan.topic(), actors, plan.operations(), plan.interventionCheckpoints(), plan.initiallyAbsentPartitions());
         assertNotEquals(plan, reordered, "a plan with one actor's metadata age changed is a different plan");
         var altered = new Catalogue.Entry(e.id(), e.revision(), e.description(),
                 new PortableScenario(e.scenario(), new WorkloadContract.ActorPlan(reordered)), e.parameters(), e.arguments(), e.topic(), e.group(),

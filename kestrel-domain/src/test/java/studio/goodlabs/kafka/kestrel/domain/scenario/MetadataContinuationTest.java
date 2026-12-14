@@ -14,7 +14,7 @@ import static studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload.*;
 class MetadataContinuationTest {
     @Test void givenMetadataExpectation_whenPartitionIsDuplicated_thenDefinitionIsRefused() {
         var partition = new studio.goodlabs.kafka.kestrel.domain.assertion.ActionAnswerOracle.MetadataPartition(0,0,OptionalInt.of(-1),List.of(),List.of());
-        assertThrows(IllegalArgumentException.class, () -> new studio.goodlabs.kafka.kestrel.domain.assertion.ActionAnswerOracle.Metadata(studio.goodlabs.kafka.kestrel.domain.identity.ActionRef.legacy(2),0,List.of(partition,partition),List.of()));
+        assertThrows(IllegalArgumentException.class, () -> new studio.goodlabs.kafka.kestrel.domain.assertion.ActionAnswerOracle.Metadata(studio.goodlabs.kafka.kestrel.domain.identity.ActionRef.generated(2),0,List.of(partition,partition),List.of()));
     }
     @Test void givenUnarmedRule_whenDisarming_thenScenarioIsInvalid() {
         assertTrue(Steps.problem(List.of(new Step.StartWorkload(),new Step.AwaitWorkloadCheckpoint("ready"),new Step.DisarmFault(new RuleId("absent")),new Step.ResumeWorkload("ready"),new Step.AwaitWorkload())).isPresent());

@@ -10,44 +10,44 @@ import java.util.regex.Pattern;
 
 /**
  * The stable identity of one planned action (consolidation design 5.2, #525 S5): a name an author chooses
- * ({@code [a-z][a-z0-9-]{0,63}}) or the frozen legacy form {@code #<digits>} that preserves the digest of a catalogue revision whose
- * actions were once identified by position.
+ * ({@code [a-z][a-z0-9-]{0,63}}) or an id the plan builder generates from the action's position, {@code #<digits>}.
  *
- * <p>The legacy form is reserved: {@link #named} refuses it, so an author can never write one. It is created by
- * {@link studio.goodlabs.kafka.kestrel.domain.scenario.PlanBuilder#addLegacy}, by stating the frozen id of a catalogue position and by freezing a plan. In a plan that also has named
- * ids a {@code #<n>} id is an opaque literal: it no longer says anything about position, which is why a reference to it keeps resolving after
- * an action is inserted.
+ * <p>The two are alternatives of one grammar, and a plan may hold both in any order. A name can never spell a generated id (a name does
+ * not begin with {@code #}), so the two never collide. A generated id is the position the action had when it was added to its plan and
+ * then an opaque literal: it keeps resolving after an action is inserted, because a reference to it never says where the action is. The
+ * catalogue states its plans with generated ids because a recipe is a fixed sequence that no author edits by position; an author who
+ * will insert, reorder or refer to an action from elsewhere names it.
  */
 public record ActionId(String value) {
     private static final Pattern NAMED = Pattern.compile("[a-z][a-z0-9-]{0,63}");
-    private static final Pattern LEGACY = Pattern.compile("#[1-9][0-9]{0,8}");
+    private static final Pattern GENERATED = Pattern.compile("#[1-9][0-9]{0,8}");
 
     public ActionId {
         Objects.requireNonNull(value, "action id");
-        if (!NAMED.matcher(value).matches() && !LEGACY.matcher(value).matches())
-            throw new IllegalArgumentException("invalid action id '" + value + "': a name is [a-z][a-z0-9-]{0,63}");
+        if (!NAMED.matcher(value).matches() && !GENERATED.matcher(value).matches())
+            throw new IllegalArgumentException("invalid action id '" + value + "': a name is [a-z][a-z0-9-]{0,63}, a generated id is #<position>");
     }
 
-    /** A name an author chooses; the reserved legacy form is refused. */
+    /** A name an author chooses; the generated form {@code #<position>} is not a name. */
     public static ActionId named(String name) {
-        if (name != null && name.startsWith("#")) throw new IllegalArgumentException("the legacy action id form '" + name + "' is reserved and cannot be authored");
+        if (name != null && name.startsWith("#")) throw new IllegalArgumentException("'" + name + "' is not a name: a name does not begin with '#', which marks a generated id");
         return new ActionId(name);
     }
 
-    /** The frozen legacy id of the action at this one-based plan position. */
-    public static ActionId legacy(int ordinal) {
-        if (ordinal < 1) throw new IllegalArgumentException("a legacy action id needs a positive ordinal");
+    /** The id generated for the action at this one-based plan position. */
+    public static ActionId generated(int ordinal) {
+        if (ordinal < 1) throw new IllegalArgumentException("a generated action id needs a positive position");
         return new ActionId("#" + ordinal);
     }
 
-    /** Any valid id, including the legacy form: what decoding the wire reads. */
+    /** Any valid id, generated or named: what decoding the wire reads. */
     public static ActionId parse(String value) { return new ActionId(value); }
 
-    public boolean isLegacy() { return value.startsWith("#"); }
+    public boolean isGenerated() { return value.startsWith("#"); }
 
-    /** The ordinal a legacy id was frozen from. Only meaningful for a plan of frozen ids, where it equals the plan position. */
-    public int legacyOrdinal() {
-        if (!isLegacy()) throw new IllegalStateException("not a legacy action id: " + value);
+    /** The plan position a generated id was made for. It says where the action was added, not where it is once something is inserted before it. */
+    public int generatedOrdinal() {
+        if (!isGenerated()) throw new IllegalStateException("not a generated action id: " + value);
         return Integer.parseInt(value.substring(1));
     }
 

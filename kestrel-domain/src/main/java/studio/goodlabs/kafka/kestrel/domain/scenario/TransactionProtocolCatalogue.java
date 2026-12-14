@@ -32,14 +32,14 @@ final class TransactionProtocolCatalogue {
             steps.add(new Step.Mutate(new ClusterMutation.MoveLeader(p,new BrokerId(0))));
         }
         steps.add(new Step.StartWorkload());
-        if(implicit) {actions.add(new FinalizedFeature("transaction.version",20000));answers.featureLevel(ActionRef.legacy(actions.size()),2);}
+        if(implicit) {actions.add(new FinalizedFeature("transaction.version",20000));answers.featureLevel(ActionRef.generated(actions.size()),2);}
         if(eos) actions.add(new SeedRecord(input,0,"in-1",45000));
         if(classicEos) {
             at(actions,steps,"start",new Step.Witness("initial-routes",new StateRequest(new StateQuery.Topology(Set.of(topic,input),Set.of(group),Set.of(txn)),ConsistencyGuarantee.AT_LEAST_FRONTIER),Step.WitnessTiming.WHEN_REACHED),offset("start",p),offset("input-start",in));
             actions.add(new Open("writer"));
         } else { actions.add(new Open("writer")); at(actions,steps,"start",offset("start",p)); }
         actions.add(new BeginTransaction("writer"));
-        if(eos) {actions.add(new ProcessOne("writer","out-in-1",45000));answers.processedInput(ActionRef.legacy(actions.size()),"in-1");}
+        if(eos) {actions.add(new ProcessOne("writer","out-in-1",45000));answers.processedInput(ActionRef.generated(actions.size()),"in-1");}
         else actions.add(new Produce("writer",List.of(new ActorWorkload.Record(new Fixed(0),implicit?"committed":"kept")),45000));
         actions.add(new EndTransaction("writer",true,60000,0));
         at(actions,steps,"committed",offset("committed",p),log("first-log",p));
@@ -57,12 +57,12 @@ final class TransactionProtocolCatalogue {
             at(actions,steps,"committed-offset",committed("first-offset",group,in));
             assertions.add(offsetEquals("first-offset",in,1));
         }
-        actions.add(new Readback(READ_COMMITTED,ActorWorkload.ReadExtent.of(List.of(new Catalogue.ExpectedRecord(0,0,null,kept)))));reads.readback(ActionRef.legacy(actions.size()),READ_COMMITTED,List.of(new Catalogue.ExpectedRecord(0,0,null,kept)));
+        actions.add(new Readback(READ_COMMITTED,ActorWorkload.ReadExtent.of(List.of(new Catalogue.ExpectedRecord(0,0,null,kept)))));reads.readback(ActionRef.generated(actions.size()),READ_COMMITTED,List.of(new Catalogue.ExpectedRecord(0,0,null,kept)));
         if(!classicEos) {
         if(eos) actions.add(new SeedRecord(input,0,"in-2",45000));
         at(actions,steps,"before-abort",offset("before-abort",p));
         actions.add(new BeginTransaction("writer"));
-        if(eos) {actions.add(new ProcessOne("writer","out-in-2",45000));answers.processedInput(ActionRef.legacy(actions.size()),"in-2");}
+        if(eos) {actions.add(new ProcessOne("writer","out-in-2",45000));answers.processedInput(ActionRef.generated(actions.size()),"in-2");}
         else actions.add(new Produce("writer",List.of(new ActorWorkload.Record(new Fixed(0),implicit?"aborted":"dropped")),45000));
         actions.add(new EndTransaction("writer",false,60000,0));
         at(actions,steps,"aborted",offset("aborted",p),log("last-log",p));
@@ -70,12 +70,12 @@ final class TransactionProtocolCatalogue {
         assertions.add(new LogValuesOracle("last-log",p,List.of(kept),Set.of()));
         if(eos) {at(actions,steps,"aborted-offset",committed("last-offset",group,in)); assertions.add(offsetEquals("last-offset",in,1));}
         }
-        actions.add(new Close("writer"));actions.add(new ReadValuesWindow(0,READ_COMMITTED,4000));reads.window(ActionRef.legacy(actions.size()),READ_COMMITTED,"",0,List.of(kept)); steps.add(new Step.AwaitWorkload());
+        actions.add(new Close("writer"));actions.add(new ReadValuesWindow(0,READ_COMMITTED,4000));reads.window(ActionRef.generated(actions.size()),READ_COMMITTED,"",0,List.of(kept)); steps.add(new Step.AwaitWorkload());
         String description=classicEos?"Classic consume-process-produce routes group, transaction and partition requests to their respective brokers; output and consumed offset commit together.":eos?"KIP-890 native consume-process-produce commits output and input offset atomically; abort changes neither.":"Native transaction commit and abort follow the declared protocol order and only committed records are visible.";
         reads.oracle(topic).ifPresent(assertions::add);
         answers.oracle().ifPresent(assertions::add);
         var scenario=new Scenario(id,new ClusterSpecification(2,topics,implicit?KafkaTarget.of(4,1):KafkaTarget.of(3,7)),Set.of(),steps,assertions,Duration.ofMinutes(6));
-        return new Catalogue.Entry(id,"1",description,scenario,List.of(TOPIC),Map.of("topic",topic),topic,"",List.of(description),Optional.of(PlanBuilder.legacy(topic,actors,actions)));
+        return new Catalogue.Entry(id,"1",description,scenario,List.of(TOPIC),Map.of("topic",topic),topic,"",List.of(description),Optional.of(PlanBuilder.generated(topic,actors,actions)));
     }
     private static void at(List<Action> actions,List<Step> steps,String name,Step... witnesses) { actions.add(new Checkpoint(name)); steps.add(new Step.AwaitWorkloadCheckpoint(name)); steps.addAll(List.of(witnesses));steps.add(new Step.ResumeWorkload(name)); }
     private static Step.Witness offset(String name,TopicPartition p) { return new Step.Witness(name,new StateRequest(new StateQuery.PartitionOffsets(Set.of(p)),ConsistencyGuarantee.AT_LEAST_FRONTIER),Step.WitnessTiming.WHEN_REACHED); }

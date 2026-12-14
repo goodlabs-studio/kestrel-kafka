@@ -39,7 +39,7 @@ class ProtocolProbeReportsTest {
         var tag=new studio.goodlabs.kafka.kestrel.domain.kafka.UnknownBodyTag(4_000_000_000L,new byte[]{0,-1,3});
         var plain=new studio.goodlabs.kafka.kestrel.domain.assertion.ProtocolProbeReport.Leg(0,9,"plain","1".repeat(32),11,0,2,"localhost:9002",java.util.Optional.empty(),"a".repeat(64),java.util.List.of(0),java.util.List.of(0,0),java.util.List.of(0));
         var tagged=new studio.goodlabs.kafka.kestrel.domain.assertion.ProtocolProbeReport.Leg(0,9,"tagged","2".repeat(32),12,0,2,"localhost:9002",java.util.Optional.of(tag),"b".repeat(64),java.util.List.of(0),java.util.List.of(0,0),java.util.List.of(0));
-        var receipt=new studio.goodlabs.kafka.kestrel.domain.assertion.ProtocolProbeReport.Receipt("probe",studio.goodlabs.kafka.kestrel.domain.identity.ActionId.legacy(1),plain,tagged);
+        var receipt=new studio.goodlabs.kafka.kestrel.domain.assertion.ProtocolProbeReport.Receipt("probe",studio.goodlabs.kafka.kestrel.domain.identity.ActionId.generated(1),plain,tagged);
         var wire=ProtocolProbeReports.encodeReceipt(receipt);
         assertTrue(wire.getPlain().getBroker()==2 && !wire.getPlain().hasTag() && wire.getTagged().hasTag());
         assertEquals(receipt,ProtocolProbeReports.receipt("probe",wire));

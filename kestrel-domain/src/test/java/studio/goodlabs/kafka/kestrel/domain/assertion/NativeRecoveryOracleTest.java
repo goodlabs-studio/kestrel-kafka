@@ -68,7 +68,7 @@ class NativeRecoveryOracleTest {
  }
  static void validation(){
   // a poll that must end in one error states that error and no policy (the statement, not the request)
-  reject(()->new ActionAnswerOracle.Polled(studio.goodlabs.kafka.kestrel.domain.identity.ActionRef.legacy(1),new ActionAnswerOracle.ErrorOnly(1),ActionAnswerOracle.PollErrors.DATA_LOSS_ONLY));
+  reject(()->new ActionAnswerOracle.Polled(studio.goodlabs.kafka.kestrel.domain.identity.ActionRef.generated(1),new ActionAnswerOracle.ErrorOnly(1),ActionAnswerOracle.PollErrors.DATA_LOSS_ONLY));
   reject(()->new CheckConsumerErrors("reader",OptionalInt.empty(),true,1000));
   reject(()->new Step.AwaitFaultMatched(RULE,Duration.ZERO));
   reject(()->new Step.AwaitGroupEmpty("same","same","g",Duration.ofSeconds(1)));

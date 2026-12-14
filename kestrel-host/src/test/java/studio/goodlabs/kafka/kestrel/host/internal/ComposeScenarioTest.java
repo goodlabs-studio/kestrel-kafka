@@ -87,7 +87,7 @@ class ComposeScenarioTest {
         var base = catalogue();
         return new PortableScenario(base.scenario(), base.workload(), List.of(
                 InsertionSlot.atCheckpoint(CheckpointRef.of("baseline"), READER, "neutrality/lost-response-witness"),
-                InsertionSlot.before(ActionRef.legacy(7), READER, "neutrality/lost-response-reader")), Optional.empty());
+                InsertionSlot.before(ActionRef.generated(7), READER, "neutrality/lost-response-reader")), Optional.empty());
     }
 
     private static Step.Witness witness(String name) {
@@ -174,13 +174,13 @@ class ComposeScenarioTest {
 
     @Test void anInsertionAtADeclaredSlotGivesTheSameFrozenCompositeInJavaAndRemoteAndItRoundTripsInIdForm() {
         var javaBase = slotted();
-        var insertion = insertion(ActionRef.legacy(7), ScenarioExtension.Position.BEFORE, readback("visible-read"));
+        var insertion = insertion(ActionRef.generated(7), ScenarioExtension.Position.BEFORE, readback("visible-read"));
         var wire = RemoteProto.ScenarioExtension.newBuilder().setName("with-visible-check").addActions(insertion).addAssertions(wireReadStatement("visible-read"));
         var response = core.composeScenario(request(DefinitionEncoder.authored(javaBase), wire).build());
         var out = response.getDefinition();
 
         var javaComposed = ScenarioComposition.extend(javaBase, new ScenarioExtension("with-visible-check", List.of(),
-                List.of(new ScenarioExtension.ActionInsertion(ActionRef.legacy(7), ScenarioExtension.Position.BEFORE, List.of(readback("visible-read")))), List.of(readStatement("visible-read"))),
+                List.of(new ScenarioExtension.ActionInsertion(ActionRef.generated(7), ScenarioExtension.Position.BEFORE, List.of(readback("visible-read")))), List.of(readStatement("visible-read"))),
                 DefinitionDigest.of(javaBase).orElseThrow());
         assertThat(out).as("one canonical definition, whoever composed it").isEqualTo(DefinitionEncoder.authored(javaComposed));
         assertThat(response.getInspection().getDefinitionDigest()).isEqualTo(DefinitionDigest.of(javaComposed).orElseThrow());
@@ -207,14 +207,14 @@ class ComposeScenarioTest {
 
     @Test void aReadInsertionWithoutASlotIsRefusedRemotelyEvenThoughItIsReadOnly() {
         var wire = RemoteProto.ScenarioExtension.newBuilder().setName("with-visible-check")
-                .addActions(insertion(ActionRef.legacy(7), ScenarioExtension.Position.BEFORE, readback("visible-read")));
+                .addActions(insertion(ActionRef.generated(7), ScenarioExtension.Position.BEFORE, readback("visible-read")));
         assertThatThrownBy(() -> core.composeScenario(request(baseWire(), wire).build())).isInstanceOfSatisfying(StatusRuntimeException.class, e -> {
             assertThat(kind(e)).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
             assertThat(message(e)).contains("action 'visible-read' " + REFUSED);
         });
         // the same read under a slot that states another topic is refused too
         var other = new PortableScenario(catalogue().scenario(), catalogue().workload(),
-                List.of(InsertionSlot.before(ActionRef.legacy(7), Footprint.requests(1, 2, 3).onTopics("payments").openingConnection(), "neutrality/x")), Optional.empty());
+                List.of(InsertionSlot.before(ActionRef.generated(7), Footprint.requests(1, 2, 3).onTopics("payments").openingConnection(), "neutrality/x")), Optional.empty());
         assertThatThrownBy(() -> core.composeScenario(request(DefinitionEncoder.authored(other), wire).build())).isInstanceOfSatisfying(StatusRuntimeException.class,
                 e -> assertThat(message(e)).contains(REFUSED));
     }
@@ -235,7 +235,7 @@ class ComposeScenarioTest {
         var extra = new PlannedAction(ActionId.named("extra-write"), new ActorWorkload.Produce("writer",
                 List.of(new ActorWorkload.Record(new ActorWorkload.Fixed(0), "extra")), 1000));
         var wire = RemoteProto.DeriveScenario.newBuilder().setName("lost-response-with-extra-write")
-                .addActions(insertion(ActionRef.legacy(7), ScenarioExtension.Position.BEFORE, extra))
+                .addActions(insertion(ActionRef.generated(7), ScenarioExtension.Position.BEFORE, extra))
                 .addAssertions(DefinitionEncoder.assertion(new StateInvariantOracle("two records at least", List.of(new StateInvariant.EndOffset("retry", PARTITION, Comparison.EXACTLY, 2)))))
                 .addRestatedAssertions("idempotent retry identity for retry-fault").addRestatedAssertions("required actor reads");
         var baseWire = DefinitionEncoder.authored(javaBase);
@@ -243,7 +243,7 @@ class ComposeScenarioTest {
         var out = response.getDefinition();
 
         var javaDerived = ScenarioComposition.derive(Derivation.from(javaBase).renamed("lost-response-with-extra-write")
-                .insertActions(ActionRef.legacy(7), ScenarioExtension.Position.BEFORE, extra)
+                .insertActions(ActionRef.generated(7), ScenarioExtension.Position.BEFORE, extra)
                 .assertThat(new StateInvariantOracle("two records at least", List.of(new StateInvariant.EndOffset("retry", PARTITION, Comparison.EXACTLY, 2))))
                 .restate("idempotent retry identity for retry-fault").restate("required actor reads").build(), DefinitionDigest.of(javaBase).orElseThrow());
         assertThat(out).isEqualTo(DefinitionEncoder.authored(javaDerived));
@@ -267,7 +267,7 @@ class ComposeScenarioTest {
         }
         // a host never reads a request for less than it states: the features of an insertion and of a derivation must be listed
         var insertion = RemoteProto.ScenarioExtension.newBuilder().setName("with-visible-check")
-                .addActions(insertion(ActionRef.legacy(7), ScenarioExtension.Position.BEFORE, readback("visible-read")));
+                .addActions(insertion(ActionRef.generated(7), ScenarioExtension.Position.BEFORE, readback("visible-read")));
         var withoutSlots = request(base, insertion).clearRequiredFeatures()
                 .addAllRequiredFeatures(core.features().stream().filter(f -> !f.equals("scenario.insertion-slots.v1")).toList()).build();
         assertThatThrownBy(() -> core.composeScenario(withoutSlots)).isInstanceOfSatisfying(StatusRuntimeException.class,

@@ -34,9 +34,9 @@ final class FetchLifetimeCatalogue {
             for(var value:values.subList(0,3))actions.add(write(value));
             boundary(actions,steps,"both-start",topic,false);
             actions.add(new Open("first"));actions.add(new Open("second"));
-            for(var actor:List.of("first","second")){actions.add(new PollRecords(actor,3,45000));answers.delivered(ActionRef.legacy(actions.size()),records(values.subList(0,3),0));}
+            for(var actor:List.of("first","second")){actions.add(new PollRecords(actor,3,45000));answers.delivered(ActionRef.generated(actions.size()),records(values.subList(0,3),0));}
             for(var value:values.subList(3,5))actions.add(write(value));
-            for(var actor:List.of("first","second")){actions.add(new PollRecords(actor,2,45000));answers.delivered(ActionRef.legacy(actions.size()),records(values.subList(3,5),3));}
+            for(var actor:List.of("first","second")){actions.add(new PollRecords(actor,2,45000));answers.delivered(ActionRef.generated(actions.size()),records(values.subList(3,5),3));}
             boundary(actions,steps,"both-end",topic,2);
             actions.add(new Close("first"));actions.add(new Close("second"));
             windows=List.of(new FetchSessionWindowsOracle.Window("both-start","both-end",2));
@@ -44,12 +44,12 @@ final class FetchLifetimeCatalogue {
         }else{
             values=List.of("seed","more","for-second","for-second-2");
             actions.add(write("seed"));boundary(actions,steps,"first-start",topic,false);
-            actions.add(new Open("first"));actions.add(new PollRecords("first",1,45000));answers.delivered(ActionRef.legacy(actions.size()),List.of(ActionAnswers.at(0,0,"seed")));
-            actions.add(write("more"));actions.add(new PollRecords("first",1,45000));answers.delivered(ActionRef.legacy(actions.size()),List.of(ActionAnswers.at(0,1,"more")));
+            actions.add(new Open("first"));actions.add(new PollRecords("first",1,45000));answers.delivered(ActionRef.generated(actions.size()),List.of(ActionAnswers.at(0,0,"seed")));
+            actions.add(write("more"));actions.add(new PollRecords("first",1,45000));answers.delivered(ActionRef.generated(actions.size()),List.of(ActionAnswers.at(0,1,"more")));
             boundary(actions,steps,"first-end",topic,true);actions.add(new Close("first"));
             actions.add(write("for-second"));boundary(actions,steps,"second-start",topic,false);
-            actions.add(new Open("second"));actions.add(new PollNative("second",PollMode.NONEMPTY,"",false,45000));answers.pollNonEmpty(ActionRef.legacy(actions.size()));
-            actions.add(write("for-second-2"));actions.add(new PollNative("second",PollMode.NONEMPTY,"",false,45000));answers.pollNonEmpty(ActionRef.legacy(actions.size()));
+            actions.add(new Open("second"));actions.add(new PollNative("second",PollMode.NONEMPTY,"",false,45000));answers.pollNonEmpty(ActionRef.generated(actions.size()));
+            actions.add(write("for-second-2"));actions.add(new PollNative("second",PollMode.NONEMPTY,"",false,45000));answers.pollNonEmpty(ActionRef.generated(actions.size()));
             boundary(actions,steps,"second-end",topic,true);actions.add(new Close("second"));
             windows=List.of(new FetchSessionWindowsOracle.Window("first-start","first-end",1),new FetchSessionWindowsOracle.Window("second-start","second-end",1));
             description="Two sequential native subscribers read one topic and each establishes a fresh then incremental Fetch session within a separately witnessed lifetime; prior connection traffic cannot satisfy a later lifetime.";
@@ -58,7 +58,7 @@ final class FetchLifetimeCatalogue {
         steps.add(new Step.Witness("durable",new StateRequest(new StateQuery.LogRead(p,16,ReadIsolation.READ_UNCOMMITTED),ConsistencyGuarantee.UNORDERED),Step.WitnessTiming.AFTER_WORKLOAD));
         var assertions=answers.with(new LogValuesOracle("durable",p,values,Set.of()),new FetchSessionWindowsOracle(p,0,windows));
         var scenario=new Scenario(id,new ClusterSpecification(2,List.of(new TopicSpec(topic,1)),KafkaTarget.of(3,7)),Set.of(),steps,assertions,Duration.ofMinutes(5));
-        return new Catalogue.Entry(id,"1",description,scenario,List.of(TOPIC),Map.of("topic",topic),topic,"",List.of(description),Optional.of(PlanBuilder.legacy(topic,List.of(Actor.idempotentProducer("writer"),Actor.subscribedConsumer("first"),Actor.subscribedConsumer("second")),actions)));
+        return new Catalogue.Entry(id,"1",description,scenario,List.of(TOPIC),Map.of("topic",topic),topic,"",List.of(description),Optional.of(PlanBuilder.generated(topic,List.of(Actor.idempotentProducer("writer"),Actor.subscribedConsumer("first"),Actor.subscribedConsumer("second")),actions)));
     }
     private static List<ActionAnswerOracle.DeliveredRecord> records(List<String> values,int offset){return ActionAnswers.run(0,offset,values);}
     private static Produce write(String value){return new Produce("writer",List.of(new ActorWorkload.Record(new Fixed(0),value)));}

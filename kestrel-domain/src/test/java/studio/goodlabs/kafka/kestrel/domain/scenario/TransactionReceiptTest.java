@@ -31,12 +31,12 @@ import studio.goodlabs.kafka.kestrel.domain.identity.ActionRef;
  * whose transaction operation has no receipt, or whose receipts contradict the order of the plan, is refused: invalid, never a pass.
  */
 class TransactionReceiptTest {
-    private static final ActionId OPEN = ActionId.legacy(1), BEGIN1 = ActionId.legacy(2), SEND1 = ActionId.legacy(3), COMMIT = ActionId.legacy(4),
-            BEGIN2 = ActionId.legacy(5), SEND2 = ActionId.legacy(6), ABANDON = ActionId.legacy(7);
+    private static final ActionId OPEN = ActionId.generated(1), BEGIN1 = ActionId.generated(2), SEND1 = ActionId.generated(3), COMMIT = ActionId.generated(4),
+            BEGIN2 = ActionId.generated(5), SEND2 = ActionId.generated(6), ABANDON = ActionId.generated(7);
     private static final List<String> ACTORS = List.of("w");
 
     private static ActorWorkload plan() {
-        return PlanBuilder.legacy("t", List.of(ActorWorkload.Actor.transactionalProducer("w", "tx")), List.of(
+        return PlanBuilder.generated("t", List.of(ActorWorkload.Actor.transactionalProducer("w", "tx")), List.of(
                 new ActorWorkload.Open("w"),
                 new ActorWorkload.BeginTransaction("w"),
                 new ActorWorkload.Produce("w", List.of(new ActorWorkload.Record(new ActorWorkload.Fixed(0), "a"))),

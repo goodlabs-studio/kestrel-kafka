@@ -59,7 +59,7 @@ final class ConsumerContractCases {
         var d = scoped.definition();
         rejected(() -> new PortableScenario(d.scenario(), new WorkloadContract.Untyped()));
         var assertion = (ScopedTopicOracle) d.scenario().assertions().get(0);
-        var wrong = new ScopedTopicOracle(assertion.actor(), ActionRef.legacy(1), assertion.expected());
+        var wrong = new ScopedTopicOracle(assertion.actor(), ActionRef.generated(1), assertion.expected());
         rejected(() -> new PortableScenario(withAssertions(d.scenario(), List.of(wrong)), d.workload()));
         rejected(() -> d.bindTarget(d.scenario().cluster()));
         var admin = new SaslUser(SaslMechanism.SCRAM_SHA_256, "admin", "test-secret").asSuperuser();

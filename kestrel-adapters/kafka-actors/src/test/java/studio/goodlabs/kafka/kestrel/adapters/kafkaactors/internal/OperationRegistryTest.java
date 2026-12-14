@@ -49,8 +49,8 @@ class OperationRegistryTest {
         var registry = new OperationRegistry();
         var a = new Controlled("x", "a", true, log);
         var b = new Controlled("x", "b", true, log);
-        registry.register(ActionId.legacy(1), a);
-        registry.register(ActionId.legacy(2), b);
+        registry.register(ActionId.generated(1), a);
+        registry.register(ActionId.generated(2), b);
 
         assertTrue(registry.terminate(null, 12_345L).isEmpty());
 
@@ -66,9 +66,9 @@ class OperationRegistryTest {
         var stuck = new Controlled("x", "stuck", false, log);
         var ok = new Controlled("x", "ok", true, log);
         var stuckToo = new Controlled("x", "stuck-too", false, log);
-        registry.register(ActionId.legacy(1), stuck);
-        registry.register(ActionId.legacy(2), ok);
-        registry.register(ActionId.legacy(3), stuckToo);
+        registry.register(ActionId.generated(1), stuck);
+        registry.register(ActionId.generated(2), ok);
+        registry.register(ActionId.generated(3), stuckToo);
 
         var failures = registry.terminate("x", 1L);
 
@@ -85,8 +85,8 @@ class OperationRegistryTest {
     @Test void cleanupOfOneOwnerNeverTouchesAnotherOwnersOperations() {
         var log = new ArrayList<String>();
         var registry = new OperationRegistry();
-        registry.register(ActionId.legacy(1), new Controlled("a", "of-a", true, log));
-        registry.register(ActionId.legacy(2), new Controlled("b", "of-b", true, log));
+        registry.register(ActionId.generated(1), new Controlled("a", "of-a", true, log));
+        registry.register(ActionId.generated(2), new Controlled("b", "of-b", true, log));
 
         assertTrue(registry.terminate("a", 1L).isEmpty());
 
@@ -97,8 +97,8 @@ class OperationRegistryTest {
     @Test void signalCancelsWithoutWaitingOrReleasing() {
         var log = new ArrayList<String>();
         var registry = new OperationRegistry();
-        registry.register(ActionId.legacy(1), new Controlled("a", "of-a", true, log));
-        registry.register(ActionId.legacy(2), new Controlled("b", "of-b", true, log));
+        registry.register(ActionId.generated(1), new Controlled("a", "of-a", true, log));
+        registry.register(ActionId.generated(2), new Controlled("b", "of-b", true, log));
 
         registry.signal(null);
 
@@ -109,11 +109,11 @@ class OperationRegistryTest {
     @Test void releaseRequiresTheOperationToHaveTerminated() {
         var registry = new OperationRegistry();
         var live = new Controlled("a", "live", false, new ArrayList<>());
-        registry.register(ActionId.legacy(5), live);
-        assertThrows(IllegalStateException.class, () -> registry.release(ActionId.legacy(5)));
+        registry.register(ActionId.generated(5), live);
+        assertThrows(IllegalStateException.class, () -> registry.release(ActionId.generated(5)));
         assertEquals(1, registry.size());
         live.ended = true;
-        registry.release(ActionId.legacy(5));
+        registry.release(ActionId.generated(5));
         assertTrue(registry.isEmpty());
     }
 
@@ -122,9 +122,9 @@ class OperationRegistryTest {
         var release = new CountDownLatch(1);
         var first = new AsyncOperation<Integer>("a", "kestrel-test-first", () -> { release.await(); return 1; }, release::countDown);
         var second = new AsyncOperation<Integer>("a", "kestrel-test-second", () -> 2, () -> { });
-        registry.register(ActionId.legacy(9), first, 1_000).start();
+        registry.register(ActionId.generated(9), first, 1_000).start();
         try {
-            assertThrows(IllegalStateException.class, () -> registry.register(ActionId.legacy(9), second, 1_000));
+            assertThrows(IllegalStateException.class, () -> registry.register(ActionId.generated(9), second, 1_000));
             assertFalse(second.started(), "a rejected registration leaves no worker behind: it was never started");
         } finally {
             assertTrue(registry.terminate(null, System.nanoTime() + TimeUnit.SECONDS.toNanos(ControlledPeer.WATCHDOG_SECONDS)).isEmpty());
@@ -135,7 +135,7 @@ class OperationRegistryTest {
         var registry = new OperationRegistry();
         var op = new AsyncOperation<Integer>("a", "kestrel-test-started", () -> 1, () -> { }).start();
         try {
-            assertThrows(IllegalStateException.class, () -> registry.register(ActionId.legacy(1), op, 1_000));
+            assertThrows(IllegalStateException.class, () -> registry.register(ActionId.generated(1), op, 1_000));
         } finally {
             op.cancel();
             op.terminate(System.nanoTime() + TimeUnit.SECONDS.toNanos(ControlledPeer.WATCHDOG_SECONDS));
@@ -147,8 +147,8 @@ class OperationRegistryTest {
         var release = new CountDownLatch(1);
         var entered = new CountDownLatch(1);
         var ownedWhenTheWorkerEntered = new java.util.concurrent.atomic.AtomicBoolean();
-        var op = registry.launch(ActionId.legacy(3), "a", "kestrel-test-launch", () -> {
-            ownedWhenTheWorkerEntered.set(registry.get(ActionId.legacy(3)) != null);
+        var op = registry.launch(ActionId.generated(3), "a", "kestrel-test-launch", () -> {
+            ownedWhenTheWorkerEntered.set(registry.get(ActionId.generated(3)) != null);
             entered.countDown();
             release.await();
             return 1;

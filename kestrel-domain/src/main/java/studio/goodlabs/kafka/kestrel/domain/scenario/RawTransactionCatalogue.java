@@ -82,24 +82,24 @@ final class RawTransactionCatalogue {
         reads.oracle(topic).ifPresent(assertions::add);
         wire.oracle().ifPresent(assertions::add);
         var scenario=new Scenario(id,new ClusterSpecification(2,List.of(new TopicSpec(topic,1)),KafkaTarget.of(3,7)),Set.of(),steps,assertions,Duration.ofMinutes(4));
-        return new Catalogue.Entry(id,"1",description,scenario,List.of(TOPIC),Map.of("topic",topic),topic,"",List.of(description),Optional.of(PlanBuilder.legacy(topic,actors,actions)));
+        return new Catalogue.Entry(id,"1",description,scenario,List.of(TOPIC),Map.of("topic",topic),topic,"",List.of(description),Optional.of(PlanBuilder.generated(topic,actors,actions)));
     }
     private void open(String a) { actors.add(Actor.classicTransactionWire(a,txn)); actions.add(new Open(a)); exchange(a,DISCOVER,EXACT,0,"",Optional.empty(),0); }
     private final java.util.Map<String,ActionRef> inits=new java.util.HashMap<>();
-    private void init(String a) { exchange(a,INIT,EXACT,0,"",Optional.empty(),0); inits.put(a,ActionRef.legacy(actions.size())); }
+    private void init(String a) { exchange(a,INIT,EXACT,0,"",Optional.empty(),0); inits.put(a,ActionRef.generated(actions.size())); }
     /** An InitProducerId that must issue an identity other than the one this actor held. */
     private void initDistinct(String a) { var earlier=inits.get(a); init(a); wire.distinctIdentity(inits.get(a),earlier); }
     private void enrol(String a) { exchange(a,ENROL,EXACT,0,"",Optional.empty(),0); }
     private void produce(String a,String value,int code) { exchange(a,PRODUCE,EXACT,code,value,Optional.empty(),0); }
     private void end(String a,boolean commit,studio.goodlabs.kafka.kestrel.domain.assertion.ActorWireOracle.Match outcome,int code,int delta) { exchange(a,END,outcome,code,"",Optional.of(commit),delta); }
     private void exchange(String actor,TransactionOperation op,studio.goodlabs.kafka.kestrel.domain.assertion.ActorWireOracle.Match outcome,int code,String value,Optional<Boolean> commit,int delta) {
-        actions.add(new TransactionExchange(actor,op,value,commit,delta,20000)); var ref=ActionRef.legacy(actions.size());
+        actions.add(new TransactionExchange(actor,op,value,commit,delta,20000)); var ref=ActionRef.generated(actions.size());
         switch(outcome) { case EXACT -> wire.transaction(ref,code); case NONZERO -> wire.transactionRefused(ref); case ANY -> wire.transactionObserved(ref); }
     }
     private void at(String name,Step... extra) { actions.add(new Checkpoint(name)); steps.add(new Step.AwaitWorkloadCheckpoint(name)); steps.add(new Step.Witness(name,new StateRequest(new StateQuery.PartitionOffsets(Set.of(partition)),ConsistencyGuarantee.AT_LEAST_FRONTIER),Step.WitnessTiming.WHEN_REACHED)); steps.addAll(List.of(extra));steps.add(new Step.ResumeWorkload(name)); }
     private void count(int api,Boolean commit,String from,String to,int min,int max) { assertions.add(new TransactionRequestOracle(KafkaApiKey.of(api),txn,Optional.ofNullable(commit),from,min,max,Optional.empty(),0,to)); }
     private void visible(String... values) {
-        actions.add(new ReadValuesWindow(0,READ_COMMITTED,4000));reads.window(ActionRef.legacy(actions.size()),READ_COMMITTED,"",0,List.of(values));
+        actions.add(new ReadValuesWindow(0,READ_COMMITTED,4000));reads.window(ActionRef.generated(actions.size()),READ_COMMITTED,"",0,List.of(values));
         actions.add(new Checkpoint("visible"));steps.add(new Step.AwaitWorkloadCheckpoint("visible"));
         steps.add(new Step.Witness("visible-log",new StateRequest(new StateQuery.LogRead(partition,32,READ_COMMITTED),ConsistencyGuarantee.UNORDERED),Step.WitnessTiming.WHEN_REACHED));steps.add(new Step.ResumeWorkload("visible"));
         assertions.add(new LogValuesOracle("visible-log",partition,List.of(values),Set.of()));
