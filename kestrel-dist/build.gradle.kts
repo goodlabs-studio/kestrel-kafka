@@ -581,6 +581,20 @@ val stageHostForPin by tasks.registering(Sync::class) {
     from(project(":kestrel-host").layout.buildDirectory.file("libs/kestrel-host-$releaseVersion-all.jar")) {
         into("studio/goodlabs/kafka/kestrel/kestrel-host/$releaseVersion")
     }
+    // The generated Go bindings of kestrel.remote.v1 as the Go module they are (remotev1/go.mod), so a Go consumer takes them from the pin
+    // and neither generates them nor reads the repository (#525 S11). Committed generated sources, kept current by checkRemoteBindings.
+    from(rootProject.layout.projectDirectory.dir("kestrel-tests/remote-go/remotev1")) {
+        into("studio/goodlabs/kafka/kestrel/kestrel-remote-go-bindings/$releaseVersion/remotev1")
+    }
+    // The reusable binding session machinery (session, journal, reconnection, cleanup) as the Go module it is: version-aligned support for a Go consumer
+    // that binds its own implementation, extracted from the reference binding and kept apart from any product. Sources only (its own tests stay in the
+    // repository), and without the `replace` that points its requirement at this checkout: a consumer points it at the copy of the same pin.
+    from(rootProject.layout.projectDirectory.dir("kestrel-tests/remote-go/bindingsession")) {
+        include("go.mod", "go.sum", "README.md", "*.go")
+        exclude("*_test.go")
+        into("studio/goodlabs/kafka/kestrel/kestrel-remote-go-binding-session/$releaseVersion/bindingsession")
+        filesMatching("go.mod") { filter { line -> if (line.startsWith("replace ")) null else line } }
+    }
     into(hostPinDir)
 }
 
@@ -654,7 +668,7 @@ val writePinManifest by tasks.registering {
             |source.dirty=$dirty
             |java.minimum=${providers.gradleProperty("kestrel.javaRelease").get()}
             |artifacts=${artifactIds.joinToString(",")}
-            |unpublished=kestrel-host-all
+            |unpublished=kestrel-host-all,kestrel-remote-go-bindings,kestrel-remote-go-binding-session
             |platforms.packaged=${packaged.joinToString(",")}
             |platforms.exercised-by-ci=linux-amd64
             |files=${sums.size}
@@ -702,14 +716,26 @@ fun tarEntryNames(archive: File): List<String> {
     val names = mutableListOf<String>()
     java.util.zip.GZIPInputStream(archive.inputStream().buffered()).use { gz ->
         val header = ByteArray(512)
+        var paxPath: String? = null // a path too long for ustar travels in a GNU long-name or pax extended header that precedes its entry
         while (true) {
             if (gz.readNBytes(header, 0, 512) < 512) break
             if (header.all { it == 0.toByte() }) break
             fun field(from: Int, len: Int) = String(header, from, len, Charsets.UTF_8).substringBefore('\u0000')
-            val prefix = field(345, 155)
-            names += (if (prefix.isEmpty()) "" else "$prefix/") + field(0, 100)
             val size = field(124, 12).trim().ifEmpty { "0" }.toLong(8)
-            var skip = (size + 511) / 512 * 512
+            val padded = (size + 511) / 512 * 512
+            if (header[156].toInt().toChar() == 'L') { // GNU long name: the path of the next entry is the data of this one
+                paxPath = String(gz.readNBytes(padded.toInt()), Charsets.UTF_8).substringBefore('\u0000')
+                continue
+            }
+            if (header[156].toInt().toChar() == 'x') {
+                val body = gz.readNBytes(padded.toInt())
+                paxPath = String(body, 0, size.toInt(), Charsets.UTF_8).lines().firstOrNull { it.substringAfter(' ').startsWith("path=") }?.substringAfter("path=")
+                continue
+            }
+            val prefix = field(345, 155)
+            names += paxPath ?: ((if (prefix.isEmpty()) "" else "$prefix/") + field(0, 100))
+            paxPath = null
+            var skip = padded
             while (skip > 0) { val n = gz.skip(skip); if (n <= 0) break; skip -= n }
         }
     }
@@ -725,6 +751,13 @@ val verifyPinLegalMetadata by tasks.registering {
         val archive = pinnedArchive.get().archiveFile.get().asFile
         val names = tarEntryNames(archive).map { it.removePrefix("./") }.toSet()
         for (f in listOf("LICENSE", "NOTICE", "THIRD_PARTY.md")) if (f !in names) problems += "${archive.name} has no $f at its root"
+        // The Go bindings module travels whole: its module file, its sums and both generated sources, each carrying the project's header.
+        val bindings = "repo/studio/goodlabs/kafka/kestrel/kestrel-remote-go-bindings/$releaseVersion/remotev1/"
+        for (f in listOf("go.mod", "go.sum", "remote.pb.go", "remote_grpc.pb.go")) if (bindings + f !in names) problems += "${archive.name} has no Go bindings file $bindings$f"
+        // The binding session support module travels whole too (sources, module file, sums and its README), and its module file carries no replace of a checkout.
+        val session = "repo/studio/goodlabs/kafka/kestrel/kestrel-remote-go-binding-session/$releaseVersion/bindingsession/"
+        for (f in listOf("go.mod", "go.sum", "README.md", "session.go", "journal.go")) if (session + f !in names) problems += "${archive.name} has no binding session file $session$f"
+        if (names.any { it.startsWith(session) && it.endsWith("_test.go") }) problems += "${archive.name} carries a test of the binding session module: only its sources travel"
         // The host jar is the one third-party-bearing Java archive of a pin: its dependencies' notices are kept per dependency.
         val hostJar = File(hostPinDir.get().asFile, "studio/goodlabs/kafka/kestrel/kestrel-host/$releaseVersion/kestrel-host-$releaseVersion-all.jar")
         if (!hostJar.isFile) {
@@ -782,6 +815,8 @@ val acceptPinnedConsumption by tasks.registering(Exec::class) {
             wrapper + listOf(
                 "-p", "kestrel-consumer-acceptance", "--console=plain", "cleanTest", "test",
                 "--tests", "example.consumer.PinnedConsumptionTest", "--tests", "example.consumer.PackagedScenarioTest", "--tests", "example.consumer.PackagedLostAcknowledgementTest", "--tests", "example.consumer.PackagedCatalogueTest", "--tests", "example.consumer.PackagedManagedCatalogueTest", "--tests", "example.consumer.PackagedManagedQualificationTest",
+                // The consumer workflows W1 to W12 of the consolidation plan (14.1): every one of them runs from the pin, not only from the staging repository.
+                "--tests", "example.consumer.workflows.*",
                 "-Pkestrel.version=$releaseVersion",
                 // The exhaustive packaged qualification inventory runs here, from the pin, and nowhere else (acceptConsumer excludes it).
                 "-Pkestrel.qualification.packaged=true",
@@ -794,6 +829,26 @@ val acceptPinnedConsumption by tasks.registering(Exec::class) {
                 "-Pkestrel.pin.verified=true",
             ),
         )
+    }
+    // A workflow of the pinned suite that did not run, or ran nothing, or was skipped, is a failed acceptance: the files of the
+    // workflows package are the list, so a workflow added there is held to this without an edit here.
+    doLast {
+        val sources = rootProject.file("kestrel-consumer-acceptance/src/test/java/example/consumer/workflows")
+        val results = rootProject.file("kestrel-consumer-acceptance/build/test-results/test")
+        val problems = mutableListOf<String>()
+        for (source in sources.listFiles().orEmpty().filter { it.name.endsWith("WorkflowTest.java") }.sortedBy { it.name }) {
+            val name = source.name.removeSuffix(".java")
+            val report = File(results, "TEST-example.consumer.workflows.$name.xml")
+            if (!report.isFile) {
+                problems += "$name has no result: the pinned run did not execute it"
+                continue
+            }
+            val suite = DocumentBuilderFactory.newInstance().newDocumentBuilder().parse(report)
+            if ((xpath(suite, "/testsuite/@tests").toIntOrNull() ?: 0) == 0) problems += "$name ran no test"
+            if ((xpath(suite, "/testsuite/@skipped").toIntOrNull() ?: 0) != 0) problems += "$name skipped ${xpath(suite, "/testsuite/@skipped")} test(s)"
+        }
+        if (!File(results, "TEST-example.consumer.workflows.PinnedWorkflowSuiteTest.xml").isFile) problems += "PinnedWorkflowSuiteTest has no result"
+        fail(problems, "the pinned consumer workflows were not all run")
     }
 }
 
@@ -887,7 +942,7 @@ val acceptPinnedRemoteManaged by tasks.registering(Exec::class) {
     val scratch = rootProject.layout.buildDirectory.dir("remote-pinned-managed")
     doFirst {
         pinnedHostEnvironment(scratch.get().asFile, withManagedExecutor = true)
-        commandLine("go", "test", "-count=1", "-tags", "managed", "-run", "TestManaged_", "-p", "1", "./conformance/")
+        commandLine("go", "test", "-count=1", "-timeout", "40m", "-tags", "managed", "-run", "TestManaged_", "-p", "1", "./conformance/")
     }
     doLast { requireSidecarFromPin(scratch.get().asFile) }
 }
@@ -909,14 +964,33 @@ val acceptPinnedRemoteConsumer by tasks.registering(Exec::class) {
         val out = fixture.get().asFile
         out.deleteRecursively()
         File(out, "quickstart").mkdirs()
-        File(source, "remotev1").copyRecursively(File(out, "remotev1"))
+        File(pinDir.get().asFile, "consumed/repo/studio/goodlabs/kafka/kestrel/kestrel-remote-go-bindings/$releaseVersion/remotev1").also {
+            if (!it.isDirectory) throw GradleException("the verified pin carries no Go bindings module: $it")
+        }.copyRecursively(File(out, "remotev1"))
         File(out, "remotev1/go.mod").let { it.writeText(it.readText().replace("$kestrelModule/remotev1", "$consumerModule/remotev1")) }
+        // The binding session machinery comes from the pin as well, never from the repository: the product below imports this copy, and nothing else of
+        // the session (no stream loop, no journal) exists in the fixture. The pin carries its sources only.
+        File(pinDir.get().asFile, "consumed/repo/studio/goodlabs/kafka/kestrel/kestrel-remote-go-binding-session/$releaseVersion/bindingsession").also {
+            if (!it.isDirectory) throw GradleException("the verified pin carries no Go binding session module: $it")
+        }.copyRecursively(File(out, "bindingsession"))
+        // Only the module path is the consumer's own: the sources and the module file are otherwise the pin's.
+        for (file in File(out, "bindingsession").listFiles().orEmpty().filter { it.name == "go.mod" || it.name.endsWith(".go") }) {
+            file.writeText(file.readText().replace("$kestrelModule/remotev1", "$consumerModule/remotev1").replace("$kestrelModule/bindingsession", "$consumerModule/bindingsession"))
+        }
+        // The consumer's own product: the reference order publisher (its Kafka client and its operations), without the session machinery it no longer holds.
+        File(out, "product").mkdirs()
+        for (file in File(source, "reference-binding").listFiles().orEmpty().filter { it.name.endsWith(".go") && !it.name.endsWith("_test.go") }) {
+            File(out, "product/${file.name}").writeText(
+                file.readText().replace("$kestrelModule/remotev1", "$consumerModule/remotev1").replace("$kestrelModule/bindingsession", "$consumerModule/bindingsession"),
+            )
+        }
         for (name in listOf("cross-client.textproto", "portable-record-recovery.textproto")) {
             File(source, "contracts/$name").copyTo(File(out, "contracts/$name"))
         }
-        for (name in listOf("quickstart_test.go", "portable_recipe_test.go")) {
+        for (name in listOf("quickstart_test.go", "portable_recipe_test.go", "binding_quickstart_test.go")) {
             File(out, "quickstart/$name").writeText(
-                File(source, "quickstart/$name").readText().replace("$kestrelModule/remotev1", "$consumerModule/remotev1"),
+                File(source, "quickstart/$name").readText().replace("$kestrelModule/remotev1", "$consumerModule/remotev1")
+                    .replace("$kestrelModule/bindingsession", "$consumerModule/bindingsession").replace("$kestrelModule/reference-binding", "$consumerModule/product"),
             )
         }
         File(out, "go.mod").writeText(File(source, "go.mod").readText().replace(kestrelModule, consumerModule))

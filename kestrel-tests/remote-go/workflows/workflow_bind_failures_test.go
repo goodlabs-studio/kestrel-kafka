@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	bs "github.com/goodlabs-studio/kestrel-kafka/kestrel-tests/remote-go/bindingsession"
 	rb "github.com/goodlabs-studio/kestrel-kafka/kestrel-tests/remote-go/reference-binding"
 	"github.com/goodlabs-studio/kestrel-kafka/kestrel-tests/remote-go/remotev1"
 )
@@ -21,10 +22,10 @@ import (
 // repeats an effect that may have happened, it never invents a receipt, and a run whose effect is unknown is never a pass.
 
 // blocking is a product operation that does not answer until it is told to stop: the operation in flight when something fails.
-func blocking(binding *rb.Binding, kind string, started chan<- struct{}) {
+func blocking(binding *bs.Binding, kind string, started chan<- struct{}) {
 	operation := binding.Operations[kind]
 	once := false
-	binding.Operations[kind] = func(ctx context.Context, call *rb.Call) (*remotev1.ActorCompletionReport, error) {
+	binding.Operations[kind] = func(ctx context.Context, call *bs.Call) (*remotev1.ActorCompletionReport, error) {
 		if !once {
 			once = true
 			close(started)
@@ -48,7 +49,7 @@ func TestWorkflowBindX_AProcessLostMidInvocationIsReplacedByAFreshOneAndTheEffec
 	run := s.createBound(t, "x-lost-1", d, aBinding.Declaration("order-publisher", "1.0.0"))
 	aContext, kill := context.WithCancel(s.ctx)
 	aEnded := make(chan error, 1)
-	go func() { aEnded <- aBinding.Serve(aContext, s.scenarios, run, rb.NewJournal()) }()
+	go func() { aEnded <- aBinding.Serve(aContext, s.scenarios, run, bs.NewJournal()) }()
 	<-started // acknowledged, and in the middle of the operation
 	kill()
 	if err := <-aEnded; !errors.Is(err, context.Canceled) {
@@ -59,7 +60,7 @@ func TestWorkflowBindX_AProcessLostMidInvocationIsReplacedByAFreshOneAndTheEffec
 	b := rb.NewOrderPublisher(true)
 	bBinding := b.Binding()
 	bCalls := count(bBinding)
-	bEnded := s.serve(s.scenarios, run, bBinding, rb.NewJournal())
+	bEnded := s.serve(s.scenarios, run, bBinding, bs.NewJournal())
 	result, events := s.finish(t, run.ID)
 	outcomeIs(t, result, remotev1.RunOutcomeKind_RUN_OUTCOME_KIND_INFRASTRUCTURE_ERROR)
 	if passed(result) || !strings.Contains(result.GetOutcome().GetDetail(), "unknown outcome") {
@@ -88,14 +89,14 @@ func TestWorkflowBindX_AStrangerCannotTakeOverALiveSessionAndTheSessionIsUntouch
 	started := make(chan struct{})
 	blocking(aBinding, "produce", started)
 	run := s.createBound(t, "x-fence-1", d, aBinding.Declaration("order-publisher", "1.0.0"))
-	aEnded := s.serve(s.scenarios, run, aBinding, rb.NewJournal())
+	aEnded := s.serve(s.scenarios, run, aBinding, bs.NewJournal())
 	<-started
 
 	// another process offers to take the live session over: it does not hold the clients, so it is refused, and the live one is not fenced
 	b := rb.NewOrderPublisher(true)
 	bBinding := b.Binding()
 	bCalls := count(bBinding)
-	if err := <-s.serve(s.scenarios, run, bBinding, rb.NewJournal()); err == nil || !strings.Contains(err.Error(), "refused") {
+	if err := <-s.serve(s.scenarios, run, bBinding, bs.NewJournal()); err == nil || !strings.Contains(err.Error(), "refused") {
 		t.Fatalf("a process that does not hold the session's clients is refused: %v", err)
 	}
 	if bCalls.total() != 0 {
@@ -124,7 +125,7 @@ func TestWorkflowBindX_ADuplicateDeliveryIsAnsweredFromTheJournalNeverPerformedT
 	run := s.createBound(t, "x-duplicate-1", d, binding.Declaration("order-publisher", "1.0.0"))
 	// the transport delivers every invocation twice
 	client := s.through(t, &network{duplicate: func(m *remotev1.BindingHostMessage) bool { return m.GetInvoke() != nil || m.GetOpen() != nil }})
-	ended := s.serve(client, run, binding, rb.NewJournal())
+	ended := s.serve(client, run, binding, bs.NewJournal())
 	result, _ := s.finish(t, run.ID)
 	if !passed(result) {
 		t.Fatalf("the run passes: %v", result.GetOutcome())
@@ -145,12 +146,12 @@ func TestWorkflowBindX_AReceiptThatArrivesAfterTheDecisionIsRecordedLateAndNever
 	publisher := rb.NewOrderPublisher(true)
 	binding := publisher.Binding()
 	// a product that finishes its work even when it is told to stop: its receipt comes after the host decided the bound was exceeded
-	binding.Operations["produce"] = func(ctx context.Context, call *rb.Call) (*remotev1.ActorCompletionReport, error) {
+	binding.Operations["produce"] = func(ctx context.Context, call *bs.Call) (*remotev1.ActorCompletionReport, error) {
 		<-ctx.Done()
 		return nil, nil
 	}
 	run := s.createBound(t, "x-late-1", d, binding.Declaration("order-publisher", "1.0.0"))
-	ended := s.serve(s.scenarios, run, binding, rb.NewJournal())
+	ended := s.serve(s.scenarios, run, binding, bs.NewJournal())
 	result, events := s.finish(t, run.ID)
 	outcomeIs(t, result, remotev1.RunOutcomeKind_RUN_OUTCOME_KIND_INFRASTRUCTURE_ERROR)
 	if !strings.Contains(result.GetOutcome().GetDetail(), "binding exceeded bound") {
@@ -174,7 +175,7 @@ func TestWorkflowBindX_ASessionOfAnEarlierHostInstanceIsRefusedAfterARestart(t *
 	// the host is restarted: nothing of the earlier instance exists, and a session that names it is refused rather than inferred about
 	second := connect(t)
 	ended := make(chan error, 1)
-	go func() { ended <- binding.Serve(second.ctx, second.scenarios, run, rb.NewJournal()) }()
+	go func() { ended <- binding.Serve(second.ctx, second.scenarios, run, bs.NewJournal()) }()
 	select {
 	case err := <-ended:
 		if err == nil || !strings.Contains(err.Error(), "refused") {

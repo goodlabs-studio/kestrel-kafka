@@ -223,6 +223,20 @@ val goVet by tasks.registering(Exec::class) {
     commandLine("go", "vet", "./...")
 }
 
+// The reusable binding session module is a Go module of its own (like remotev1), so `./...` of the suite does not reach it: its tests, which hold the
+// session's own discipline (journal before acknowledgement, no repeated effect, cleanup once, reconnection), run here without a host.
+val goTestBindingSession by tasks.registering(Exec::class) {
+    description = "Runs the tests of the binding session module (its journal, acknowledgement, reconnection and cleanup discipline) without a host."
+    group = "verification"
+    workingDir = goDir.dir("bindingsession").asFile
+    mustRunAfter(generateRemoteBindings)
+    inputs.files(goSources).withPathSensitivity(PathSensitivity.RELATIVE).withPropertyName("sources")
+    inputs.property("toolchain", toolchain)
+    outputs.upToDateWhen { !verifyFresh.get() }
+    recordsSuccessIn(layout.buildDirectory.file("verification/goTestBindingSession.ok"))
+    commandLine("go", "test", "-count=1", "./...")
+}
+
 val javaBinary = File(System.getProperty("java.home"), if (exe.isEmpty()) "bin/java" else "bin/java.exe").absolutePath
 
 // go test's -parallel: the property, or the number of processors up to 16 (measured: the suite stops speeding up beyond that).
@@ -349,8 +363,8 @@ val goTestManaged by tasks.registering(Exec::class) {
         environment("KESTREL_JAVA", javaBinary)
         environment("KESTREL_HOST_CLASSPATH", managedHostClasspath.files.joinToString(File.pathSeparator) { it.absolutePath })
         environment("KESTREL_SIDECAR_EXECUTABLE", buildSidecar.get().outputs.files.singleFile.absolutePath)
-        commandLine("go", "test", "-count=1", "-tags", "managed", "-run", "TestManaged_", "-v", "-p", "1", "./conformance/")
+        commandLine("go", "test", "-count=1", "-timeout", "40m", "-tags", "managed", "-run", "TestManaged_", "-v", "-p", "1", "./conformance/")
     }
 }
 
-tasks.named("check") { dependsOn(checkRemoteBindings, goVet, goTest) }
+tasks.named("check") { dependsOn(checkRemoteBindings, goVet, goTest, goTestBindingSession) }

@@ -14,6 +14,7 @@ import (
 	"github.com/twmb/franz-go/pkg/kgo"
 	"github.com/twmb/franz-go/pkg/kmsg"
 
+	bs "github.com/goodlabs-studio/kestrel-kafka/kestrel-tests/remote-go/bindingsession"
 	"github.com/goodlabs-studio/kestrel-kafka/kestrel-tests/remote-go/remotev1"
 )
 
@@ -187,7 +188,7 @@ func (t *txnWriter) leaderAddress(timeout time.Duration) (string, error) {
 
 // transactionExchange performs one exact exchange of the transaction protocol and reports the error the broker answered and, for a successful InitProducerId, the identity
 // it issued, exactly as received. Nothing is retried.
-func (c *ConsumerClient) transactionExchange(_ context.Context, call *Call) (*remotev1.ActorCompletionReport, error) {
+func (c *ConsumerClient) transactionExchange(_ context.Context, call *bs.Call) (*remotev1.ActorCompletionReport, error) {
 	action := call.Action.GetTransactionExchange()
 	writer, err := c.txnWriterOf(action.GetActor())
 	if err != nil {
@@ -243,7 +244,7 @@ func (c *ConsumerClient) transactionExchange(_ context.Context, call *Call) (*re
 
 // readValuesWindow reads one partition from its start with a fresh consumer for the whole interval it is asked to, under the isolation it names: the records received with
 // their offsets, reported as the client's own read of the partition whether or not the request names an independent log witness (the definition compares it with the witness).
-func (c *ConsumerClient) readValuesWindow(ctx context.Context, call *Call) (*remotev1.ActorCompletionReport, error) {
+func (c *ConsumerClient) readValuesWindow(ctx context.Context, call *bs.Call) (*remotev1.ActorCompletionReport, error) {
 	action := call.Action.GetReadValuesWindow()
 	topic := call.Opened.Topic
 	if action.GetTopic() != "" {

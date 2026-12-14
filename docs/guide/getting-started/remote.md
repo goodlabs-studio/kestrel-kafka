@@ -102,7 +102,7 @@ and no code generation. After a schema change, regenerate them and commit the re
 `./gradlew :kestrel-tests:remote-go:checkRemoteBindings` fails the build if the committed stubs differ from what the
 schema generates (it is part of `check`).
 
-**As a consumer of a pinned distribution**, generate bindings from the schema of **your** release. The schema is served beside the reference in the built site (`generated/proto/remote-v1/remote.proto`), and the host jar carries the same file as `kestrel/remote/v1/remote.proto`. Its `go_package` option names the maintainers' module, so override it with your own. For Go with [buf](https://buf.build):
+**As a consumer of a pinned distribution**, take the Go module from the pin: it is the generated stubs of your release, at `repo/studio/goodlabs/kafka/kestrel/kestrel-remote-go-bindings/<version>/remotev1` (a `replace` to that directory resolves it; the remote consumer acceptance does exactly this). For another language, or to generate them yourself, use the schema of **your** release. The schema is served beside the reference in the built site (`generated/proto/remote-v1/remote.proto`), and the host jar carries the same file as `kestrel/remote/v1/remote.proto`. Its `go_package` option names the maintainers' module, so override it with your own. For Go with [buf](https://buf.build):
 
 ```text
 # buf.yaml

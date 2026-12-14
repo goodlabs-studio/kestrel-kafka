@@ -13,6 +13,7 @@ import (
 
 	"google.golang.org/protobuf/encoding/prototext"
 
+	bs "github.com/goodlabs-studio/kestrel-kafka/kestrel-tests/remote-go/bindingsession"
 	rb "github.com/goodlabs-studio/kestrel-kafka/kestrel-tests/remote-go/reference-binding"
 	"github.com/goodlabs-studio/kestrel-kafka/kestrel-tests/remote-go/remotev1"
 )
@@ -99,7 +100,7 @@ func TestEquivalence_theProbeFamiliesAreJudgedLikeTheJavaLocalBindingJudgesThem(
 			derivation = handAuthored + ", every answer observed only"
 		}
 		run := s.createBound(t, fmt.Sprintf("probe-family-%d", i), d, binding.Declaration("consumer-client", "1.0.0"))
-		ended := s.serve(s.scenarios, run, binding, rb.NewJournal())
+		ended := s.serve(s.scenarios, run, binding, bs.NewJournal())
 		result, events := s.finish(t, run.ID)
 		if err := <-ended; err != nil {
 			t.Fatalf("%s: %v", c.file, err)
