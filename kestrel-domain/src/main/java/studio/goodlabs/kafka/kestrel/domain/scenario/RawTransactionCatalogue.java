@@ -27,11 +27,9 @@ final class RawTransactionCatalogue {
     private final String topic,txn;
     private final TopicPartition partition;
     private final List<Actor> actors=new ArrayList<>();
-    private final List<Action> actions=new ArrayList<>();
+    private final PlanBuilder plan=new PlanBuilder();
     private final List<Step> steps=new ArrayList<>();
     private final List<Assertion> assertions=new ArrayList<>();
-    private final WireExpectations wire=new WireExpectations();
-    private final ReadExpectations reads=new ReadExpectations();
     private RawTransactionCatalogue(String topic) { this.topic=topic; txn="txn-"+topic; partition=new TopicPartition(topic,0); }
     static Catalogue.Entry instantiate(String id,Map<String,String> args) { return new RawTransactionCatalogue(Fragment.binding(List.of(TOPIC),args).apply("${topic}")).build(id); }
     private Catalogue.Entry build(String id) {
@@ -46,7 +44,7 @@ final class RawTransactionCatalogue {
             visible("commit-me");
         } else if(id.equals(FENCE)) {
             produce("first","older-open",0); open("second"); init("second"); enrol("second"); produce("second","newer-owner",0); end("second",true,EXACT,0,0);
-            at("newer-committed"); end("first",true,NONZERO,0,0); at("older-refused"); count(26,true,"newer-committed","older-refused",1,1); actions.add(new Close("second"));
+            at("newer-committed"); end("first",true,NONZERO,0,0); at("older-refused"); count(26,true,"newer-committed","older-refused",1,1); plan.operation(new Close("second"));
             description="Two independently connected clients share one transactional ID; the older socket cannot commit after the newer one commits.";
             visible("newer-owner");
         } else {
@@ -78,29 +76,29 @@ final class RawTransactionCatalogue {
                 }
             }
         }
-        actions.add(new Close("first")); steps.add(new Step.AwaitWorkload());
-        reads.oracle(topic).ifPresent(assertions::add);
-        wire.oracle().ifPresent(assertions::add);
+        plan.operation(new Close("first")); steps.add(new Step.AwaitWorkload());
+        var compiled=plan.assertions(topic);
+        compiled.reads().ifPresent(assertions::add);
+        compiled.wire().ifPresent(assertions::add);
         var scenario=new Scenario(id,new ClusterSpecification(2,List.of(new TopicSpec(topic,1)),KafkaTarget.of(3,7)),Set.of(),steps,assertions,Duration.ofMinutes(4));
-        return new Catalogue.Entry(id,"1",description,scenario,List.of(TOPIC),Map.of("topic",topic),topic,"",List.of(description),Optional.of(PlanBuilder.generated(topic,actors,actions)));
+        return new Catalogue.Entry(id,"1",description,scenario,List.of(TOPIC),Map.of("topic",topic),topic,"",List.of(description),Optional.of(plan.build(topic,actors)));
     }
-    private void open(String a) { actors.add(Actor.classicTransactionWire(a,txn)); actions.add(new Open(a)); exchange(a,DISCOVER,EXACT,0,"",Optional.empty(),0); }
-    private final java.util.Map<String,ActionRef> inits=new java.util.HashMap<>();
-    private void init(String a) { exchange(a,INIT,EXACT,0,"",Optional.empty(),0); inits.put(a,ActionRef.generated(actions.size())); }
+    private void open(String a) { actors.add(Actor.classicTransactionWire(a,txn)); plan.operation(new Open(a)); exchange(a,DISCOVER,EXACT,0,"",Optional.empty(),0); }
+    private final java.util.Map<String,Operation> inits=new java.util.HashMap<>();
+    private void init(String a) { inits.put(a,exchange(a,INIT,EXACT,0,"",Optional.empty(),0)); }
     /** An InitProducerId that must issue an identity other than the one this actor held. */
-    private void initDistinct(String a) { var earlier=inits.get(a); init(a); wire.distinctIdentity(inits.get(a),earlier); }
+    private void initDistinct(String a) { var earlier=inits.get(a); init(a); plan.distinctIdentity(inits.get(a),earlier); }
     private void enrol(String a) { exchange(a,ENROL,EXACT,0,"",Optional.empty(),0); }
     private void produce(String a,String value,int code) { exchange(a,PRODUCE,EXACT,code,value,Optional.empty(),0); }
     private void end(String a,boolean commit,studio.goodlabs.kafka.kestrel.domain.assertion.ActorWireOracle.Match outcome,int code,int delta) { exchange(a,END,outcome,code,"",Optional.of(commit),delta); }
-    private void exchange(String actor,TransactionOperation op,studio.goodlabs.kafka.kestrel.domain.assertion.ActorWireOracle.Match outcome,int code,String value,Optional<Boolean> commit,int delta) {
-        actions.add(new TransactionExchange(actor,op,value,commit,delta,20000)); var ref=ActionRef.generated(actions.size());
-        switch(outcome) { case EXACT -> wire.transaction(ref,code); case NONZERO -> wire.transactionRefused(ref); case ANY -> wire.transactionObserved(ref); }
+    private Operation exchange(String actor,TransactionOperation op,studio.goodlabs.kafka.kestrel.domain.assertion.ActorWireOracle.Match outcome,int code,String value,Optional<Boolean> commit,int delta) {
+        return plan.operation(new TransactionExchange(actor,op,value,commit,delta,20000)).expecting(switch(outcome) { case EXACT -> Expect.wireError(ActorWireReport.Kind.TRANSACTION,code); case NONZERO -> Expect.wireRefused(ActorWireReport.Kind.TRANSACTION); case ANY -> Expect.wireObserved(ActorWireReport.Kind.TRANSACTION); });
     }
-    private void at(String name,Step... extra) { actions.add(new Checkpoint(name)); steps.add(new Step.AwaitWorkloadCheckpoint(name)); steps.add(new Step.Witness(name,new StateRequest(new StateQuery.PartitionOffsets(Set.of(partition)),ConsistencyGuarantee.AT_LEAST_FRONTIER),Step.WitnessTiming.WHEN_REACHED)); steps.addAll(List.of(extra));steps.add(new Step.ResumeWorkload(name)); }
+    private void at(String name,Step... extra) { plan.operation(new Checkpoint(name)); steps.add(new Step.AwaitWorkloadCheckpoint(name)); steps.add(new Step.Witness(name,new StateRequest(new StateQuery.PartitionOffsets(Set.of(partition)),ConsistencyGuarantee.AT_LEAST_FRONTIER),Step.WitnessTiming.WHEN_REACHED)); steps.addAll(List.of(extra));steps.add(new Step.ResumeWorkload(name)); }
     private void count(int api,Boolean commit,String from,String to,int min,int max) { assertions.add(new TransactionRequestOracle(KafkaApiKey.of(api),txn,Optional.ofNullable(commit),from,min,max,Optional.empty(),0,to)); }
     private void visible(String... values) {
-        actions.add(new ReadValuesWindow(0,READ_COMMITTED,4000));reads.window(ActionRef.generated(actions.size()),READ_COMMITTED,"",0,List.of(values));
-        actions.add(new Checkpoint("visible"));steps.add(new Step.AwaitWorkloadCheckpoint("visible"));
+        plan.operation(new ReadValuesWindow(0,READ_COMMITTED,4000)).expecting(Expect.window(READ_COMMITTED,"",0,List.of(values)));
+        plan.operation(new Checkpoint("visible"));steps.add(new Step.AwaitWorkloadCheckpoint("visible"));
         steps.add(new Step.Witness("visible-log",new StateRequest(new StateQuery.LogRead(partition,32,READ_COMMITTED),ConsistencyGuarantee.UNORDERED),Step.WitnessTiming.WHEN_REACHED));steps.add(new Step.ResumeWorkload("visible"));
         assertions.add(new LogValuesOracle("visible-log",partition,List.of(values),Set.of()));
     }
