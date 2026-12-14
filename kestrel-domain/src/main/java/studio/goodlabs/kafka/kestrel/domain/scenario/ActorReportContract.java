@@ -66,7 +66,9 @@ public final class ActorReportContract {
                 || a instanceof MemberRequest || a instanceof AwaitMemberRequest || a instanceof OpenRawProducer
                 || a instanceof StartRawProduce || a instanceof AwaitRawProduce || a instanceof CheckRawConnection
                 || a instanceof ResolveTransaction || a instanceof SettleTransaction || a instanceof RecoverTransaction
-                || a instanceof WirePartitionRead || ActorReadAdmission.supports(a) || ActorWireAdmission.supports(a) || ControlLaneAdmission.supports(a) || NativeConsumerAdmission.supports(a) || ProtocolExchangeAdmission.supports(a) || ProducerOutcomeAdmission.supports(a) || ClientOperationAdmission.supports(a) || ordinalOnly(a);
+                || a instanceof WirePartitionRead || ActorReadAdmission.supports(a) || ActorWireAdmission.supports(a) || ControlLaneAdmission.supports(a) || NativeConsumerAdmission.supports(a) || ProtocolExchangeAdmission.supports(a) || ProducerOutcomeAdmission.supports(a) || ClientOperationAdmission.supports(a) || ordinalOnly(a)
+                // a queued send reports nothing where it stands: the acknowledgement of its records is the receipt of the AwaitAcks that drains the queue
+                || a instanceof QueueProduce;
     }
     /** {@code WaitInterval} needs no receipt of a performer: the engine performs it and measures its time ({@link ElapsedIntervals}). Remote admission has no dedicated action receipt for these operations. Actual native execution is still required;
      * independent scenario oracles are not replaced by a completion ordinal. Data reads, named read witnesses and exact-wire responses have their own receipts (#455). */
@@ -103,8 +105,8 @@ public final class ActorReportContract {
         TopicIdFetchAdmission.validate(plan.topic(),actions,values(reports,TopicIdFetchReport.class,TopicIdFetchReport::receipts),values(reports,ProtocolExchangeReport.class,ProtocolExchangeReport::receipts).stream().filter(ProtocolExchangeReport.Metadata.class::isInstance).map(ProtocolExchangeReport.Metadata.class::cast).toList());
         var inputs=new HashMap<String,String>();for(var actor:plan.actors())inputs.put(actor.id(),actor.inputTopic());
         var control=values(reports,ControlLaneReport.class,ControlLaneReport::receipts);
-        var resolved=ControlLaneAdmission.validate(plan.topic(),inputs,actions,control,complete);
-        ClientOperationAdmission.validate(plan.topic(),actions,control,values(reports,ClientOperationReport.class,ClientOperationReport::receipts));
+        var resolved=ControlLaneAdmission.validate(plan.topic(),inputs,actions,control);
+        ClientOperationAdmission.validate(plan.topic(),actions,control,values(reports,ClientOperationReport.class,ClientOperationReport::receipts),complete);
         ProducerOutcomeAdmission.validate(plan.topic(),actions,first(reports,ProducerOutcomeReport.class),values(reports,NativeProducerIdentityReport.class,NativeProducerIdentityReport::observations),resolved);
         ProtocolExchangeAdmission.validate(actions,first(reports,ProtocolExchangeReport.class),complete);
         NativeConsumerAdmission.validate(actions,first(reports,NativeConsumerReport.class),complete);

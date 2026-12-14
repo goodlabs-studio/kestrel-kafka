@@ -27,7 +27,7 @@ final class ClientOperationReports {
     private ClientOperationReports() {}
 
     static boolean isClientOperation(RemoteProto.ActorAction action) {
-        return action.hasProduce() || action.hasSeedRecord() || action.hasBeginTransaction() || action.hasEndTransaction() || action.hasAbandonTransaction();
+        return action.hasProduce() || action.hasAwaitAcks() || action.hasSeedRecord() || action.hasBeginTransaction() || action.hasEndTransaction() || action.hasAbandonTransaction();
     }
 
     private static ClientOperationReport.Ack ack(RemoteProto.ActorSentRecord r) {
@@ -60,7 +60,7 @@ final class ClientOperationReports {
     static Optional<ClientOperationReport> domain(RemoteProto.ActorWorkload plan, RemoteProto.ActorCompletionReport report) {
         var decoded = decode(report);
         try {
-            var actions = ReportActions.select(plan, a -> isClientOperation(a) || a.hasBindPartition());
+            var actions = ReportActions.select(plan, a -> isClientOperation(a) || a.hasQueueProduce() || a.hasBindPartition());
             ClientOperationAdmission.validate(plan.getTopic(), actions, ControlLaneReports.domain(report).map(ControlLaneReport::receipts).orElse(List.of()),
                     decoded.map(ClientOperationReport::receipts).orElse(List.of()));
         } catch (IllegalArgumentException | NullPointerException bad) {

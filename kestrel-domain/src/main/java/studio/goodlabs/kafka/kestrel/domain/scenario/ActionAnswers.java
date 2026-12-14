@@ -54,8 +54,6 @@ public final class ActionAnswers {
     public static ActionAnswerOracle.EntityErrors entity(TopicPartition entity, Set<Integer> errors) { return new ActionAnswerOracle.EntityErrors(entity, errors); }
     public ActionAnswers batch(ActionRef action, ActionAnswerOracle.EntityErrors... entities) { return add(new ActionAnswerOracle.BatchProduce(action, List.of(entities))); }
 
-    /** Every callback the awaiting action drains must have been an acknowledgment. */
-    public ActionAnswers allAcknowledged(ActionRef action) { return add(new ActionAnswerOracle.AllAcknowledged(action)); }
     /** No send may have completed during the interval. */
     public ActionAnswers noCompletion(ActionRef action) { return add(new ActionAnswerOracle.NoCompletion(action)); }
     /** Both requests staging the offset in the transaction must have succeeded. */

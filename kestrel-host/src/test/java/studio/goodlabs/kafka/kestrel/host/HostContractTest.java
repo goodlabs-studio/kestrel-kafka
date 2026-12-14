@@ -9982,7 +9982,7 @@ class HostContractTest {
             }
         }
         var features = principal.host.getCapabilities(RemoteProto.GetCapabilitiesRequest.getDefaultInstance()).getSupportedFeaturesList();
-        for (var recipe : List.of(java.util.Map.entry("produce.held-head-pipeline", "6"), java.util.Map.entry("transaction.end-commit-response-loss", "6"),
+        for (var recipe : List.of(java.util.Map.entry("produce.held-head-pipeline", "7"), java.util.Map.entry("transaction.end-commit-response-loss", "6"),
                 java.util.Map.entry("consumer.cooperative-member-churn", "4"))) {
             var entry = principal.catalogue.instantiateScenario(RemoteProto.InstantiateScenarioRequest.newBuilder().addRequiredFeatures("scenario.workload-contract.v1")
                     .setId(recipe.getKey()).setRevision(recipe.getValue()).addAllRequiredFeatures(features).build());
@@ -11060,8 +11060,9 @@ class HostContractTest {
                 .addActions(boundAction("close-writer").setClose(writer()));
         var definition = definition("c256-quiet").addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep())
                 .addAssertions(RemoteProto.ScenarioAssertion.newBuilder().setActionAnswer(RemoteProto.ActionAnswerAssertion.newBuilder()
-                        .addAnswers(RemoteProto.ActionAnswer.newBuilder().setAction(idRef("quiet")).setNoCompletion(RemoteProto.ActionOutcomeAnswer.getDefaultInstance()))
-                        .addAnswers(RemoteProto.ActionAnswer.newBuilder().setAction(idRef("acks")).setAllAcknowledged(RemoteProto.ActionOutcomeAnswer.getDefaultInstance()))))
+                        .addAnswers(RemoteProto.ActionAnswer.newBuilder().setAction(idRef("quiet")).setNoCompletion(RemoteProto.ActionOutcomeAnswer.getDefaultInstance()))))
+                .addAssertions(RemoteProto.ScenarioAssertion.newBuilder().setClientOperation(RemoteProto.ClientOperationAssertion.newBuilder()
+                        .addOperations(RemoteProto.ClientOperationExpectation.newBuilder().setAction(idRef("acks")).setOutcome(MUST_ACKNOWLEDGE))))
                 .setWorkload(RemoteProto.WorkloadContract.newBuilder().setActorPlan(plan)).build();
         var quietDeclaration = RemoteProto.BindingDeclaration.newBuilder().addOperations("open").addOperations("queue_produce").addOperations("no_acks").addOperations("await_acks")
                 .addOperations("close").setImplementationName("order-publisher").setImplementationVersion("1.0.0");
@@ -11281,12 +11282,6 @@ class HostContractTest {
         // a topic the cluster does not declare is refused, and so is the primary topic under another spelling: a definition says what it addresses one way
         assertThat(refusedWith(() -> principal.scenarios.createRun(create.apply(multiTopicDefinition("c261-undeclared", "ghost").build())))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
         assertThat(refusedWith(() -> principal.scenarios.createRun(create.apply(multiTopicDefinition("c261-primary", "t").build())))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
-        // only a Produce names a topic: a queued Produce stays on the primary topic
-        var queued = multiTopicDefinition("c261-queued", "");
-        queued.getWorkloadBuilder().getActorPlanBuilder().getActionsBuilder(2).setQueueProduce(RemoteProto.ActorProduce.newBuilder().setActor("writer").setTopic("audit")
-                .addRecords(RemoteProto.ActorRecordInput.newBuilder().setValue("b").setPartition(RemoteProto.WorkloadPartition.newBuilder().setFixed(1))));
-        assertThat(refusedWith(() -> principal.scenarios.createRun(create.apply(queued.build())))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
-
         var definition = multiTopicDefinition("c261", "audit").build();
         java.util.function.Function<String, String> start = key -> {
             String id = runIdOf(principal.scenarios.createRun(create.apply(definition.toBuilder().setName(key).build())));
@@ -11311,6 +11306,86 @@ class HostContractTest {
         var withoutFeature = create.apply(definition.toBuilder().setName("c261-nofeature").build()).toBuilder().clearRequiredFeatures()
                 .addAllRequiredFeatures(hostFeatures().stream().filter(f -> !f.equals("scenario.topic-addressing.v1")).toList()).build();
         assertThat(refusedWith(() -> principal.scenarios.createRun(withoutFeature))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED);
+    }
+
+    // ---- S23: one acknowledgement receipt for a synchronous and a queued send ----
+
+    /**
+     * A plan that queues one record to the primary topic and one to {@code second} (empty is the primary topic), drains both with one await ({@code #4}) and states what the
+     * await must have shown with {@code statedFor} (by default the await itself), over a cluster that declares {@code t} and {@code audit}.
+     */
+    private RemoteProto.ScenarioDefinition.Builder queuedDefinition(String name, String second, RemoteProto.ActionRef statedFor) {
+        var plan = RemoteProto.ActorWorkload.newBuilder().setTopic("t")
+                .addActors(RemoteProto.WorkloadActor.newBuilder().setId("writer").setRole(RemoteProto.WorkloadActorRole.WORKLOAD_ACTOR_ROLE_PRODUCER).setMaxInflight(1))
+                .addActions(RemoteProto.ActorAction.newBuilder().setId("#1").setOpen(RemoteProto.ActorRef.newBuilder().setActor("writer")))
+                .addActions(RemoteProto.ActorAction.newBuilder().setId("#2").setQueueProduce(RemoteProto.ActorProduce.newBuilder().setActor("writer")
+                        .addRecords(RemoteProto.ActorRecordInput.newBuilder().setValue("a").setPartition(RemoteProto.WorkloadPartition.newBuilder().setFixed(0)))))
+                .addActions(RemoteProto.ActorAction.newBuilder().setId("#3").setQueueProduce(RemoteProto.ActorProduce.newBuilder().setActor("writer").setTopic(second)
+                        .addRecords(RemoteProto.ActorRecordInput.newBuilder().setValue("b").setPartition(RemoteProto.WorkloadPartition.newBuilder().setFixed(1)))))
+                .addActions(RemoteProto.ActorAction.newBuilder().setId("#4").setAwaitAcks(RemoteProto.ActorWait.newBuilder().setActor("writer").setTimeoutMillis(5_000)))
+                .addActions(RemoteProto.ActorAction.newBuilder().setId("#5").setClose(RemoteProto.ActorRef.newBuilder().setActor("writer")));
+        var definition = definition(name).addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep()).setWorkload(RemoteProto.WorkloadContract.newBuilder().setActorPlan(plan));
+        if (statedFor != null) definition.addAssertions(sendOutcomes(MUST_ACKNOWLEDGE, statedFor));
+        definition.getClusterBuilder().addTopics(RemoteProto.TopicSpec.newBuilder().setName("audit").setPartitions(2));
+        return definition;
+    }
+
+    /**
+     * #525, S23: the records a queue holds are acknowledged by the receipt of the await that drains them, the one receipt every send has, and the outcome the experiment
+     * requires of them is the definition's own statement about the await. A definition that omits the statement, or states it for the queue operation, is refused before any
+     * run; a queue names its topic like a Produce; and a receipt is admitted only when it answers exactly the records queued, in the order queued, each on its own topic.
+     */
+    @Test
+    void c293_theRecordsAQueueHoldsAreAcknowledgedByTheReceiptOfTheAwaitThatDrainsThemAndAnOmittedPartialOrMisattributedReceiptIsRefusedNeverAPass() {
+        assertThat(hostFeatures()).contains("scenario.client-operation-receipts.v1", "scenario.topic-addressing.v1");
+        java.util.function.Function<RemoteProto.ScenarioDefinition, RemoteProto.CreateRunRequest> create = d -> RemoteProto.CreateRunRequest.newBuilder().setIdempotencyKey(d.getName())
+                .setDefinition(d).setTarget(target("scripted")).addAllRequiredFeatures(hostFeatures()).setActorBinding(RemoteProto.ActorBinding.newBuilder().setClientProfile("scripted-native")).build();
+        // the definition-time refusals: a topic the cluster does not declare, the primary topic under a second spelling, no statement of what the drain must have shown, and a
+        // statement about the operation that queued instead of the one that drains
+        assertThat(refusedWith(() -> principal.scenarios.createRun(create.apply(queuedDefinition("c293-undeclared", "ghost", ordinalRef(4)).build())))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        assertThat(refusedWith(() -> principal.scenarios.createRun(create.apply(queuedDefinition("c293-primary", "t", ordinalRef(4)).build())))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        assertThat(refusedWith(() -> principal.scenarios.createRun(create.apply(queuedDefinition("c293-omitted", "audit", null).build())))).as("the drain's outcome is not stated")
+                .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        assertThat(refusedWith(() -> principal.scenarios.createRun(create.apply(queuedDefinition("c293-queue", "audit", ordinalRef(2)).build())))).as("the statement names the queue operation")
+                .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+
+        java.util.function.Function<String, String> start = key -> {
+            String id = runIdOf(principal.scenarios.createRun(create.apply(queuedDefinition(key, "audit", ordinalRef(4)).build())));
+            awaitPublished(id);
+            backend.last().request();
+            return id;
+        };
+        java.util.function.Function<RemoteProto.ActorClientOperationReceipt.Builder[], RemoteProto.ActorCompletionReport> complete = receipts -> {
+            var report = RemoteProto.ActorCompletionReport.newBuilder().addAllCompleted(java.util.stream.Stream.of(1, 2, 3, 4, 5).map(n -> ordinalRef(n)).toList())
+                    .addActors(RemoteProto.ActorObservation.newBuilder().setActor("writer"));
+            for (var r : receipts) report.addOperationReceipts(r);
+            return report.build();
+        };
+        var orders = sent("t", 0, 0, null, "a");
+        var audit = sent("audit", 1, 0, null, "b");
+        String run = start.apply("c293-run");
+        java.util.function.Consumer<RemoteProto.ActorClientOperationReceipt.Builder[]> refused = receipts ->
+                assertThat(refusedWith(() -> reportActorCompletion(run, complete.apply(receipts)))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        // an omitted drain (no receipt at all), a partial one, one with an extra record, and the drain reported for the queue operation, are refused and change nothing
+        refused.accept(new RemoteProto.ActorClientOperationReceipt.Builder[0]);
+        refused.accept(new RemoteProto.ActorClientOperationReceipt.Builder[] {producedReceipt(4, "writer", orders)});
+        refused.accept(new RemoteProto.ActorClientOperationReceipt.Builder[] {producedReceipt(4, "writer", orders, audit, audit)});
+        refused.accept(new RemoteProto.ActorClientOperationReceipt.Builder[] {producedReceipt(2, "writer", orders, audit)});
+        // the audit record acknowledged on the primary topic, the records out of the order they were queued in, the wrong actor, and a duplicate receipt are refused
+        refused.accept(new RemoteProto.ActorClientOperationReceipt.Builder[] {producedReceipt(4, "writer", orders, sent("t", 1, 0, null, "b"))});
+        refused.accept(new RemoteProto.ActorClientOperationReceipt.Builder[] {producedReceipt(4, "writer", audit, orders)});
+        refused.accept(new RemoteProto.ActorClientOperationReceipt.Builder[] {producedReceipt(4, "other", orders, audit)});
+        refused.accept(new RemoteProto.ActorClientOperationReceipt.Builder[] {producedReceipt(4, "writer", orders, audit), producedReceipt(4, "writer", orders, audit)});
+        assertThat(getRun(run).getState()).as("a refused report changes nothing").isNotEqualTo(RemoteProto.RunState.RUN_STATE_TERMINAL);
+        // the drain of both topics, each record on its own topic, is admitted and the run passes
+        reportActorCompletion(run, complete.apply(new RemoteProto.ActorClientOperationReceipt.Builder[] {producedReceipt(4, "writer", orders, audit)}));
+        assertThat(RUNS.isRunPass(awaitTerminal(run))).isTrue();
+        // a record the client saw refused is an honest observation: admitted, and judged by the statement the definition made (it required the acknowledgement), so the run FAILS
+        String failing = start.apply("c293-failed");
+        var refusedSend = RemoteProto.ActorSentRecord.newBuilder().setTopic("t").setPartition(0).setValue("a").setError("org.apache.kafka.common.errors.TimeoutException");
+        var skipped = RemoteProto.ActorSentRecord.newBuilder().setTopic("audit").setPartition(1).setValue("b").setError("not-attempted: org.apache.kafka.common.errors.TimeoutException");
+        reportActorCompletion(failing, complete.apply(new RemoteProto.ActorClientOperationReceipt.Builder[] {producedReceipt(4, "writer", refusedSend, skipped)}));
+        assertThat(awaitTerminal(failing).getOutcome().getKind()).isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_FAILED);
     }
 
     @Test

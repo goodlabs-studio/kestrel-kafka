@@ -107,7 +107,7 @@ class SuccessorQualificationTest {
 
     /** The experiments the team's order publisher performs beside the successors of the retired phase recipes (the first catalogue the equivalence fixtures were recorded for). */
     private static final List<Catalogue.Reference> PUBLISHER_BOUND = List.of(new Catalogue.Reference("produce.before-apply-disconnect-idempotent", "5"),
-            new Catalogue.Reference("produce.held-head-pipeline", "6"), new Catalogue.Reference("produce.unknown-producer-recovery", "2"),
+            new Catalogue.Reference("produce.held-head-pipeline", "7"), new Catalogue.Reference("produce.unknown-producer-recovery", "2"),
             new Catalogue.Reference("produce.existing-client-leader-move", "4"));
 
     /**

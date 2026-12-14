@@ -26,30 +26,28 @@ final class ControlReceiptAdmissionCases {
         var assignment=new ControlLaneReport.Assignment(ActionId.generated(1),List.of(new ControlLaneReport.Member("c",List.of(1)),new ControlLaneReport.Member("d",List.of(0))));
         var binding=new ControlLaneReport.PartitionBinding(ActionId.generated(2),"c","p",List.of(1));
         var quiet=new ControlLaneReport.Quiet(ActionId.generated(4),"w",100_000_000,0);
-        var ack=new ControlLaneReport.Acknowledged(ActionId.generated(5),"w",List.of(new ControlLaneReport.Ack(1,0,"v","")));
         var values=new ControlLaneReport.Values(ActionId.generated(6),"c",List.of("v"),List.of());
         var revokes=new ControlLaneReport.Revocations(ActionId.generated(7),"c",List.of(List.of(1)));
         var feature=new ControlLaneReport.Feature(ActionId.generated(8),"f",1);
         var processed=new ControlLaneReport.Processed(ActionId.generated(9),"tx","input",0,0,"in","topic",0,1,"out");
-        var good=List.<ControlLaneReport.Receipt>of(assignment,binding,quiet,ack,values,revokes,feature,processed);
+        var good=List.<ControlLaneReport.Receipt>of(assignment,binding,quiet,values,revokes,feature,processed);
         pass(()->{if(!ControlLaneAdmission.validate("topic",Map.of("tx","input"),a,good).equals(Map.of(ActionId.generated(10),1)))throw new AssertionError("wrong bound partition");new ControlLaneReport(good);});
         for(int i=0;i<good.size();i++){var missing=new ArrayList<>(good);missing.remove(i);reject(()->ControlLaneAdmission.validate("topic",Map.of("tx","input"),a,missing));}
-        reject(()->control(a,assignment,binding,new ControlLaneReport.Quiet(ActionId.generated(4),"w",99_999_999,0),ack,values,revokes,feature,processed));
+        reject(()->control(a,assignment,binding,new ControlLaneReport.Quiet(ActionId.generated(4),"w",99_999_999,0),values,revokes,feature,processed));
         // a send that completed during the interval is an honest observation: admitted here, judged by the definition (ActionAnswerOracle.NoCompletion)
-        pass(()->control(a,assignment,binding,new ControlLaneReport.Quiet(ActionId.generated(4),"w",1_000_000,1),ack,values,revokes,feature,processed));
-        reject(()->control(a,assignment,binding,quiet,new ControlLaneReport.Acknowledged(ActionId.generated(5),"w",List.of(new ControlLaneReport.Ack(0,0,"v",""))),values,revokes,feature,processed));
-        reject(()->control(a,new ControlLaneReport.Assignment(ActionId.generated(1),List.of(new ControlLaneReport.Member("c",List.of(1)),new ControlLaneReport.Member("d",List.of(1)))),binding,quiet,ack,values,revokes,feature,processed));
+        pass(()->control(a,assignment,binding,new ControlLaneReport.Quiet(ActionId.generated(4),"w",1_000_000,1),values,revokes,feature,processed));
+        reject(()->control(a,new ControlLaneReport.Assignment(ActionId.generated(1),List.of(new ControlLaneReport.Member("c",List.of(1)),new ControlLaneReport.Member("d",List.of(1)))),binding,quiet,values,revokes,feature,processed));
         // what the member consumed, the errors it saw and the callbacks it was told of are honest observations: admitted here for their shape, judged by the definition
         // (ActionAnswerOracle.ValuesReceived and Revocations), never by this admission
-        pass(()->control(a,assignment,binding,quiet,ack,new ControlLaneReport.Values(ActionId.generated(6),"c",List.of("v"),List.of("unexpected")),revokes,feature,processed));
-        pass(()->control(a,assignment,binding,quiet,ack,values,new ControlLaneReport.Revocations(ActionId.generated(7),"c",List.of(List.of(0))),feature,processed));
-        reject(()->control(a,assignment,binding,quiet,ack,values,new ControlLaneReport.Revocations(ActionId.generated(7),"other",List.of(List.of(1))),feature,processed));
-        reject(()->control(a,assignment,binding,quiet,ack,values,new ControlLaneReport.Revocations(ActionId.generated(7),"c",List.of(List.of())),feature,processed));
-        reject(()->control(a,new ControlLaneReport.Assignment(ActionId.generated(1),List.of(new ControlLaneReport.Member("c",List.of(1)))),binding,quiet,ack,values,revokes,feature,processed));
-        reject(()->control(a,assignment,binding,quiet,ack,values,revokes,new ControlLaneReport.Feature(ActionId.generated(8),"g",1),processed));
-        reject(()->control(a,assignment,binding,quiet,ack,values,revokes,feature,new ControlLaneReport.Processed(ActionId.generated(9),"tx","other",0,0,"in","topic",0,1,"out")));
-        reject(()->control(a,assignment,binding,ack,quiet,values,revokes,feature,processed));
-        reject(()->new ControlLaneReport(List.of(ack,ack)));
+        pass(()->control(a,assignment,binding,quiet,new ControlLaneReport.Values(ActionId.generated(6),"c",List.of("v"),List.of("unexpected")),revokes,feature,processed));
+        pass(()->control(a,assignment,binding,quiet,values,new ControlLaneReport.Revocations(ActionId.generated(7),"c",List.of(List.of(0))),feature,processed));
+        reject(()->control(a,assignment,binding,quiet,values,new ControlLaneReport.Revocations(ActionId.generated(7),"other",List.of(List.of(1))),feature,processed));
+        reject(()->control(a,assignment,binding,quiet,values,new ControlLaneReport.Revocations(ActionId.generated(7),"c",List.of(List.of())),feature,processed));
+        reject(()->control(a,new ControlLaneReport.Assignment(ActionId.generated(1),List.of(new ControlLaneReport.Member("c",List.of(1)))),binding,quiet,values,revokes,feature,processed));
+        reject(()->control(a,assignment,binding,quiet,values,revokes,new ControlLaneReport.Feature(ActionId.generated(8),"g",1),processed));
+        reject(()->control(a,assignment,binding,quiet,values,revokes,feature,new ControlLaneReport.Processed(ActionId.generated(9),"tx","other",0,0,"in","topic",0,1,"out")));
+        reject(()->control(a,assignment,quiet,binding,values,revokes,feature,processed));
+        reject(()->new ControlLaneReport(List.of(quiet,quiet)));
     }
     static void fetch(){
         var a=actions(new WireMetadata("r","topic",12,1000),new WirePartitionRead("r",0,PartitionReadOperation.FETCH,13,-1,1000,Optional.of(ActionRef.generated(1)),0),new WirePartitionRead("r",0,PartitionReadOperation.FETCH,16,-1,1000),new WirePartitionRead("r",0,PartitionReadOperation.FETCH,16,-1,1000));
