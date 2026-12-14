@@ -43,6 +43,8 @@ class RecoveryJudgmentCatalogueTest {
     void theRevisionThatLeftTheComparisonToAdmissionIsRetired() {
         var id = "transaction.group-coordinator-move-atomicity";
         assertFalse(Catalogue.contains(id, "6"), "revision 6 compared the consumed record in admission");
-        assertTrue(Catalogue.contains(id, "7"));
+        // revision 7 stated the judgment in the definition but its recovery request still carried the record it must have consumed; revision 8 states it once, in the definition
+        assertFalse(Catalogue.contains(id, "7"), "revision 7 still carried the consumed record in the request");
+        assertTrue(Catalogue.contains(id, "8"));
     }
 }
