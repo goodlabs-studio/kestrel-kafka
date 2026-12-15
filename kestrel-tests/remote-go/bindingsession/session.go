@@ -104,6 +104,26 @@ func (o Opened) TransactionalID(actor string) string {
 	return ""
 }
 
+// TransactionTimeoutMillis is the transaction timeout the plan declares for a transactional producer actor, zero for the client's default.
+func (o Opened) TransactionTimeoutMillis(actor string) uint32 {
+	for _, a := range o.Actors {
+		if a.GetId() == actor {
+			return a.GetTransactionTimeoutMillis()
+		}
+	}
+	return 0
+}
+
+// MaxInflight is the limit of requests in flight the plan declares for a transactional producer actor, zero for the client's default.
+func (o Opened) MaxInflight(actor string) uint32 {
+	for _, a := range o.Actors {
+		if a.GetId() == actor {
+			return a.GetMaxInflight()
+		}
+	}
+	return 0
+}
+
 // InputTopic is the topic the plan declares the actor consumes its input from (a transactional group client's), empty when it declares none or the host sent no configuration.
 func (o Opened) InputTopic(actor string) string {
 	for _, a := range o.Actors {

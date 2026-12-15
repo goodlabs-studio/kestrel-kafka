@@ -1,0 +1,25 @@
+experiment transaction.leader-crash-atomicity 9
+digest sha-256:05bdf4159803a469119e107b91f673968e563f1385d54033aebda19949e1776f
+outcome PASSED
+assertion only data leader changes true
+assertion required action answers true
+assertion required actor reads true
+assertion required client operation outcomes true
+assertion transaction placement txn-orders on 0 true
+assertion transaction resolution writer/#10 p0-final true
+assertion transaction visible as offsets on orders-0: last stable offset behind the high watermark in open, met it in closed true
+assertion transaction visible as offsets on orders-1: last stable offset behind the high watermark in open, met it in closed true
+lane arrived:crash
+lane resumed:crash
+lane arrived:restore
+lane resumed:restore
+lane arrived:final
+lane resumed:final
+read #14 READ_WINDOW READ_COMMITTED [0@0=p0a 0@1=p0b]
+read #15 READ_WINDOW READ_COMMITTED [1@0=p1a 1@1=p1b]
+began #2 completed=true
+sent #3 [0@0=p0a]
+sent #4 [1@0=p1a]
+sent #7 [0@1=p0b]
+sent #9 [1@1=p1b]
+resolution #10 writer produced=false commitAttempted=true committed=true commitRefused=false abortAttempted=false

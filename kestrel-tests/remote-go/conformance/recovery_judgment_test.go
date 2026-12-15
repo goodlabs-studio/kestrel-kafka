@@ -191,3 +191,88 @@ func TestC304_theResolutionAndRecoveryOfAGroupTransactionAreAdmittedAsTheClientR
 	hasOutcome(t, run("c304-final-record", report{produced: true}), remotev1.RunOutcomeKind_RUN_OUTCOME_KIND_INVALID)
 	hasOutcome(t, run("c304-abort", report{abortAttempted: true}), remotev1.RunOutcomeKind_RUN_OUTCOME_KIND_INVALID)
 }
+
+// S24d: a transactional producer reports the resolution of its transaction at the settlement that completes it (the commit it attempted and the abort the settlement attempted
+// when it could not commit), never where the resolution stands, and the recovery of a producer sends a record of its own and consumes none. Each receipt is admitted as it is
+// reported: a resolution reported where it stands, one that claims an abort after it committed or none after it did not, one that denies the final record the request stated, and a
+// recovery that reports a value it consumed, is INVALID, never a pass.
+func TestC306_theResolutionOfATransactionalProducerIsReportedByItsSettlementAndAReceiptThatContradictsTheRequestOrTheBranchIsInvalid(t *testing.T) {
+	f := newFixture(t)
+	partitionZero := &remotev1.WorkloadPartition{Selector: &remotev1.WorkloadPartition_Fixed{Fixed: 0}}
+	d := scenarioDefinition("c306")
+	d.Workload = actorPlan(&remotev1.ActorWorkload{Topic: "t",
+		Actors: []*remotev1.WorkloadActor{
+			{Id: "writer", Role: remotev1.WorkloadActorRole_WORKLOAD_ACTOR_ROLE_TRANSACTIONAL_PRODUCER, TransactionalId: "txn"},
+			{Id: "next", Role: remotev1.WorkloadActorRole_WORKLOAD_ACTOR_ROLE_TRANSACTIONAL_PRODUCER, TransactionalId: "txn"}},
+		Actions: []*remotev1.ActorAction{
+			{Kind: &remotev1.ActorAction_Open{Open: &remotev1.ActorRef{Actor: "writer"}}},
+			{Kind: &remotev1.ActorAction_BeginTransaction{BeginTransaction: &remotev1.ActorRef{Actor: "writer"}}},
+			{Kind: &remotev1.ActorAction_ResolveTransaction{ResolveTransaction: &remotev1.ActorResolveTransaction{Actor: "writer", LastRecord: &remotev1.ActorRecordInput{Partition: partitionZero, Value: "last"},
+				ProduceMillis: 20000, CommitMillis: 30000, RetryCommit: proto.Bool(false), AbortMillis: 15000}}},
+			{Kind: &remotev1.ActorAction_SettleTransaction{SettleTransaction: &remotev1.ActorSettleTransaction{Actor: "writer", Prior: ord(3)}}},
+			{Kind: &remotev1.ActorAction_Close{Close: &remotev1.ActorRef{Actor: "writer"}}},
+			{Kind: &remotev1.ActorAction_RecoverTransaction{RecoverTransaction: &remotev1.ActorRecoverTransaction{Actor: "next", PriorActor: "writer", Prior: ord(3),
+				Record: &remotev1.ActorRecordInput{Partition: partitionZero, Value: "again"}, TimeoutMillis: 30000}}},
+		}})
+	observed := func(action uint32) *remotev1.ActionAnswer {
+		return &remotev1.ActionAnswer{Action: ord(action), Answer: &remotev1.ActionAnswer_ObservedOnly{ObservedOnly: &remotev1.ObservedOnlyAnswer{}}}
+	}
+	d.Assertions = []*remotev1.ScenarioAssertion{{Kind: &remotev1.ScenarioAssertion_ActionAnswer{ActionAnswer: &remotev1.ActionAnswerAssertion{Answers: []*remotev1.ActionAnswer{observed(2), observed(3)}}}}}
+	declaration := &remotev1.BindingDeclaration{Operations: []string{"open", "begin_transaction", "resolve_transaction", "settle_transaction", "recover_transaction", "close"},
+		ImplementationName: "producer-transaction", ImplementationVersion: "1.0.0"}
+	// what the client reports: the resolution (whether it committed and what it claims besides, and where it reports it) and the recovery (whether it was skipped, and a value it claims to have consumed)
+	type report struct {
+		committed, abortAttempted, skipped, denyFinalRecord, atResolve, noResolution, consumed bool
+	}
+	run := func(key string, r report) *remotev1.Run {
+		id := f.createBound(t, key, d, declaration)
+		consumer := f.attachBound(t, id, 1, "process-1")
+		consumer.openAndServe(t, true)
+		resolution := func(action *remotev1.ActionRef) *remotev1.ActorCompletionReport {
+			observation := &remotev1.ActorTransactionResolutionObservation{Action: action, Produced: proto.Bool(!r.denyFinalRecord), CommitAttempted: proto.Bool(true), Committed: proto.Bool(r.committed),
+				AbortAttempted: proto.Bool(r.abortAttempted)}
+			if !r.committed {
+				observation.CommitError = "refused"
+			}
+			return &remotev1.ActorCompletionReport{Actors: []*remotev1.ActorObservation{{Actor: "writer", TransactionResolutions: []*remotev1.ActorTransactionResolutionObservation{observation}}}}
+		}
+		consumer.serve(t, map[string]int{}, func(i *remotev1.BindingInvoke) *remotev1.ActorCompletionReport {
+			switch {
+			case i.GetRequest().GetBeginTransaction() != nil:
+				return &remotev1.ActorCompletionReport{OperationReceipts: []*remotev1.ActorClientOperationReceipt{beganReceipt(i.GetAction(), "writer", heldIdentity(7, 0), "")}}
+			case i.GetRequest().GetResolveTransaction() != nil && r.atResolve:
+				return resolution(i.GetAction())
+			case i.GetRequest().GetSettleTransaction() != nil && !r.atResolve && !r.noResolution:
+				return resolution(i.GetRequest().GetSettleTransaction().GetPrior())
+			case i.GetRequest().GetRecoverTransaction() != nil:
+				recovery := &remotev1.ActorTransactionRecoveryObservation{Action: i.GetAction(), Prior: ord(3), Skipped: proto.Bool(r.skipped), Committed: proto.Bool(!r.skipped)}
+				if r.consumed {
+					recovery.Consumed = proto.String("something")
+				}
+				return &remotev1.ActorCompletionReport{Actors: []*remotev1.ActorObservation{{Actor: "next", TransactionRecoveries: []*remotev1.ActorTransactionRecoveryObservation{recovery}}}}
+			}
+			return nil
+		})
+		return f.awaitTerminal(t, id)
+	}
+	// the original committed and the settlement attempted no abort, the recovery is skipped; the original did not commit, the settlement aborted and the fresh producer acts: both pass
+	if passed := run("c306-committed", report{committed: true, skipped: true}); !isRunPass(passed) {
+		t.Fatalf("a resolution that committed, reported by its settlement with no abort, passes: %v", passed.GetOutcome())
+	}
+	if passed := run("c306-aborted", report{abortAttempted: true}); !isRunPass(passed) {
+		t.Fatalf("a resolution that did not commit, reported by its settlement with the abort it attempted, passes: %v", passed.GetOutcome())
+	}
+	invalid := remotev1.RunOutcomeKind_RUN_OUTCOME_KIND_INVALID
+	// a resolution reported where it stands (it is reported by the settlement that completes it), and none reported at all
+	hasOutcome(t, run("c306-at-resolve", report{committed: true, skipped: true, atResolve: true}), invalid)
+	hasOutcome(t, run("c306-no-resolution", report{committed: true, skipped: true, noResolution: true}), invalid)
+	// an abort claimed after the transaction committed, and no abort after it did not
+	hasOutcome(t, run("c306-abort-after-commit", report{committed: true, abortAttempted: true, skipped: true}), invalid)
+	hasOutcome(t, run("c306-no-abort", report{}), invalid)
+	// a final record the request stated that the resolution denies sending
+	hasOutcome(t, run("c306-denied-final-record", report{committed: true, skipped: true, denyFinalRecord: true}), invalid)
+	// a recovery that acts after the original committed, one that is skipped after it did not, and one that claims to have consumed a value though it sent a record of its own
+	hasOutcome(t, run("c306-acts-after-commit", report{committed: true}), invalid)
+	hasOutcome(t, run("c306-skipped-after-abort", report{abortAttempted: true, skipped: true}), invalid)
+	hasOutcome(t, run("c306-consumed-a-value", report{abortAttempted: true, consumed: true}), invalid)
+}

@@ -4657,6 +4657,10 @@ message BindingActor {
   // Whether a member of a consumer group rebalances cooperatively (the cooperative-sticky assignor) rather than eagerly: a member created without it would give up every
   // partition at each rebalance, which is another behaviour from the one the plan declares. Configuration only, like the rest.
   bool cooperative = 7;
+  // The native transactional producer's configuration the plan declares (WorkloadActor.transaction_timeout_millis and max_inflight): inputs, zero is the client's default. A producer
+  // that cannot honour a non-zero value refuses the operation by name and never runs with another (#525, S24d).
+  uint32 transaction_timeout_millis = 8;
+  uint32 max_inflight = 9;
 }
 
 // Perform ONE operation. `request` is the closed typed ActorAction with its INPUTS only: every embedded expectation is cleared, and a consumer is

@@ -306,7 +306,7 @@ func TestC276_aRemoteBindingIsToldTheConfigurationOfTheActorsItPerformsForAsInpu
 	for i := 0; i < actors[1].ProtoReflect().Descriptor().Fields().Len(); i++ {
 		fields = append(fields, string(actors[1].ProtoReflect().Descriptor().Fields().Get(i).Name()))
 	}
-	if strings.Join(fields, ",") != "id,group,transactional_id,input_topic,instance_id,role,cooperative" {
+	if strings.Join(fields, ",") != "id,group,transactional_id,input_topic,instance_id,role,cooperative,transaction_timeout_millis,max_inflight" {
 		t.Fatalf("a configuration message holds no expectation: %v", fields)
 	}
 	consumer.serve(t, map[string]int{}, func(i *remotev1.BindingInvoke) *remotev1.ActorCompletionReport {

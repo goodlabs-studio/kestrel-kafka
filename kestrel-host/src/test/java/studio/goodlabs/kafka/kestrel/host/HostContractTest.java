@@ -11644,7 +11644,7 @@ class HostContractTest {
         consumer.opened(open.getOpenId());
         // the message carries configuration only: no field of it states an answer, a record or an offset the experiment expects
         assertThat(RemoteProto.BindingActor.getDescriptor().getFields()).extracting(com.google.protobuf.Descriptors.FieldDescriptor::getName)
-                .containsExactlyInAnyOrder("id", "group", "transactional_id", "input_topic", "instance_id", "role", "cooperative");
+                .containsExactlyInAnyOrder("id", "group", "transactional_id", "input_topic", "instance_id", "role", "cooperative", "transaction_timeout_millis", "max_inflight");
         // the run is performed to its end by a consumer that acknowledges what it was handed, so the open is not left dangling
         serve(consumer, new java.util.HashMap<>(), invoke -> {
             if (!invoke.getRequest().hasProduce()) return null;
@@ -11944,6 +11944,70 @@ class HostContractTest {
         // a resolution that reports a final record the request never asked for, or an abort it never asked for, contradicts its request
         assertThat(run.apply(new Report(false, true, false, false)).getOutcome().getKind()).isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_INVALID);
         assertThat(run.apply(new Report(false, false, true, false)).getOutcome().getKind()).isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_INVALID);
+    }
+
+    @Test
+    void c306_theResolutionOfATransactionalProducerIsReportedByItsSettlementAndAReceiptThatContradictsTheRequestOrTheBranchIsInvalid() {
+        var declaration = RemoteProto.BindingDeclaration.newBuilder().addOperations("open").addOperations("begin_transaction").addOperations("resolve_transaction").addOperations("settle_transaction")
+                .addOperations("recover_transaction").addOperations("close").setImplementationName("producer-transaction").setImplementationVersion("1.0.0");
+        var partitionZero = RemoteProto.WorkloadPartition.newBuilder().setFixed(0);
+        var plan = RemoteProto.ActorWorkload.newBuilder().setTopic("t")
+                .addActors(RemoteProto.WorkloadActor.newBuilder().setId("writer").setRole(RemoteProto.WorkloadActorRole.WORKLOAD_ACTOR_ROLE_TRANSACTIONAL_PRODUCER).setTransactionalId("txn"))
+                .addActors(RemoteProto.WorkloadActor.newBuilder().setId("next").setRole(RemoteProto.WorkloadActorRole.WORKLOAD_ACTOR_ROLE_TRANSACTIONAL_PRODUCER).setTransactionalId("txn"))
+                .addActions(RemoteProto.ActorAction.newBuilder().setId("#1").setOpen(RemoteProto.ActorRef.newBuilder().setActor("writer")))
+                .addActions(RemoteProto.ActorAction.newBuilder().setId("#2").setBeginTransaction(RemoteProto.ActorRef.newBuilder().setActor("writer")))
+                .addActions(RemoteProto.ActorAction.newBuilder().setId("#3").setResolveTransaction(RemoteProto.ActorResolveTransaction.newBuilder().setActor("writer")
+                        .setLastRecord(RemoteProto.ActorRecordInput.newBuilder().setPartition(partitionZero).setValue("last")).setProduceMillis(20000).setCommitMillis(30000).setRetryCommit(false).setAbortMillis(15000)))
+                .addActions(RemoteProto.ActorAction.newBuilder().setId("#4").setSettleTransaction(RemoteProto.ActorSettleTransaction.newBuilder().setActor("writer").setPrior(ordinalRef(3))))
+                .addActions(RemoteProto.ActorAction.newBuilder().setId("#5").setClose(RemoteProto.ActorRef.newBuilder().setActor("writer")))
+                .addActions(RemoteProto.ActorAction.newBuilder().setId("#6").setRecoverTransaction(RemoteProto.ActorRecoverTransaction.newBuilder().setActor("next").setPriorActor("writer").setPrior(ordinalRef(3))
+                        .setRecord(RemoteProto.ActorRecordInput.newBuilder().setPartition(partitionZero).setValue("again")).setTimeoutMillis(30000)));
+        var statement = RemoteProto.ActionAnswerAssertion.newBuilder()
+                .addAnswers(RemoteProto.ActionAnswer.newBuilder().setAction(ordinalRef(2)).setObservedOnly(RemoteProto.ObservedOnlyAnswer.getDefaultInstance()))
+                .addAnswers(RemoteProto.ActionAnswer.newBuilder().setAction(ordinalRef(3)).setObservedOnly(RemoteProto.ObservedOnlyAnswer.getDefaultInstance()));
+        var definition = definition("c306").addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep()).setWorkload(RemoteProto.WorkloadContract.newBuilder().setActorPlan(plan))
+                .addAssertions(RemoteProto.ScenarioAssertion.newBuilder().setActionAnswer(statement)).build();
+        // what the client reports: the resolution (whether it committed, what it claims besides and where it reports it) and the recovery (whether it was skipped, and a value it claims to have consumed)
+        record Report(boolean committed, boolean abortAttempted, boolean skipped, boolean denyFinalRecord, boolean atResolve, boolean noResolution, boolean consumed) {}
+        java.util.function.Function<Report, RemoteProto.Run> run = report -> {
+            String id = createBound("producer-transaction-" + java.util.UUID.randomUUID(), definition, declaration);
+            java.util.function.Function<RemoteProto.ActionRef, RemoteProto.ActorCompletionReport> resolution = action -> {
+                var observation = RemoteProto.ActorTransactionResolutionObservation.newBuilder().setAction(action).setProduced(!report.denyFinalRecord()).setCommitAttempted(true).setCommitted(report.committed())
+                        .setAbortAttempted(report.abortAttempted());
+                if (!report.committed()) observation.setCommitError("refused");
+                return RemoteProto.ActorCompletionReport.newBuilder().addActors(RemoteProto.ActorObservation.newBuilder().setActor("writer").addTransactionResolutions(observation)).build();
+            };
+            serve(attach(id, 1, "process-1"), new java.util.HashMap<>(), invoke -> {
+                if (invoke.getRequest().hasBeginTransaction())
+                    return RemoteProto.ActorCompletionReport.newBuilder().addOperationReceipts(RemoteProto.ActorClientOperationReceipt.newBuilder().setAction(invoke.getAction())
+                            .setBegin(RemoteProto.ActorBeginReceipt.newBuilder().setActor("writer"))).build();
+                if (invoke.getRequest().hasResolveTransaction() && report.atResolve()) return resolution.apply(invoke.getAction());
+                if (invoke.getRequest().hasSettleTransaction() && !report.atResolve() && !report.noResolution()) return resolution.apply(invoke.getRequest().getSettleTransaction().getPrior());
+                if (invoke.getRequest().hasRecoverTransaction()) {
+                    var recovery = RemoteProto.ActorTransactionRecoveryObservation.newBuilder().setAction(invoke.getAction()).setPrior(ordinalRef(3)).setSkipped(report.skipped()).setCommitted(!report.skipped());
+                    if (report.consumed()) recovery.setConsumed("something");
+                    return RemoteProto.ActorCompletionReport.newBuilder().addActors(RemoteProto.ActorObservation.newBuilder().setActor("next").addTransactionRecoveries(recovery)).build();
+                }
+                return null;
+            });
+            return awaitTerminal(id);
+        };
+        // the original committed and the settlement attempted no abort, the recovery is skipped; the original did not commit, the settlement aborted and the fresh producer acts: both pass
+        assertThat(RUNS.isRunPass(run.apply(new Report(true, false, true, false, false, false, false)))).isTrue();
+        assertThat(RUNS.isRunPass(run.apply(new Report(false, true, false, false, false, false, false)))).isTrue();
+        var invalid = RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_INVALID;
+        // a resolution reported where it stands, and none reported at all
+        assertThat(run.apply(new Report(true, false, true, false, true, false, false)).getOutcome().getKind()).isEqualTo(invalid);
+        assertThat(run.apply(new Report(true, false, true, false, false, true, false)).getOutcome().getKind()).isEqualTo(invalid);
+        // an abort claimed after the transaction committed, and no abort after it did not
+        assertThat(run.apply(new Report(true, true, true, false, false, false, false)).getOutcome().getKind()).isEqualTo(invalid);
+        assertThat(run.apply(new Report(false, false, false, false, false, false, false)).getOutcome().getKind()).isEqualTo(invalid);
+        // a final record the request stated that the resolution denies sending
+        assertThat(run.apply(new Report(true, false, true, true, false, false, false)).getOutcome().getKind()).isEqualTo(invalid);
+        // a recovery that acts after the original committed, one that is skipped after it did not, and one that claims a value it consumed though it sent a record of its own
+        assertThat(run.apply(new Report(true, false, false, false, false, false, false)).getOutcome().getKind()).isEqualTo(invalid);
+        assertThat(run.apply(new Report(false, true, true, false, false, false, false)).getOutcome().getKind()).isEqualTo(invalid);
+        assertThat(run.apply(new Report(false, true, false, false, false, false, true)).getOutcome().getKind()).isEqualTo(invalid);
     }
 
     @Test

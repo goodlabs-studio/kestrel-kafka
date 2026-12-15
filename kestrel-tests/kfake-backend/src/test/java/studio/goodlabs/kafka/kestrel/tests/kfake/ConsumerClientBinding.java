@@ -82,8 +82,14 @@ import studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload;
  */
 final class ConsumerClientBinding implements OperationBinding {
     enum Defect { NONE, SKIPS_THE_POLL, REPORTS_SHIFTED_OFFSETS, ACCEPTS_EVERY_PRODUCE, ACCEPTS_EVERY_READ, ACCEPTS_EVERY_ADMIN_REQUEST, SKIPS_THE_ADMIN_REQUEST, ACCEPTS_EVERY_TRANSACTION_REQUEST, SKIPS_THE_TRANSACTION_REQUEST, CLAIMS_EVERY_PARTITION, HIDES_THE_REVOCATIONS, REPORTS_A_WRONG_PROBE_ANSWER, PROBES_NOTHING,
-        /** The transactional group client reports its resolution committed and never ends the transaction. */
+        /** The transactional client (a group client or a transactional producer) reports its resolution committed and never ends the transaction. */
         RESOLVES_NOTHING,
+        /** The transactional producer reports its resolution committed and aborts the transaction instead, so that nothing it sent is committed and nothing is left open. */
+        ABORTS_WHAT_IT_REPORTS_COMMITTED,
+        /** The recovering transactional producer reports its fresh transaction committed and sends nothing. */
+        RECOVERS_NOTHING,
+        /** The transactional producer commits the transaction it was told to abort, and says so. */
+        COMMITS_WHAT_IT_WAS_TOLD_TO_ABORT,
         /** The recovering session reports it consumed another value than it consumed, an empty value, or none at all. */
         REPORTS_A_WRONG_CONSUMED_VALUE, REPORTS_AN_EMPTY_CONSUMED_VALUE, OMITS_THE_CONSUMED_VALUE,
         /** The Fetch addressed by topic id reports the identity of the newest incarnation it learned of, not the one it addressed. */
@@ -127,31 +133,70 @@ final class ConsumerClientBinding implements OperationBinding {
                 ActorWorkload.StartTransactionInit.class, ActorWorkload.AwaitTransactionInit.class, ActorWorkload.ProbeSupersededTransaction.class,
                 // the transactional offset client (S24c): a classic group member that finds its coordinator, joins and syncs over its own connection, a transaction that stages an offset for the
                 // group, and the stable offset fetch that waits out a pending one
-                ActorWorkload.GroupExchange.class, ActorWorkload.StageTransactionalOffset.class, ActorWorkload.StableOffsetFetch.class).intervening(PERSIST_TOPIC_IDENTITY);
+                ActorWorkload.GroupExchange.class, ActorWorkload.StageTransactionalOffset.class, ActorWorkload.StableOffsetFetch.class,
+                // the transactional producer client (S24d): sends inside a transaction (one at a time, or queued and awaited), ends it, resolves it with budgets, settles it and is recovered by a fresh producer
+                ActorWorkload.QueueProduce.class, ActorWorkload.AwaitAcks.class, ActorWorkload.EndTransaction.class, ActorWorkload.SettleTransaction.class).intervening(PERSIST_TOPIC_IDENTITY);
     }
 
     /**
      * Why the transactional operations of a plan are not performed by this application, empty when they are. They are performed for a transactional group client (a session that consumes
-     * from its input topic and commits the output with the consumed position) and for nothing else: a transactional producer's begin, resolution and recovery are another client, and the
-     * settlement of a resolution (the abort that follows a restoration of the cluster) is not an operation of this application, so a plan that asks either is refused by name and never run
-     * on a substitute.
+     * from its input topic and commits the output with the consumed position, S24b) and for a transactional producer (a native producer under a transactional id that sends inside a
+     * transaction, ends, resolves, settles and is recovered by a fresh producer, S24d), each for its own actor role. Whatever the application does not do as the plan asks is refused by name
+     * and never run on a substitute.
      */
     private static java.util.Optional<String> transactionProblem(studio.goodlabs.kafka.kestrel.domain.scenario.OperationRequest request) {
-        var roles = new HashMap<String, ActorWorkload.Role>();
-        for (var actor : request.plan().actors()) roles.put(actor.id(), actor.role());
-        for (var operation : request.plan().operations())
-            if (operation instanceof ActorWorkload.SettleTransaction)
-                return java.util.Optional.of("the consumer client performs no SettleTransaction: it resolves and recovers the transaction of a group client and never settles a resolution after the cluster is restored");
-        for (var operation : request.plan().operations()) {
+        var actors = new HashMap<String, ActorWorkload.Actor>();
+        for (var actor : request.plan().actors()) actors.put(actor.id(), actor);
+        var operations = request.plan().operations();
+        for (var actor : actors.values()) {
+            if (actor.role() != ActorWorkload.Role.TRANSACTIONAL_PRODUCER) continue;
+            if (actor.maxInflight() != 0)
+                return java.util.Optional.of("the consumer client's transactional producer states no limit of requests in flight (actor " + actor.id() + " declares " + actor.maxInflight() + ")");
+        }
+        for (int i = 0; i < operations.size(); i++) {
+            var operation = operations.get(i);
             String actor = operation instanceof ActorWorkload.BeginTransaction b ? b.actor() : operation instanceof ActorWorkload.ProcessOne p ? p.actor()
-                    : operation instanceof ActorWorkload.ResolveTransaction r ? r.actor() : operation instanceof ActorWorkload.RecoverTransaction r ? r.actor() : null;
+                    : operation instanceof ActorWorkload.ResolveTransaction r ? r.actor() : operation instanceof ActorWorkload.RecoverTransaction r ? r.actor()
+                    : operation instanceof ActorWorkload.EndTransaction e ? e.actor() : operation instanceof ActorWorkload.SettleTransaction s ? s.actor()
+                    : operation instanceof ActorWorkload.QueueProduce q ? q.actor() : operation instanceof ActorWorkload.AwaitAcks a ? a.actor() : null;
+            if (operation instanceof ActorWorkload.Metadata m && actors.get(m.actor()) != null
+                    && (actors.get(m.actor()).role() == ActorWorkload.Role.TRANSACTIONAL_PRODUCER || actors.get(m.actor()).role() == ActorWorkload.Role.GROUP_TRANSACTION))
+                return java.util.Optional.of("the consumer client's transactional actors perform no Metadata refresh of their own: actor " + m.actor() + " is a " + actors.get(m.actor()).role());
             if (actor == null) continue;
-            if (roles.get(actor) != ActorWorkload.Role.GROUP_TRANSACTION)
-                return java.util.Optional.of("the consumer client performs " + operation.getClass().getSimpleName() + " for a transactional group client only: actor " + actor + " is a " + roles.get(actor));
-            if (operation instanceof ActorWorkload.ResolveTransaction r && (r.abortMillis() != 0 || r.lastRecord().isPresent()))
-                return java.util.Optional.of("the consumer client resolves a group client's transaction by committing the consumed position and the output: a final record or an abort budget of the resolution is not performed");
-            if (operation instanceof ActorWorkload.RecoverTransaction r && r.record().isPresent())
-                return java.util.Optional.of("the consumer client recovers a group client's transaction by reprocessing the input: a recovery that sends a record of its own is not performed");
+            var role = actors.get(actor).role();
+            boolean group = role == ActorWorkload.Role.GROUP_TRANSACTION, producer = role == ActorWorkload.Role.TRANSACTIONAL_PRODUCER;
+            String name = operation.getClass().getSimpleName();
+            if (operation instanceof ActorWorkload.ProcessOne && !group)
+                return java.util.Optional.of("the consumer client performs " + name + " for a transactional group client only: actor " + actor + " is a " + role);
+            if (operation instanceof ActorWorkload.BeginTransaction && !group && !producer)
+                return java.util.Optional.of("the consumer client performs " + name + " for a transactional group client or a transactional producer only: actor " + actor + " is a " + role);
+            if ((operation instanceof ActorWorkload.EndTransaction || operation instanceof ActorWorkload.SettleTransaction || operation instanceof ActorWorkload.QueueProduce || operation instanceof ActorWorkload.AwaitAcks) && !producer)
+                return java.util.Optional.of("the consumer client performs " + name + " for a transactional producer only: actor " + actor + " is a " + role);
+            if (operation instanceof ActorWorkload.ResolveTransaction r) {
+                if (!group && !producer) return java.util.Optional.of("the consumer client performs " + name + " for a transactional group client or a transactional producer only: actor " + actor + " is a " + role);
+                if (group && (r.abortMillis() != 0 || r.lastRecord().isPresent()))
+                    return java.util.Optional.of("the consumer client resolves a group client's transaction by committing the consumed position and the output: a final record or an abort budget of the resolution is not performed");
+                if (producer && r.abortMillis() == 0)
+                    return java.util.Optional.of("the consumer client resolves a transactional producer's transaction within an abort budget it is given: a resolution of a producer that states none is not performed");
+            }
+            if (operation instanceof ActorWorkload.RecoverTransaction r) {
+                var prior = actors.get(r.priorActor());
+                if (!group && !producer) return java.util.Optional.of("the consumer client performs " + name + " for a transactional group client or a transactional producer only: actor " + actor + " is a " + role);
+                if (prior == null || prior.role() != role)
+                    return java.util.Optional.of("the consumer client recovers the transaction of a client of the same kind: " + actor + " is a " + role + " and " + r.priorActor() + " is a " + (prior == null ? "none" : prior.role().toString()));
+                if (group && r.record().isPresent())
+                    return java.util.Optional.of("the consumer client recovers a group client's transaction by reprocessing the input: a recovery that sends a record of its own is not performed");
+                if (producer && r.record().isEmpty())
+                    return java.util.Optional.of("the consumer client recovers a transactional producer's transaction by sending the record of its own that the recovery states: a recovery that reprocesses an input is not performed");
+            }
+            // the application initialises its transactional identity where it begins: an initialisation that is to stay outstanding beside queued work until a checkpoint is another client
+            if (operation instanceof ActorWorkload.BeginTransaction && producer) {
+                int next = i + 1;
+                boolean queued = false;
+                while (next < operations.size() && operations.get(next) instanceof ActorWorkload.QueueProduce q && q.actor().equals(actor)) { queued = true; next++; }
+                if (queued && next < operations.size() && operations.get(next) instanceof ActorWorkload.Checkpoint)
+                    return java.util.Optional.of("the consumer client initialises the transactional identity of " + actor + " where it begins and waits for it: an initialisation left outstanding beside queued work until a checkpoint is not performed");
+            }
         }
         return java.util.Optional.empty();
     }
@@ -257,6 +302,9 @@ final class ConsumerClientBinding implements OperationBinding {
         private final List<ApiVersionReport.Probe> versions = new ArrayList<>();
         private final List<ProtocolProbeReport.Receipt> probePairs = new ArrayList<>();
         private final Map<String, GroupTransactionClient> groupTransactions = new HashMap<>();
+        private final Map<String, TransactionalProducerClient> producerTransactions = new HashMap<>();
+        /** What each resolution of a transactional producer observed, by the action that made it: the receipt of a native resolution is reported by the settlement that completes it. */
+        private final Map<ActionId, TransactionalProducerClient.Resolution> producerResolutions = new HashMap<>();
         /** The identity each exact Metadata reported for its topic, by the action that asked: a Fetch addressed by topic id names the Metadata it takes the identity from. */
         private final Map<ActionId, org.apache.kafka.common.Uuid> metadataIds = new HashMap<>();
         private org.apache.kafka.common.Uuid newestId;
@@ -278,6 +326,11 @@ final class ConsumerClientBinding implements OperationBinding {
             if (inputs instanceof ActorWorkload.Open open) open(open.actor());
             else if (inputs instanceof ActorWorkload.Close close) close(close.actor());
             else if (inputs instanceof ActorWorkload.Metadata refresh) producers.get(refresh.actor()).partitionsFor(plan.topic());
+            else if (inputs instanceof ActorWorkload.Produce produce && isTransactionalProducer(produce.actor())) transactionalProduce(id, produce);
+            else if (inputs instanceof ActorWorkload.QueueProduce queue) transactionalQueue(queue);
+            else if (inputs instanceof ActorWorkload.AwaitAcks await) sends.add(new ClientOperationReport.Produced(id, await.actor(), producerTransactions.get(await.actor()).await(await.timeoutMillis())));
+            else if (inputs instanceof ActorWorkload.EndTransaction end) endTransaction(id, end);
+            else if (inputs instanceof ActorWorkload.SettleTransaction settle) settleTransaction(id, settle);
             else if (inputs instanceof ActorWorkload.Produce produce) produce(id, produce);
             else if (inputs instanceof ActorWorkload.OpenDirectConsumer direct) openDirect(direct);
             else if (inputs instanceof ActorWorkload.PollRecords poll) poll(id, poll);
@@ -308,7 +361,9 @@ final class ConsumerClientBinding implements OperationBinding {
             else if (inputs instanceof ActorWorkload.SeedRecord seed) seed(id, seed);
             else if (inputs instanceof ActorWorkload.BeginTransaction begin) beginTransaction(id, begin);
             else if (inputs instanceof ActorWorkload.ProcessOne process) processOne(id, process);
+            else if (inputs instanceof ActorWorkload.ResolveTransaction resolve && isTransactionalProducer(resolve.actor())) resolveProducerTransaction(id, resolve);
             else if (inputs instanceof ActorWorkload.ResolveTransaction resolve) resolveTransaction(id, resolve);
+            else if (inputs instanceof ActorWorkload.RecoverTransaction recover && isTransactionalProducer(recover.actor())) recoverProducerTransaction(id, recover);
             else if (inputs instanceof ActorWorkload.RecoverTransaction recover) recoverTransaction(id, recover);
             else if (inputs instanceof ActorWorkload.ProduceAttempt attempt) attempt(id, attempt);
             else if (inputs instanceof ActorWorkload.ReadValuesWindow window) window(id, window);
@@ -336,6 +391,7 @@ final class ConsumerClientBinding implements OperationBinding {
                 case CLASSIC_GROUP_WIRE -> groupWires.put(actor, new ClassicGroupWire(declared.group(), plan.topic(), ProtocolWire.open(bootstrap, 20_000)));
                 case CLASSIC_TRANSACTION_WIRE -> transactions.put(actor, new TransactionWireClient(declared.transactionalId(), plan.topic(), ProtocolWire.open(bootstrap, 20_000)));
                 case GROUP_TRANSACTION -> groupTransactions.put(actor, groupTransaction(declared));
+                case TRANSACTIONAL_PRODUCER -> producerTransactions.put(actor, transactionalProducer(declared));
                 case CONSUMER -> {
                     // a member of the group the plan declares for it: it joins as it polls, and keeps its membership by the client's own heartbeat
                     var config = common(actor);
@@ -384,6 +440,8 @@ final class ConsumerClientBinding implements OperationBinding {
             if (groupWire != null) groupWire.close();
             var groupTransaction = groupTransactions.remove(actor);
             if (groupTransaction != null) groupTransaction.close();
+            var producerTransaction = producerTransactions.remove(actor);
+            if (producerTransaction != null) producerTransaction.close();
         }
 
         /** The longest operation the plan declares for transactions: the client's own calls take no deadline of their own, so this bounds how long one may block. */
@@ -421,7 +479,7 @@ final class ConsumerClientBinding implements OperationBinding {
         /** Initialises the transactional identity of the client on first use and begins a transaction, reporting whether it began or what the client saw. */
         private void beginTransaction(ActionId id, ActorWorkload.BeginTransaction request) {
             try {
-                groupTransactions.get(request.actor()).begin();
+                if (isTransactionalProducer(request.actor())) producerTransactions.get(request.actor()).begin(); else groupTransactions.get(request.actor()).begin();
                 sends.add(new ClientOperationReport.Began(id, request.actor(), java.util.Optional.empty(), ""));
             } catch (KafkaException refused) {
                 sends.add(new ClientOperationReport.Began(id, request.actor(), java.util.Optional.empty(), String.valueOf(refused)));
@@ -463,6 +521,95 @@ final class ConsumerClientBinding implements OperationBinding {
                 }
             }
             recoveries.add(new TransactionResolutionReport.Recovery(request.actor(), id, request.prior().id(), skipped, !skipped, consumed));
+        }
+
+        private boolean isTransactionalProducer(String actor) {
+            return plan.actors().stream().anyMatch(a -> a.id().equals(actor) && a.role() == ActorWorkload.Role.TRANSACTIONAL_PRODUCER);
+        }
+
+        /** The longest operation the plan declares for one transactional producer: the client's own commit, abort and identity calls take no deadline of their own, so this bounds how long one may block. */
+        private long producerBlockMillis(String actor) {
+            long longest = 0;
+            for (var operation : plan.operations()) {
+                if (operation instanceof ActorWorkload.Produce p && p.actor().equals(actor)) longest = Math.max(longest, p.timeoutMillis());
+                if (operation instanceof ActorWorkload.AwaitAcks p && p.actor().equals(actor)) longest = Math.max(longest, p.timeoutMillis());
+                if (operation instanceof ActorWorkload.EndTransaction p && p.actor().equals(actor)) longest = Math.max(longest, Math.max(p.timeoutMillis(), p.retryMillis()));
+                if (operation instanceof ActorWorkload.ResolveTransaction p && p.actor().equals(actor))
+                    longest = Math.max(longest, Math.max(p.produceMillis() + (long) p.produceRetryMillis(), Math.max(p.commitMillis(), p.abortMillis())));
+                if (operation instanceof ActorWorkload.RecoverTransaction p && p.actor().equals(actor)) longest = Math.max(longest, p.timeoutMillis());
+            }
+            return longest == 0 ? 120_000 : longest;
+        }
+
+        private TransactionalProducerClient transactionalProducer(ActorWorkload.Actor declared) {
+            return new TransactionalProducerClient(bootstrap, declared.id(), declared.transactionalId(), declared.transactionTimeoutMillis(), producerBlockMillis(declared.id()));
+        }
+
+        private int partitionOf(ActorWorkload.Record record) {
+            return record.partition() instanceof ActorWorkload.Bound named ? bound.get(named.name()) : ((ActorWorkload.Fixed) record.partition()).partition();
+        }
+
+        /** Sends each record inside the open transaction, one at a time, and reports where the broker acknowledged it or the error the client saw. */
+        private void transactionalProduce(ActionId id, ActorWorkload.Produce request) throws Exception {
+            var topic = plan.topicOf(request.topic());
+            var acks = new ArrayList<ClientOperationReport.Ack>();
+            for (var record : request.records())
+                acks.add(producerTransactions.get(request.actor()).send(topic, partitionOf(record), record.key(), record.value(), request.timeoutMillis() == 0 ? 120_000 : request.timeoutMillis()));
+            sends.add(new ClientOperationReport.Produced(id, request.actor(), acks));
+        }
+
+        /** Hands the records to the producer and returns at once; the acknowledgements are reported by the await that drains the queue. */
+        private void transactionalQueue(ActorWorkload.QueueProduce request) {
+            var topic = plan.topicOf(request.topic());
+            for (var record : request.records()) producerTransactions.get(request.actor()).queue(topic, partitionOf(record), record.key(), record.value());
+        }
+
+        /** Commits or aborts the transaction as the action says, reporting the resolution it performed and the error it saw. */
+        private void endTransaction(ActionId id, ActorWorkload.EndTransaction request) {
+            // the defect commits what it was told to abort, and says so: the receipt names the resolution it performed
+            boolean commit = request.commit() || defect == Defect.COMMITS_WHAT_IT_WAS_TOLD_TO_ABORT;
+            var error = producerTransactions.get(request.actor()).end(commit, request.timeoutMillis(), request.retryMillis());
+            sends.add(new ClientOperationReport.Ended(id, request.actor(), commit, java.util.Optional.empty(), error));
+        }
+
+        /**
+         * Resolves the open transaction of a transactional producer within the budgets it is given: a final record if one is stated, then the commit. Nothing is reported where it stands: what the
+         * resolution observed, with the abort a settlement may attempt, is reported by that settlement.
+         */
+        private void resolveProducerTransaction(ActionId id, ActorWorkload.ResolveTransaction request) {
+            var client = producerTransactions.get(request.actor());
+            if (!client.drained()) throw new IllegalStateException("ResolveTransaction needs an open transaction with no outstanding callbacks");
+            if (defect == Defect.ABORTS_WHAT_IT_REPORTS_COMMITTED) client.settle();
+            var observed = defect == Defect.ABORTS_WHAT_IT_REPORTS_COMMITTED
+                    // the defect claims a commit it never made: it aborted the transaction instead, and nothing the broker shows is the commit that is reported
+                    ? new TransactionalProducerClient.Resolution(request.lastRecord().isPresent(), "", true, true, "")
+                    : client.resolve(plan.topic(), request.lastRecord().map(this::partitionOf).orElse(0), request.lastRecord().map(ActorWorkload.Record::value).orElse(null),
+                            request.produceMillis(), request.produceRetryMillis(), request.commitMillis(), request.retryCommit());
+            resolved.put(id, observed.committed());
+            producerResolutions.put(id, observed);
+        }
+
+        /** Aborts the transaction a resolution did not commit (a committed resolution is left as it is) and reports what the whole resolution observed. */
+        private void settleTransaction(ActionId id, ActorWorkload.SettleTransaction request) {
+            var observed = producerResolutions.get(request.prior().id());
+            if (observed == null) throw new IllegalStateException("no resolution at " + request.prior().id());
+            boolean abort = !observed.committed();
+            String abortError = abort ? producerTransactions.get(request.actor()).settle() : "";
+            resolutions.add(new TransactionResolutionReport.Resolution(request.actor(), request.prior().id(), observed.produced(), observed.produceError(), observed.commitAttempted(), observed.committed(),
+                    observed.commitError(), abort, abortError));
+        }
+
+        /** A fresh producer of the declared recovering actor, under the transactional identity of the original, acts only when the original did not commit: it sends the record the recovery states and commits. */
+        private void recoverProducerTransaction(ActionId id, ActorWorkload.RecoverTransaction request) throws Exception {
+            boolean skipped = resolved.get(request.prior().id());
+            if (!skipped && defect != Defect.RECOVERS_NOTHING) {
+                var declared = plan.actors().stream().filter(a -> a.id().equals(request.actor())).findFirst().orElseThrow();
+                try (var fresh = transactionalProducer(declared)) {
+                    var record = request.record().orElseThrow();
+                    TransactionalProducerClient.recover(fresh, plan.topic(), partitionOf(record), record.value(), request.timeoutMillis());
+                }
+            }
+            recoveries.add(new TransactionResolutionReport.Recovery(request.actor(), id, request.prior().id(), skipped, !skipped, java.util.Optional.empty()));
         }
 
         private void produce(ActionId id, ActorWorkload.Produce produce) throws Exception {
@@ -1150,6 +1297,8 @@ final class ConsumerClientBinding implements OperationBinding {
             transactions.clear();
             groupTransactions.values().forEach(GroupTransactionClient::close);
             groupTransactions.clear();
+            producerTransactions.values().forEach(TransactionalProducerClient::close);
+            producerTransactions.clear();
         }
     }
 }

@@ -59,6 +59,11 @@ var (
 	memberLeave      = reference{"consumer.explicit-member-leave", "3"}
 	// a transactional group client: consumes a record of its input, writes what it made of it and commits both in one transaction (S24b)
 	groupTransaction = reference{"transaction.group-coordinator-move-atomicity", "9"}
+	// a transactional producer: begins, sends inside the transaction, resolves with budgets, settles and is recovered by a fresh producer (S24d)
+	leaderCrashAtomicity       = reference{"transaction.leader-crash-atomicity", "9"}
+	coordinatorRestartAtomic   = reference{"transaction.coordinator-restart-atomicity", "7"}
+	coordinatorRestartAbort    = reference{"transaction.coordinator-restart-abort", "6"}
+	unknownProducerTransaction = reference{"transaction.unknown-producer-recovery", "6"}
 	// a classic transactional writer that speaks the transaction protocol itself
 	txnContinuity = reference{"transaction.wire-commit-abort-continuity", "5"}
 	txnRepeatedAbort = reference{"transaction.wire-repeated-abort", "5"}

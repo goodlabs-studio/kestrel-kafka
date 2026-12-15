@@ -55,7 +55,7 @@ const (
 	ReportsAWrongProbeAnswer
 	// ProbesNothing sends no probe and reports a plausible answer for it.
 	ProbesNothing
-	// ResolvesNothing reports that the transaction of a transactional group client was committed and never ends it: nothing is sent.
+	// ResolvesNothing reports that the transaction of a transactional client (a group client or a transactional producer) was committed and never ends it: nothing is sent.
 	ResolvesNothing
 	// ReportsAWrongConsumedValue, ReportsAnEmptyConsumedValue and OmitsTheConsumedValue make the recovering session of a transactional group client report that it consumed
 	// another value than it consumed, an empty one, or none at all.
@@ -68,6 +68,12 @@ const (
 	ReportsAPendingOffsetAsStable
 	// StagesNothing never sends the transactional offset and reports the two answers a successful staging would have had.
 	StagesNothing
+	// AbortsWhatItReportsCommitted makes the transactional producer report its resolution committed and abort the transaction instead.
+	AbortsWhatItReportsCommitted
+	// RecoversNothing makes the recovering producer of a transaction that did not commit report its fresh transaction committed and send nothing.
+	RecoversNothing
+	// CommitsWhatItWasToldToAbort makes the transactional producer commit the transaction it was told to abort, and say so.
+	CommitsWhatItWasToldToAbort
 	// FetchesNothing never sends the Fetch addressed by topic id and reports an answer that looks plausible (no error, nothing read).
 	FetchesNothing
 )
@@ -90,6 +96,9 @@ type ConsumerClient struct {
 	// groupTxns are the transactional group clients, and resolved says whether each resolution (by the action that made it) committed: a recovery acts on what its original did.
 	groupTxns map[string]*groupTxn
 	resolved  map[string]bool
+	// producerTxns are the transactional producers (S24d), and nativeResolutions what each of their resolutions observed, by the action that made it: the settlement reports it.
+	producerTxns      map[string]*producerTxn
+	nativeResolutions map[string]*nativeResolution
 	// topicIDs is the identity each exact Metadata reported for its topic, by the action that asked: a Fetch addressed by topic id names the Metadata it takes the identity from.
 	topicIDs  map[string][16]byte
 	newestID  [16]byte
@@ -105,7 +114,7 @@ type ConsumerClient struct {
 
 // NewConsumerClient is the application; the defect is its negative control.
 func NewConsumerClient(defect ConsumerDefect) *ConsumerClient {
-	return &ConsumerClient{publisher: NewOrderPublisher(true), defect: defect, consumers: map[string]*kgo.Client{}, received: map[string][]string{}, wires: map[string]*groupWire{}, admins: map[string]*kgo.Client{}, txns: map[string]*txnWriter{}, members: map[string]*groupMember{}, groupTxns: map[string]*groupTxn{}, resolved: map[string]bool{}, topicIDs: map[string][16]byte{}, inits: map[string]*pendingInit{}, lastInit: map[string]initOutcome{}, memberships: map[string]groupMembership{}}
+	return &ConsumerClient{publisher: NewOrderPublisher(true), defect: defect, consumers: map[string]*kgo.Client{}, received: map[string][]string{}, wires: map[string]*groupWire{}, admins: map[string]*kgo.Client{}, txns: map[string]*txnWriter{}, members: map[string]*groupMember{}, groupTxns: map[string]*groupTxn{}, resolved: map[string]bool{}, producerTxns: map[string]*producerTxn{}, nativeResolutions: map[string]*nativeResolution{}, topicIDs: map[string][16]byte{}, inits: map[string]*pendingInit{}, lastInit: map[string]initOutcome{}, memberships: map[string]groupMembership{}}
 }
 
 // Binding registers the publisher's operations and the consumer's.
@@ -132,11 +141,19 @@ func (c *ConsumerClient) Binding() *bs.Binding {
 	binding.Operations["await_assignment"] = c.awaitAssignment
 	binding.Operations["bind_partition"] = c.bindPartition
 	binding.Operations["check_revocations"] = c.checkRevocations
-	// the transactional group client (S24b): begin, consume-and-produce, resolve and recover; it performs no settlement
-	binding.Operations["begin_transaction"] = c.beginGroupTransaction
+	// the transactional group client (S24b): begin, consume-and-produce, resolve and recover; and the transactional producer (S24d): begin, send inside the transaction (one at a time, or
+	// queued and awaited), end, resolve within budgets, settle and recover with a fresh producer. Each operation goes to the client of the actor's declared role.
+	binding.Operations["begin_transaction"] = c.beginTransaction
 	binding.Operations["process_one"] = c.processOne
-	binding.Operations["resolve_transaction"] = c.resolveTransaction
-	binding.Operations["recover_transaction"] = c.recoverTransaction
+	binding.Operations["resolve_transaction"] = c.resolveAny
+	binding.Operations["recover_transaction"] = c.recoverAny
+	binding.Operations["end_transaction"] = c.refusing(producerTransactionProblem, c.endTransaction)
+	binding.Operations["settle_transaction"] = c.refusing(producerTransactionProblem, c.settleProducerTransaction)
+	ordinaryProduce, ordinaryQueue, ordinaryAwait, ordinaryMetadata := binding.Operations["produce"], binding.Operations["queue_produce"], binding.Operations["await_acks"], binding.Operations["metadata"]
+	binding.Operations["produce"] = c.byRole(func(call *bs.Call) string { return call.Action.GetProduce().GetActor() }, c.produceInTransaction, ordinaryProduce)
+	binding.Operations["queue_produce"] = c.byRole(func(call *bs.Call) string { return call.Action.GetQueueProduce().GetActor() }, c.queueInTransaction, ordinaryQueue)
+	binding.Operations["await_acks"] = c.byRole(func(call *bs.Call) string { return call.Action.GetAwaitAcks().GetActor() }, c.awaitInTransaction, ordinaryAwait)
+	binding.Operations["metadata"] = c.refusingTransactionalMetadata(ordinaryMetadata)
 	// the topic incarnation client (S24c): the exact Metadata of a wire actor, the Fetch addressed by the identity it reported, the native offset lookup, and the identity pointer it keeps
 	binding.Operations["wire_metadata"] = c.wireMetadata
 	binding.Operations["native_list_offset"] = c.nativeListOffset
@@ -191,7 +208,12 @@ func (c *ConsumerClient) releaseClients() {
 		g.close()
 		delete(c.groupTxns, actor)
 	}
+	for actor, p := range c.producerTxns {
+		p.close()
+		delete(c.producerTxns, actor)
+	}
 	c.resolved = map[string]bool{}
+	c.nativeResolutions = map[string]*nativeResolution{}
 }
 
 func (c *ConsumerClient) open(ctx context.Context, call *bs.Call) (*remotev1.ActorCompletionReport, error) {
@@ -222,6 +244,8 @@ func (c *ConsumerClient) open(ctx context.Context, call *bs.Call) (*remotev1.Act
 			return nil, fmt.Errorf("member %s did not join group %s within %s", actor, call.Opened.Group(actor), memberJoinTimeout)
 		}
 		return nil, nil
+	case remotev1.WorkloadActorRole_WORKLOAD_ACTOR_ROLE_TRANSACTIONAL_PRODUCER:
+		return c.openProducerTxn(call, actor)
 	case remotev1.WorkloadActorRole_WORKLOAD_ACTOR_ROLE_GROUP_TRANSACTION:
 		g, err := newGroupTxn(call, actor)
 		if err != nil {
@@ -273,7 +297,12 @@ func (c *ConsumerClient) close(ctx context.Context, call *bs.Call) (*remotev1.Ac
 	delete(c.members, actor)
 	group, hasGroupTxn := c.groupTxns[actor]
 	delete(c.groupTxns, actor)
+	producer, hasProducerTxn := c.producerTxns[actor]
+	delete(c.producerTxns, actor)
 	c.mu.Unlock()
+	if hasProducerTxn {
+		producer.close()
+	}
 	if hasMember {
 		member.close() // leaves the group
 	}
