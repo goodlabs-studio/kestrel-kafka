@@ -90,12 +90,12 @@ func refText(ref *remotev1.ActionRef) string {
 
 // shapeOf is what an outcome is, left of its transport: nothing in it is a timing, an address, a run id or a host's word for a session.
 // branchNeutralDerivation marks an experiment whose passing branch is the client's own: the lines that state which branch was taken are not compared.
-const branchNeutralDerivation = "the branch after the injected UNKNOWN_PRODUCER_ID is the client's own (the Java client retries the Produce and commits, franz-go reports the error, aborts and the replacement commits): the reads, the resolution and the recovery are not compared"
+const branchNeutralDerivation = "the branch after the fault is the client's and the timing's own, and the definition passes either (the commit, or the abort and the replacement; after an injected UNKNOWN_PRODUCER_ID the Java client retries the Produce and commits while franz-go reports the error): the acknowledgements, reads, resolution and recovery are not compared, the outcome and the judged assertions are"
 
 func withoutBranchLines(shape string) string {
 	var kept []string
 	for _, line := range strings.Split(shape, "\n") {
-		if strings.HasPrefix(line, "read ") || strings.HasPrefix(line, "resolution ") || strings.HasPrefix(line, "recovery ") {
+		if strings.HasPrefix(line, "read ") || strings.HasPrefix(line, "sent ") || strings.HasPrefix(line, "resolution ") || strings.HasPrefix(line, "recovery ") {
 			continue
 		}
 		kept = append(kept, line)
@@ -742,7 +742,8 @@ func equivalence(t *testing.T, selected func(file string) bool) {
 		if experiment.refusedCommit {
 			derivation = refusedCommitDerivation
 		}
-		if strings.HasPrefix(experiment.file, "producer-transaction-unknown-producer") {
+		if strings.HasPrefix(experiment.file, "producer-transaction-unknown-producer") || strings.HasPrefix(experiment.file, "producer-transaction-leader-crash") ||
+			strings.HasPrefix(experiment.file, "producer-transaction-coordinator-restart") && !strings.HasPrefix(experiment.file, "producer-transaction-coordinator-restart-abort") {
 			derivation = branchNeutralDerivation
 		}
 		got := shapeOf(experiment.ref, result, events, true, derivation)
