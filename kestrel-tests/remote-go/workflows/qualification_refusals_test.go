@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	bs "github.com/goodlabs-studio/kestrel-kafka/kestrel-tests/remote-go/bindingsession"
 	rb "github.com/goodlabs-studio/kestrel-kafka/kestrel-tests/remote-go/reference-binding"
 	"github.com/goodlabs-studio/kestrel-kafka/kestrel-tests/remote-go/remotev1"
 )
@@ -38,21 +39,18 @@ var unperformable = []struct {
 	{reference{"fetch.triggered-leader-move", "4"}, "PollNative"},
 }
 
-// The transactional operations a transactional group client performs are begin, consume-and-produce, resolve and recover (S24b); it performs no settlement (the abort that
-// follows a restoration of the cluster) and no explicit end of a transaction, which the recipes of a transactional producer need. Each of those recipes is refused before anything
-// is provisioned, with the operation it lacks named. The latest revision of each is the one asked. (The Java application, which can say which kind of actor an operation is for,
-// refuses a transactional producer's begin, resolution and recovery by name as well: a remote declaration is by operation only.)
-var transactionRefusals = []struct {
-	id    string
-	names string
-}{
-	{"transaction.leader-crash-atomicity", "SettleTransaction"},
-	{"transaction.coordinator-restart-atomicity", "SettleTransaction"},
-	{"transaction.coordinator-restart-abort", "EndTransaction"},
-	{"transaction.unknown-producer-recovery", "SettleTransaction"},
+// The transactional operations the application performs are those of a transactional group client (begin, consume-and-produce, resolve and recover, S24b) and of a transactional
+// producer (begin, send inside the transaction, end, resolve within budgets, settle and recover with a fresh producer, S24d). The recipes of a transactional producer are no longer
+// refused for the operations they need: each is established at preflight, and what the application does not perform as a plan asks is refused by name at the invocation
+// (reference-binding/producertransaction_test.go), because a remote declaration is by operation only and cannot state a variant. The latest revision of each is the one asked.
+var transactionalProducerRecipes = []string{
+	"transaction.leader-crash-atomicity",
+	"transaction.coordinator-restart-atomicity",
+	"transaction.coordinator-restart-abort",
+	"transaction.unknown-producer-recovery",
 }
 
-func TestQualification_theRecipesOfATransactionalProducerAreRefusedAtPreflightNamingTheOperationTheGroupClientLacks(t *testing.T) {
+func TestQualification_theRecipesOfATransactionalProducerAreNoLongerRefusedForTheOperationsTheyNeed(t *testing.T) {
 	s := connect(t)
 	listed, err := remotev1.NewCatalogueClient(s.conn).ListScenarioDescriptors(s.ctx, &remotev1.ListScenarioDescriptorsRequest{RequiredFeatures: s.features(t)})
 	if err != nil {
@@ -65,17 +63,12 @@ func TestQualification_theRecipesOfATransactionalProducerAreRefusedAtPreflightNa
 		}
 	}
 	declaration := rb.NewConsumerClient(rb.ConsumerHonest).Binding().Declaration("consumer-client", "1.0.0")
-	for _, c := range transactionRefusals {
-		if latest[c.id] == 0 {
-			t.Fatalf("the catalogue holds no %s", c.id)
+	for _, id := range transactionalProducerRecipes {
+		if latest[id] == 0 {
+			t.Fatalf("the catalogue holds no %s", id)
 		}
-		answer := s.preflightBound(t, s.instantiate(t, reference{c.id, strconv.Itoa(latest[c.id])}), declaration)
-		if answer.GetStatus() != remotev1.PreflightStatus_PREFLIGHT_STATUS_REFUSED || answer.GetRefusalKind() != remotev1.RunOutcomeKind_RUN_OUTCOME_KIND_UNSUPPORTED ||
-			answer.GetRefusal().GetStage() != remotev1.UnsupportedStage_UNSUPPORTED_STAGE_PREFLIGHT {
-			t.Fatalf("%s is refused as Unsupported at PREFLIGHT: %v", c.id, answer)
-		}
-		if !strings.Contains(answer.String(), c.names) {
-			t.Fatalf("%s: the refusal names why (%s): %v", c.id, c.names, answer)
+		if answer := s.preflightBound(t, s.instantiate(t, reference{id, strconv.Itoa(latest[id])}), declaration); answer.GetStatus() != remotev1.PreflightStatus_PREFLIGHT_STATUS_ESTABLISHED {
+			t.Fatalf("%s is performed by the application, not refused: %v", id, answer)
 		}
 	}
 }
@@ -92,5 +85,25 @@ func TestQualification_aRecipeTheConsumerApplicationCannotPerformWithItsClientIs
 		if !strings.Contains(answer.String(), c.needs) {
 			t.Fatalf("%s: the refusal names the operation the application lacks (%s): %v", c.recipe.id, c.needs, answer)
 		}
+	}
+}
+
+// The unknown-producer recovery asks that the commit not be retried, which the application's Go client (franz-go retries a retriable commit error itself and offers no per-call way to
+// stop it) cannot do as asked: the run ends at the resolution with the refusal named, before the resolution is made, and is never run on a substitute. The Java application's client honours the policy
+// and qualifies the recipe (ConsumerBindingWorkflowTest).
+func TestQualification_aResolutionThatAsksForNoCommitRetryEndsOnTheGoApplicationAtTheInvocation(t *testing.T) {
+	s := connect(t)
+	binding := rb.NewConsumerClient(rb.ConsumerHonest).Binding()
+	declaration := binding.Declaration("consumer-client", "1.0.0")
+	run := s.createBound(t, "unknown-producer-no-retry", s.instantiate(t, unknownProducerTransaction), declaration)
+	_ = s.serve(s.scenarios, run, binding, bs.NewJournal())
+	result, _ := s.finish(t, run.ID)
+	// the host reports a refusal at an invocation as the run's failure, with the binding's own words: the resolution was never made
+	detail := result.GetOutcome().GetDetail()
+	if !strings.Contains(detail, "unsupported") || !strings.Contains(detail, "not to be retried") {
+		t.Fatalf("the run ends on the refusal, naming it: %v", result.GetOutcome())
+	}
+	if passed(result) {
+		t.Fatalf("a refused resolution is never a pass: %v", result.GetOutcome())
 	}
 }

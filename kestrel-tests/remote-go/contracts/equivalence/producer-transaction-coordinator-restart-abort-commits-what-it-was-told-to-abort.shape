@@ -1,0 +1,5 @@
+experiment transaction.coordinator-restart-abort 6
+digest sha-256:60862ea2715637a49080c0cc29d7817db9834cd113bebdb1b630cdbaa546b53c
+outcome INVALID
+lane arrived:restart
+lane resumed:restart

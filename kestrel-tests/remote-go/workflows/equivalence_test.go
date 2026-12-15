@@ -89,6 +89,21 @@ func refText(ref *remotev1.ActionRef) string {
 }
 
 // shapeOf is what an outcome is, left of its transport: nothing in it is a timing, an address, a run id or a host's word for a session.
+// branchNeutral names the experiments whose passing branch after the fault is the client's and the timing's own, and which the definition passes either way (the commit, or the abort and
+// the replacement): the shape states the outcome and the judged assertions and not the acknowledgements, reads, resolution or recovery, which would differ between runs and platforms.
+var branchNeutral = map[string]bool{"transaction.leader-crash-atomicity": true, "transaction.coordinator-restart-atomicity": true}
+
+func withoutBranchLines(shape string) string {
+	var kept []string
+	for _, line := range strings.Split(shape, "\n") {
+		if strings.HasPrefix(line, "read ") || strings.HasPrefix(line, "sent ") || strings.HasPrefix(line, "resolution ") || strings.HasPrefix(line, "recovery ") {
+			continue
+		}
+		kept = append(kept, line)
+	}
+	return strings.Join(kept, "\n")
+}
+
 func shapeOf(experiment reference, run *remotev1.Run, events []*remotev1.RunEvent, lanes bool, derivation string) string {
 	var out strings.Builder
 	fmt.Fprintf(&out, "experiment %s %s\n", experiment.id, experiment.revision)
@@ -348,6 +363,9 @@ func shapeOf(experiment reference, run *remotev1.Run, events []*remotev1.RunEven
 	for _, line := range consumed {
 		fmt.Fprintln(&out, line)
 	}
+	if branchNeutral[experiment.id] {
+		return withoutBranchLines(out.String())
+	}
 	return out.String()
 }
 
@@ -456,6 +474,20 @@ var groupTransactionEquivalents = []consumerEquivalent{
 	{"group-transaction-coordinator-move-resolves-nothing", groupTransaction, rb.ResolvesNothing, false},
 }
 
+// The transactional producer (S24d): a native producer under a transactional id begins, sends inside the transaction (one record at a time, or queued and awaited), resolves it
+// within the budgets it is given, settles what it could not commit and is recovered by a fresh producer. The honest application passes; the one that reports nothing is INVALID; the
+// ones that claim a commit they never made, a recovery that sent nothing or a commit of what they were told to abort are FAILED on the independent logs.
+var producerTransactionEquivalents = []consumerEquivalent{
+	{"producer-transaction-leader-crash", leaderCrashAtomicity, rb.ConsumerHonest, false},
+	{"producer-transaction-leader-crash-unreported", leaderCrashAtomicity, rb.ConsumerHonest, true},
+	{"producer-transaction-leader-crash-reports-a-commit-it-aborted", leaderCrashAtomicity, rb.AbortsWhatItReportsCommitted, false},
+	{"producer-transaction-coordinator-restart", coordinatorRestartAtomic, rb.ConsumerHonest, false},
+	{"producer-transaction-coordinator-restart-unreported", coordinatorRestartAtomic, rb.ConsumerHonest, true},
+	{"producer-transaction-coordinator-restart-abort", coordinatorRestartAbort, rb.ConsumerHonest, false},
+	{"producer-transaction-coordinator-restart-abort-unreported", coordinatorRestartAbort, rb.ConsumerHonest, true},
+	{"producer-transaction-coordinator-restart-abort-commits-what-it-was-told-to-abort", coordinatorRestartAbort, rb.CommitsWhatItWasToldToAbort, false},
+}
+
 var refusedCommitEquivalents = []consumerEquivalent{
 	{"group-transaction-refused-commit", groupTransaction, rb.ConsumerHonest, false},
 	{"group-transaction-refused-commit-unreported", groupTransaction, rb.ConsumerHonest, true},
@@ -559,6 +591,24 @@ func observedOnly(t *testing.T, d *remotev1.ScenarioDefinition) {
 }
 
 func TestEquivalence_TheGoRemoteBindingIsJudgedLikeTheJavaLocalBinding(t *testing.T) {
+	equivalence(t, func(file string) bool { return !strings.HasPrefix(file, "producer-transaction-") })
+}
+
+// The transactional producer's experiments run in a session of their own: a session lives four minutes, and the leader crash and coordinator restart recipes take long enough
+// that they would not fit in the one the other experiments use.
+func TestEquivalence_TheGoRemoteTransactionalProducerAfterALeaderCrashIsJudgedLikeTheJavaLocalBinding(t *testing.T) {
+	t.Parallel() // a host of its own, so it runs beside the other transactional producer experiments instead of after them
+	equivalence(t, func(file string) bool {
+		return strings.HasPrefix(file, "producer-transaction-leader-crash")
+	})
+}
+
+func TestEquivalence_TheGoRemoteTransactionalProducerAfterACoordinatorRestartIsJudgedLikeTheJavaLocalBinding(t *testing.T) {
+	t.Parallel()
+	equivalence(t, func(file string) bool { return strings.HasPrefix(file, "producer-transaction-coordinator-restart") })
+}
+
+func equivalence(t *testing.T, selected func(file string) bool) {
 	s := connect(t)
 	update := os.Getenv("KESTREL_UPDATE_EQUIVALENCE") != ""
 	type bound struct {
@@ -637,6 +687,13 @@ func TestEquivalence_TheGoRemoteBindingIsJudgedLikeTheJavaLocalBinding(t *testin
 		}
 		cases = append(cases, bound{experiment.file, experiment.ref, binding, "consumer-client", "", 0, true, false})
 	}
+	for _, experiment := range producerTransactionEquivalents {
+		binding := rb.NewConsumerClient(experiment.defect).Binding()
+		if experiment.unreported {
+			binding = rb.Unreported(binding)
+		}
+		cases = append(cases, bound{experiment.file, experiment.ref, binding, "consumer-client", "", 0, false, false})
+	}
 	for _, experiment := range append(append([]consumerEquivalent(nil), groupTransactionEquivalents...), refusedCommitEquivalents...) {
 		binding := rb.NewConsumerClient(experiment.defect).Binding()
 		if experiment.unreported {
@@ -647,6 +704,9 @@ func TestEquivalence_TheGoRemoteBindingIsJudgedLikeTheJavaLocalBinding(t *testin
 	// a developer narrows a run to the fixtures whose name contains this text; the full set is what a build runs
 	only := os.Getenv("KESTREL_EQUIVALENCE_ONLY")
 	for i, experiment := range cases {
+		if !selected(experiment.file) {
+			continue
+		}
 		if only != "" && !strings.Contains(experiment.file, only) {
 			continue
 		}

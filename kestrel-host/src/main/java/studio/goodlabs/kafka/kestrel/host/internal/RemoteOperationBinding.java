@@ -52,7 +52,7 @@ final class RemoteOperationBinding implements OperationBinding {
         var open = RemoteProto.BindingOpen.newBuilder().addAllBootstrapServers(List.of(endpoints.asBootstrapServers().split(",")))
                 .setClientIdPrefix("kestrel-" + context.runId()).setTopic(actors.topic())
                 .addAllActors(actors.actors().stream().map(a -> RemoteProto.BindingActor.newBuilder().setId(a.id()).setGroup(a.group()).setTransactionalId(a.transactionalId())
-                        .setInputTopic(a.inputTopic()).setInstanceId(a.instanceId()).setCooperative(a.cooperative())
+                        .setInputTopic(a.inputTopic()).setInstanceId(a.instanceId()).setCooperative(a.cooperative()).setTransactionTimeoutMillis(a.transactionTimeoutMillis()).setMaxInflight(a.maxInflight())
                         .setRole(RemoteProto.WorkloadActorRole.valueOf("WORKLOAD_ACTOR_ROLE_" + a.role().name())).build()).toList());
         // The controller endpoint of the target, only to a consumer that declared it for a plan that needs it (the engine decides: it hands none otherwise)
         context.controllerEndpoints().ifPresent(controller -> open.addAllControllerBootstrapServers(List.of(controller.asBootstrapServers().split(","))));

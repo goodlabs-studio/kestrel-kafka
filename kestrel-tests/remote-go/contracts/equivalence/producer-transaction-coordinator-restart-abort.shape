@@ -1,0 +1,24 @@
+experiment transaction.coordinator-restart-abort 6
+digest sha-256:60862ea2715637a49080c0cc29d7817db9834cd113bebdb1b630cdbaa546b53c
+outcome PASSED
+assertion aborted transaction closed txn-orders true
+assertion complete log values at aborted true
+assertion complete log values at final-log true
+assertion required actor reads true
+assertion required client operation outcomes true
+assertion transaction placement txn-orders on 1 true
+assertion transaction visible as offsets on orders-0: last stable offset behind the high watermark in open, met it in ended true
+lane arrived:restart
+lane resumed:restart
+lane arrived:closed
+lane resumed:closed
+lane arrived:final
+lane resumed:final
+read #7 READ_WINDOW READ_COMMITTED []
+read #14 READ_WINDOW READ_COMMITTED [0@2=after-abort]
+began #2 completed=true
+sent #3 [0@0=doomed]
+ended #5 commit=false completed=true
+began #10 completed=true
+sent #11 [0@2=after-abort]
+ended #12 commit=true completed=true

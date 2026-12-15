@@ -90,7 +90,11 @@ func groupTransactionProblem(call *bs.Call) string {
 		return ""
 	}
 	if role := call.Opened.Role(actor); role != remotev1.WorkloadActorRole_WORKLOAD_ACTOR_ROLE_GROUP_TRANSACTION {
-		return fmt.Sprintf("the consumer application performs %s for a transactional group client only: actor %s is a %s", name, actor, role)
+		if name == "ProcessOne" {
+			return fmt.Sprintf("the consumer application performs %s for a transactional group client only: actor %s is a %s", name, actor, role)
+		}
+		// a transactional producer's begin, resolution and recovery are the producer client's (producertransaction.go) and never reach here
+		return fmt.Sprintf("the consumer application performs %s for a transactional group client or a transactional producer only: actor %s is a %s", name, actor, role)
 	}
 	if r := call.Action.GetResolveTransaction(); r != nil {
 		if r.GetLastRecord() != nil || r.GetAbortMillis() != 0 {
