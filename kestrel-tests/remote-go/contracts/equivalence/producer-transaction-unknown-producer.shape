@@ -1,0 +1,20 @@
+experiment transaction.unknown-producer-recovery 6
+derived the branch after the injected UNKNOWN_PRODUCER_ID is the client's own (the Java client retries the Produce and commits, franz-go reports the error, aborts and the replacement commits): the reads, the resolution and the recovery are not compared
+digest sha-256:f36a7c3a529e2c683f6bab68195702560d51e7d84124f1e65242780429a415d5
+outcome PASSED
+assertion correlated fault result unknown-producer true
+assertion required action answers true
+assertion required actor reads true
+assertion required client operation outcomes true
+assertion transaction resolution writer/#7 final-log true
+assertion transaction resolution writer/#7 first-log true
+lane arrived:arm
+lane resumed:arm
+lane arrived:decision
+lane resumed:decision
+lane arrived:final
+lane resumed:final
+began #2 completed=true
+sent #3 [0@0=prime]
+ended #4 commit=true completed=true
+began #5 completed=true

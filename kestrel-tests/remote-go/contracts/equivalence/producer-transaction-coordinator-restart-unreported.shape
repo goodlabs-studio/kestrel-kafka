@@ -1,0 +1,3 @@
+experiment transaction.coordinator-restart-atomicity 7
+digest sha-256:aa3a2aa241610915606f83ef09dabc86ad6923abc4d1c335aea7bffbe72cbebb
+outcome INVALID

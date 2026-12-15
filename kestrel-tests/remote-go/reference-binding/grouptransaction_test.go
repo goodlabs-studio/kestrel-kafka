@@ -27,7 +27,7 @@ func groupTxnCall(role remotev1.WorkloadActorRole, kind *remotev1.ActorAction) *
 // place: not another role's operation, not a commit without the final record, not a recovery that reprocesses instead of sending its own record. The client holds a real session,
 // so an invocation that went on would try to reach the broker; what the refusal leaves is no resolution, no recovery and no client opened.
 func TestATransactionalOperationTheApplicationDoesNotPerformAsAskedIsRefusedByNameBeforeAnyEffect(t *testing.T) {
-	group, producer := remotev1.WorkloadActorRole_WORKLOAD_ACTOR_ROLE_GROUP_TRANSACTION, remotev1.WorkloadActorRole_WORKLOAD_ACTOR_ROLE_TRANSACTIONAL_PRODUCER
+	group, other := remotev1.WorkloadActorRole_WORKLOAD_ACTOR_ROLE_GROUP_TRANSACTION, remotev1.WorkloadActorRole_WORKLOAD_ACTOR_ROLE_WIRE
 	record := &remotev1.ActorRecordInput{Value: "v", Partition: &remotev1.WorkloadPartition{Selector: &remotev1.WorkloadPartition_Fixed{Fixed: 0}}}
 	resolve := func(r *remotev1.ActorResolveTransaction) *remotev1.ActorAction {
 		r.Actor, r.CommitMillis = "writer", 200
@@ -42,14 +42,14 @@ func TestATransactionalOperationTheApplicationDoesNotPerformAsAskedIsRefusedByNa
 		kind *remotev1.ActorAction
 		name string
 	}{
-		"begin for a transactional producer":   {producer, &remotev1.ActorAction{Kind: &remotev1.ActorAction_BeginTransaction{BeginTransaction: &remotev1.ActorRef{Actor: "writer"}}}, "BeginTransaction"},
-		"process for a transactional producer": {producer, &remotev1.ActorAction{Kind: &remotev1.ActorAction_ProcessOne{ProcessOne: &remotev1.ActorProcessOne{Actor: "writer", Output: "o", TimeoutMillis: 200}}}, "ProcessOne"},
-		"resolve for a transactional producer": {producer, resolve(&remotev1.ActorResolveTransaction{RetryCommit: proto.Bool(false)}), "ResolveTransaction"},
-		"recover for a transactional producer": {producer, recoverWith(&remotev1.ActorRecoverTransaction{Output: "o"}), "RecoverTransaction"},
-		"a resolution with a final record":     {group, resolve(&remotev1.ActorResolveTransaction{LastRecord: record, ProduceMillis: 200, RetryCommit: proto.Bool(false)}), "final record"},
-		"a resolution with an abort budget":    {group, resolve(&remotev1.ActorResolveTransaction{AbortMillis: 200, RetryCommit: proto.Bool(false)}), "abort budget"},
-		"a resolution that retries its commit": {group, resolve(&remotev1.ActorResolveTransaction{RetryCommit: proto.Bool(true)}), "retried"},
-		"a recovery with a record of its own":  {group, recoverWith(&remotev1.ActorRecoverTransaction{Record: record}), "record of its own"},
+		"begin for an actor of neither transactional kind":   {other, &remotev1.ActorAction{Kind: &remotev1.ActorAction_BeginTransaction{BeginTransaction: &remotev1.ActorRef{Actor: "writer"}}}, "BeginTransaction"},
+		"process for an actor of neither transactional kind": {other, &remotev1.ActorAction{Kind: &remotev1.ActorAction_ProcessOne{ProcessOne: &remotev1.ActorProcessOne{Actor: "writer", Output: "o", TimeoutMillis: 200}}}, "ProcessOne"},
+		"resolve for an actor of neither transactional kind": {other, resolve(&remotev1.ActorResolveTransaction{RetryCommit: proto.Bool(false)}), "ResolveTransaction"},
+		"recover for an actor of neither transactional kind": {other, recoverWith(&remotev1.ActorRecoverTransaction{Output: "o"}), "RecoverTransaction"},
+		"a resolution with a final record":                   {group, resolve(&remotev1.ActorResolveTransaction{LastRecord: record, ProduceMillis: 200, RetryCommit: proto.Bool(false)}), "final record"},
+		"a resolution with an abort budget":                  {group, resolve(&remotev1.ActorResolveTransaction{AbortMillis: 200, RetryCommit: proto.Bool(false)}), "abort budget"},
+		"a resolution that retries its commit":               {group, resolve(&remotev1.ActorResolveTransaction{RetryCommit: proto.Bool(true)}), "retried"},
+		"a recovery with a record of its own":                {group, recoverWith(&remotev1.ActorRecoverTransaction{Record: record}), "record of its own"},
 	}
 	for name, c := range cases {
 		client := NewConsumerClient(ConsumerHonest)

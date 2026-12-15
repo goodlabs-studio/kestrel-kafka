@@ -1,0 +1,21 @@
+experiment transaction.coordinator-restart-atomicity 7
+digest sha-256:aa3a2aa241610915606f83ef09dabc86ad6923abc4d1c335aea7bffbe72cbebb
+outcome FAILED
+assertion required action answers true
+assertion required actor reads true
+assertion required client operation outcomes true
+assertion transaction placement txn-orders on 1 true
+assertion transaction resolution writer/#5 final-log false
+assertion transaction resolution writer/#5 first-log false
+lane arrived:restart
+lane resumed:restart
+lane arrived:decision
+lane resumed:decision
+lane arrived:final
+lane resumed:final
+read #8 READ_WINDOW READ_COMMITTED []
+read #11 READ_WINDOW READ_COMMITTED []
+began #2 completed=true
+sent #3 [0@0=p1]
+resolution #5 writer produced=true commitAttempted=true committed=true commitRefused=false abortAttempted=false
+recovery #10 replacement prior=#5 skipped=true committed=false consumed=none

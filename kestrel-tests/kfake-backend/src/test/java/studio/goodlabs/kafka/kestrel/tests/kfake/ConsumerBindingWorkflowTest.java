@@ -86,9 +86,20 @@ class ConsumerBindingWorkflowTest {
      * UNSTABLE_OFFSET_COMMIT until the transaction ends and answers the committed offset after (S24c). Qualified by {@link TransactionalOffsetClientTest} and the equivalence fixtures.
      */
     static final Catalogue.Reference TRANSACTIONAL_OFFSET = new Catalogue.Reference("consumer.transactional-offset-stability", "4");
+    /**
+     * A transactional producer (S24d): a native producer under a transactional id begins, sends inside the transaction (one record at a time, or queued and awaited), resolves it within the
+     * budgets it is given, settles what it could not commit and is recovered by a fresh producer under the same transactional id. The managed executor performs the same recipes, so each is held
+     * against its verdicts like the recipes above.
+     */
+    static final Catalogue.Reference LEADER_CRASH = new Catalogue.Reference("transaction.leader-crash-atomicity", "9");
+    static final Catalogue.Reference COORDINATOR_RESTART = new Catalogue.Reference("transaction.coordinator-restart-atomicity", "7");
+    static final Catalogue.Reference COORDINATOR_RESTART_ABORT = new Catalogue.Reference("transaction.coordinator-restart-abort", "6");
+    static final Catalogue.Reference UNKNOWN_PRODUCER = new Catalogue.Reference("transaction.unknown-producer-recovery", "6");
+    static final List<Catalogue.Reference> PRODUCER_TRANSACTIONS = List.of(LEADER_CRASH, COORDINATOR_RESTART, COORDINATOR_RESTART_ABORT, UNKNOWN_PRODUCER);
     /** Exactly the recipes the Java consumer application performs in this suite, and so the ones whose qualification {@link SuccessorQualificationTest} holds to recorded runs. */
     static final List<Catalogue.Reference> RECIPES = java.util.stream.Stream.concat(
-            List.of(RETENTION, LIFECYCLE, SHORTFALL, DUPLICATE, FENCED_EPOCH, FUTURE_EPOCH, DELETE_TOPICS, EXPAND_TOPIC, COOPERATIVE_CHURN, MEMBER_LEAVE, GROUP_TRANSACTION).stream(), TRANSACTION_RECIPES.stream()).toList();
+            List.of(RETENTION, LIFECYCLE, SHORTFALL, DUPLICATE, FENCED_EPOCH, FUTURE_EPOCH, DELETE_TOPICS, EXPAND_TOPIC, COOPERATIVE_CHURN, MEMBER_LEAVE, GROUP_TRANSACTION).stream(),
+            java.util.stream.Stream.concat(TRANSACTION_RECIPES.stream(), PRODUCER_TRANSACTIONS.stream())).toList();
 
     private static ExecutionTarget target(SidecarProcess sidecar) { return new ExecutionTarget("kfake", Map.of("address", sidecar.address())); }
 
@@ -265,12 +276,7 @@ class ConsumerBindingWorkflowTest {
             Map.entry("client.sarama-broker-roll", "sarama:3.6-profile"),
             // the recipes this application does not perform, refused with the operation it lacks (the exact reason is the operation's: nothing here is worked around)
             Map.entry("authorization.scoped-topic-batch", "limited-principal"),
-            Map.entry("fetch.triggered-leader-move", "ungrouped subscription"),
-            // the transactional operations are performed for a transactional group client only (S24b): a transactional producer's begin, resolution and recovery are another client
-            Map.entry("transaction.leader-crash-atomicity", "performs no SettleTransaction"),
-            Map.entry("transaction.coordinator-restart-atomicity", "performs no SettleTransaction"),
-            Map.entry("transaction.coordinator-restart-abort", "transactional group client only"),
-            Map.entry("transaction.unknown-producer-recovery", "performs no SettleTransaction"));
+            Map.entry("fetch.triggered-leader-move", "ungrouped subscription"));
 
     @Test void aRecipeThatTheJavaClientCannotPerformFaithfullyIsRefusedAtPreflightWithTheBlockerNamed() throws Exception {
         try (var sidecar = new SidecarProcess(0);
