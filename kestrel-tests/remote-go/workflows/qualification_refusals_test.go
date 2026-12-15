@@ -36,7 +36,6 @@ var unperformable = []struct {
 	{reference{"authorization.scoped-topic-batch", "1"}, "intervention checkpoints"},
 	// the recipes whose operations the application does not perform at all, refused with the operation it lacks (the exact reason is the operation's)
 	{reference{"fetch.triggered-leader-move", "4"}, "PollNative"},
-	{reference{"transaction.overlapping-init-fencing", "6"}, "StartTransactionInit"},
 	{reference{"consumer.transactional-offset-stability", "4"}, "StageTransactionalOffset"},
 }
 

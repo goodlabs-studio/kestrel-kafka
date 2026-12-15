@@ -92,11 +92,14 @@ type ConsumerClient struct {
 	hasNewest bool
 	// pointers is the identity pointer the application kept at each intervention (see Pointers).
 	pointers []string
+	// inits are the initializations that were started and not yet joined, by the action that started them, and lastInit what the last one joined for each actor answered.
+	inits    map[string]*pendingInit
+	lastInit map[string]initOutcome
 }
 
 // NewConsumerClient is the application; the defect is its negative control.
 func NewConsumerClient(defect ConsumerDefect) *ConsumerClient {
-	return &ConsumerClient{publisher: NewOrderPublisher(true), defect: defect, consumers: map[string]*kgo.Client{}, received: map[string][]string{}, wires: map[string]*groupWire{}, admins: map[string]*kgo.Client{}, txns: map[string]*txnWriter{}, members: map[string]*groupMember{}, groupTxns: map[string]*groupTxn{}, resolved: map[string]bool{}, topicIDs: map[string][16]byte{}}
+	return &ConsumerClient{publisher: NewOrderPublisher(true), defect: defect, consumers: map[string]*kgo.Client{}, received: map[string][]string{}, wires: map[string]*groupWire{}, admins: map[string]*kgo.Client{}, txns: map[string]*txnWriter{}, members: map[string]*groupMember{}, groupTxns: map[string]*groupTxn{}, resolved: map[string]bool{}, topicIDs: map[string][16]byte{}, inits: map[string]*pendingInit{}, lastInit: map[string]initOutcome{}}
 }
 
 // Binding registers the publisher's operations and the consumer's.
@@ -132,6 +135,10 @@ func (c *ConsumerClient) Binding() *bs.Binding {
 	binding.Operations["wire_metadata"] = c.wireMetadata
 	binding.Operations["native_list_offset"] = c.nativeListOffset
 	binding.Interventions[PersistTopicIdentity] = c.persistTopicIdentity
+	// the overlapping initialization client (S24c)
+	binding.Operations["start_transaction_init"] = c.startTransactionInit
+	binding.Operations["await_transaction_init"] = c.awaitTransactionInit
+	binding.Operations["probe_superseded_transaction"] = c.probeSupersededTransaction
 	return binding
 }
 

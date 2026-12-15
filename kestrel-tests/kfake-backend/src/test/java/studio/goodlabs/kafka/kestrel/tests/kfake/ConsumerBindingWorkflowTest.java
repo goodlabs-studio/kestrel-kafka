@@ -75,6 +75,12 @@ class ConsumerBindingWorkflowTest {
      * qualified by {@link TopicIncarnationClientTest} and the equivalence fixtures and is not in {@link #RECIPES}, which are held against the managed executor's verdicts.
      */
     static final Catalogue.Reference TOPIC_INCARNATION = new Catalogue.Reference("metadata.topic-incarnation", "5");
+    /**
+     * A transactional id taken over while an older InitProducerId is held: the application starts the older initialization and leaves it outstanding, a second connection acquires the
+     * same id and commits, the older answer is released and joined, and the identity it was issued is probed for the writes it must not authorize (S24c). Qualified by
+     * {@link OverlappingInitClientTest} and the equivalence fixtures; the managed executor is not asked to agree (the recipe holds a response of the broker).
+     */
+    static final Catalogue.Reference OVERLAPPING_INIT = new Catalogue.Reference("transaction.overlapping-init-fencing", "6");
     /** Exactly the recipes the Java consumer application performs in this suite, and so the ones whose qualification {@link SuccessorQualificationTest} holds to recorded runs. */
     static final List<Catalogue.Reference> RECIPES = java.util.stream.Stream.concat(
             List.of(RETENTION, LIFECYCLE, SHORTFALL, DUPLICATE, FENCED_EPOCH, FUTURE_EPOCH, DELETE_TOPICS, EXPAND_TOPIC, COOPERATIVE_CHURN, MEMBER_LEAVE, GROUP_TRANSACTION).stream(), TRANSACTION_RECIPES.stream()).toList();
@@ -260,7 +266,6 @@ class ConsumerBindingWorkflowTest {
             Map.entry("transaction.coordinator-restart-atomicity", "performs no SettleTransaction"),
             Map.entry("transaction.coordinator-restart-abort", "transactional group client only"),
             Map.entry("transaction.unknown-producer-recovery", "performs no SettleTransaction"),
-            Map.entry("transaction.overlapping-init-fencing", "StartTransactionInit"),
             Map.entry("consumer.transactional-offset-stability", "StageTransactionalOffset"));
 
     @Test void aRecipeThatTheJavaClientCannotPerformFaithfullyIsRefusedAtPreflightWithTheBlockerNamed() throws Exception {

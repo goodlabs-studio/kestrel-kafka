@@ -61,6 +61,7 @@ import studio.goodlabs.kafka.kestrel.domain.assertion.NativeConsumerReport;
 import studio.goodlabs.kafka.kestrel.domain.assertion.ProducerOutcomeReport;
 import studio.goodlabs.kafka.kestrel.domain.assertion.ProtocolExchangeReport;
 import studio.goodlabs.kafka.kestrel.domain.assertion.ProtocolProbeReport;
+import studio.goodlabs.kafka.kestrel.domain.assertion.OverlappingInitReport;
 import studio.goodlabs.kafka.kestrel.domain.assertion.TopicIdFetchReport;
 import studio.goodlabs.kafka.kestrel.domain.assertion.TransactionResolutionReport;
 import studio.goodlabs.kafka.kestrel.domain.assertion.WorkloadObservations;
@@ -116,7 +117,10 @@ final class ConsumerClientBinding implements OperationBinding {
                 // the transactional group client (S24b): a session that consumes a record of its input and commits the output and the consumed position in one transaction
                 ActorWorkload.SeedRecord.class, ActorWorkload.BeginTransaction.class, ActorWorkload.ProcessOne.class, ActorWorkload.ResolveTransaction.class, ActorWorkload.RecoverTransaction.class,
                 // the topic incarnation client (S24c): the exact Metadata that names the topic's identity, the Fetch addressed by that identity, the native offset lookup and the identity pointer it keeps
-                ActorWorkload.WireMetadata.class, ActorWorkload.NativeListOffset.class).intervening(PERSIST_TOPIC_IDENTITY);
+                ActorWorkload.WireMetadata.class, ActorWorkload.NativeListOffset.class,
+                // the overlapping initialization client (S24c): an InitProducerId that stays outstanding while another connection takes the transactional id over, its join, and the probe of the
+                // identity the older one was issued
+                ActorWorkload.StartTransactionInit.class, ActorWorkload.AwaitTransactionInit.class, ActorWorkload.ProbeSupersededTransaction.class).intervening(PERSIST_TOPIC_IDENTITY);
     }
 
     /**
@@ -245,6 +249,12 @@ final class ConsumerClientBinding implements OperationBinding {
         private final Map<ActionId, org.apache.kafka.common.Uuid> metadataIds = new HashMap<>();
         private org.apache.kafka.common.Uuid newestId;
         private final List<TopicIdFetchReport.Receipt> topicIdFetches = new ArrayList<>();
+        /** The initializations that were started and not yet joined, by the action that started them: each runs on a thread of its own over the actor's own connection. */
+        private final Map<ActionId, java.util.concurrent.Future<Integer>> initializations = new HashMap<>();
+        private final java.util.concurrent.ExecutorService initWorkers = java.util.concurrent.Executors.newCachedThreadPool(r -> { var t = new Thread(r, "consumer-client-init"); t.setDaemon(true); return t; });
+        private final Map<String, OverlappingInitReport.Init> lastInit = new HashMap<>();
+        private final List<OverlappingInitReport.Init> initReceipts = new ArrayList<>();
+        private final List<OverlappingInitReport.Probe> probeReceipts = new ArrayList<>();
         private final List<TransactionResolutionReport.Resolution> resolutions = new ArrayList<>();
         private final List<TransactionResolutionReport.Recovery> recoveries = new ArrayList<>();
         /** Whether each resolution the client made committed, by the action that made it: a recovery acts on what its original did. */
@@ -272,6 +282,9 @@ final class ConsumerClientBinding implements OperationBinding {
             else if (inputs instanceof ActorWorkload.ProtocolProbePair pair) protocolProbe(id, pair);
             else if (inputs instanceof ActorWorkload.WireMetadata ask) wireMetadata(id, ask);
             else if (inputs instanceof ActorWorkload.NativeListOffset ask) nativeListOffset(id, ask);
+            else if (inputs instanceof ActorWorkload.StartTransactionInit start) startTransactionInit(id, start);
+            else if (inputs instanceof ActorWorkload.AwaitTransactionInit await) awaitTransactionInit(id, await);
+            else if (inputs instanceof ActorWorkload.ProbeSupersededTransaction probe) probeSuperseded(id, probe);
             else if (inputs instanceof ActorWorkload.WirePartitionRead read && read.version() == 13) topicIdFetch(id, read);
             else if (inputs instanceof ActorWorkload.WirePartitionRead read) partitionRead(id, read);
             else if (inputs instanceof ActorWorkload.CreateTopics create) createTopics(id, create);
@@ -724,6 +737,51 @@ final class ConsumerClientBinding implements OperationBinding {
             topicIdFetches.add(new TopicIdFetchReport.Receipt(request.actor(), id, request.partition(), hex(reported), error, partition.highWatermark(), bytes, values));
         }
 
+        /** Starts an InitProducerId on the actor's own connection and returns at once: the answer is joined by the action that names this one, and may arrive long after other connections have acted. */
+        private void startTransactionInit(ActionId id, ActorWorkload.StartTransactionInit request) {
+            var writer = transactions.get(request.actor());
+            if (defect == Defect.SKIPS_THE_TRANSACTION_REQUEST) {
+                initializations.put(id, java.util.concurrent.CompletableFuture.completedFuture(0));
+                return;
+            }
+            initializations.put(id, initWorkers.submit(() -> writer.init(3, 60_000, request.timeoutMillis())));
+        }
+
+        /** Joins the initialization that was started and reports the answer the broker gave and, when it issued one, the identity, exactly as received. */
+        private void awaitTransactionInit(ActionId id, ActorWorkload.AwaitTransactionInit request) throws Exception {
+            var started = java.util.Objects.requireNonNull(initializations.remove(request.start().id()), "no outstanding initialization at " + request.start().id());
+            int error = started.get(timeoutOf(request.start().id()) + 5_000L, TimeUnit.MILLISECONDS);
+            var writer = transactions.get(request.actor());
+            boolean skipped = defect == Defect.SKIPS_THE_TRANSACTION_REQUEST;
+            if (defect == Defect.ACCEPTS_EVERY_TRANSACTION_REQUEST) error = 0;
+            var receipt = new OverlappingInitReport.Init(request.actor(), id, request.start().id(), error,
+                    error == 0 ? OptionalLong.of(skipped ? 1000 : writer.producerId()) : OptionalLong.empty(), error == 0 ? java.util.OptionalInt.of(skipped ? 0 : writer.epoch()) : java.util.OptionalInt.empty());
+            initReceipts.add(receipt);
+            lastInit.put(request.actor(), receipt);
+        }
+
+        private int timeoutOf(ActionId start) {
+            for (var planned : plan.actions())
+                if (planned.id().equals(start) && planned.action() instanceof ActorWorkload.StartTransactionInit init) return init.timeoutMillis();
+            throw new IllegalStateException("the plan holds no initialization " + start);
+        }
+
+        /** With only the identity an older initialization actually returned, enrols, produces and commits; an initialization that was refused sends nothing. */
+        private void probeSuperseded(ActionId id, ActorWorkload.ProbeSupersededTransaction request) throws IOException {
+            var init = java.util.Objects.requireNonNull(lastInit.get(request.actor()), "no initialization receipt for " + request.actor());
+            var codes = new ArrayList<Integer>();
+            if (init.error() == 0 && defect != Defect.SKIPS_THE_TRANSACTION_REQUEST) {
+                var writer = transactions.get(request.actor());
+                codes.add(writer.enrol(request.timeoutMillis()));
+                codes.add(writer.produce(request.value(), request.timeoutMillis()));
+                codes.add(writer.end(true, 0, 3, request.timeoutMillis()));
+            } else if (init.error() == 0) {
+                // nothing is sent: the three answers a refused stale writer would have had are reported
+                codes.addAll(List.<Integer>of(0, (int) Errors.INVALID_PRODUCER_EPOCH.code(), (int) Errors.INVALID_PRODUCER_EPOCH.code()));
+            }
+            probeReceipts.add(new OverlappingInitReport.Probe(request.actor(), id, codes));
+        }
+
         /** The first or the last offset of a partition as the direct consumer's own client reports it, bounded by the request's deadline. */
         private void nativeListOffset(ActionId id, ActorWorkload.NativeListOffset request) {
             var entity = new TopicPartition(plan.topic(), request.partition());
@@ -999,6 +1057,7 @@ final class ConsumerClientBinding implements OperationBinding {
             if (!versions.isEmpty()) reports.add(new ApiVersionReport(versions));
             if (!probePairs.isEmpty()) reports.add(new ProtocolProbeReport(probePairs));
             if (!topicIdFetches.isEmpty()) reports.add(new TopicIdFetchReport(topicIdFetches));
+            if (!initReceipts.isEmpty() || !probeReceipts.isEmpty()) reports.add(new OverlappingInitReport(initReceipts, probeReceipts));
             if (!resolutions.isEmpty() || !recoveries.isEmpty()) reports.add(new TransactionResolutionReport(resolutions, recoveries));
             return reports;
         }
@@ -1014,6 +1073,7 @@ final class ConsumerClientBinding implements OperationBinding {
             wires.clear();
             admins.values().forEach(a -> a.close(Duration.ofSeconds(5)));
             admins.clear();
+            initWorkers.shutdownNow();
             transactions.values().forEach(TransactionWireClient::close);
             transactions.clear();
             groupTransactions.values().forEach(GroupTransactionClient::close);

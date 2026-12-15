@@ -194,6 +194,17 @@ func shapeOf(experiment reference, run *remotev1.Run, events []*remotev1.RunEven
 		for _, receipt := range actor.GetNativeListOffsets() {
 			answers = append(answers, fmt.Sprintf("listed %s p%d=%d", refText(receipt.GetAction()), receipt.GetPartition(), receipt.GetOffset()))
 		}
+		// the initializations joined and the probes of the identity an older one was issued (S24c): the identity is the cluster's, the answer is the experiment's
+		for _, receipt := range actor.GetTransactionInitReceipts() {
+			answers = append(answers, fmt.Sprintf("init %s %s start=%s error=%d issued=%t", refText(receipt.GetAction()), actor.GetActor(), refText(receipt.GetStart()), receipt.GetErrorCode(), receipt.ProducerId != nil))
+		}
+		for _, receipt := range actor.GetSupersededTransactionReceipts() {
+			codes := []string{}
+			for _, c := range receipt.GetCodes() {
+				codes = append(codes, fmt.Sprintf("%d", c))
+			}
+			answers = append(answers, fmt.Sprintf("superseded %s %s codes=[%s]", refText(receipt.GetAction()), actor.GetActor(), strings.Join(codes, ", ")))
+		}
 		for _, receipt := range actor.GetTopicAdminObservations() {
 			var verdicts []string
 			for _, v := range receipt.GetVerdicts() {
@@ -579,6 +590,13 @@ func TestEquivalence_TheGoRemoteBindingIsJudgedLikeTheJavaLocalBinding(t *testin
 		}
 		cases = append(cases, bound{experiment.file, experiment.ref, binding, "consumer-client", "", 0, false, false})
 	}
+	for _, experiment := range overlappingInitEquivalents {
+		binding := rb.NewConsumerClient(experiment.defect).Binding()
+		if experiment.unreported {
+			binding = rb.Unreported(binding)
+		}
+		cases = append(cases, bound{experiment.file, experiment.ref, binding, "consumer-client", "", 0, false, false})
+	}
 	for _, experiment := range producedAtEquivalents {
 		binding := rb.NewConsumerClient(experiment.defect).Binding()
 		if experiment.unreported {
@@ -694,4 +712,11 @@ func interventionsOf(ref reference) []*remotev1.InterventionBinding {
 		return pointerChoices()
 	}
 	return nil
+}
+
+// overlappingInitEquivalents is the overlapping initialization client (S24c): the honest application passes, and the ones that report nothing or send nothing do not.
+var overlappingInitEquivalents = []consumerEquivalent{
+	{"overlapping-init", overlappingInit, rb.ConsumerHonest, false},
+	{"overlapping-init-unreported", overlappingInit, rb.ConsumerHonest, true},
+	{"overlapping-init-transaction-sends-nothing", overlappingInit, rb.SkipsTheTransactionRequest, false},
 }

@@ -190,6 +190,10 @@ class RemoteBindingEquivalenceTest {
             new Case("topic-incarnation-accepts-every-read", ConsumerBindingWorkflowTest.TOPIC_INCARNATION, consumer(ConsumerClientBinding.Defect.ACCEPTS_EVERY_READ)),
             new Case("topic-incarnation-fetches-nothing", ConsumerBindingWorkflowTest.TOPIC_INCARNATION, consumer(ConsumerClientBinding.Defect.FETCHES_NOTHING)),
             new Case("topic-incarnation-reports-the-current-topic-id", ConsumerBindingWorkflowTest.TOPIC_INCARNATION, consumer(ConsumerClientBinding.Defect.REPORTS_THE_CURRENT_TOPIC_ID)),
+            // The overlapping initialization client (S24c): an initialization left outstanding while another connection takes the transactional id over, joined after, and probed.
+            new Case("overlapping-init", ConsumerBindingWorkflowTest.OVERLAPPING_INIT, consumer(ConsumerClientBinding.Defect.NONE)),
+            new Case("overlapping-init-unreported", ConsumerBindingWorkflowTest.OVERLAPPING_INIT, () -> new UnreportingBinding(new ConsumerClientBinding(ConsumerClientBinding.Defect.NONE))),
+            new Case("overlapping-init-transaction-sends-nothing", ConsumerBindingWorkflowTest.OVERLAPPING_INIT, consumer(ConsumerClientBinding.Defect.SKIPS_THE_TRANSACTION_REQUEST)),
             // An observed-only statement still requires every receipt (owner review): the honest application passes, the one that removed its receipts is INVALID, on both surfaces.
             Case.observedOnly("group-member-lifecycle-observed-only", ConsumerBindingWorkflowTest.LIFECYCLE, consumer(ConsumerClientBinding.Defect.NONE)),
             Case.observedOnly("group-member-lifecycle-observed-only-unreported", ConsumerBindingWorkflowTest.LIFECYCLE, () -> new UnreportingBinding(new ConsumerClientBinding(ConsumerClientBinding.Defect.NONE))),
@@ -273,6 +277,13 @@ class RemoteBindingEquivalenceTest {
             if (report instanceof studio.goodlabs.kafka.kestrel.domain.assertion.NativeConsumerReport lookups)
                 for (var receipt : lookups.receipts())
                     if (receipt instanceof studio.goodlabs.kafka.kestrel.domain.assertion.NativeConsumerReport.ListOffset listed) answers.add("listed " + listed.action().value() + " p" + listed.partition() + "=" + listed.offset());
+        }
+        // The initializations joined and the probes of the identity an older one was issued (S24c): the identity is the cluster's, the answer is the experiment's.
+        for (var report : reports) {
+            if (report instanceof studio.goodlabs.kafka.kestrel.domain.assertion.OverlappingInitReport overlapping) {
+                for (var init : overlapping.inits()) answers.add("init " + init.action().value() + " " + init.actor() + " start=" + init.start().value() + " error=" + init.error() + " issued=" + init.producerId().isPresent());
+                for (var probe : overlapping.probes()) answers.add("superseded " + probe.action().value() + " " + probe.actor() + " codes=" + probe.codes());
+            }
         }
         // The legs of a paired protocol probe, by the fields that are the same on every run (a producer id, a digest, a topic id and an endpoint are the cluster's, not the experiment's).
         for (var report : reports) {

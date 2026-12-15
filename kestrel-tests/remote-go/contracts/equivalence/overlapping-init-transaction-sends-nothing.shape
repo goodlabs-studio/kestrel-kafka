@@ -1,0 +1,6 @@
+experiment transaction.overlapping-init-fencing 6
+digest sha-256:fb9812ba57efcd92fec8bff11197974e3aec83bb11c7568be91e501957d912a4
+outcome FAILED
+lane arrived:armed
+lane resumed:armed
+lane arrived:held
