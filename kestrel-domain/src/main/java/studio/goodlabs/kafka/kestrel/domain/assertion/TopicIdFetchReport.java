@@ -11,16 +11,18 @@ import java.util.*;
 
 /** Actual topic-ID Fetch responses. Extent is present only for the explicit v13 exchange. */
 public record TopicIdFetchReport(List<Receipt> receipts) implements WorkloadObservations {
-    public record Extent(long highWatermark,int recordBytes,String matchedToken) {
+    /** What the broker's answer held: the high watermark, the size of the records and the value of every record it carried, exactly as received (the definition's statement judges them). */
+    public record Extent(long highWatermark,int recordBytes,List<String> values) {
+        public static final int MAX_VALUES=256,MAX_VALUE_LENGTH=256;
         public Extent {
-            Objects.requireNonNull(matchedToken);
-            if(recordBytes<0 || recordBytes>1<<20 || matchedToken.length()>128 || !matchedToken.isEmpty() && recordBytes==0)
+            values=List.copyOf(values);
+            if(recordBytes<0 || recordBytes>1<<20 || values.size()>MAX_VALUES || values.stream().anyMatch(v->v.length()>MAX_VALUE_LENGTH) || !values.isEmpty() && recordBytes==0)
                 throw new IllegalArgumentException("invalid Fetch extent");
         }
     }
     public record Receipt(String actor,ActionId action,int partition,String topicId,int error,Optional<Extent> extent) {
-        public Receipt(String actor,ActionId action,int partition,String topicId,int error,long highWatermark,int recordBytes,String matchedToken) {
-            this(actor,action,partition,topicId,error,Optional.of(new Extent(highWatermark,recordBytes,matchedToken)));
+        public Receipt(String actor,ActionId action,int partition,String topicId,int error,long highWatermark,int recordBytes,List<String> values) {
+            this(actor,action,partition,topicId,error,Optional.of(new Extent(highWatermark,recordBytes,values)));
         }
         public Receipt {
             Objects.requireNonNull(extent);
@@ -30,7 +32,7 @@ public record TopicIdFetchReport(List<Receipt> receipts) implements WorkloadObse
         private Extent requiredExtent(){return extent.orElseThrow(()->new AssertionEvidenceException("missing Fetch extent"));}
         public long highWatermark(){return requiredExtent().highWatermark();}
         public int recordBytes(){return requiredExtent().recordBytes();}
-        public String matchedToken(){return requiredExtent().matchedToken();}
+        public List<String> values(){return requiredExtent().values();}
     }
     public TopicIdFetchReport {receipts=List.copyOf(receipts);if(receipts.isEmpty() || receipts.stream().map(Receipt::action).distinct().count()!=receipts.size())throw new IllegalArgumentException("invalid Fetch receipts");}
     public Receipt receipt(String actor,ActionRef action){return receipts.stream().filter(r->r.actor().equals(actor) && r.action().equals(action.id())).findFirst().orElseThrow(()->new AssertionEvidenceException("missing topic-ID Fetch receipt"));}

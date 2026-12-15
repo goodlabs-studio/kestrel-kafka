@@ -21,8 +21,8 @@ final class TopicIncarnationReports {
     static Optional<TopicIdFetchReport> domain(RemoteProto.ActorCompletionReport report){
         var receipts=new ArrayList<TopicIdFetchReport.Receipt>();
         for(var a:report.getActorsList())for(var r:a.getWireFetchesList()){
-            if(!r.hasErrorCode() || r.hasHighWatermark()!=r.hasRecordBytes() || !r.hasHighWatermark() && !r.getMatchedToken().isEmpty())throw new IllegalArgumentException("missing or foreign Fetch field");
-            var extent=r.hasHighWatermark()?Optional.of(new TopicIdFetchReport.Extent(r.getHighWatermark(),r.getRecordBytes(),r.getMatchedToken())):Optional.<TopicIdFetchReport.Extent>empty();
+            if(!r.hasErrorCode() || r.hasHighWatermark()!=r.hasRecordBytes() || !r.hasHighWatermark() && r.getRecordValuesCount()!=0)throw new IllegalArgumentException("missing or foreign Fetch field");
+            var extent=r.hasHighWatermark()?Optional.of(new TopicIdFetchReport.Extent(r.getHighWatermark(),r.getRecordBytes(),r.getRecordValuesList())):Optional.<TopicIdFetchReport.Extent>empty();
             receipts.add(new TopicIdFetchReport.Receipt(a.getActor(),ActionRefs.idOf(r.getAction()),r.getPartition(),HexFormat.of().formatHex(r.getTopicId().toByteArray()),r.getErrorCode(),extent));
         }
         return receipts.isEmpty()?Optional.empty():Optional.of(new TopicIdFetchReport(receipts));

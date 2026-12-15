@@ -183,6 +183,17 @@ func shapeOf(experiment reference, run *remotev1.Run, events []*remotev1.RunEven
 			}
 			answers = append(answers, fmt.Sprintf("apiversions %s [%s]", refText(receipt.GetAction()), strings.Join(ranges, ", ")))
 		}
+		// the Fetch addressed by topic id and the native offset lookup (S24c), by what is the same on every run: the identity is the cluster's, the extent is the experiment's
+		for _, receipt := range actor.GetWireFetches() {
+			extent := ""
+			if receipt.HighWatermark != nil {
+				extent = fmt.Sprintf(" hwm=%d records=%t values=[%s]", receipt.GetHighWatermark(), receipt.GetRecordBytes() > 0, strings.Join(receipt.GetRecordValues(), ", "))
+			}
+			answers = append(answers, fmt.Sprintf("topicfetch %s p%d error=%d%s", refText(receipt.GetAction()), receipt.GetPartition(), receipt.GetErrorCode(), extent))
+		}
+		for _, receipt := range actor.GetNativeListOffsets() {
+			answers = append(answers, fmt.Sprintf("listed %s p%d=%d", refText(receipt.GetAction()), receipt.GetPartition(), receipt.GetOffset()))
+		}
 		for _, receipt := range actor.GetTopicAdminObservations() {
 			var verdicts []string
 			for _, v := range receipt.GetVerdicts() {
@@ -561,6 +572,13 @@ func TestEquivalence_TheGoRemoteBindingIsJudgedLikeTheJavaLocalBinding(t *testin
 		}
 		cases = append(cases, bound{experiment.file, experiment.ref, binding, "consumer-client", "", 0, false, false})
 	}
+	for _, experiment := range topicIncarnationEquivalents {
+		binding := rb.NewConsumerClient(experiment.defect).Binding()
+		if experiment.unreported {
+			binding = rb.Unreported(binding)
+		}
+		cases = append(cases, bound{experiment.file, experiment.ref, binding, "consumer-client", "", 0, false, false})
+	}
 	for _, experiment := range producedAtEquivalents {
 		binding := rb.NewConsumerClient(experiment.defect).Binding()
 		if experiment.unreported {
@@ -602,7 +620,7 @@ func TestEquivalence_TheGoRemoteBindingIsJudgedLikeTheJavaLocalBinding(t *testin
 		if experiment.observedOnly {
 			observedOnly(t, d)
 		}
-		run := s.createBound(t, fmt.Sprintf("equivalence-%d", i), d, binding.Declaration(experiment.declaration, "1.0.0"))
+		run := s.createBound(t, fmt.Sprintf("equivalence-%d", i), d, binding.Declaration(experiment.declaration, "1.0.0", interventionsOf(experiment.ref)...))
 		ended := s.serve(s.scenarios, run, binding, bs.NewJournal())
 		result, events := s.finish(t, run.ID)
 		if err := <-ended; err != nil {
@@ -659,4 +677,21 @@ func expectFailure(t *testing.T, d *remotev1.ScenarioDefinition, send string) {
 		}
 	}
 	t.Fatalf("the definition has no client operation expectation for %s", send)
+}
+
+// topicIncarnationEquivalents is the topic incarnation client (S24c): the honest application passes, and the ones that misreport, never send the Fetch or report nothing do not.
+var topicIncarnationEquivalents = []consumerEquivalent{
+	{"topic-incarnation", topicIncarnation, rb.ConsumerHonest, false},
+	{"topic-incarnation-unreported", topicIncarnation, rb.ConsumerHonest, true},
+	{"topic-incarnation-accepts-every-read", topicIncarnation, rb.AcceptsEveryRead, false},
+	{"topic-incarnation-fetches-nothing", topicIncarnation, rb.FetchesNothing, false},
+	{"topic-incarnation-reports-the-current-topic-id", topicIncarnation, rb.ReportsTheCurrentTopicID, false},
+}
+
+// interventionsOf is the explicit choice of a product action at each checkpoint a plan declares as an intervention: only the incarnation recipe declares any.
+func interventionsOf(ref reference) []*remotev1.InterventionBinding {
+	if ref == topicIncarnation {
+		return pointerChoices()
+	}
+	return nil
 }

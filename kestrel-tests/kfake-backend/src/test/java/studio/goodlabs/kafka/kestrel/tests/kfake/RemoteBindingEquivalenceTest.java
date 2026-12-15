@@ -184,11 +184,25 @@ class RemoteBindingEquivalenceTest {
             refusedCommit("group-transaction-refused-commit-wrong-consumed", ConsumerClientBinding.Defect.REPORTS_A_WRONG_CONSUMED_VALUE, false),
             refusedCommit("group-transaction-refused-commit-empty-consumed", ConsumerClientBinding.Defect.REPORTS_AN_EMPTY_CONSUMED_VALUE, false),
             refusedCommit("group-transaction-refused-commit-omits-consumed", ConsumerClientBinding.Defect.OMITS_THE_CONSUMED_VALUE, false),
+            // The topic incarnation client (S24c): an exact Metadata, the Fetch addressed by the identity it reported, the native offset lookup and the identity pointer kept at each checkpoint.
+            new Case("topic-incarnation", ConsumerBindingWorkflowTest.TOPIC_INCARNATION, consumer(ConsumerClientBinding.Defect.NONE)),
+            new Case("topic-incarnation-unreported", ConsumerBindingWorkflowTest.TOPIC_INCARNATION, () -> new UnreportingBinding(new ConsumerClientBinding(ConsumerClientBinding.Defect.NONE))),
+            new Case("topic-incarnation-accepts-every-read", ConsumerBindingWorkflowTest.TOPIC_INCARNATION, consumer(ConsumerClientBinding.Defect.ACCEPTS_EVERY_READ)),
+            new Case("topic-incarnation-fetches-nothing", ConsumerBindingWorkflowTest.TOPIC_INCARNATION, consumer(ConsumerClientBinding.Defect.FETCHES_NOTHING)),
+            new Case("topic-incarnation-reports-the-current-topic-id", ConsumerBindingWorkflowTest.TOPIC_INCARNATION, consumer(ConsumerClientBinding.Defect.REPORTS_THE_CURRENT_TOPIC_ID)),
             // An observed-only statement still requires every receipt (owner review): the honest application passes, the one that removed its receipts is INVALID, on both surfaces.
             Case.observedOnly("group-member-lifecycle-observed-only", ConsumerBindingWorkflowTest.LIFECYCLE, consumer(ConsumerClientBinding.Defect.NONE)),
             Case.observedOnly("group-member-lifecycle-observed-only-unreported", ConsumerBindingWorkflowTest.LIFECYCLE, () -> new UnreportingBinding(new ConsumerClientBinding(ConsumerClientBinding.Defect.NONE))),
             Case.observedOnly("direct-consumer-retention-observed-only", ConsumerBindingWorkflowTest.RETENTION, consumer(ConsumerClientBinding.Defect.NONE)),
             Case.observedOnly("direct-consumer-retention-observed-only-unreported", ConsumerBindingWorkflowTest.RETENTION, () -> new UnreportingBinding(new ConsumerClientBinding(ConsumerClientBinding.Defect.NONE))));
+
+    /** The explicit choice of a product action at each checkpoint the plan declares as an intervention: only the incarnation recipe declares any, and the application's own pointer is its action. */
+    private static studio.goodlabs.kafka.kestrel.domain.scenario.ActorBinding.Intervention[] interventionsOf(Case c) {
+        if (!c.reference().equals(ConsumerBindingWorkflowTest.TOPIC_INCARNATION)) return new studio.goodlabs.kafka.kestrel.domain.scenario.ActorBinding.Intervention[0];
+        return new studio.goodlabs.kafka.kestrel.domain.scenario.ActorBinding.Intervention[] {
+                new studio.goodlabs.kafka.kestrel.domain.scenario.ActorBinding.Intervention("old-pointer", studio.goodlabs.kafka.kestrel.domain.scenario.ActorBinding.Mode.EXTERNAL, ConsumerClientBinding.PERSIST_TOPIC_IDENTITY),
+                new studio.goodlabs.kafka.kestrel.domain.scenario.ActorBinding.Intervention("new-pointer", studio.goodlabs.kafka.kestrel.domain.scenario.ActorBinding.Mode.EXTERNAL, ConsumerClientBinding.PERSIST_TOPIC_IDENTITY)};
+    }
 
     private static java.util.function.Supplier<studio.goodlabs.kafka.kestrel.api.OperationBinding> consumer(ConsumerClientBinding.Defect defect) { return () -> new ConsumerClientBinding(defect); }
 
@@ -250,6 +264,15 @@ class RemoteBindingEquivalenceTest {
             if (report instanceof studio.goodlabs.kafka.kestrel.domain.assertion.ApiVersionReport versions)
                 for (var probe : versions.probes())
                     answers.add("apiversions " + probe.action().value() + " " + probe.ranges().stream().map(r -> r.api() + ":" + r.minimum() + "-" + r.maximum()).toList());
+        }
+        // The Fetch addressed by topic id and the native offset lookup (S24c), by what is the same on every run: the identity is the cluster's, the extent is the experiment's.
+        for (var report : reports) {
+            if (report instanceof studio.goodlabs.kafka.kestrel.domain.assertion.TopicIdFetchReport fetches)
+                for (var receipt : fetches.receipts())
+                    answers.add("topicfetch " + receipt.action().value() + " p" + receipt.partition() + " error=" + receipt.error() + receipt.extent().map(e -> " hwm=" + e.highWatermark() + " records=" + (e.recordBytes() > 0) + " values=" + e.values()).orElse(""));
+            if (report instanceof studio.goodlabs.kafka.kestrel.domain.assertion.NativeConsumerReport lookups)
+                for (var receipt : lookups.receipts())
+                    if (receipt instanceof studio.goodlabs.kafka.kestrel.domain.assertion.NativeConsumerReport.ListOffset listed) answers.add("listed " + listed.action().value() + " p" + listed.partition() + "=" + listed.offset());
         }
         // The legs of a paired protocol probe, by the fields that are the same on every run (a producer id, a digest, a topic id and an endpoint are the cluster's, not the experiment's).
         for (var report : reports) {
@@ -379,7 +402,7 @@ class RemoteBindingEquivalenceTest {
                 var definition = c.observedOnly() ? DerivedDefinitions.observedOnly(entry.definition()) : refusedCommit ? DerivedDefinitions.refusedOffsetCommit(entry.definition(), ConsumerBindingWorkflowTest.REFUSED_OFFSET_COMMIT)
                         : c.produceVersion() == 0 ? entry.definition() : DerivedDefinitions.exactProduceAt(entry.definition(), c.produceVersion());
                 var request = (c.expectedToFail().isEmpty() && c.produceVersion() == 0 && !c.observedOnly() && !refusedCommit ? ExecutionRequest.of(entry)
-                        : ExecutionRequest.of(c.expectedToFail().isEmpty() ? definition : expecting(definition, c.expectedToFail()))).on(target).policy(JUDGED).operations(c.binding().get());
+                        : ExecutionRequest.of(c.expectedToFail().isEmpty() ? definition : expecting(definition, c.expectedToFail()))).on(target).policy(JUDGED).operations(c.binding().get(), interventionsOf(c));
                 try (var run = kestrel.scenarios().start(request)) {
                     var result = run.await(BOUND);
                     var shape = shapeOf(c, run, result);

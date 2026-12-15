@@ -61,6 +61,7 @@ import studio.goodlabs.kafka.kestrel.domain.assertion.NativeConsumerReport;
 import studio.goodlabs.kafka.kestrel.domain.assertion.ProducerOutcomeReport;
 import studio.goodlabs.kafka.kestrel.domain.assertion.ProtocolExchangeReport;
 import studio.goodlabs.kafka.kestrel.domain.assertion.ProtocolProbeReport;
+import studio.goodlabs.kafka.kestrel.domain.assertion.TopicIdFetchReport;
 import studio.goodlabs.kafka.kestrel.domain.assertion.TransactionResolutionReport;
 import studio.goodlabs.kafka.kestrel.domain.assertion.WorkloadObservations;
 import studio.goodlabs.kafka.kestrel.domain.cluster.BootstrapEndpoints;
@@ -83,11 +84,24 @@ final class ConsumerClientBinding implements OperationBinding {
         /** The transactional group client reports its resolution committed and never ends the transaction. */
         RESOLVES_NOTHING,
         /** The recovering session reports it consumed another value than it consumed, an empty value, or none at all. */
-        REPORTS_A_WRONG_CONSUMED_VALUE, REPORTS_AN_EMPTY_CONSUMED_VALUE, OMITS_THE_CONSUMED_VALUE }
+        REPORTS_A_WRONG_CONSUMED_VALUE, REPORTS_AN_EMPTY_CONSUMED_VALUE, OMITS_THE_CONSUMED_VALUE,
+        /** The Fetch addressed by topic id reports the identity of the newest incarnation it learned of, not the one it addressed. */
+        REPORTS_THE_CURRENT_TOPIC_ID,
+        /** The Fetch addressed by topic id is never sent: it reports an answer that looks plausible (no error, nothing read). */
+        FETCHES_NOTHING }
 
     private final Defect defect;
 
+    /** The product action the application performs at a checkpoint of an incarnation recipe: it asks the cluster which topic it now names and keeps that identity as its pointer. */
+    static final String PERSIST_TOPIC_IDENTITY = "persist-topic-identity-pointer";
+
+    /** The identity pointers the application kept, one per intervention it performed, in order: {@code checkpoint=<topic id>}. A claim of the application; a test reads it beside the cluster's own topology. */
+    private final List<String> pointers = new java.util.concurrent.CopyOnWriteArrayList<>();
+
     ConsumerClientBinding(Defect defect) { this.defect = defect; }
+
+    /** What the application persisted at each intervention, as {@code checkpoint=<topic id>} in the order it acted. */
+    List<String> persistedPointers() { return List.copyOf(pointers); }
 
     @Override public ClientProfile clientProfile() { return ClientProfile.declared("consumer-client/1", Set.of()); }
 
@@ -100,7 +114,9 @@ final class ConsumerClientBinding implements OperationBinding {
                 ActorWorkload.AwaitAssignment.class, ActorWorkload.BindPartition.class, ActorWorkload.CheckRevocations.class,
                 ActorWorkload.ProbeApiVersions.class, ActorWorkload.WireThrottleProbe.class, ActorWorkload.ProtocolProbePair.class,
                 // the transactional group client (S24b): a session that consumes a record of its input and commits the output and the consumed position in one transaction
-                ActorWorkload.SeedRecord.class, ActorWorkload.BeginTransaction.class, ActorWorkload.ProcessOne.class, ActorWorkload.ResolveTransaction.class, ActorWorkload.RecoverTransaction.class);
+                ActorWorkload.SeedRecord.class, ActorWorkload.BeginTransaction.class, ActorWorkload.ProcessOne.class, ActorWorkload.ResolveTransaction.class, ActorWorkload.RecoverTransaction.class,
+                // the topic incarnation client (S24c): the exact Metadata that names the topic's identity, the Fetch addressed by that identity, the native offset lookup and the identity pointer it keeps
+                ActorWorkload.WireMetadata.class, ActorWorkload.NativeListOffset.class).intervening(PERSIST_TOPIC_IDENTITY);
     }
 
     /**
@@ -160,9 +176,13 @@ final class ConsumerClientBinding implements OperationBinding {
         }
         for (var operation : request.plan().operations())
             if (operation instanceof ActorWorkload.ProtocolProbePair pair && probeCellProblem(pair).isPresent()) return probeCellProblem(pair);
-        for (var operation : request.plan().operations())
-            if (operation instanceof ActorWorkload.WirePartitionRead read && (read.version() == 13 || read.version() == 16))
-                return java.util.Optional.of("the consumer client sends name-addressed partition reads only: a Fetch addressed by topic id (v" + read.version() + ") is not performed by this application");
+        for (var operation : request.plan().operations()) {
+            // the Fetch addressed by the identity an exact Metadata reported (v13) is performed; the one that leaves the application to find the identity itself (v16) is not an operation of it
+            if (operation instanceof ActorWorkload.WirePartitionRead read && read.version() == 16)
+                return java.util.Optional.of("the consumer client performs the Fetch addressed by the topic id of an exact Metadata (v13) and no other addressing by topic id: the Fetch v16, where the application finds the identity itself, is not performed by this application");
+            if (operation instanceof ActorWorkload.WireMetadata metadata && (metadata.allowAutoCreation() || metadata.retryFreshTransport()))
+                return java.util.Optional.of("the consumer client asks the exact Metadata of an existing topic: a request that creates the topic or retries it on a fresh transport is not performed by this application");
+        }
         return OperationBinding.super.unsupported(request, target);
     }
 
@@ -221,6 +241,10 @@ final class ConsumerClientBinding implements OperationBinding {
         private final List<ApiVersionReport.Probe> versions = new ArrayList<>();
         private final List<ProtocolProbeReport.Receipt> probePairs = new ArrayList<>();
         private final Map<String, GroupTransactionClient> groupTransactions = new HashMap<>();
+        /** The identity each exact Metadata reported for its topic, by the action that asked: a Fetch addressed by topic id names the Metadata it takes the identity from. */
+        private final Map<ActionId, org.apache.kafka.common.Uuid> metadataIds = new HashMap<>();
+        private org.apache.kafka.common.Uuid newestId;
+        private final List<TopicIdFetchReport.Receipt> topicIdFetches = new ArrayList<>();
         private final List<TransactionResolutionReport.Resolution> resolutions = new ArrayList<>();
         private final List<TransactionResolutionReport.Recovery> recoveries = new ArrayList<>();
         /** Whether each resolution the client made committed, by the action that made it: a recovery acts on what its original did. */
@@ -246,6 +270,9 @@ final class ConsumerClientBinding implements OperationBinding {
             else if (inputs instanceof ActorWorkload.ProbeApiVersions probe) probeApiVersions(id, probe);
             else if (inputs instanceof ActorWorkload.WireThrottleProbe probe) throttleProbe(id, probe);
             else if (inputs instanceof ActorWorkload.ProtocolProbePair pair) protocolProbe(id, pair);
+            else if (inputs instanceof ActorWorkload.WireMetadata ask) wireMetadata(id, ask);
+            else if (inputs instanceof ActorWorkload.NativeListOffset ask) nativeListOffset(id, ask);
+            else if (inputs instanceof ActorWorkload.WirePartitionRead read && read.version() == 13) topicIdFetch(id, read);
             else if (inputs instanceof ActorWorkload.WirePartitionRead read) partitionRead(id, read);
             else if (inputs instanceof ActorWorkload.CreateTopics create) createTopics(id, create);
             else if (inputs instanceof ActorWorkload.TopicAdmin admin) topicAdmin(id, admin);
@@ -640,6 +667,86 @@ final class ConsumerClientBinding implements OperationBinding {
             exchanges.add(new ProtocolExchangeReport.Admin(request.actor(), id, verdicts, ProtocolExchangeReport.Route.NATIVE, java.util.OptionalInt.empty()));
         }
 
+        private static String hex(org.apache.kafka.common.Uuid id) { return "%016x%016x".formatted(id.getMostSignificantBits(), id.getLeastSignificantBits()); }
+
+        /**
+         * One exact Metadata request for the topic at the version it was handed, on the actor's own connection: the error the broker answered for the topic, each partition's error, leader and
+         * replicas, the brokers and the identity of the topic, as received. The identity is kept to address a later Fetch that names this Metadata.
+         */
+        private void wireMetadata(ActionId id, ActorWorkload.WireMetadata request) throws IOException {
+            var response = wires.get(request.actor()).call(MetadataResponse.class, ApiKeys.METADATA, (short) request.version(),
+                    new MetadataRequest.Builder(List.of(request.topic()), false, (short) request.version(), (short) request.version()), request.timeoutMillis());
+            var topic = response.data().topics().stream().filter(t -> request.topic().equals(t.name())).findFirst()
+                    .orElseThrow(() -> new IOException("the Metadata response does not name " + request.topic()));
+            var partitions = topic.partitions().stream().map(p -> new ProtocolExchangeReport.Partition(p.partitionIndex(), p.errorCode(), p.leaderId(), p.replicaNodes(), p.offlineReplicas())).toList();
+            var brokers = response.data().brokers().stream().map(b -> b.nodeId()).sorted().toList();
+            boolean named = topic.errorCode() == 0 && request.version() >= 10;
+            if (named) {
+                metadataIds.put(id, topic.topicId());
+                newestId = topic.topicId();
+            }
+            exchanges.add(new ProtocolExchangeReport.Metadata(request.actor(), id, request.topic(), topic.errorCode(), partitions, brokers, named ? hex(topic.topicId()) : "", java.util.OptionalInt.empty()));
+        }
+
+        /**
+         * One Fetch addressed by the identity the named Metadata reported, from the offset it was handed, with no wait: the identity it addressed, the error the broker answered for the
+         * partition, the high watermark it reported, the size of the records it carried and the value of each of them, exactly as received.
+         */
+        private void topicIdFetch(ActionId id, ActorWorkload.WirePartitionRead request) throws IOException {
+            var addressed = metadataIds.get(request.metadata().orElseThrow().id());
+            if (addressed == null) throw new IOException("the Metadata the Fetch names reported no identity for the topic: nothing to address");
+            var reported = defect == Defect.REPORTS_THE_CURRENT_TOPIC_ID && newestId != null ? newestId : addressed;
+            if (defect == Defect.FETCHES_NOTHING) {
+                topicIdFetches.add(new TopicIdFetchReport.Receipt(request.actor(), id, request.partition(), hex(reported), 0, 0L, 0, List.of()));
+                return;
+            }
+            var part = new org.apache.kafka.common.requests.FetchRequest.PartitionData(addressed, request.fetchOffset(), -1L, 1024 * 1024,
+                    request.currentEpoch() < 0 ? java.util.Optional.empty() : java.util.Optional.of(request.currentEpoch()));
+            var builder = org.apache.kafka.common.requests.FetchRequest.Builder.forConsumer((short) 13, 0, 0, Map.of(new TopicPartition(plan.topicOf(request.topic()), request.partition()), part));
+            var response = wires.get(request.actor()).call(org.apache.kafka.common.requests.FetchResponse.class, ApiKeys.FETCH, (short) 13, builder, request.timeoutMillis());
+            var answered = response.data().responses().stream().filter(t -> addressed.equals(t.topicId())).flatMap(t -> t.partitions().stream()).filter(p -> p.partitionIndex() == request.partition()).toList();
+            if (answered.size() != 1) throw new IOException("the Fetch response does not name partition " + request.partition() + " of the topic id exactly once");
+            var partition = answered.get(0);
+            int bytes = 0;
+            var values = new ArrayList<String>();
+            if (partition.records() instanceof org.apache.kafka.common.record.Records records) {
+                bytes = records.sizeInBytes();
+                for (var batch : records.batches())
+                    for (var record : batch) {
+                        if (record.value() == null) continue;
+                        var value = StandardCharsets.UTF_8.decode(record.value().duplicate()).toString();
+                        if (value.length() > TopicIdFetchReport.Extent.MAX_VALUE_LENGTH || values.size() >= TopicIdFetchReport.Extent.MAX_VALUES)
+                            throw new IOException("the records the Fetch answered cannot be reported value by value: a value longer than " + TopicIdFetchReport.Extent.MAX_VALUE_LENGTH + " characters or more than " + TopicIdFetchReport.Extent.MAX_VALUES + " records");
+                        values.add(value);
+                    }
+            }
+            int error = defect == Defect.ACCEPTS_EVERY_READ ? 0 : partition.errorCode();
+            topicIdFetches.add(new TopicIdFetchReport.Receipt(request.actor(), id, request.partition(), hex(reported), error, partition.highWatermark(), bytes, values));
+        }
+
+        /** The first or the last offset of a partition as the direct consumer's own client reports it, bounded by the request's deadline. */
+        private void nativeListOffset(ActionId id, ActorWorkload.NativeListOffset request) {
+            var entity = new TopicPartition(plan.topic(), request.partition());
+            var consumer = consumers.get(request.actor());
+            var bound = Duration.ofMillis(request.timeoutMillis());
+            var offsets = request.timestamp() == -2 ? consumer.beginningOffsets(List.of(entity), bound) : consumer.endOffsets(List.of(entity), bound);
+            long offset = java.util.Objects.requireNonNull(offsets.get(entity), "the client reported no offset") + (defect == Defect.REPORTS_SHIFTED_OFFSETS ? 1 : 0);
+            polls.add(new NativeConsumerReport.ListOffset(request.actor(), id, request.partition(), offset));
+        }
+
+        /**
+         * The product action at a checkpoint of an incarnation recipe: the application asks the cluster, with its own administration client, which identity the topic names now, and keeps
+         * that as its pointer. It is the application's claim of its own state; the cluster's topology is what the recipe's witnesses read beside it.
+         */
+        @Override public InterventionReceipt intervene(InterventionContext context) throws Exception {
+            if (!PERSIST_TOPIC_IDENTITY.equals(context.choice().actionId())) throw new UnsupportedOperationException("the consumer client performs no intervention " + context.choice().actionId());
+            try (var admin = Admin.create(common("pointer"))) {
+                var described = admin.describeTopics(List.of(plan.topic())).allTopicNames().get(context.bound().toMillis(), TimeUnit.MILLISECONDS).get(plan.topic());
+                pointers.add(context.checkpoint() + "=" + hex(described.topicId()));
+            }
+            return new InterventionReceipt(context.choice());
+        }
+
         /**
          * One name-addressed partition read at the version and leader epoch it was handed: a Fetch from offset zero, or a ListOffsets for the latest offset. The error the broker
          * answered for the partition is the whole observation. An epoch the request's version has no field for is never silently dropped.
@@ -891,6 +998,7 @@ final class ConsumerClientBinding implements OperationBinding {
             if (!exchanges.isEmpty()) reports.add(new ProtocolExchangeReport(exchanges));
             if (!versions.isEmpty()) reports.add(new ApiVersionReport(versions));
             if (!probePairs.isEmpty()) reports.add(new ProtocolProbeReport(probePairs));
+            if (!topicIdFetches.isEmpty()) reports.add(new TopicIdFetchReport(topicIdFetches));
             if (!resolutions.isEmpty() || !recoveries.isEmpty()) reports.add(new TransactionResolutionReport(resolutions, recoveries));
             return reports;
         }

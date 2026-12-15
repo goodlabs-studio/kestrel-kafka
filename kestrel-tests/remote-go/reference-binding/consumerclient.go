@@ -62,6 +62,10 @@ const (
 	ReportsAWrongConsumedValue
 	ReportsAnEmptyConsumedValue
 	OmitsTheConsumedValue
+	// ReportsTheCurrentTopicID makes the Fetch addressed by topic id report the identity of the newest incarnation it learned of, not the one it addressed.
+	ReportsTheCurrentTopicID
+	// FetchesNothing never sends the Fetch addressed by topic id and reports an answer that looks plausible (no error, nothing read).
+	FetchesNothing
 )
 
 // ConsumerClient is a team's consumer application: the order publisher (a publisher on franz-go), a directly assigned consumer that resets by a policy, a
@@ -82,11 +86,17 @@ type ConsumerClient struct {
 	// groupTxns are the transactional group clients, and resolved says whether each resolution (by the action that made it) committed: a recovery acts on what its original did.
 	groupTxns map[string]*groupTxn
 	resolved  map[string]bool
+	// topicIDs is the identity each exact Metadata reported for its topic, by the action that asked: a Fetch addressed by topic id names the Metadata it takes the identity from.
+	topicIDs  map[string][16]byte
+	newestID  [16]byte
+	hasNewest bool
+	// pointers is the identity pointer the application kept at each intervention (see Pointers).
+	pointers []string
 }
 
 // NewConsumerClient is the application; the defect is its negative control.
 func NewConsumerClient(defect ConsumerDefect) *ConsumerClient {
-	return &ConsumerClient{publisher: NewOrderPublisher(true), defect: defect, consumers: map[string]*kgo.Client{}, received: map[string][]string{}, wires: map[string]*groupWire{}, admins: map[string]*kgo.Client{}, txns: map[string]*txnWriter{}, members: map[string]*groupMember{}, groupTxns: map[string]*groupTxn{}, resolved: map[string]bool{}}
+	return &ConsumerClient{publisher: NewOrderPublisher(true), defect: defect, consumers: map[string]*kgo.Client{}, received: map[string][]string{}, wires: map[string]*groupWire{}, admins: map[string]*kgo.Client{}, txns: map[string]*txnWriter{}, members: map[string]*groupMember{}, groupTxns: map[string]*groupTxn{}, resolved: map[string]bool{}, topicIDs: map[string][16]byte{}}
 }
 
 // Binding registers the publisher's operations and the consumer's.
@@ -118,6 +128,10 @@ func (c *ConsumerClient) Binding() *bs.Binding {
 	binding.Operations["process_one"] = c.processOne
 	binding.Operations["resolve_transaction"] = c.resolveTransaction
 	binding.Operations["recover_transaction"] = c.recoverTransaction
+	// the topic incarnation client (S24c): the exact Metadata of a wire actor, the Fetch addressed by the identity it reported, the native offset lookup, and the identity pointer it keeps
+	binding.Operations["wire_metadata"] = c.wireMetadata
+	binding.Operations["native_list_offset"] = c.nativeListOffset
+	binding.Interventions[PersistTopicIdentity] = c.persistTopicIdentity
 	return binding
 }
 
@@ -552,7 +566,7 @@ func (c *ConsumerClient) wireProduce(_ context.Context, call *bs.Call) (*remotev
 
 // wirePartitionRead sends one name-addressed partition read at the version and leader epoch it was handed: a Fetch from offset zero, or a ListOffsets for the latest
 // offset. The error the broker answered for the partition is the whole observation; an epoch the version has no field for is refused, never sent without it.
-func (c *ConsumerClient) wirePartitionRead(_ context.Context, call *bs.Call) (*remotev1.ActorCompletionReport, error) {
+func (c *ConsumerClient) wirePartitionRead(ctx context.Context, call *bs.Call) (*remotev1.ActorCompletionReport, error) {
 	action := call.Action.GetWirePartitionRead()
 	w, err := c.wireOfActor(action.GetActor())
 	if err != nil {
@@ -562,8 +576,11 @@ func (c *ConsumerClient) wirePartitionRead(_ context.Context, call *bs.Call) (*r
 	if action.GetTopic() != "" {
 		topic = action.GetTopic()
 	}
+	if action.GetVersion() == 13 {
+		return c.topicIDFetch(ctx, call)
+	}
 	if action.GetVersion() >= 13 {
-		return nil, fmt.Errorf("the consumer application sends name-addressed partition reads only: a Fetch addressed by topic id (v%d) is not performed", action.GetVersion())
+		return nil, fmt.Errorf("%w: the consumer application performs the Fetch addressed by the topic id of an exact Metadata (v13) and no other addressing by topic id: the Fetch v%d, where the application finds the identity itself, is not performed", bs.ErrUnsupported, action.GetVersion())
 	}
 	epoch := int32(-1)
 	if action.CurrentEpoch != nil {
