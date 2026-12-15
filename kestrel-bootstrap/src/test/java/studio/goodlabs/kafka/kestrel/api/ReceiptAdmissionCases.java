@@ -88,12 +88,27 @@ final class ReceiptAdmissionCases {
     }
     static void epoch(){
         var plan=actions(new CaptureLeaderEpoch("wire",0,Optional.empty(),0,BOUND),new CaptureLeaderEpoch("wire",0,Optional.of(ActionRef.generated(1)),1,BOUND),new EpochEndOffset("wire",0,ActionRef.generated(2),ActionRef.generated(1),BOUND));
-        var a=new LeaderEpochReport.Capture("wire",ActionId.generated(1),0,0,5,"1".repeat(32));var b=new LeaderEpochReport.Capture("wire",ActionId.generated(2),0,1,6,"1".repeat(32));
+        var a=new LeaderEpochReport.Capture("wire",ActionId.generated(1),"t",0,0,5,"1".repeat(32));var b=new LeaderEpochReport.Capture("wire",ActionId.generated(2),"t",0,1,6,"1".repeat(32));
         var result=new LeaderEpochReport.Result(0,5,3);var query=new LeaderEpochReport.Query("wire",ActionId.generated(3),6,5,result,result);
-        pass(()->ActorReceiptFamilies.leaderEpoch(plan,List.of(a,b),List.of(query)));
-        reject(()->ActorReceiptFamilies.leaderEpoch(plan,List.of(a,b),List.of()));
-        reject(()->ActorReceiptFamilies.leaderEpoch(plan,List.of(b,a),List.of(query)));
-        reject(()->ActorReceiptFamilies.leaderEpoch(plan,List.of(a,new LeaderEpochReport.Capture("wire",ActionId.generated(2),0,1,7,"1".repeat(32))),List.of(query)));
+        pass(()->ActorReceiptFamilies.leaderEpoch("t",plan,List.of(a,b),List.of(query)));
+        reject(()->ActorReceiptFamilies.leaderEpoch("t",plan,List.of(a,b),List.of()));
+        reject(()->ActorReceiptFamilies.leaderEpoch("t",plan,List.of(b,a),List.of(query)));
+        reject(()->ActorReceiptFamilies.leaderEpoch("t",plan,List.of(a,new LeaderEpochReport.Capture("wire",ActionId.generated(2),"t",0,1,7,"1".repeat(32))),List.of(query)));
+    }
+    /** A capture that names a topic is reported with that topic, and an epoch lookup is of the topic its two captures name (#525, S24f). */
+    static void namedTopicEpochs(){
+        var audit=studio.goodlabs.kafka.kestrel.domain.identity.TopicRef.named("audit");
+        var plan=actions(new CaptureLeaderEpoch("wire",0,Optional.empty(),0,BOUND,audit),new CaptureLeaderEpoch("wire",0,Optional.empty(),0,BOUND),new EpochEndOffset("wire",0,ActionRef.generated(1),ActionRef.generated(1),BOUND));
+        var named=new LeaderEpochReport.Capture("wire",ActionId.generated(1),"audit",0,0,5,"1".repeat(32));var primary=new LeaderEpochReport.Capture("wire",ActionId.generated(2),"t",0,0,5,"2".repeat(32));
+        var result=new LeaderEpochReport.Result(0,5,3);var query=new LeaderEpochReport.Query("wire",ActionId.generated(3),5,5,result,result);
+        pass(()->ActorReceiptFamilies.leaderEpoch("t",plan,List.of(named,primary),List.of(query)));
+        // the primary topic's capture for a request that named the second, an unrelated topic and the second's capture for a request that named none
+        reject(()->ActorReceiptFamilies.leaderEpoch("t",plan,List.of(new LeaderEpochReport.Capture("wire",ActionId.generated(1),"t",0,0,5,"1".repeat(32)),primary),List.of(query)));
+        reject(()->ActorReceiptFamilies.leaderEpoch("t",plan,List.of(new LeaderEpochReport.Capture("wire",ActionId.generated(1),"other",0,0,5,"1".repeat(32)),primary),List.of(query)));
+        reject(()->ActorReceiptFamilies.leaderEpoch("t",plan,List.of(named,new LeaderEpochReport.Capture("wire",ActionId.generated(2),"audit",0,0,5,"2".repeat(32))),List.of(query)));
+        // a lookup whose two captures name different topics has no topic of its own
+        var mixed=actions(new CaptureLeaderEpoch("wire",0,Optional.empty(),0,BOUND,audit),new CaptureLeaderEpoch("wire",0,Optional.empty(),0,BOUND),new EpochEndOffset("wire",0,ActionRef.generated(1),ActionRef.generated(2),BOUND));
+        reject(()->ActorReceiptFamilies.leaderEpoch("t",mixed,List.of(named,new LeaderEpochReport.Capture("wire",ActionId.generated(2),"t",0,0,5,"1".repeat(32))),List.of(query)));
     }
     static void outstanding(){
         var plan=actions(new MemberRequest("member",MemberOperation.HEARTBEAT,"member","member",false,BOUND),new StartRawProduce("writer",0,"v",100,BOUND),new AwaitRawProduce("writer",ActionRef.generated(2),BOUND));

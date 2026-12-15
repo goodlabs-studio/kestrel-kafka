@@ -6,6 +6,7 @@
 package conformance
 
 import (
+	"strings"
 	"testing"
 
 	"google.golang.org/protobuf/proto"
@@ -394,4 +395,61 @@ func TestC308_aNativeOffsetLookupThatNamesATopicIsHandedItAndItsReceiptMustNameT
 	hasOutcome(t, run("c308-other-topic", "other", "t"), invalid)
 	hasOutcome(t, run("c308-no-topic", "", "t"), invalid)
 	hasOutcome(t, run("c308-named-for-primary", "audit", "audit"), invalid)
+}
+
+// S24f: a leader epoch capture may name a topic of the cluster (ActorCaptureLeaderEpoch.topic, feature scenario.topic-addressing.v1; empty is the primary topic), the binding is handed it in the
+// request, and its receipt names the topic it asked (ActorLeaderEpochCapture.topic). The epoch lookup that names a capture is of that capture's topic and carries no field of its own. A capture
+// that names another topic than the request addressed, the primary topic's capture for a request that named the second, and a capture that names none are INVALID, never a pass.
+func TestC309_aLeaderEpochCaptureThatNamesATopicIsHandedItAndItsReceiptMustNameThatTopicOrTheRunIsInvalid(t *testing.T) {
+	f := newFixture(t)
+	d := scenarioDefinition("c309")
+	d.Cluster.Topics = append(d.Cluster.Topics, &remotev1.TopicSpec{Name: "audit", Partitions: 1})
+	d.Workload = actorPlan(&remotev1.ActorWorkload{Topic: "t",
+		Actors: []*remotev1.WorkloadActor{{Id: "probe", Role: remotev1.WorkloadActorRole_WORKLOAD_ACTOR_ROLE_WIRE}},
+		Actions: []*remotev1.ActorAction{
+			{Kind: &remotev1.ActorAction_Open{Open: &remotev1.ActorRef{Actor: "probe"}}},
+			{Kind: &remotev1.ActorAction_CaptureLeaderEpoch{CaptureLeaderEpoch: &remotev1.ActorCaptureLeaderEpoch{Actor: "probe", Partition: 0, TimeoutMillis: 30000, Topic: "audit"}}},
+			{Kind: &remotev1.ActorAction_CaptureLeaderEpoch{CaptureLeaderEpoch: &remotev1.ActorCaptureLeaderEpoch{Actor: "probe", Partition: 0, TimeoutMillis: 30000}}},
+			{Kind: &remotev1.ActorAction_WireConnect{WireConnect: &remotev1.ActorWireConnect{Actor: "probe", Partition: 0, TimeoutMillis: 30000, RouteTopic: "audit"}}},
+			{Kind: &remotev1.ActorAction_EpochEndOffset{EpochEndOffset: &remotev1.ActorEpochEndOffset{Actor: "probe", Partition: 0, TimeoutMillis: 30000, Current: ord(2), Requested: ord(2)}}},
+			{Kind: &remotev1.ActorAction_Close{Close: &remotev1.ActorRef{Actor: "probe"}}},
+		}})
+	d.Assertions = []*remotev1.ScenarioAssertion{{Kind: &remotev1.ScenarioAssertion_ActionAnswer{ActionAnswer: &remotev1.ActionAnswerAssertion{Answers: []*remotev1.ActionAnswer{
+		{Action: ord(5), Answer: &remotev1.ActionAnswer_EpochEndOffset{EpochEndOffset: 0}}}}}}}
+	declaration := &remotev1.BindingDeclaration{Operations: []string{"open", "capture_leader_epoch", "wire_connect", "epoch_end_offset", "close"}, ImplementationName: "epoch-reader", ImplementationVersion: "1.0.0"}
+	// what the tool reports as the topic of each capture: for the capture that addressed audit and for the one that addressed the primary topic
+	run := func(key, auditTopic, primaryTopic string) *remotev1.Run {
+		id := f.createBound(t, key, d, declaration)
+		consumer := f.attachBound(t, id, 1, "process-1")
+		consumer.openAndServe(t, true)
+		consumer.serve(t, map[string]int{}, func(i *remotev1.BindingInvoke) *remotev1.ActorCompletionReport {
+			if c := i.GetRequest().GetCaptureLeaderEpoch(); c != nil {
+				reported, topicID := primaryTopic, strings.Repeat("2", 32)
+				if c.GetTopic() == "audit" {
+					reported, topicID = auditTopic, strings.Repeat("1", 32)
+				} else if c.GetTopic() != "" {
+					t.Errorf("a capture that names no second topic is handed none, got %q", c.GetTopic())
+				}
+				broker, epoch := int32(0), int32(5)
+				return &remotev1.ActorCompletionReport{Actors: []*remotev1.ActorObservation{{Actor: "probe", LeaderEpochs: []*remotev1.ActorLeaderEpochCapture{{
+					Action: i.GetAction(), Topic: reported, Partition: 0, Broker: &broker, Epoch: &epoch, TopicId: topicID}}}}}
+			}
+			if i.GetRequest().GetEpochEndOffset() != nil {
+				code, epoch, end := int32(0), int32(5), int64(0)
+				result := &remotev1.EpochEndOffsetResult{ErrorCode: &code, Epoch: &epoch, EndOffset: &end}
+				return &remotev1.ActorCompletionReport{Actors: []*remotev1.ActorObservation{{Actor: "probe", EpochEndOffsets: []*remotev1.ActorEpochEndOffsetObservation{{
+					Action: i.GetAction(), CurrentEpoch: &epoch, RequestedEpoch: &epoch, Selected: result, Direct: result}}}}}
+			}
+			return nil
+		})
+		return f.awaitTerminal(t, id)
+	}
+	if passed := run("c309-named", "audit", "t"); !isRunPass(passed) {
+		t.Fatalf("receipts that name the topic each capture addressed pass: %v", passed.GetOutcome())
+	}
+	invalid := remotev1.RunOutcomeKind_RUN_OUTCOME_KIND_INVALID
+	hasOutcome(t, run("c309-primary-for-named", "t", "t"), invalid)
+	hasOutcome(t, run("c309-other-topic", "other", "t"), invalid)
+	hasOutcome(t, run("c309-no-topic", "", "t"), invalid)
+	hasOutcome(t, run("c309-named-for-primary", "audit", "audit"), invalid)
 }

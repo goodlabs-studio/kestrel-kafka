@@ -60,6 +60,7 @@ CaptureLeaderEpoch.increment	COORDINATION	waits for the epoch to advance by this
 CaptureLeaderEpoch.partition	INPUT	
 CaptureLeaderEpoch.prior	COORDINATION	the earlier capture the delta is relative to
 CaptureLeaderEpoch.timeoutMillis	BOUND	
+CaptureLeaderEpoch.topic	INPUT	
 CheckConsumerErrors.actor	INPUT	
 CheckConsumerErrors.timeoutMillis	BOUND	
 CheckConsumerErrors.untilError	COORDINATION	the stop condition of the observation

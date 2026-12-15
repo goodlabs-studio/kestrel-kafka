@@ -120,7 +120,7 @@ public final class ActorReportContract {
         var groups=new HashMap<String,String>();for(var actor:plan.actors())groups.put(actor.id(),actor.group());
         ActorReceiptFamilies.groupBindings(actions,groups,lookups,values(reports,CoordinatorDiscoveryReport.class,CoordinatorDiscoveryReport::groupBindings));
         ActorReceiptFamilies.external(actions,values(reports,ExternalNativeReport.class,ExternalNativeReport::receipts),values(reports,ApiVersionReport.class,ApiVersionReport::probes));
-        ActorReceiptFamilies.leaderEpoch(actions,values(reports,LeaderEpochReport.class,LeaderEpochReport::captures),values(reports,LeaderEpochReport.class,LeaderEpochReport::queries));
+        ActorReceiptFamilies.leaderEpoch(plan.topic(),actions,values(reports,LeaderEpochReport.class,LeaderEpochReport::captures),values(reports,LeaderEpochReport.class,LeaderEpochReport::queries));
         ActorReceiptFamilies.outstanding(actions,values(reports,OutstandingRequestReport.class,OutstandingRequestReport::members),values(reports,OutstandingRequestReport.class,OutstandingRequestReport::raw),complete);
         ActorReceiptFamilies.transactionResolution(actions,values(reports,TransactionResolutionReport.class,TransactionResolutionReport::resolutions),values(reports,TransactionResolutionReport.class,TransactionResolutionReport::recoveries),complete);
         ActorReadAdmission.validate(plan.topic(),actions,values(reports,ActorReadReport.class,ActorReadReport::reads));

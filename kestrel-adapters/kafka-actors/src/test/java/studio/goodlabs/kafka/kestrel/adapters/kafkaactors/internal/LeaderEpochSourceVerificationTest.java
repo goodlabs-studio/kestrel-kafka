@@ -54,8 +54,8 @@ class LeaderEpochSourceVerificationTest {
             assertEquals(List.of(SourceHarness.TOPIC), body.topics().stream().map(t -> t.name()).toList());
             assertTrue(!body.allowAutoTopicCreation());
             var report = h.report(LeaderEpochReport.class);
-            assertEquals(new LeaderEpochReport.Capture("w", first, 0, 0, 0, hex(h.broker.topicId())), report.capture("w", new ActionRef(first)));
-            assertEquals(new LeaderEpochReport.Capture("w", second, 0, 0, 1, hex(h.broker.topicId())), report.capture("w", new ActionRef(second)),
+            assertEquals(new LeaderEpochReport.Capture("w", first, SourceHarness.TOPIC, 0, 0, 0, hex(h.broker.topicId())), report.capture("w", new ActionRef(first)));
+            assertEquals(new LeaderEpochReport.Capture("w", second, SourceHarness.TOPIC, 0, 0, 1, hex(h.broker.topicId())), report.capture("w", new ActionRef(second)),
                     "the epoch the peer advertised, not the one the plan expected");
         }
     }

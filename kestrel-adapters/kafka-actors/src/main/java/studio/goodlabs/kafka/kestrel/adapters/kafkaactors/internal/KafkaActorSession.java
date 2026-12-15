@@ -496,6 +496,7 @@ public final class KafkaActorSession implements OperationBinding.Session {
      */
     private void captureLeaderEpoch(ActionId ordinal, CaptureLeaderEpoch a) throws Exception {
         var wire = wire(a.actor());
+        var topic = addressed(a.topic());
         int required = 0;
         if (a.prior().isPresent()) {
             var prior = Objects.requireNonNull(epochCaptures.get(a.prior().get().id()), "no epoch capture at " + a.prior().get());
@@ -503,10 +504,10 @@ public final class KafkaActorSession implements OperationBinding.Session {
         }
         var deadline = new Deadline(a.timeoutMillis());
         while (true) {
-            var read = WireOperations.leaderEpoch(wire, plan.topic(), a.partition(), deadline.millis());
+            var read = WireOperations.leaderEpoch(wire, topic, a.partition(), deadline.millis());
             deadline.remaining(); // an answer that arrives after the action's budget is late, not a capture
             if ((Integer) read[1] >= required && (Integer) read[0] >= 0) {
-                var capture = new LeaderEpochReport.Capture(a.actor(), ordinal, a.partition(), (Integer) read[0], (Integer) read[1], (String) read[2]);
+                var capture = new LeaderEpochReport.Capture(a.actor(), ordinal, topic, a.partition(), (Integer) read[0], (Integer) read[1], (String) read[2]);
                 epochCaptures.put(ordinal, capture);
                 captured.add(capture);
                 return;
@@ -521,11 +522,13 @@ public final class KafkaActorSession implements OperationBinding.Session {
         var requested = Objects.requireNonNull(epochCaptures.get(a.requested().id()), "no epoch capture at " + a.requested().id());
         var retained = wire(a.actor());
         var deadline = new Deadline(a.timeoutMillis());
-        var selected = WireOperations.epochEndOffset(retained, plan.topic(), a.partition(), current.epoch(), requested.epoch(), deadline.millis());
-        var address = WireOperations.leaderAddress(retained, plan.topic(), a.partition(), deadline.millis());
+        // the lookup is of the topic its captures name (admission requires both to name the same one)
+        var topic = current.topic();
+        var selected = WireOperations.epochEndOffset(retained, topic, a.partition(), current.epoch(), requested.epoch(), deadline.millis());
+        var address = WireOperations.leaderAddress(retained, topic, a.partition(), deadline.millis());
         LeaderEpochReport.Result direct;
         try (var fresh = WireConnection.open(address, deadline.millis())) {
-            direct = WireOperations.epochEndOffset(fresh, plan.topic(), a.partition(), current.epoch(), requested.epoch(), deadline.millis());
+            direct = WireOperations.epochEndOffset(fresh, topic, a.partition(), current.epoch(), requested.epoch(), deadline.millis());
         }
         queried.add(new LeaderEpochReport.Query(a.actor(), ordinal, current.epoch(), requested.epoch(), selected, direct));
     }
