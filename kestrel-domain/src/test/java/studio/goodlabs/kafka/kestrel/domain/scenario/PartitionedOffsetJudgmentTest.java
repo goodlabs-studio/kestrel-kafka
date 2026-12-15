@@ -66,14 +66,14 @@ class PartitionedOffsetJudgmentTest {
         var id = oracle.action().id();
         var other = studio.goodlabs.kafka.kestrel.domain.identity.ActionId.named("another-action");
         // missing observation: the evidence is missing, not matching
-        var none = new Evidence(List.of(), Map.of(), Optional.of(new PartitionedOffsetReport(List.of(new PartitionedOffsetReport.Receipt(oracle.actor(), other, oracle.expected())))));
+        var none = new Evidence(List.of(), Map.of(), Optional.of(new PartitionedOffsetReport(List.of(new PartitionedOffsetReport.Receipt(oracle.actor(), other, "t", oracle.expected())))));
         assertThrows(AssertionEvidenceException.class, () -> oracle.evaluate(none));
         assertThrows(AssertionEvidenceException.class, () -> oracle.evaluate(new Evidence(List.of(), Map.of(), Optional.empty())));
         // a differing observation fails; the declared one passes
-        var differing = new Evidence(List.of(), Map.of(), Optional.of(new PartitionedOffsetReport(List.of(new PartitionedOffsetReport.Receipt(oracle.actor(), id,
+        var differing = new Evidence(List.of(), Map.of(), Optional.of(new PartitionedOffsetReport(List.of(new PartitionedOffsetReport.Receipt(oracle.actor(), id, "t",
                 List.of(new PartitionOffsetResult(0, 100, 0, false), new PartitionOffsetResult(1, 101, 0, false)))))));
         assertFalse(oracle.evaluate(differing).passed());
-        var matching = new Evidence(List.of(), Map.of(), Optional.of(new PartitionedOffsetReport(List.of(new PartitionedOffsetReport.Receipt(oracle.actor(), id, oracle.expected())))));
+        var matching = new Evidence(List.of(), Map.of(), Optional.of(new PartitionedOffsetReport(List.of(new PartitionedOffsetReport.Receipt(oracle.actor(), id, "t", oracle.expected())))));
         assertTrue(oracle.evaluate(matching).passed());
     }
 }

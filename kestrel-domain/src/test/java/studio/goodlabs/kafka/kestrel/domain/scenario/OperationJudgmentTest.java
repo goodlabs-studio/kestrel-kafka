@@ -185,7 +185,7 @@ class OperationJudgmentTest {
         assertThrows(IllegalArgumentException.class, () -> ActorReceiptFamilies.coordinator(actions, List.of(), List.of()), "a coordinator lookup with no receipt");
         var offsets = new java.util.LinkedHashMap<studio.goodlabs.kafka.kestrel.domain.identity.ActionId, ActorWorkload.Action>();
         offsets.put(studio.goodlabs.kafka.kestrel.domain.identity.ActionId.generated(1), new ActorWorkload.PartitionedOffsetFetch(actor, List.of(0), 1000));
-        assertThrows(IllegalArgumentException.class, () -> ActorReceiptFamilies.partitionedOffsets(offsets, List.of()), "a partitioned offset request with no receipt");
+        assertThrows(IllegalArgumentException.class, () -> ActorReceiptFamilies.partitionedOffsets("t", offsets, List.of()), "a partitioned offset request with no receipt");
         var batch = new java.util.LinkedHashMap<studio.goodlabs.kafka.kestrel.domain.identity.ActionId, ActorWorkload.Action>();
         batch.put(studio.goodlabs.kafka.kestrel.domain.identity.ActionId.generated(1), new ActorWorkload.BatchOffsetFetch(actor, 0, List.of("g"), 1000));
         assertThrows(IllegalArgumentException.class, () -> ActorReceiptFamilies.batchOffsets(batch, List.of()), "a batched offset fetch with no receipt");

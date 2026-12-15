@@ -45,13 +45,15 @@ public final class ActorReceiptFamilies {
                 (a,r)->require(a.groups().equals(r.groups().stream().map(studio.goodlabs.kafka.kestrel.domain.kafka.GroupOffsetResult::group).toList()),"ordered batched OffsetFetch receipt differs"));
     }
     /** Exactly one receipt per partitioned offset request, naming the partitions the request named, in order; what the partitions answered is the oracle's verdict. */
-    public static void partitionedOffsets(Map<ActionId,Action> actions,List<PartitionedOffsetReport.Receipt> values) {
+    public static void partitionedOffsets(String primaryTopic,Map<ActionId,Action> actions,List<PartitionedOffsetReport.Receipt> values) {
         var requests=new LinkedHashMap<ActionId,Action>();
         actions.forEach((id,a)->{ if(a instanceof PartitionedOffsetCommit || a instanceof PartitionedOffsetFetch) requests.put(id,a); });
         var seen=new HashSet<ActionId>();
         for(var receipt:values) {
             var action=requests.get(receipt.action());
             require(action!=null && seen.add(receipt.action()),"foreign or duplicate partitioned offset receipt");
+            var asked=(action instanceof PartitionedOffsetCommit c?c.topic():((PartitionedOffsetFetch) action).topic()).resolve(primaryTopic);
+            require(receipt.topic().equals(asked),"partitioned offset receipt names another topic than the request");
             var checks=action instanceof PartitionedOffsetCommit c?c.partitions():((PartitionedOffsetFetch) action).partitions();
             var actor=action instanceof PartitionedOffsetCommit c?c.actor():((PartitionedOffsetFetch) action).actor();
             require(actor.equals(receipt.actor()) && receipt.results().stream().map(r->r.partition()).toList().equals(checks),

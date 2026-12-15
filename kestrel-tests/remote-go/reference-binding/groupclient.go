@@ -30,6 +30,8 @@ const (
 	ForgetsToReport
 	// CommitsAnotherOffset commits one more than the offset it was asked to, and reports honestly what the broker answered.
 	CommitsAnotherOffset
+	// CommitsThePrimaryTopic commits to the primary topic whatever topic the request addressed, and reports the topic it was asked.
+	CommitsThePrimaryTopic
 	// ReportsEveryCommitAsAccepted says every commit was accepted whatever the broker answered.
 	ReportsEveryCommitAsAccepted
 	// NamesTheWrongCoordinator reports another broker than the one a lookup named.
@@ -271,7 +273,12 @@ func (g *GroupClient) partitionedCommit(ctx context.Context, call *bs.Call) (*re
 		}
 		asked = append(asked, &remotev1.ActorCommitOffset{Partition: o.GetPartition(), Offset: next})
 	}
-	results, err := commitOffsets(wire, call.Opened.Topic, group, asked, timeout)
+	topic := topicOf(call, action.GetTopic())
+	sent := topic
+	if g.defect == CommitsThePrimaryTopic {
+		sent = call.Opened.Topic
+	}
+	results, err := commitOffsets(wire, sent, group, asked, timeout)
 	if err != nil {
 		return nil, err
 	}
@@ -280,7 +287,7 @@ func (g *GroupClient) partitionedCommit(ctx context.Context, call *bs.Call) (*re
 			r.Error = 0
 		}
 	}
-	return g.offsetReceipt(action.GetActor(), call, results), nil
+	return g.offsetReceipt(action.GetActor(), call, topic, results), nil
 }
 
 func (g *GroupClient) partitionedFetch(ctx context.Context, call *bs.Call) (*remotev1.ActorCompletionReport, error) {
@@ -294,19 +301,20 @@ func (g *GroupClient) partitionedFetch(ctx context.Context, call *bs.Call) (*rem
 	if err != nil {
 		return nil, err
 	}
-	results, err := fetchOffsets(wire, call.Opened.Topic, group, action.GetPartitions(), timeout)
+	topic := topicOf(call, action.GetTopic())
+	results, err := fetchOffsets(wire, topic, group, action.GetPartitions(), timeout)
 	if err != nil {
 		return nil, err
 	}
-	return g.offsetReceipt(action.GetActor(), call, results), nil
+	return g.offsetReceipt(action.GetActor(), call, topic, results), nil
 }
 
-func (g *GroupClient) offsetReceipt(actor string, call *bs.Call, results []*remotev1.ActorPartitionOffset) *remotev1.ActorCompletionReport {
+func (g *GroupClient) offsetReceipt(actor string, call *bs.Call, topic string, results []*remotev1.ActorPartitionOffset) *remotev1.ActorCompletionReport {
 	if g.defect == ForgetsToReport {
 		return nil
 	}
 	return &remotev1.ActorCompletionReport{Actors: []*remotev1.ActorObservation{{Actor: actor, PartitionedOffsets: []*remotev1.ActorPartitionedOffsetObservation{{
-		Action: call.Ref, Results: results}}}}}
+		Action: call.Ref, Topic: topic, Results: results}}}}}
 }
 
 // ---- the frames ----

@@ -593,10 +593,10 @@ public final class KafkaActorSession implements OperationBinding.Session {
         groupBindings.add(new CoordinatorDiscoveryReport.GroupBinding(a.actor(), ordinal, a.lookupActor(), a.lookup().id(), group, key.node(), key.endpoint()));
     }
     /** One OffsetCommit or OffsetFetch naming several partitions, on the bound coordinator connection; what each partition answered is the receipt, judged by the plan's oracle. */
-    private void partitionedOffsets(ActionId ordinal, String actor, List<studio.goodlabs.kafka.kestrel.domain.kafka.PartitionOffsetResult> checks, boolean commit, int timeoutMillis) throws Exception {
+    private void partitionedOffsets(ActionId ordinal, String actor, String topic, List<studio.goodlabs.kafka.kestrel.domain.kafka.PartitionOffsetResult> checks, boolean commit, int timeoutMillis) throws Exception {
         var member = groupWire(actor);
-        var results = commit ? member.commitPartitions(checks, timeoutMillis) : member.fetchPartitions(checks, timeoutMillis);
-        partitionedOffsets.add(new PartitionedOffsetReport.Receipt(actor, ordinal, results));
+        var results = commit ? member.commitPartitions(topic, checks, timeoutMillis) : member.fetchPartitions(topic, checks, timeoutMillis);
+        partitionedOffsets.add(new PartitionedOffsetReport.Receipt(actor, ordinal, topic, results));
     }
     /** An exact batched OffsetFetch on the coordinator connection of a bound group member; the answers are the receipt, in the declared order. */
     private void batchOffsetFetch(ActionId ordinal, BatchOffsetFetch a) throws Exception {
@@ -1620,8 +1620,8 @@ public final class KafkaActorSession implements OperationBinding.Session {
         else if (action instanceof CaptureLeaderEpoch a) captureLeaderEpoch(ordinal, a);
         else if (action instanceof InitAtCoordinator a) initAtCoordinator(ordinal, a);
         else if (action instanceof BatchOffsetFetch a) batchOffsetFetch(ordinal, a);
-        else if (action instanceof PartitionedOffsetCommit a) partitionedOffsets(ordinal, a.actor(), a.offsets().stream().map(o -> new studio.goodlabs.kafka.kestrel.domain.kafka.PartitionOffsetResult(o.partition(), o.offset(), 0, false)).toList(), true, a.timeoutMillis());
-        else if (action instanceof PartitionedOffsetFetch a) partitionedOffsets(ordinal, a.actor(), a.partitions().stream().map(p -> new studio.goodlabs.kafka.kestrel.domain.kafka.PartitionOffsetResult(p, -1, 0, true)).toList(), false, a.timeoutMillis());
+        else if (action instanceof PartitionedOffsetCommit a) partitionedOffsets(ordinal, a.actor(), addressed(a.topic()), a.offsets().stream().map(o -> new studio.goodlabs.kafka.kestrel.domain.kafka.PartitionOffsetResult(o.partition(), o.offset(), 0, false)).toList(), true, a.timeoutMillis());
+        else if (action instanceof PartitionedOffsetFetch a) partitionedOffsets(ordinal, a.actor(), addressed(a.topic()), a.partitions().stream().map(p -> new studio.goodlabs.kafka.kestrel.domain.kafka.PartitionOffsetResult(p, -1, 0, true)).toList(), false, a.timeoutMillis());
         else if (action instanceof ResolveTransaction a) resolveTransaction(ordinal, a);
         else if (action instanceof SeedRecord a) seedRecord(ordinal, a);
         else if (action instanceof OpenGroupConsumer a) openGroupConsumer(a);

@@ -202,9 +202,11 @@ OpenSubscription.topics	INPUT
 PartitionedOffsetCommit.actor	INPUT	
 PartitionedOffsetCommit.offsets	INPUT	
 PartitionedOffsetCommit.timeoutMillis	BOUND	
+PartitionedOffsetCommit.topic	INPUT	
 PartitionedOffsetFetch.actor	INPUT	
 PartitionedOffsetFetch.partitions	INPUT	
 PartitionedOffsetFetch.timeoutMillis	BOUND	
+PartitionedOffsetFetch.topic	INPUT	
 PollNative.actor	INPUT	
 PollNative.mode	COORDINATION	the stop condition: one poll call, a first record, or the stated value
 PollNative.timeoutMillis	BOUND	

@@ -75,7 +75,9 @@ import studio.goodlabs.kafka.kestrel.domain.state.ReadIsolation;
  */
 final class GroupClientBinding implements OperationBinding {
     /** What a faulty tool does. {@code NONE} is the honest tool. */
-    enum Defect { NONE, FORGETS_TO_REPORT_EXCHANGES, COMMITS_ANOTHER_OFFSET, REPORTS_EVERY_COMMIT_AS_ACCEPTED, NAMES_THE_WRONG_COORDINATOR }
+    enum Defect { NONE, FORGETS_TO_REPORT_EXCHANGES, COMMITS_ANOTHER_OFFSET, REPORTS_EVERY_COMMIT_AS_ACCEPTED, NAMES_THE_WRONG_COORDINATOR,
+        /** Commits to the primary topic whatever topic the request addressed, and reports the topic it was asked. */
+        COMMITS_THE_PRIMARY_TOPIC }
 
     private final Defect defect;
 
@@ -214,11 +216,11 @@ final class GroupClientBinding implements OperationBinding {
                 }
                 case COMMIT -> {
                     long asked = exchange.offset().orElseThrow() + (defect == Defect.COMMITS_ANOTHER_OFFSET ? 1 : 0);
-                    var results = commit(wire, group, List.of(new ActorWorkload.CommitOffset(0, asked)), timeout);
+                    var results = commit(wire, group, plan.topic(), List.of(new ActorWorkload.CommitOffset(0, asked)), timeout);
                     error = results.get(0).error();
                 }
                 case FETCH -> {
-                    var results = fetch(wire, group, List.of(0), timeout);
+                    var results = fetch(wire, group, plan.topic(), List.of(0), timeout);
                     error = results.get(0).error();
                     if (!results.get(0).absent() && error == 0) offset = OptionalLong.of(results.get(0).offset());
                 }
@@ -252,25 +254,27 @@ final class GroupClientBinding implements OperationBinding {
 
         private void commitPartitions(ActionId id, ActorWorkload.PartitionedOffsetCommit commit) throws IOException {
             var asked = commit.offsets().stream().map(o -> new ActorWorkload.CommitOffset(o.partition(), o.offset() + (defect == Defect.COMMITS_ANOTHER_OFFSET ? 1 : 0))).toList();
-            var results = commit(wire(commit.actor()), groupOf(commit.actor()), asked, commit.timeoutMillis());
+            String topic = plan.topicOf(commit.topic());
+            var results = commit(wire(commit.actor()), groupOf(commit.actor()), defect == Defect.COMMITS_THE_PRIMARY_TOPIC ? plan.topic() : topic, asked, commit.timeoutMillis());
             if (defect == Defect.REPORTS_EVERY_COMMIT_AS_ACCEPTED) results = results.stream().map(r -> new PartitionOffsetResult(r.partition(), r.offset(), 0, false)).toList();
-            if (defect != Defect.FORGETS_TO_REPORT_EXCHANGES) offsets.add(new PartitionedOffsetReport.Receipt(commit.actor(), id, results));
+            if (defect != Defect.FORGETS_TO_REPORT_EXCHANGES) offsets.add(new PartitionedOffsetReport.Receipt(commit.actor(), id, topic, results));
         }
 
         private void fetchPartitions(ActionId id, ActorWorkload.PartitionedOffsetFetch fetch) throws IOException {
-            offsets.add(new PartitionedOffsetReport.Receipt(fetch.actor(), id, fetch(wire(fetch.actor()), groupOf(fetch.actor()), fetch.partitions(), fetch.timeoutMillis())));
+            String topic = plan.topicOf(fetch.topic());
+            offsets.add(new PartitionedOffsetReport.Receipt(fetch.actor(), id, topic, fetch(wire(fetch.actor()), groupOf(fetch.actor()), topic, fetch.partitions(), fetch.timeoutMillis())));
         }
 
         /** One memberless OffsetCommit: each partition's own answer, in the order asked. */
-        private List<PartitionOffsetResult> commit(ProtocolWire wire, String group, List<ActorWorkload.CommitOffset> offsets, int timeoutMillis) throws IOException {
+        private List<PartitionOffsetResult> commit(ProtocolWire wire, String group, String topicName, List<ActorWorkload.CommitOffset> offsets, int timeoutMillis) throws IOException {
             var partitions = new ArrayList<OffsetCommitRequestData.OffsetCommitRequestPartition>();
             for (var o : offsets) partitions.add(new OffsetCommitRequestData.OffsetCommitRequestPartition().setPartitionIndex(o.partition()).setCommittedOffset(o.offset())
                     .setCommittedLeaderEpoch(-1).setCommittedMetadata(""));
             var data = new OffsetCommitRequestData().setGroupId(group).setGenerationIdOrMemberEpoch(-1).setMemberId("")
-                    .setTopics(List.of(new OffsetCommitRequestData.OffsetCommitRequestTopic().setName(plan.topic()).setPartitions(partitions)));
+                    .setTopics(List.of(new OffsetCommitRequestData.OffsetCommitRequestTopic().setName(topicName).setPartitions(partitions)));
             var response = wire.call(OffsetCommitResponse.class, ApiKeys.OFFSET_COMMIT, (short) 7, new OffsetCommitRequest.Builder(data), timeoutMillis);
             var answered = new HashMap<Integer, Integer>();
-            for (var topic : response.data().topics()) if (plan.topic().equals(topic.name())) for (var p : topic.partitions()) answered.put(p.partitionIndex(), (int) p.errorCode());
+            for (var topic : response.data().topics()) if (topicName.equals(topic.name())) for (var p : topic.partitions()) answered.put(p.partitionIndex(), (int) p.errorCode());
             var results = new ArrayList<PartitionOffsetResult>();
             for (var o : offsets) {
                 var error = answered.get(o.partition());
@@ -281,8 +285,8 @@ final class GroupClientBinding implements OperationBinding {
         }
 
         /** One OffsetFetch: each partition's error and committed offset (none when it has no commit), in the order asked. */
-        private List<PartitionOffsetResult> fetch(ProtocolWire wire, String group, List<Integer> partitions, int timeoutMillis) throws IOException {
-            var asked = partitions.stream().map(p -> new TopicPartition(plan.topic(), p)).toList();
+        private List<PartitionOffsetResult> fetch(ProtocolWire wire, String group, String topicName, List<Integer> partitions, int timeoutMillis) throws IOException {
+            var asked = partitions.stream().map(p -> new TopicPartition(topicName, p)).toList();
             var response = wire.call(OffsetFetchResponse.class, ApiKeys.OFFSET_FETCH, (short) 7, new OffsetFetchRequest.Builder(group, false, asked, false), timeoutMillis);
             var results = new ArrayList<PartitionOffsetResult>();
             for (int i = 0; i < asked.size(); i++) {

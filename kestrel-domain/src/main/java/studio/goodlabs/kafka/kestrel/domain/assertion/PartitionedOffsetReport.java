@@ -12,10 +12,11 @@ import studio.goodlabs.kafka.kestrel.domain.kafka.PartitionOffsetResult;
 
 /** What the client received for each multi-partition group offset request of the plan, one receipt per action, in partition order. Client evidence, judged by {@link PartitionedOffsetOracle}. */
 public record PartitionedOffsetReport(List<Receipt> receipts) implements WorkloadObservations {
-    public record Receipt(String actor, ActionId action, List<PartitionOffsetResult> results) {
+    /** {@code topic} is the name of the topic the client asked: the receipt names it, so an answer for another topic is never read as this one's. */
+    public record Receipt(String actor, ActionId action, String topic, List<PartitionOffsetResult> results) {
         public Receipt {
             results = List.copyOf(results);
-            if (actor.isBlank() || results.isEmpty() || results.size() > 64 || results.stream().map(PartitionOffsetResult::partition).distinct().count() != results.size())
+            if (actor.isBlank() || topic == null || topic.isBlank() || results.isEmpty() || results.size() > 64 || results.stream().map(PartitionOffsetResult::partition).distinct().count() != results.size())
                 throw new IllegalArgumentException("invalid partitioned offset receipt");
         }
     }

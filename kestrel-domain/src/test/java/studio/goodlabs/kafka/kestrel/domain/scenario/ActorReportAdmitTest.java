@@ -132,13 +132,30 @@ class ActorReportAdmitTest {
         var commit = ActionId.generated(3);
         assertTrue(ActorReportContract.admitsIncrementally(plan.find(studio.goodlabs.kafka.kestrel.domain.identity.ActionRef.generated(3)).orElseThrow()));
         java.util.function.Function<Integer, WorkloadObservations> receipt = secondError -> new studio.goodlabs.kafka.kestrel.domain.assertion.PartitionedOffsetReport(List.of(
-                new studio.goodlabs.kafka.kestrel.domain.assertion.PartitionedOffsetReport.Receipt("c", commit, List.of(
+                new studio.goodlabs.kafka.kestrel.domain.assertion.PartitionedOffsetReport.Receipt("c", commit, "t", List.of(
                         new studio.goodlabs.kafka.kestrel.domain.kafka.PartitionOffsetResult(0, 5, 0, false), new studio.goodlabs.kafka.kestrel.domain.kafka.PartitionOffsetResult(1, 6, secondError, false)))));
         assertDoesNotThrow(() -> ActorReportContract.admit(plan, commit, List.of(receipt.apply(-1))), "a partition the broker refused is an observation");
         assertThrows(IllegalArgumentException.class, () -> ActorReportContract.admit(plan, commit, List.of()), "a skipped request has no receipt");
         assertThrows(IllegalArgumentException.class, () -> ActorReportContract.admit(plan, commit, List.of(new studio.goodlabs.kafka.kestrel.domain.assertion.PartitionedOffsetReport(List.of(
-                new studio.goodlabs.kafka.kestrel.domain.assertion.PartitionedOffsetReport.Receipt("c", commit, List.of(new studio.goodlabs.kafka.kestrel.domain.kafka.PartitionOffsetResult(0, 5, 0, false))))))),
+                new studio.goodlabs.kafka.kestrel.domain.assertion.PartitionedOffsetReport.Receipt("c", commit, "t", List.of(new studio.goodlabs.kafka.kestrel.domain.kafka.PartitionOffsetResult(0, 5, 0, false))))))),
                 "a receipt that names other partitions than the request");
+        assertThrows(IllegalArgumentException.class, () -> ActorReportContract.admit(plan, commit, List.of(new studio.goodlabs.kafka.kestrel.domain.assertion.PartitionedOffsetReport(List.of(
+                new studio.goodlabs.kafka.kestrel.domain.assertion.PartitionedOffsetReport.Receipt("c", commit, "audit", List.of(
+                        new studio.goodlabs.kafka.kestrel.domain.kafka.PartitionOffsetResult(0, 5, 0, false), new studio.goodlabs.kafka.kestrel.domain.kafka.PartitionOffsetResult(1, 6, 0, false))))))),
+                "a receipt that names another topic than the request addressed (the primary topic here)");
+    }
+
+    @Test void aPartitionedOffsetRequestThatNamesATopicIsAnsweredByAReceiptThatNamesThatTopic() {
+        var plan = new PlanBuilder().operations(List.of(new ActorWorkload.Open("c"),
+                new ActorWorkload.GroupExchange("c", ActorWorkload.GroupOperation.DISCOVER, java.util.OptionalLong.empty(), false, 1000, "w"),
+                new ActorWorkload.PartitionedOffsetCommit("c", List.of(new ActorWorkload.CommitOffset(0, 5)), 1000, studio.goodlabs.kafka.kestrel.domain.identity.TopicRef.named("audit")),
+                new ActorWorkload.Close("c"))).build("t",List.of(ActorWorkload.Actor.classicGroupWire("c", "g")));
+        var commit = ActionId.generated(3);
+        java.util.function.Function<String, WorkloadObservations> receipt = topic -> new studio.goodlabs.kafka.kestrel.domain.assertion.PartitionedOffsetReport(List.of(
+                new studio.goodlabs.kafka.kestrel.domain.assertion.PartitionedOffsetReport.Receipt("c", commit, topic, List.of(new studio.goodlabs.kafka.kestrel.domain.kafka.PartitionOffsetResult(0, 5, 0, false)))));
+        assertDoesNotThrow(() -> ActorReportContract.admit(plan, commit, List.of(receipt.apply("audit"))), "the receipt names the topic the request addressed");
+        assertThrows(IllegalArgumentException.class, () -> ActorReportContract.admit(plan, commit, List.of(receipt.apply("t"))), "an answer for the primary topic is not the answer for audit");
+        assertThrows(IllegalArgumentException.class, () -> ActorReportContract.admit(plan, commit, List.of(receipt.apply("other"))), "an answer for another topic");
     }
 
     @Test void anUnknownActionIsRefused() {

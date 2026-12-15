@@ -232,7 +232,7 @@ final class GroupWire {
      * One memberless OffsetCommit (v7) naming several partitions of the topic: each partition's own error, with the offset the request carried for it.
      * The answers are returned in the request's partition order, whatever order the response lists them in.
      */
-    List<studio.goodlabs.kafka.kestrel.domain.kafka.PartitionOffsetResult> commitPartitions(List<studio.goodlabs.kafka.kestrel.domain.kafka.PartitionOffsetResult> checks, int timeoutMillis) throws IOException {
+    List<studio.goodlabs.kafka.kestrel.domain.kafka.PartitionOffsetResult> commitPartitions(String topic, List<studio.goodlabs.kafka.kestrel.domain.kafka.PartitionOffsetResult> checks, int timeoutMillis) throws IOException {
         var parts = new java.util.ArrayList<OffsetCommitRequestData.OffsetCommitRequestPartition>();
         for (var c : checks) parts.add(new OffsetCommitRequestData.OffsetCommitRequestPartition().setPartitionIndex(c.partition()).setCommittedOffset(c.offset())
                 .setCommittedLeaderEpoch(-1).setCommittedMetadata(""));
@@ -254,7 +254,7 @@ final class GroupWire {
     }
 
     /** One OffsetFetch (v7) naming several partitions of the topic: each partition's error and committed offset (absent when it has none), in the request's order. */
-    List<studio.goodlabs.kafka.kestrel.domain.kafka.PartitionOffsetResult> fetchPartitions(List<studio.goodlabs.kafka.kestrel.domain.kafka.PartitionOffsetResult> checks, int timeoutMillis) throws IOException {
+    List<studio.goodlabs.kafka.kestrel.domain.kafka.PartitionOffsetResult> fetchPartitions(String topic, List<studio.goodlabs.kafka.kestrel.domain.kafka.PartitionOffsetResult> checks, int timeoutMillis) throws IOException {
         var asked = checks.stream().map(c -> new TopicPartition(topic, c.partition())).toList();
         var response = connection.call(OffsetFetchResponse.class, ApiKeys.OFFSET_FETCH, (short) 7, new OffsetFetchRequest.Builder(group, false, asked, false), CLIENT, timeoutMillis);
         var results = new java.util.ArrayList<studio.goodlabs.kafka.kestrel.domain.kafka.PartitionOffsetResult>();
