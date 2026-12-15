@@ -7,12 +7,22 @@ package studio.goodlabs.kafka.kestrel.domain.assertion;
 import studio.goodlabs.kafka.kestrel.domain.scenario.PlanBuilder;
 import studio.goodlabs.kafka.kestrel.domain.identity.ActionId;
 import studio.goodlabs.kafka.kestrel.domain.identity.ActionRef;
+import studio.goodlabs.kafka.kestrel.domain.identity.TopicRef;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.*;
+import studio.goodlabs.kafka.kestrel.domain.cluster.ClusterSpecification;
+import studio.goodlabs.kafka.kestrel.domain.cluster.TopicSpec;
+import studio.goodlabs.kafka.kestrel.domain.compatibility.KafkaTarget;
 import studio.goodlabs.kafka.kestrel.domain.event.*;
 import studio.goodlabs.kafka.kestrel.domain.kafka.*;
 import studio.goodlabs.kafka.kestrel.domain.state.*;
 import studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload;
+import studio.goodlabs.kafka.kestrel.domain.scenario.Expect;
+import studio.goodlabs.kafka.kestrel.domain.scenario.PortableScenario;
+import studio.goodlabs.kafka.kestrel.domain.scenario.Scenario;
+import studio.goodlabs.kafka.kestrel.domain.scenario.Step;
+import studio.goodlabs.kafka.kestrel.domain.scenario.WorkloadContract;
 import static studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload.*;
 
 public final class TopicIncarnationChecks {
@@ -87,5 +97,39 @@ public final class TopicIncarnationChecks {
         reject(()->new ActionAnswerOracle.Positions(List.of(new ActionAnswerOracle.DeliveredRecord(0,0,"value"))));
         reject(()->new TopicIdFetchReport.Receipt("wire",ActionId.generated(1),0,"00000000000000000000000000000000",0,2,10,List.of("x")));
     }
-    public static void main(String[] args){checks=0;verdict(false);verdict(true);applicationResolved(0);applicationResolved(75);lifecycle();System.out.println(checks+" topic incarnation contract checks passed");}
+    /**
+     * The oracle's topic must be the topic the referenced Fetch addresses, not merely the workload's primary topic: a Fetch of a named topic judged against the
+     * primary is the mismatch the plan-level check exists to refuse (#616).
+     */
+    private static void topicMatch(){
+        var addressed=TopicRef.named("audit");
+        var plan=new PlanBuilder();
+        plan.operation(new Open("reader"));
+        plan.operation(new WireConnect("reader",0,10_000,"audit"));
+        var fetch=plan.operation(new WirePartitionRead("reader",0,PartitionReadOperation.FETCH,16,-1,10_000,Optional.empty(),0,addressed))
+                .expecting(Expect.wireError(ActorWireReport.Kind.PARTITION_READ,0));
+        plan.operation(new Checkpoint("done"));
+        plan.operation(new Close("reader"));
+        var steps=List.<Step>of(
+                new Step.StartWorkload(),
+                new Step.AwaitWorkloadCheckpoint("done"),
+                new Step.Witness("topology",new StateRequest(new StateQuery.Topology(Set.of("audit"),Set.of()),ConsistencyGuarantee.AT_LEAST_FRONTIER),Step.WitnessTiming.WHEN_REACHED),
+                new Step.Witness("start",new StateRequest(new StateQuery.PartitionOffsets(Set.of(new TopicPartition("audit",0))),ConsistencyGuarantee.AT_LEAST_FRONTIER),Step.WitnessTiming.WHEN_REACHED),
+                new Step.Witness("read",new StateRequest(new StateQuery.PartitionOffsets(Set.of(new TopicPartition("audit",0))),ConsistencyGuarantee.AT_LEAST_FRONTIER),Step.WitnessTiming.WHEN_REACHED),
+                new Step.ResumeWorkload("done"),
+                new Step.AwaitWorkload());
+        var wire=new ArrayList<Assertion>();
+        plan.assertions("orders").wire().ifPresent(wire::add);
+        var workload=plan.build("orders",List.of(Actor.wire("reader")));
+        var cluster=new ClusterSpecification(1,List.of(new TopicSpec("orders",1),new TopicSpec("audit",1)),KafkaTarget.of(3,7));
+        // Fetch addresses audit, oracle claims the primary topic — refused only when the check compares against the action
+        var mismatched=new ArrayList<>(wire);
+        mismatched.add(0,new TopicIdFetchOracle("reader",fetch.ref(),new TopicPartition("orders",0),"topology","topology","start","read",0,OptionalLong.empty(),false,""));
+        reject(()->new PortableScenario(new Scenario("topic-id-fetch-topic-mismatch",cluster,Set.of(),steps,mismatched,Duration.ofMinutes(1)),new WorkloadContract.ActorPlan(workload)));
+        // the same Fetch judged against the topic it addresses is valid
+        var matching=new ArrayList<>(wire);
+        matching.add(0,new TopicIdFetchOracle("reader",fetch.ref(),new TopicPartition("audit",0),"topology","topology","start","read",0,OptionalLong.empty(),false,""));
+        check(new PortableScenario(new Scenario("topic-id-fetch-topic-match",cluster,Set.of(),steps,matching,Duration.ofMinutes(1)),new WorkloadContract.ActorPlan(workload))!=null);
+    }
+    public static void main(String[] args){checks=0;verdict(false);verdict(true);applicationResolved(0);applicationResolved(75);lifecycle();topicMatch();System.out.println(checks+" topic incarnation contract checks passed");}
 }
