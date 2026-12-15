@@ -2,7 +2,9 @@
 
 **Status:** Ready for owner review. Stopped without merge to `main`, tag or publish.
 
-**Authoritative tip:** `4d64f3453f40521cc7f5586484f21b290baf6e9f` on `feature/consumer-api-consolidation`.
+**Product S22 tip (pinned + qualification evidence):** `4d64f3453f40521cc7f5586484f21b290baf6e9f`.
+
+**Report tip (this document):** `f2d790cc813ef98f8a5085bded7c99ac5ca8e528` on `feature/consumer-api-consolidation` — documentation-only delta after the product tip; covered by a fresh `./gradlew docs` on this commit (see below).
 
 ## Integrated tip
 
@@ -11,6 +13,7 @@
 | Integration base | `88edd33f` — merge of PR #617 (Topic-ID Fetch v16) into the feature branch; CI run [49611215126](https://github.com/goodlabs-studio/kestrel-kafka/actions/runs/49611215126) succeeded (`jvm`, `dist`, `go`, `qualification-gate`, `docs`) |
 | Residual Gate 3 commit | `53c01bf2` — historical qualification baseline conversion; ProduceAttempt / CommitAttempt / AbandonTransaction Java+Go authored experiments; ObserveProducerIdentity refused on consumer apps |
 | Slice-gate hygiene + ergonomics | `4d64f345` — exclude nested `.claude`/`.cursor` worktree results from `SliceGate`; remasured consumer-workflow ergonomics |
+| Gate 3 report | `f2d790cc` — this file; docs re-verified on the report tip |
 
 S1–S21 and S23/S24a–g were already on `88edd33f`. No stacked PR merges remained.
 
@@ -26,16 +29,17 @@ S1–S21 and S23/S24a–g were already on `88edd33f`. No stacked PR merges remai
 | External limits / intentional deferrals | Preserved (#410, #532, #379, #534, #359, #372, #360, #363, kfake topic-incarnation; no controller endpoint invention; no published Go SDK; Java cumulative receipts) |
 | Review-pack “Go helper not published” | Closed as intentional pre-release divergence: `bindingsession` travels in the pin, unpublished on a module proxy |
 
-## Commands and results (on tip `4d64f345`)
+## Commands and results
 
 ```text
-# Fresh build of the residual tip (53c01bf2), with Git usr/bin on PATH so architecture
-# docs-publish script tests resolve dirname/cat/sed; then tip advanced to 4d64f345.
+# Product tip 4d64f345 (Git usr/bin on PATH so architecture docs-publish script tests
+# resolve dirname/cat/sed). Fresh build was first green on 53c01bf2; tip then advanced
+# with SliceGate + ergonomics only, and distribution was re-run on 4d64f345.
 ./gradlew build -Pkestrel.verify.fresh -Pkestrel.pin.bash=C:/Progra~1/Git/usr/bin/bash.exe
-→ BUILD SUCCESSFUL in 39m 34s
+→ BUILD SUCCESSFUL in 39m 34s (on 53c01bf2)
 
 ./gradlew :kestrel-dist:verifyDistribution docs -Pkestrel.pin.bash=C:/Progra~1/Git/usr/bin/bash.exe
-→ BUILD SUCCESSFUL in 39m 18s
+→ BUILD SUCCESSFUL in 39m 18s (on 4d64f345)
 → pin 0.1.0-alpha.6-SNAPSHOT @ 4d64f345 (sha256=0155a521c235347c955fdb15f342940b494261237fe1c4fe44b69c7b9a425304)
 → slice gate: passed (S12 named as documentation-only)
 → acceptPinnedConsumption / HostLauncher / Remote / RemoteConsumer / RemoteManaged green
@@ -45,6 +49,10 @@ S1–S21 and S23/S24a–g were already on `88edd33f`. No stacked PR merges remai
   -Pkestrel.qualification.pinned=…/kestrel-consumer-acceptance/build/qualification/pinned.tsv
 → qualification gate: passed
 → 174 source rows + 174 pinned rows vs converted historical baseline + justifications
+
+# Report tip f2d790cc (documentation-only)
+./gradlew docs
+→ BUILD SUCCESSFUL (covers this report commit)
 ```
 
 Local note: the first `verifyDistribution` attempt failed only because `SliceGate.results` merged stale nested-worktree JUnit XMLs under `.claude/worktrees` (480 aggregated tests / 16 skips for `PinnedConsumptionTest`). That is not a product failure of the tip; the prune in `4d64f345` makes the gate read this checkout only. CI on `88edd33f` never saw that pollution.
@@ -73,4 +81,4 @@ Getting-started guides ([java](../guide/getting-started/java.md), [remote](../gu
 
 ## Recommendation
 
-Accept the tip `4d64f345` as Gate 3 complete for the consumer API consolidation programme on the feature branch. Owner may merge the feature branch to the default branch when ready; this report does not authorize that merge.
+Accept product tip `4d64f345` (with this report on `f2d790cc`) as Gate 3 complete for the consumer API consolidation programme on the feature branch. Owner may merge the feature branch to the default branch when ready; this report does not authorize that merge.
