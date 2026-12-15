@@ -23,7 +23,8 @@ public record GroupTrafficOracle(String group, String from, String to, List<Expe
         public Expected {
             if(!Set.of(8,9,10,11,12,13,14).contains(api) || minimum<0 || maximum<minimum || coordinatorWitness==null
                     || selectCoordinator && coordinatorWitness.isBlank() || errors.stream().anyMatch(e->e<0 || e>Short.MAX_VALUE)) throw new IllegalArgumentException("invalid group traffic expectation");
-            errors=Set.copyOf(errors);
+            // the set is sorted so that the name of the assertion, which a verdict prints, does not depend on the order a JVM happens to iterate an immutable set in
+            errors=java.util.Collections.unmodifiableSortedSet(new java.util.TreeSet<>(errors));
         }
     }
     public GroupTrafficOracle {
