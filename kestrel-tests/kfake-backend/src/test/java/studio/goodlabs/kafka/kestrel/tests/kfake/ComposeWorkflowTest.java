@@ -22,6 +22,7 @@ import studio.goodlabs.kafka.kestrel.api.Kestrel;
 import studio.goodlabs.kafka.kestrel.api.RunPolicy;
 import studio.goodlabs.kafka.kestrel.bootstrap.BackendRegistry;
 import studio.goodlabs.kafka.kestrel.definition.DefinitionDigest;
+import studio.goodlabs.kafka.kestrel.domain.assertion.Assertion;
 import studio.goodlabs.kafka.kestrel.domain.assertion.AssertionResult;
 import studio.goodlabs.kafka.kestrel.domain.assertion.Comparison;
 import studio.goodlabs.kafka.kestrel.domain.assertion.StateInvariant;
@@ -36,12 +37,16 @@ import studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload;
 import studio.goodlabs.kafka.kestrel.domain.scenario.Arguments;
 import studio.goodlabs.kafka.kestrel.domain.scenario.Catalogue;
 import studio.goodlabs.kafka.kestrel.domain.scenario.Derivation;
+import studio.goodlabs.kafka.kestrel.domain.scenario.Expect;
 import studio.goodlabs.kafka.kestrel.domain.scenario.Footprint;
 import studio.goodlabs.kafka.kestrel.domain.scenario.InsertionSlot;
 import studio.goodlabs.kafka.kestrel.domain.scenario.Lineage;
+import studio.goodlabs.kafka.kestrel.domain.scenario.Operation;
+import studio.goodlabs.kafka.kestrel.domain.scenario.PlanBuilder;
 import studio.goodlabs.kafka.kestrel.domain.scenario.PlannedAction;
 import studio.goodlabs.kafka.kestrel.domain.scenario.PortableScenario;
 import studio.goodlabs.kafka.kestrel.domain.scenario.ScenarioExtension;
+import studio.goodlabs.kafka.kestrel.domain.state.ReadIsolation;
 
 /**
  * Workflow W5 (compose), end to end through the public API against the real kfake sidecar with real Kafka clients (consolidation design
@@ -73,20 +78,20 @@ class ComposeWorkflowTest {
         return new PlannedAction(read.ref().id(), read.action());
     }
 
-    private static studio.goodlabs.kafka.kestrel.domain.assertion.Assertion visibleStatement(String prefix, List<Catalogue.ExpectedRecord> expected) {
+    private static Assertion visibleStatement(String prefix, List<Catalogue.ExpectedRecord> expected) {
         return fragment(prefix, expected).plan().assertions(TOPIC).reads().orElseThrow();
     }
 
     /** The fragment: the read, named by this use's prefix, with the statement of what it must return attached beside it. */
     private static Fragment fragment(String prefix, List<Catalogue.ExpectedRecord> expected) {
-        var plan = new studio.goodlabs.kafka.kestrel.domain.scenario.PlanBuilder();
+        var plan = new PlanBuilder();
         var read = plan.operation(prefix + "-read", new ActorWorkload.Readback(ActorWorkload.ReadExtent.of(expected)))
-                .expecting(studio.goodlabs.kafka.kestrel.domain.scenario.Expect.readback(studio.goodlabs.kafka.kestrel.domain.state.ReadIsolation.READ_UNCOMMITTED, expected));
+                .expecting(Expect.readback(ReadIsolation.READ_UNCOMMITTED, expected));
         return new Fragment(plan, read);
     }
 
-    private record Fragment(studio.goodlabs.kafka.kestrel.domain.scenario.PlanBuilder plan, studio.goodlabs.kafka.kestrel.domain.scenario.Operation read) {
-        studio.goodlabs.kafka.kestrel.domain.identity.ActionRef ref() { return read.ref(); }
+    private record Fragment(PlanBuilder plan, Operation read) {
+        ActionRef ref() { return read.ref(); }
         ActorWorkload.Action action() { return read.action(); }
     }
     // --8<-- [end:compose-fragment]
@@ -116,13 +121,13 @@ class ComposeWorkflowTest {
             var wrong = kestrel.scenarios().compose(entry, new ScenarioExtension("lost-response-with-wrong-obligation", List.of(), List.of(), List.of(failing)));
 
             assertThat(composed.lineage()).contains(Lineage.extending(DefinitionDigest.of(entry).orElseThrow()));
-            assertThat(composed.scenario().assertions()).startsWith(base.scenario().assertions().toArray(new studio.goodlabs.kafka.kestrel.domain.assertion.Assertion[0]));
+            assertThat(composed.scenario().assertions()).startsWith(base.scenario().assertions().toArray(new Assertion[0]));
             try (var run = kestrel.scenarios().start(managed(composed, target))) {
                 var result = run.await(Duration.ofMinutes(5));
                 Kestrel.assertPassed(result.scenario());
                 // The original obligations and the added one are all judged: the base is never edited and never waived.
                 assertThat(assertionNames(result.scenario().outcome())).containsAll(base.scenario().assertions().stream()
-                        .map(studio.goodlabs.kafka.kestrel.domain.assertion.Assertion::name).collect(Collectors.toList()))
+                        .map(Assertion::name).collect(Collectors.toList()))
                         .contains(passing.name());
                 assertThat(run.provenance().lineage()).as("the run records the base it was composed from").isEqualTo(composed.lineage());
                 assertThat(run.provenance().definitionDigest()).isEqualTo(DefinitionDigest.of(composed)).isNotEqualTo(DefinitionDigest.of(entry));
@@ -195,12 +200,12 @@ class ComposeWorkflowTest {
             assertThat(kestrel.catalogue().describe(reference).slots()).extracting(Catalogue.SlotDescriptor::id).containsExactlyElementsOf(slotIds);
 
             var extension = ScenarioExtension.named("with-readers");
-            var statements = new ArrayList<studio.goodlabs.kafka.kestrel.domain.assertion.Assertion>();
+            var statements = new ArrayList<Assertion>();
             for (var slot : slotIds) {
                 extension.at(slot, visibleCheck(slot, readable));
                 statements.add(visibleStatement(slot, readable));
             }
-            var composed = kestrel.scenarios().compose(entry, extension.assertThat(statements.toArray(new studio.goodlabs.kafka.kestrel.domain.assertion.Assertion[0])).build());
+            var composed = kestrel.scenarios().compose(entry, extension.assertThat(statements.toArray(new Assertion[0])).build());
 
             // The negative controls: a write at a declared slot is not covered by what the slot states, and an undeclared slot is not a slot.
             var write = new PlannedAction(ActionId.named("extra-write"), new ActorWorkload.Produce("writer", List.of(new ActorWorkload.Record(new ActorWorkload.Fixed(0), "extra")), 30_000));

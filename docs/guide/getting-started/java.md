@@ -1,10 +1,23 @@
 ---
-description: Run a Kafka producer resilience test in Java and JUnit using an isolated KESTREL cluster, a retriable error and protocol assertions.
+description: Run a catalogue resilience scenario from Java, then bind your own Kafka client to it, using an isolated KESTREL cluster and judged evidence.
 ---
 
-# Quickstart: test a Kafka producer's resilience from Java and JUnit
+# Quickstart: test Kafka resilience from Java and JUnit
 
-Run an ordinary Apache Kafka producer against an isolated test cluster, inject a retriable error and verify recovery in JUnit. The examples come from KESTREL's [consumer acceptance tests](#how-these-examples-are-kept-true).
+Run a reusable resilience scenario against an isolated test cluster, then run the same scenario against your own Kafka client. The examples come from KESTREL's [consumer acceptance tests](#how-these-examples-are-kept-true).
+
+## Which path?
+
+Take them in this order. Each later path asks you to write more.
+
+| You want to... | Use | Section |
+|---|---|---|
+| Run a standard experiment and read its verdict, writing no client code | **Managed catalogue execution**: KESTREL's optional Kafka client adapter performs the experiment's operations | [4](#4-run-a-catalogue-scenario) |
+| Test **your own** client or application against that experiment | **Bind your implementation**: you declare the operations your code performs; KESTREL sequences the experiment, injects the fault and judges | [5](#5-test-your-own-client) |
+| Define a new experiment whose workload is Java code you write | A **native scenario** with a `Workload` | [6](#6-author-your-own-scenario-with-a-native-workload) |
+| Own the sequence yourself, step by step | **External control** (advanced), see [external integration](../using/external-harness.md) | |
+
+[Consumer workflows](../using/consumer-workflows.md) covers these and the rest (product interventions, composing and deriving experiments).
 
 KESTREL is experimental and pre-1.0. It is **not published to Maven Central**; you obtain it as a verified pinned
 distribution (see [Install KESTREL](install.md)). Match this page to the version you consume: the source tree may
@@ -12,13 +25,14 @@ be ahead of the release you pinned.
 
 ## What you will build
 
-A test that, with a single-broker cluster and a topic `orders`:
+With a single-broker cluster and a topic `orders`:
 
-1. injects a retriable `NOT_LEADER_OR_FOLLOWER` error on the first Produce request;
-2. runs your producer, which retries as an application normally does;
-3. checks the evidence recorded by the cluster (the fault was applied once, and the client sent the Produce again)
-   and the application's own view (every record was acknowledged);
-4. passes only if both hold.
+1. a first test that opens an isolated cluster and sends a record to it;
+2. a catalogue scenario (a lost Produce response, retried) run with the managed executor, with no workload code of yours;
+3. the same scenario run against your own producer, bound as an `OperationBinding`, and judged on the evidence KESTREL
+   records from the cluster as well as on what your code reports;
+4. optionally, a scenario of your own with a native `Workload`, which injects a retriable `NOT_LEADER_OR_FOLLOWER` error
+   and passes only if the recorded protocol evidence and the application's own view both hold.
 
 ## Prerequisites
 
@@ -57,8 +71,9 @@ A consumer project is an ordinary Gradle project. This is the one KESTREL's pack
 ```
 
 The two excerpts belong in the same `build.gradle.kts`, in this order. The KESTREL dependencies are `kestrel-core`,
-`kestrel-junit5` (the JUnit adapter), `kestrel-backend-kfake` and the platform's sidecar artifact. Your system under
-test is the ordinary `kafka-clients` dependency.
+`kestrel-junit5` (the JUnit adapter), `kestrel-backend-kfake`, the platform's sidecar artifact and, for the managed
+catalogue execution of section 4, the optional `kestrel-kafka-actors` executor (it declares the Kafka client and does not
+bundle it). Your system under test is the ordinary `kafka-clients` dependency.
 
 The complete file the acceptance project uses also sets up its isolation checks, which you do not need:
 
@@ -91,9 +106,59 @@ gradle test --tests example.consumer.FirstClusterTest.sendsToAnIsolatedCluster -
 
 You have now used KESTREL's imperative model: `Kestrel` owns the environment, `clusters().open(...)` gives you a handle, and your test connects and judges the result. No fault or scenario has run. See [imperative control](../using/imperative.md) for the next steps in this mode.
 
-## 4. Now run a resilience scenario
+## 4. Run a catalogue scenario
 
-Save the following as `src/test/java/example/consumer/PackagedScenarioTest.java`. It is a **complete file**: it
+The catalogue holds reusable, versioned experiments. You select an exact revision, bind its parameters, name the target and the
+executor, preflight the complete plan and run it. The provider of the managed executor is registered explicitly with
+`Kestrel.builder().actorExecutor(...)`; nothing is discovered. You write no workload, no checkpoint protocol and no assertion:
+KESTREL injects the fault, witnesses the evidence itself and judges it.
+
+```java title="PackagedManagedCatalogueTest.java (excerpt)"
+--8<-- "kestrel-consumer-acceptance/src/test/java/example/consumer/PackagedManagedCatalogueTest.java:managed-catalogue-run"
+```
+
+```sh
+gradle test --tests example.consumer.PackagedManagedCatalogueTest -Pkestrel.staging=build/kestrel/repo -Pkestrel.version=<version>
+```
+
+Preflight refuses, before anything is provisioned, a plan the executor cannot perform; that is `Unsupported`, never a pass. The
+executor supports a subset of native producer and direct-consumer operations: see [managed actors](../using/managed-actors.md).
+To choose a revision, see [the catalogue](../using/catalogue.md).
+
+## 5. Test your own client
+
+The experiment is the same; the operations are now performed by **your** code. You write one thing, an `OperationBinding`, which
+declares the operations (and any product interventions) your implementation performs, performs each one when KESTREL invokes it and
+reports what it actually observed. It is the contract the managed executor implements; the only difference is who wrote it.
+KESTREL decides the order, the pauses and the fault, takes its own witnesses and judges the Kafka obligations, so your binding holds
+no catalogue identity, pause name, record value or readback position. The publisher under test and its binding are described in
+[consumer workflows](../using/consumer-workflows.md#test-your-own-implementation); the binding is:
+
+```java title="OrderPublisherBinding.java (excerpt)"
+--8<-- "kestrel-consumer-acceptance/src/test/java/example/consumer/workflows/OrderPublisherBinding.java:product-binding"
+```
+
+Running an experiment with it is one request. The same binding runs every experiment whose operations it declares:
+
+```java title="BindOwnImplementationWorkflowTest.java (excerpt)"
+--8<-- "kestrel-consumer-acceptance/src/test/java/example/consumer/workflows/BindOwnImplementationWorkflowTest.java:bind-implementation"
+```
+
+```sh
+gradle test --tests example.consumer.workflows.BindOwnImplementationWorkflowTest -Pkestrel.staging=build/kestrel/repo -Pkestrel.version=<version>
+```
+
+What your binding reports is a claim: it is admitted against the plan and never replaces the evidence KESTREL records from the
+cluster, so a defective publisher is judged `Failed` even if the binding reports everything it did. An operation the binding does
+not declare is `Unsupported` at preflight. [Consumer workflows](../using/consumer-workflows.md#test-your-own-implementation) lists what each
+failure of a binding becomes. A client that cannot be driven operation by operation owns the control lane instead, which is the
+advanced mode: [external integration](../using/external-harness.md).
+
+## 6. Author your own scenario with a native workload
+
+This path defines a new experiment in Java and supplies its workload as a Java `Workload`, rather than reusing a catalogue revision.
+It is the longest path and the one that needs the most code from you; reach for it when no catalogue revision states what you want to
+check. Save the following as `src/test/java/example/consumer/PackagedScenarioTest.java`. It is a **complete file**: it
 compiles against the dependencies above with no other class.
 
 ??? example "Complete test file (about 270 lines): the four tests and their helpers"
@@ -150,7 +215,7 @@ only if the run passed. The extension starts the sidecar the first time it is ne
 going and closes every cluster still open) when the test ends, and stops the sidecar when the test run ends. You do not start or stop
 anything yourself.
 
-## 5. Run the scenario tests
+## 7. Run the native scenario tests
 
 ```sh
 gradle test --tests example.consumer.PackagedScenarioTest -Pkestrel.staging=build/kestrel/repo -Pkestrel.version=<version>
@@ -161,7 +226,7 @@ A passing run ends with `BUILD SUCCESSFUL` and the four tests of the file passed
 
 ## What a result means
 
-Only **`Passed`** is success. The JUnit adapter maps every other outcome to a test that does not pass, and says why:
+Only **`Passed`** is success, on every path above. The JUnit adapter maps every other outcome to a test that does not pass, and says why:
 
 | Outcome | What the adapter does | Meaning |
 |---|---|---|
@@ -201,6 +266,9 @@ See [Troubleshooting and reading results](../troubleshooting.md) for resolution 
 
 The code above is not written in this page. Each block is extracted verbatim from
 [`FirstClusterTest.java`](../../../kestrel-consumer-acceptance/src/test/java/example/consumer/FirstClusterTest.java),
+[`PackagedManagedCatalogueTest.java`](../../../kestrel-consumer-acceptance/src/test/java/example/consumer/PackagedManagedCatalogueTest.java),
+[`BindOwnImplementationWorkflowTest.java`](../../../kestrel-consumer-acceptance/src/test/java/example/consumer/workflows/BindOwnImplementationWorkflowTest.java),
+[`OrderPublisherBinding.java`](../../../kestrel-consumer-acceptance/src/test/java/example/consumer/workflows/OrderPublisherBinding.java),
 [`PackagedScenarioTest.java`](../../../kestrel-consumer-acceptance/src/test/java/example/consumer/PackagedScenarioTest.java)
 and [`build.gradle.kts`](../../../kestrel-consumer-acceptance/build.gradle.kts), which KESTREL's CI compiles and runs
 against the packaged artifacts (`./gradlew :kestrel-dist:acceptConsumer`). If the public API changes incompatibly, the
@@ -208,6 +276,7 @@ file stops compiling and CI fails; the page cannot drift from it.
 
 ## Next
 
+* [Consumer workflows](../using/consumer-workflows.md): bind your implementation, product interventions, compose and derive experiments.
 * [Managed actor execution](../using/managed-actors.md): execute declared workloads with a supporting Java executor.
 * [Recipes](../recipes/index.md): experiments for different kinds of failure.
 * [Write and execute scenarios](../using/scenarios.md): compose your own test.
