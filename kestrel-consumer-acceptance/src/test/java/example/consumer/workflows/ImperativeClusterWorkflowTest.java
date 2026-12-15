@@ -8,8 +8,6 @@ package example.consumer.workflows;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
-import java.net.InetSocketAddress;
-import java.net.Socket;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.List;
@@ -108,11 +106,8 @@ class ImperativeClusterWorkflowTest {
 
             // The connection rule is the other family: its own handle, its own scope, and a refusal is the only thing it ever records.
             ConnectionRuleHandle connection = cluster.faults().arm(refuse);
-            try (var socket = new Socket()) {
-                var first = cluster.bootstrapEndpoints().addresses().get(0);
-                socket.connect(new InetSocketAddress(first.substring(0, first.lastIndexOf(':')),
-                        Integer.parseInt(first.substring(first.lastIndexOf(':') + 1))), 10_000);
-            }
+            // A refusal is a close at accept; the client sees it after the connect or as the connect's own reset (RefusedConnect).
+            RefusedConnect.connectAndClose(cluster.bootstrapEndpoints().addresses().get(0), 10_000);
             assertThat(connection.waitRefused(BOUND)).isInstanceOfSatisfying(FaultWait.Fired.class, wait ->
                     assertThat(wait.event()).isInstanceOfSatisfying(ScenarioEvent.ConnectionClosed.class,
                             closed -> assertThat(closed.reason()).isEqualTo(ConnectionCloseReason.REFUSED)));
