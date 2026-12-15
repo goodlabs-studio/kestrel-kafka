@@ -6,6 +6,7 @@ kestrel-consumer-acceptance/src/test/java/example/consumer/PackagedScenarioTest.
 kestrel-consumer-acceptance/src/test/java/example/consumer/PackagedLostAcknowledgementTest.java
 kestrel-consumer-acceptance/src/main/java/example/consumer/OrderPublisher.java
 kestrel-consumer-acceptance/src/test/java/example/consumer/PackagedCatalogueTest.java
+kestrel-consumer-acceptance/src/test/java/example/consumer/PackagedManagedCatalogueTest.java
 kestrel-consumer-acceptance/src/test/java/example/consumer/workflows/BindOwnImplementationWorkflowTest.java
 kestrel-consumer-acceptance/src/test/java/example/consumer/workflows/InterveneWorkflowTest.java
 kestrel-consumer-acceptance/src/test/java/example/consumer/workflows/JUnitWorkflowTest.java
