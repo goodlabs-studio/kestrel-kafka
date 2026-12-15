@@ -10632,13 +10632,38 @@ class HostContractTest {
         a.opened(open2.getOpenId());
         var invoke = a.nextExceptPing().getInvoke();
         a.drop();
+        // the stranger is attached only after the host has recorded the loss: the drop and the attach travel on two channels and are not ordered, and a stranger the
+        // lane sees while the session still looks attached is refused and the session left alone (see the next test), which ends as 'binding lost', not unknown
+        awaitRunEvent(unknown, event -> event.hasBindingLost());
         var b = attach(unknown, 2, "process-B");
-        // the clients and the producer identity were opened by process A: a different process is refused, and nothing is performed again
         assertThat(RemoteClient.kindOf((StatusRuntimeException) ((BoundConsumer.Ended) b.nextOrEnd()).failure())).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNRESOLVED_CONFLICT);
         var ended = awaitTerminal(unknown);
         assertThat(ended.getOutcome().getKind()).isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_INFRASTRUCTURE_ERROR);
         assertThat(ended.getOutcome().getDetail()).contains("unknown outcome: " + invoke.getInvocationId());
         assertThat(bindingStory(streamAll(unknown, null))).contains("unknown:open-writer").doesNotContain("sent:open-writer#2");
+    }
+
+    @Test
+    void c248_aStrangerRefusedWhileTheSessionStillLooksAttachedLeavesItAloneAndItsLaterLossEndsAtTheReattachBoundAsBindingLost() throws Exception {
+        var timers = startBound(limits -> limits.withHeartbeat(1_000_000, 3));
+        String id = createBound("loss-3", boundDefinition("c248", false), boundDeclaration(false));
+        var a = attach(id, 1, "process-A");
+        a.next(RemoteProto.BindingHostMessage.BodyCase.ATTACHED);
+        var open = a.next(RemoteProto.BindingHostMessage.BodyCase.OPEN).getOpen();
+        a.ack(open.getOpenId(), 1);
+        a.opened(open.getOpenId());
+        var invoke = a.nextExceptPing().getInvoke();
+        assertThat(invoke.getInvocationId()).isEqualTo(id + "/open-writer");
+        // the stranger reaches the lane first, whatever the session that holds the clients does next: it is refused and that session is left alone
+        var b = attach(id, 2, "process-B");
+        assertThat(RemoteClient.kindOf((StatusRuntimeException) ((BoundConsumer.Ended) b.nextOrEnd()).failure())).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNRESOLVED_CONFLICT);
+        a.drop();
+        awaitRunEvent(id, event -> event.hasBindingLost());
+        awaitArmed(timers);
+        timers.advance(30_000);
+        var ended = awaitTerminal(id);
+        assertThat(ended.getOutcome().getKind()).isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_INFRASTRUCTURE_ERROR);
+        assertThat(ended.getOutcome().getDetail()).contains("binding lost").doesNotContain("unknown outcome");
     }
 
     @Test
