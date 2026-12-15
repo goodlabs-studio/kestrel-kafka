@@ -1041,7 +1041,7 @@ public final class KafkaActorSession implements OperationBinding.Session {
         var faults = m.faultsSoFar();
         var observed = faults.stream().map(f -> new NativeConsumerReport.Error(f.message(), f.code(), f.retriable())).toList();
         var receipt = new NativeConsumerReport.Errors(a.actor(), ordinal, observed);
-        NativeConsumerAdmission.validate(Map.of(ordinal, a), Optional.of(new NativeConsumerReport(List.of(receipt))));
+        NativeConsumerAdmission.validate(plan.topic(), Map.of(ordinal, a), Optional.of(new NativeConsumerReport(List.of(receipt))));
         polls.add(receipt);
     }
     /** Real group and transaction routing on the actor's own connection: one FindCoordinator per key, each answered without error. */
@@ -1528,15 +1528,16 @@ public final class KafkaActorSession implements OperationBinding.Session {
         admitPoll(ordinal,a,new NativeConsumerReport.Poll(a.actor(),ordinal,records,errors,codes));
     }
     private void listOffset(ActionId ordinal, NativeListOffset a) throws Exception {
-        var entity = tp(plan.topic(),a.partition());
+        var topic = addressed(a.topic());
+        var entity = tp(topic,a.partition());
         var client = reader(a.actor()); var bound = Duration.ofMillis(a.timeoutMillis());
         var offsets = a.timestamp() == -2 ? client.beginningOffsets(List.of(entity),bound) : client.endOffsets(List.of(entity),bound);
         long offset = Objects.requireNonNull(offsets.get(entity),"missing native offset");
-        admitPoll(ordinal,a,new NativeConsumerReport.ListOffset(a.actor(),ordinal,a.partition(),offset));
+        admitPoll(ordinal,a,new NativeConsumerReport.ListOffset(a.actor(),ordinal,topic,a.partition(),offset));
     }
 
     private void admitPoll(ActionId ordinal, Action action, NativeConsumerReport.Receipt receipt) {
-        NativeConsumerAdmission.validate(Map.of(ordinal,action),Optional.of(new NativeConsumerReport(List.of(receipt))));
+        NativeConsumerAdmission.validate(plan.topic(),Map.of(ordinal,action),Optional.of(new NativeConsumerReport(List.of(receipt))));
         polls.add(receipt);
     }
 

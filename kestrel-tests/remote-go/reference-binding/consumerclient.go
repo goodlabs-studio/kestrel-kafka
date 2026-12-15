@@ -68,6 +68,8 @@ const (
 	ReportsAPendingOffsetAsStable
 	// StagesNothing never sends the transactional offset and reports the two answers a successful staging would have had.
 	StagesNothing
+	// ListsThePrimaryTopic makes the native offset lookup ask the primary topic whatever topic it was told to ask, and report the topic it was asked.
+	ListsThePrimaryTopic
 	// AbortsWhatItReportsCommitted makes the transactional producer report its resolution committed and abort the transaction instead.
 	AbortsWhatItReportsCommitted
 	// RecoversNothing makes the recovering producer of a transaction that did not commit report its fresh transaction committed and send nothing.

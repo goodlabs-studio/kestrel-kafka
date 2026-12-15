@@ -154,6 +154,7 @@ NativeListOffset.actor	INPUT
 NativeListOffset.partition	INPUT	
 NativeListOffset.timeoutMillis	BOUND	
 NativeListOffset.timestamp	INPUT	
+NativeListOffset.topic	INPUT	
 NativeTimedProduce.actor	INPUT	
 NativeTimedProduce.partition	INPUT	
 NativeTimedProduce.timeoutMillis	BOUND	

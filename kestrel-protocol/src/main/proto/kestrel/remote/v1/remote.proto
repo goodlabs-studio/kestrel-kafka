@@ -2980,7 +2980,7 @@ message ActorTopicAdminResource { string topic = 1; uint32 partitions = 2; strin
 message ActorTopicAdmin { string actor = 1; TopicAdminKind operation = 2; repeated ActorTopicAdminResource resources = 3; uint32 timeout_millis = 4; bool validate_only = 5; AdminRoute route = 6; optional uint32 version = 7; }
 message ActorCreateTopics { string actor = 1; repeated ActorTopicCreation topics = 2; bool validate_only = 3; uint32 timeout_millis = 4; }
 message ActorWireInitProducerId { string actor = 1; optional uint32 version = 2; uint32 timeout_millis = 3; }
-message ActorNativeListOffset { string actor = 1; uint32 partition = 2; optional int64 timestamp = 3; reserved 4; reserved "expected_offset"; /* the answer it must have is the definition's ActionAnswerAssertion, never the request (#525, S21) */ uint32 timeout_millis = 5; }
+message ActorNativeListOffset { string actor = 1; uint32 partition = 2; optional int64 timestamp = 3; reserved 4; reserved "expected_offset"; /* the answer it must have is the definition's ActionAnswerAssertion, never the request (#525, S21) */ uint32 timeout_millis = 5; string topic = 6; /* scenario.topic-addressing.v1; empty is the primary topic (#525, S24f) */ }
 message ActorWireListOffset {
   string actor = 1;
   uint32 partition = 2;
@@ -4866,7 +4866,8 @@ message ActorTopicVerdict { string topic = 1; optional int32 error_code = 2; opt
 message ActorTopicAdminObservation { ActionRef action = 101; repeated ActorTopicVerdict verdicts = 2; optional uint32 wire_version = 3; AdminRoute route = 4;  reserved 1; reserved "action_ordinal"; }
 message ActorNativePollObservation { ActionRef action = 101; repeated ActorRecordObservation records = 2; repeated string errors = 3; repeated int32 kafka_error_codes = 4;  reserved 1; reserved "action_ordinal"; }
 message ActorWireFetchObservation { ActionRef action = 101; uint32 partition = 2; bytes topic_id = 3; optional int32 error_code = 4; optional int64 high_watermark = 5; optional uint32 record_bytes = 6; repeated string record_values = 8; /* the value of every record the answer carried, exactly as received: the definition's TopicIdFetchAssertion states what it must show (#525, S24c) */  reserved 1; reserved "action_ordinal"; reserved 7; reserved "matched_token"; }
-message ActorListOffsetObservation { ActionRef action = 101; uint32 partition = 2; optional int64 offset = 3;  reserved 1; reserved "action_ordinal"; }
+// `topic` is the name of the topic the client asked (the primary topic's own name for a lookup that names none): an answer for another topic is never read as the lookup's (#525, S24f).
+message ActorListOffsetObservation { ActionRef action = 101; uint32 partition = 2; optional int64 offset = 3; string topic = 4;  reserved 1; reserved "action_ordinal"; }
 message ActorCommittedRecordObservation { ActionRef action = 101; uint32 partition = 2; optional int64 offset = 3;  reserved 1; reserved "action_ordinal"; }
 message ActorPollWindowObservation { reserved 1, 2; reserved "start_action", "join_action"; ActionRef start = 101; ActionRef join = 102; uint64 elapsed_millis = 3; uint32 polls = 4; }
 message ActorProduceAttemptObservation {

@@ -99,7 +99,9 @@ final class ConsumerClientBinding implements OperationBinding {
         /** The stable offset fetch reports the offset the transaction will commit as stable, whatever the coordinator answered while it was still pending. */
         REPORTS_A_PENDING_OFFSET_AS_STABLE,
         /** The transactional offset is never sent: the staging reports the two answers a successful one would have had. */
-        STAGES_NOTHING }
+        STAGES_NOTHING,
+        /** The native offset lookup asks the primary topic whatever topic it was told to ask, and reports the topic it was asked. */
+        LISTS_THE_PRIMARY_TOPIC }
 
     private final Defect defect;
 
@@ -1001,12 +1003,13 @@ final class ConsumerClientBinding implements OperationBinding {
 
         /** The first or the last offset of a partition as the direct consumer's own client reports it, bounded by the request's deadline. */
         private void nativeListOffset(ActionId id, ActorWorkload.NativeListOffset request) {
-            var entity = new TopicPartition(plan.topic(), request.partition());
+            var topic = plan.topicOf(request.topic());
+            var entity = new TopicPartition(defect == Defect.LISTS_THE_PRIMARY_TOPIC ? plan.topic() : topic, request.partition());
             var consumer = consumers.get(request.actor());
             var bound = Duration.ofMillis(request.timeoutMillis());
             var offsets = request.timestamp() == -2 ? consumer.beginningOffsets(List.of(entity), bound) : consumer.endOffsets(List.of(entity), bound);
             long offset = java.util.Objects.requireNonNull(offsets.get(entity), "the client reported no offset") + (defect == Defect.REPORTS_SHIFTED_OFFSETS ? 1 : 0);
-            polls.add(new NativeConsumerReport.ListOffset(request.actor(), id, request.partition(), offset));
+            polls.add(new NativeConsumerReport.ListOffset(request.actor(), id, topic, request.partition(), offset));
         }
 
         /**

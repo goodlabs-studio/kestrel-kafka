@@ -12073,6 +12073,45 @@ class HostContractTest {
     }
 
     @Test
+    void c308_aNativeOffsetLookupThatNamesATopicIsHandedItAndItsReceiptMustNameThatTopicOrTheRunIsInvalid() {
+        var declaration = RemoteProto.BindingDeclaration.newBuilder().addOperations("open").addOperations("open_direct_consumer").addOperations("native_list_offset").addOperations("close")
+                .setImplementationName("lister").setImplementationVersion("1.0.0");
+        var plan = RemoteProto.ActorWorkload.newBuilder().setTopic("t")
+                .addActors(RemoteProto.WorkloadActor.newBuilder().setId("reader").setRole(RemoteProto.WorkloadActorRole.WORKLOAD_ACTOR_ROLE_DIRECT_CONSUMER))
+                .addActions(RemoteProto.ActorAction.newBuilder().setId("#1").setOpenDirectConsumer(RemoteProto.ActorOpenDirectConsumer.newBuilder().setActor("reader")
+                        .addPartitions(RemoteProto.DirectPartitionPosition.newBuilder().setPartition(0).setOffset(0)).setReset(RemoteProto.DirectResetPolicy.DIRECT_RESET_POLICY_EARLIEST)))
+                .addActions(RemoteProto.ActorAction.newBuilder().setId("#2").setNativeListOffset(RemoteProto.ActorNativeListOffset.newBuilder().setActor("reader").setPartition(0).setTimestamp(-1).setTimeoutMillis(30000).setTopic("audit")))
+                .addActions(RemoteProto.ActorAction.newBuilder().setId("#3").setNativeListOffset(RemoteProto.ActorNativeListOffset.newBuilder().setActor("reader").setPartition(0).setTimestamp(-1).setTimeoutMillis(30000)))
+                .addActions(RemoteProto.ActorAction.newBuilder().setId("#4").setClose(RemoteProto.ActorRef.newBuilder().setActor("reader")));
+        var built = definition("c308");
+        built.getClusterBuilder().addTopics(RemoteProto.TopicSpec.newBuilder().setName("audit").setPartitions(1));
+        var definition = built.addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep()).setWorkload(RemoteProto.WorkloadContract.newBuilder().setActorPlan(plan))
+                .addAssertions(RemoteProto.ScenarioAssertion.newBuilder().setActionAnswer(RemoteProto.ActionAnswerAssertion.newBuilder()
+                        .addAnswers(RemoteProto.ActionAnswer.newBuilder().setAction(ordinalRef(2)).setListOffset(0))
+                        .addAnswers(RemoteProto.ActionAnswer.newBuilder().setAction(ordinalRef(3)).setListOffset(0)))).build();
+        // what the tool reports as the topic of each receipt: for the lookup that addressed audit and for the one that addressed the primary topic
+        java.util.function.BiFunction<String, String, RemoteProto.Run> run = (auditTopic, primaryTopic) -> {
+            String id = createBound("lister-" + java.util.UUID.randomUUID(), definition, declaration);
+            serve(attach(id, 1, "process-1"), new java.util.HashMap<>(), invoke -> {
+                if (!invoke.getRequest().hasNativeListOffset()) return null;
+                var asked = invoke.getRequest().getNativeListOffset().getTopic();
+                var reported = asked.equals("audit") ? auditTopic : primaryTopic;
+                if (asked.equals("audit")) assertThat(asked).as("the lookup is handed the topic it addresses").isEqualTo("audit");
+                return RemoteProto.ActorCompletionReport.newBuilder().addActors(RemoteProto.ActorObservation.newBuilder().setActor("reader").addNativeListOffsets(
+                        RemoteProto.ActorListOffsetObservation.newBuilder().setAction(invoke.getAction()).setTopic(reported).setPartition(0).setOffset(0))).build();
+            });
+            return awaitTerminal(id);
+        };
+        var honest = run.apply("audit", "t");
+        assertThat(RUNS.isRunPass(honest)).as("receipts that name the topic each lookup addressed pass: %s", honest.getOutcome()).isTrue();
+        var invalid = RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_INVALID;
+        assertThat(run.apply("t", "t").getOutcome().getKind()).as("the primary topic's answer for a lookup that named the second").isEqualTo(invalid);
+        assertThat(run.apply("other", "t").getOutcome().getKind()).as("an unrelated topic").isEqualTo(invalid);
+        assertThat(run.apply("", "t").getOutcome().getKind()).as("no topic").isEqualTo(invalid);
+        assertThat(run.apply("audit", "audit").getOutcome().getKind()).as("the second topic's answer for a lookup that named none").isEqualTo(invalid);
+    }
+
+    @Test
     void c262_aRemoteBindingIsHandedTheTopicEachSendAddressesAndAReceiptForAnotherTopicOrNoReceiptOfItsOwnIsInvalidNeverAPass() {
         var declaration = RemoteProto.BindingDeclaration.newBuilder().addOperations("open").addOperations("produce").addOperations("close")
                 .setImplementationName("order-publisher").setImplementationVersion("1.0.0");

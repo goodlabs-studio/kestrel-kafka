@@ -343,3 +343,55 @@ func TestC307_aPartitionedOffsetRequestThatNamesATopicIsHandedItAndItsReceiptMus
 	hasOutcome(t, run("c307-no-topic", "", "t"), invalid)
 	hasOutcome(t, run("c307-named-for-primary", "audit", "audit"), invalid)
 }
+
+// S24f: a native offset lookup may name a topic of the cluster (ActorNativeListOffset.topic, feature scenario.topic-addressing.v1; empty is the primary topic), the binding is handed it in
+// the request, and its receipt names the topic it asked (ActorListOffsetObservation.topic). A receipt that names another topic than the lookup addressed, the primary topic's answer for a
+// lookup that named the second, and a receipt that names none are INVALID, never a pass.
+func TestC308_aNativeOffsetLookupThatNamesATopicIsHandedItAndItsReceiptMustNameThatTopicOrTheRunIsInvalid(t *testing.T) {
+	f := newFixture(t)
+	d := scenarioDefinition("c308")
+	d.Cluster.Topics = append(d.Cluster.Topics, &remotev1.TopicSpec{Name: "audit", Partitions: 1})
+	minusOne := int64(-1)
+	d.Workload = actorPlan(&remotev1.ActorWorkload{Topic: "t",
+		Actors: []*remotev1.WorkloadActor{{Id: "reader", Role: remotev1.WorkloadActorRole_WORKLOAD_ACTOR_ROLE_DIRECT_CONSUMER}},
+		Actions: []*remotev1.ActorAction{
+			{Kind: &remotev1.ActorAction_OpenDirectConsumer{OpenDirectConsumer: &remotev1.ActorOpenDirectConsumer{Actor: "reader",
+				Partitions: []*remotev1.DirectPartitionPosition{{Partition: 0, Offset: proto.Int64(0)}}, Reset_: remotev1.DirectResetPolicy_DIRECT_RESET_POLICY_EARLIEST}}},
+			{Kind: &remotev1.ActorAction_NativeListOffset{NativeListOffset: &remotev1.ActorNativeListOffset{Actor: "reader", Partition: 0, Timestamp: &minusOne, TimeoutMillis: 30000, Topic: "audit"}}},
+			{Kind: &remotev1.ActorAction_NativeListOffset{NativeListOffset: &remotev1.ActorNativeListOffset{Actor: "reader", Partition: 0, Timestamp: &minusOne, TimeoutMillis: 30000}}},
+			{Kind: &remotev1.ActorAction_Close{Close: &remotev1.ActorRef{Actor: "reader"}}},
+		}})
+	d.Assertions = []*remotev1.ScenarioAssertion{{Kind: &remotev1.ScenarioAssertion_ActionAnswer{ActionAnswer: &remotev1.ActionAnswerAssertion{Answers: []*remotev1.ActionAnswer{
+		{Action: ord(2), Answer: &remotev1.ActionAnswer_ListOffset{ListOffset: 0}}, {Action: ord(3), Answer: &remotev1.ActionAnswer_ListOffset{ListOffset: 0}}}}}}}
+	declaration := &remotev1.BindingDeclaration{Operations: []string{"open_direct_consumer", "native_list_offset", "close"}, ImplementationName: "lister", ImplementationVersion: "1.0.0"}
+	// what the tool reports as the topic of each receipt: for the lookup that addressed audit and for the one that addressed the primary topic
+	run := func(key, auditTopic, primaryTopic string) *remotev1.Run {
+		id := f.createBound(t, key, d, declaration)
+		consumer := f.attachBound(t, id, 1, "process-1")
+		consumer.openAndServe(t, true)
+		consumer.serve(t, map[string]int{}, func(i *remotev1.BindingInvoke) *remotev1.ActorCompletionReport {
+			l := i.GetRequest().GetNativeListOffset()
+			if l == nil {
+				return nil
+			}
+			reported := primaryTopic
+			if l.GetTopic() == "audit" {
+				reported = auditTopic
+			} else if l.GetTopic() != "" {
+				t.Errorf("a lookup that names no second topic is handed none, got %q", l.GetTopic())
+			}
+			zero := int64(0)
+			return &remotev1.ActorCompletionReport{Actors: []*remotev1.ActorObservation{{Actor: "reader", NativeListOffsets: []*remotev1.ActorListOffsetObservation{{
+				Action: i.GetAction(), Topic: reported, Partition: 0, Offset: &zero}}}}}
+		})
+		return f.awaitTerminal(t, id)
+	}
+	if passed := run("c308-named", "audit", "t"); !isRunPass(passed) {
+		t.Fatalf("receipts that name the topic each lookup addressed pass: %v", passed.GetOutcome())
+	}
+	invalid := remotev1.RunOutcomeKind_RUN_OUTCOME_KIND_INVALID
+	hasOutcome(t, run("c308-primary-for-named", "t", "t"), invalid)
+	hasOutcome(t, run("c308-other-topic", "other", "t"), invalid)
+	hasOutcome(t, run("c308-no-topic", "", "t"), invalid)
+	hasOutcome(t, run("c308-named-for-primary", "audit", "audit"), invalid)
+}

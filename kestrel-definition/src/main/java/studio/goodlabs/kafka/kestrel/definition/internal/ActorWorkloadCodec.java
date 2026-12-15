@@ -95,7 +95,7 @@ public final class ActorWorkloadCodec {
                 x.addAllKeyNames(a.keys());w.setLookupCoordinator(x);
             }
             else if(action instanceof InitAtCoordinator a)w.setInitAtCoordinator(RemoteProto.ActorInitAtCoordinator.newBuilder().setActor(a.actor()).setLookup(ActionRefs.encode(a.lookup())).setKey(a.key()).setRoute(RemoteProto.CoordinatorRoute.valueOf("COORDINATOR_ROUTE_"+a.route().name())).setTimeoutMillis(a.timeoutMillis()));
-            else if(action instanceof NativeListOffset a) w.setNativeListOffset(RemoteProto.ActorNativeListOffset.newBuilder().setActor(a.actor()).setPartition(a.partition()).setTimestamp(a.timestamp()).setTimeoutMillis(a.timeoutMillis()));
+            else if(action instanceof NativeListOffset a) w.setNativeListOffset(RemoteProto.ActorNativeListOffset.newBuilder().setActor(a.actor()).setPartition(a.partition()).setTimestamp(a.timestamp()).setTimeoutMillis(a.timeoutMillis()).setTopic(a.topic().wire()));
             else if(action instanceof WireListOffset a) w.setWireListOffset(RemoteProto.ActorWireListOffset.newBuilder().setActor(a.actor()).setPartition(a.partition()).setVersion(a.version()).setTimestamp(a.timestamp()).setTimeoutMillis(a.timeoutMillis()).setTopic(a.topic().wire()));
             else if(action instanceof Close a) w.setClose(ref(a.actor()));
             else if(action instanceof ObserveProducerIdentity a) w.setObserveProducerIdentity(RemoteProto.ActorWait.newBuilder().setActor(a.actor()).setTimeoutMillis(a.timeoutMillis()));
@@ -263,7 +263,7 @@ public final class ActorWorkloadCodec {
             case BIND_GROUP_COORDINATOR -> {var a=w.getBindGroupCoordinator();yield new BindGroupCoordinator(a.getActor(),a.getLookupActor(),ActionRefs.decode(a.getLookup()),a.getTimeoutMillis());}
             case LOOKUP_COORDINATOR -> {var a=w.getLookupCoordinator();yield new LookupCoordinator(a.getActor(),coordinatorKind(a.getKind()),a.getVersion(),a.getKeyNamesList(),a.getRetryRetriable(),a.getTimeoutMillis());}
             case INIT_AT_COORDINATOR -> {var a=w.getInitAtCoordinator();yield new InitAtCoordinator(a.getActor(),ActionRefs.decode(a.getLookup()),a.getKey(),coordinatorRoute(a.getRoute()),a.getTimeoutMillis());}
-            case NATIVE_LIST_OFFSET -> {var a=w.getNativeListOffset();if(!a.hasTimestamp())throw new IllegalArgumentException("native ListOffsets timestamp missing");yield new NativeListOffset(a.getActor(),a.getPartition(),a.getTimestamp(),a.getTimeoutMillis());}
+            case NATIVE_LIST_OFFSET -> {var a=w.getNativeListOffset();if(!a.hasTimestamp())throw new IllegalArgumentException("native ListOffsets timestamp missing");yield new NativeListOffset(a.getActor(),a.getPartition(),a.getTimestamp(),a.getTimeoutMillis(),TopicRef.fromWire(a.getTopic()));}
             case WIRE_LIST_OFFSET -> {
                 var a=w.getWireListOffset(); if(!a.hasTimestamp()) throw new IllegalArgumentException("ListOffsets timestamp missing");
                 yield new WireListOffset(a.getActor(),a.getPartition(),a.getVersion(),a.getTimestamp(),a.getTimeoutMillis(),TopicRef.fromWire(a.getTopic()));

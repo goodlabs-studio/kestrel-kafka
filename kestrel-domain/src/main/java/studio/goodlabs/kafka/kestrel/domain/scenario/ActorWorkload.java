@@ -139,9 +139,10 @@ public record ActorWorkload(String topic, List<Actor> actors, List<PlannedAction
         public PollProduced {name(actor);name(producer);timeout(timeoutMillis);Objects.requireNonNull(produce);if(actor.equals(producer))throw new IllegalArgumentException("invalid produced-record reference");}
     }
     /** Commit the actual consumed record at this offset, not the last record in a fetched batch. */
-    /** A native consumer's offset lookup (earliest -2 or latest -1) of one partition. The offset it must answer is the definition's {@code ActionAnswerOracle.ListOffset}. */
-    public record NativeListOffset(String actor,int partition,long timestamp,int timeoutMillis) implements Action {
-        public NativeListOffset { name(actor);timeout(timeoutMillis);if(partition<0 || timestamp!= -2 && timestamp!= -1)throw new IllegalArgumentException("invalid native ListOffsets"); }
+    /** A native consumer's offset lookup (earliest -2 or latest -1) of one partition of the topic it addresses (the plan topic unless it names another). The offset it must answer is the definition's {@code ActionAnswerOracle.ListOffset}. */
+    public record NativeListOffset(String actor,int partition,long timestamp,int timeoutMillis,TopicRef topic) implements Action {
+        public NativeListOffset { name(actor);timeout(timeoutMillis);Objects.requireNonNull(topic);if(partition<0 || timestamp!= -2 && timestamp!= -1)throw new IllegalArgumentException("invalid native ListOffsets"); }
+        public NativeListOffset(String actor,int partition,long timestamp,int timeoutMillis) { this(actor,partition,timestamp,timeoutMillis,TopicRef.primary()); }
     }
     public record CommitRecord(String actor,int partition,long offset,int timeoutMillis) implements Action { public CommitRecord { name(actor); timeout(timeoutMillis); if(partition<0 || offset<0 || offset==Long.MAX_VALUE) throw new IllegalArgumentException("invalid commit record"); } }
     /**
@@ -1187,6 +1188,7 @@ public record ActorWorkload(String topic, List<Actor> actors, List<PlannedAction
             if(a instanceof WirePartitionRead w && !w.topic().isPrimary()) { named(counts,w.topic()); if(w.partition()>=counts.get(w.topic().name())) throw new IllegalArgumentException("wire read partition outside declared topic "+w.topic().name()); }
             if(a instanceof PartitionedOffsetCommit c && !c.topic().isPrimary()) { named(counts,c.topic()); if(c.partitions().stream().anyMatch(p->p>=counts.get(c.topic().name()))) throw new IllegalArgumentException("committed partition outside declared topic "+c.topic().name()); }
             if(a instanceof PartitionedOffsetFetch f && !f.topic().isPrimary()) { named(counts,f.topic()); if(f.partitions().stream().anyMatch(p->p>=counts.get(f.topic().name()))) throw new IllegalArgumentException("fetched partition outside declared topic "+f.topic().name()); }
+            if(a instanceof NativeListOffset l && !l.topic().isPrimary()) { named(counts,l.topic()); if(l.partition()>=counts.get(l.topic().name())) throw new IllegalArgumentException("native ListOffsets partition outside declared topic "+l.topic().name()); }
             if(a instanceof NoCommittedRecords n && !n.topic().isPrimary()) { named(counts,n.topic()); if(n.partition()>=counts.get(n.topic().name())) throw new IllegalArgumentException("negative read partition outside declared topic "+n.topic().name()); }
             if(a instanceof ReadTopics r) for(var t:r.topics()) if(t.extent().stream().anyMatch(rec->rec.partition()>=counts.getOrDefault(t.topic(),0)))throw new IllegalArgumentException("readback partition outside declared topic");
         }
@@ -1201,7 +1203,8 @@ public record ActorWorkload(String topic, List<Actor> actors, List<PlannedAction
     public boolean addressesNamedTopics() {
         return operations().stream().anyMatch(a->a instanceof Produce p1 && !p1.topic().isPrimary() || a instanceof QueueProduce p0 && !p0.topic().isPrimary() || a instanceof WireProduce p2 && !p2.topic().isPrimary() || a instanceof WireAcksProduce p3 && !p3.topic().isPrimary()
                 || a instanceof WireListOffset p4 && !p4.topic().isPrimary() || a instanceof WirePartitionRead p5 && !p5.topic().isPrimary() || a instanceof NoCommittedRecords p6 && !p6.topic().isPrimary()
-                || a instanceof PartitionedOffsetCommit p7 && !p7.topic().isPrimary() || a instanceof PartitionedOffsetFetch p8 && !p8.topic().isPrimary());
+                || a instanceof PartitionedOffsetCommit p7 && !p7.topic().isPrimary() || a instanceof PartitionedOffsetFetch p8 && !p8.topic().isPrimary()
+                || a instanceof NativeListOffset p9 && !p9.topic().isPrimary());
     }
     public boolean requiresProduceRecoveryProfile() {return actors.stream().anyMatch(a->a.metadataMinAgeMillis()!=0) || operations().stream().anyMatch(a->a instanceof WireProduce w && w.version()==10);}
     public boolean requiresTopicIdFetch() {return operations().stream().anyMatch(a->a instanceof WirePartitionRead r && r.operation()==PartitionReadOperation.FETCH && (r.version()==16 || r.version()==13));}

@@ -37,8 +37,8 @@ class ActionAnswerOracleTest {
 
     @Test void aNativeOffsetLookupMustAnswerTheStatedOffset() {
         var answer = new ActionAnswerOracle.ListOffset(A, 5);
-        assertTrue(passes(answer, new NativeConsumerReport(List.of(new NativeConsumerReport.ListOffset("r", ID, 0, 5)))));
-        assertFalse(passes(answer, new NativeConsumerReport(List.of(new NativeConsumerReport.ListOffset("r", ID, 0, 6)))));
+        assertTrue(passes(answer, new NativeConsumerReport(List.of(new NativeConsumerReport.ListOffset("r", ID, "t", 0, 5)))));
+        assertFalse(passes(answer, new NativeConsumerReport(List.of(new NativeConsumerReport.ListOffset("r", ID, "t", 0, 6)))));
     }
 
     @Test void aMemberRequestMustBeAnsweredWithTheStatedError() {
@@ -138,7 +138,7 @@ class ActionAnswerOracleTest {
 
     @Test void anAnswerWhoseReceiptWasNeverReportedIsMissingEvidenceNeverAPass() {
         var oracle = new ActionAnswerOracle(List.of(new ActionAnswerOracle.ListOffset(A, 5)));
-        var other = new NativeConsumerReport(List.of(new NativeConsumerReport.ListOffset("r", ActionId.generated(2), 0, 5)));
+        var other = new NativeConsumerReport(List.of(new NativeConsumerReport.ListOffset("r", ActionId.generated(2), "t", 0, 5)));
         assertThrows(AssertionEvidenceException.class, () -> oracle.evaluate(with(other)));
         assertThrows(AssertionEvidenceException.class, () -> oracle.evaluate(new Evidence(List.of(), Map.of(), Optional.empty())));
     }

@@ -85,7 +85,7 @@ final class ManagedCompletions {
                         actor(actors, poll.actor()).addNativePolls(wire);
                     } else if (receipt instanceof NativeConsumerReport.ListOffset list) {
                         actor(actors, list.actor()).addNativeListOffsets(ActorListOffsetObservation.newBuilder()
-                                .setAction(ActionRefs.encode(list.action())).setPartition(list.partition()).setOffset(list.offset()));
+                                .setAction(ActionRefs.encode(list.action())).setTopic(list.topic()).setPartition(list.partition()).setOffset(list.offset()));
                     } else if (receipt instanceof NativeConsumerReport.Commit commit) {
                         actor(actors, commit.actor()).addCompletedCommit(ActionRefs.encode(commit.action()));
                     } else if (receipt instanceof NativeConsumerReport.SelectedCommit selected) {

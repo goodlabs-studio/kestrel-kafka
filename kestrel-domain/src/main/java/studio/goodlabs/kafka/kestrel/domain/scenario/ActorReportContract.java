@@ -109,7 +109,7 @@ public final class ActorReportContract {
         ClientOperationAdmission.validate(plan.topic(),actions,control,values(reports,ClientOperationReport.class,ClientOperationReport::receipts),complete);
         ProducerOutcomeAdmission.validate(plan.topic(),actions,first(reports,ProducerOutcomeReport.class),values(reports,NativeProducerIdentityReport.class,NativeProducerIdentityReport::observations),resolved);
         ProtocolExchangeAdmission.validate(actions,first(reports,ProtocolExchangeReport.class),complete);
-        NativeConsumerAdmission.validate(actions,first(reports,NativeConsumerReport.class),complete);
+        NativeConsumerAdmission.validate(plan.topic(),actions,first(reports,NativeConsumerReport.class),complete);
         ActorReceiptFamilies.batchOffsets(actions,values(reports,BatchOffsetFetchReport.class,BatchOffsetFetchReport::receipts));
         ActorReceiptFamilies.partitionedOffsets(plan.topic(),actions,values(reports,PartitionedOffsetReport.class,PartitionedOffsetReport::receipts));
         ActorReceiptFamilies.offsetDeparture(actions,values(reports,OffsetDepartureReport.class,OffsetDepartureReport::receipts));
