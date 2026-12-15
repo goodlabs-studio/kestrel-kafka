@@ -228,6 +228,8 @@ final class ScriptedBackend implements ClusterBackend, BackendProvider {
             new java.util.concurrent.CopyOnWriteArrayList<>();
     /** Whether the backend advertises state inspection and the partition-offsets witness, which a scenario's witness step needs. */
     volatile boolean statesAdvertised;
+    /** Whether the backend also advertises the log witness (a complete read of a partition's log), which the oracles that judge a log need. */
+    volatile boolean logsAdvertised;
     /** The address of a listener no fault can reach, when the backend has one: empty is a backend with a single, interposed listener. */
     volatile java.util.List<String> witnessAddresses = java.util.List.of();
     /** The address of the controller, reachable without passing through the target's listener, when the backend presents one (the backend then advertises the capability); empty presents none. */
@@ -332,6 +334,7 @@ final class ScriptedBackend implements ClusterBackend, BackendProvider {
             all.add(new CapabilityId("state.guarantee.at-least-frontier"));
             all.add(new CapabilityId("state.field.partition-offsets.last-stable-offset"));
         }
+        if (logsAdvertised) all.add(new CapabilityId("state.read.log"));
         all.addAll(FAULTS);
         if (responsesAdvertised) {
             all.add(ObservationCapabilities.RESPONSE_WRITTEN);

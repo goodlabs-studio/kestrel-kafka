@@ -2950,10 +2950,11 @@ message DirectOffsetValue { uint32 partition = 1; optional int64 offset = 2; str
 message ActorOpenGroupConsumer { string actor = 1; DirectResetPolicy reset = 2; uint32 metadata_min_age_millis = 81; uint32 metadata_max_age_millis = 82; }
 message ActorOpenKeyedProducer { string actor = 1; uint32 metadata_min_age_millis = 2; uint32 metadata_max_age_millis = 3; }
 message KeyedInputRecord { string key = 1; string value = 2; }
-message ActorProduceKeyed { string actor = 1; repeated KeyedInputRecord records = 2; uint32 batch_size = 3; uint32 partition_limit = 4; reserved 5; reserved "required_partitions"; uint32 timeout_millis = 6; repeated uint32 until_partitions = 7; /* a stop condition: the batches are sent until the records have reached these partitions; that they did is the definition's ActionAnswerAssertion (keyed_destinations) */ }
+message ActorProduceKeyed { string actor = 1; repeated KeyedInputRecord records = 2; uint32 batch_size = 3; uint32 partition_limit = 4; reserved 5; reserved "required_partitions"; uint32 timeout_millis = 6; repeated uint32 until_partitions = 7; /* a stop condition: the batches are sent until the records have reached these partitions; that they did is the definition's ActionAnswerAssertion (keyed_destinations) */ string topic = 8; /* scenario.topic-addressing.v1; empty is the primary topic (#525, S24g) */ }
 message ActorPollProduced { string actor = 1; string producer = 2; ActionRef produce = 103; uint32 timeout_millis = 4;  reserved 3; reserved "produce_ordinal"; }
 message KeyedRecordObservation { uint32 partition = 1; optional int64 offset = 2; string key = 3; string value = 4; }
-message ActorKeyedBatchObservation { ActionRef action = 101; repeated KeyedRecordObservation records = 2;  reserved 1; reserved "action_ordinal"; }
+// `topic` is the name of the topic the batch was sent to, or the consumer read it from (the primary topic's own name for a batch that named none): a batch of another topic is never read as the request's (#525, S24g).
+message ActorKeyedBatchObservation { ActionRef action = 101; repeated KeyedRecordObservation records = 2; string topic = 3;  reserved 1; reserved "action_ordinal"; }
 message KeyedLogAssertion { string actor = 1; repeated ActionRef produce = 102; string topic = 3; repeated string log_witnesses = 4;  reserved 2; reserved "produce_ordinals"; }
 message ActorCommitRecord { string actor = 1; uint32 partition = 2; optional int64 offset = 3; uint32 timeout_millis = 4; }
 // Unspecified is strict; data-loss-only accepts the native client's own reset notice, never a Kafka error.

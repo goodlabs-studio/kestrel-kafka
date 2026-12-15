@@ -453,3 +453,69 @@ func TestC309_aLeaderEpochCaptureThatNamesATopicIsHandedItAndItsReceiptMustNameT
 	hasOutcome(t, run("c309-no-topic", "", "t"), invalid)
 	hasOutcome(t, run("c309-named-for-primary", "audit", "audit"), invalid)
 }
+
+// S24g: a keyed Produce may name a topic of the cluster (ActorProduceKeyed.topic, feature scenario.topic-addressing.v1; empty is the primary topic), the binding is handed it in the request, and
+// the receipt of the batch names the topic it was sent to (ActorKeyedBatchObservation.topic). A batch that names another topic than the request addressed, the primary topic's batch for a request
+// that named the second, and a batch that names none are INVALID, never a pass.
+func TestC310_aKeyedProduceThatNamesATopicIsHandedItAndItsReceiptMustNameThatTopicOrTheRunIsInvalid(t *testing.T) {
+	f := newFixture(t)
+	d := scenarioDefinition("c310")
+	d.Cluster.Topics = append(d.Cluster.Topics, &remotev1.TopicSpec{Name: "audit", Partitions: 2})
+	keyed := func(topic string, limit uint32, keys ...string) *remotev1.ActorAction {
+		var records []*remotev1.KeyedInputRecord
+		for _, k := range keys {
+			records = append(records, &remotev1.KeyedInputRecord{Key: k, Value: k})
+		}
+		return &remotev1.ActorAction{Kind: &remotev1.ActorAction_ProduceKeyed{ProduceKeyed: &remotev1.ActorProduceKeyed{Actor: "writer", Records: records, BatchSize: uint32(len(keys)), PartitionLimit: limit, TimeoutMillis: 30000, Topic: topic}}}
+	}
+	d.Workload = actorPlan(&remotev1.ActorWorkload{Topic: "t",
+		Actors: []*remotev1.WorkloadActor{{Id: "writer", Role: remotev1.WorkloadActorRole_WORKLOAD_ACTOR_ROLE_PRODUCER, MaxInflight: 1}},
+		Actions: []*remotev1.ActorAction{
+			{Kind: &remotev1.ActorAction_OpenKeyedProducer{OpenKeyedProducer: &remotev1.ActorOpenKeyedProducer{Actor: "writer"}}},
+			keyed("audit", 2, "a", "b"),
+			keyed("", 1, "c", "d"),
+			{Kind: &remotev1.ActorAction_Close{Close: &remotev1.ActorRef{Actor: "writer"}}},
+		}})
+	// each batch is judged on the complete logs of its own topic: the tool of this test writes nothing, so what it reports is admitted (or refused) as a receipt and then fails to be corroborated
+	d.Steps = append(d.Steps, witnessQuery("log-audit-0", logReadQuery("audit", 0), remotev1.StateGuarantee_STATE_GUARANTEE_UNORDERED), witnessQuery("log-audit-1", logReadQuery("audit", 1), remotev1.StateGuarantee_STATE_GUARANTEE_UNORDERED),
+		witnessQuery("log-t-0", logReadQuery("t", 0), remotev1.StateGuarantee_STATE_GUARANTEE_UNORDERED))
+	d.Assertions = []*remotev1.ScenarioAssertion{{Kind: &remotev1.ScenarioAssertion_ActionAnswer{ActionAnswer: &remotev1.ActionAnswerAssertion{Answers: []*remotev1.ActionAnswer{
+		{Action: ord(2), Answer: &remotev1.ActionAnswer_KeyedDestinations{KeyedDestinations: &remotev1.KeyedDestinationsAnswer{}}},
+		{Action: ord(3), Answer: &remotev1.ActionAnswer_KeyedDestinations{KeyedDestinations: &remotev1.KeyedDestinationsAnswer{}}}}}}},
+		{Kind: &remotev1.ScenarioAssertion_KeyedLog{KeyedLog: &remotev1.KeyedLogAssertion{Actor: "writer", Produce: []*remotev1.ActionRef{ord(2)}, Topic: "audit", LogWitnesses: []string{"log-audit-0", "log-audit-1"}}}},
+		{Kind: &remotev1.ScenarioAssertion_KeyedLog{KeyedLog: &remotev1.KeyedLogAssertion{Actor: "writer", Produce: []*remotev1.ActionRef{ord(3)}, Topic: "t", LogWitnesses: []string{"log-t-0"}}}}}
+	declaration := &remotev1.BindingDeclaration{Operations: []string{"open_keyed_producer", "produce_keyed", "close"}, ImplementationName: "keyed-writer", ImplementationVersion: "1.0.0"}
+	// what the tool reports as the topic of each batch: for the batch that addressed audit and for the one that addressed the primary topic
+	run := func(key, auditTopic, primaryTopic string) *remotev1.Run {
+		id := f.createBound(t, key, d, declaration)
+		consumer := f.attachBound(t, id, 1, "process-1")
+		consumer.openAndServe(t, true)
+		consumer.serve(t, map[string]int{}, func(i *remotev1.BindingInvoke) *remotev1.ActorCompletionReport {
+			p := i.GetRequest().GetProduceKeyed()
+			if p == nil {
+				return nil
+			}
+			reported := primaryTopic
+			if p.GetTopic() == "audit" {
+				reported = auditTopic
+			} else if p.GetTopic() != "" {
+				t.Errorf("a batch that names no second topic is handed none, got %q", p.GetTopic())
+			}
+			batch := &remotev1.ActorKeyedBatchObservation{Action: i.GetAction(), Topic: reported}
+			for n, r := range p.GetRecords() {
+				offset := int64(n)
+				batch.Records = append(batch.Records, &remotev1.KeyedRecordObservation{Partition: 0, Offset: &offset, Key: r.GetKey(), Value: r.GetValue()})
+			}
+			return &remotev1.ActorCompletionReport{Actors: []*remotev1.ActorObservation{{Actor: "writer", KeyedBatches: []*remotev1.ActorKeyedBatchObservation{batch}}}}
+		})
+		return f.awaitTerminal(t, id)
+	}
+	// receipts that name the topic each batch addressed are admitted: the run is judged, and a tool that wrote nothing is FAILED on the logs (the Java host test, whose scripted logs are the
+	// honest tool's, holds the pass; the equivalence test runs the real consumer applications)
+	hasOutcome(t, run("c310-named", "audit", "t"), remotev1.RunOutcomeKind_RUN_OUTCOME_KIND_FAILED)
+	invalid := remotev1.RunOutcomeKind_RUN_OUTCOME_KIND_INVALID
+	hasOutcome(t, run("c310-primary-for-named", "t", "t"), invalid)
+	hasOutcome(t, run("c310-other-topic", "other", "t"), invalid)
+	hasOutcome(t, run("c310-no-topic", "", "t"), invalid)
+	hasOutcome(t, run("c310-named-for-primary", "audit", "audit"), invalid)
+}

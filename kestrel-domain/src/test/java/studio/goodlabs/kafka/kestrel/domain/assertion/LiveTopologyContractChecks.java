@@ -43,7 +43,7 @@ public final class LiveTopologyContractChecks {
         var d=fixture(BrokerLifecycleOracle.Kind.ADD);d.trace.set(4,req(5,0,2,"new",0,true));invalid(()->d.oracle.evaluate(d.evidence()));
         var e=fixture(BrokerLifecycleOracle.Kind.ADD);e.trace.set(5,response(6,5,6));check(!e.oracle.evaluate(e.evidence()).passed());
         var g=fixture(BrokerLifecycleOracle.Kind.ADD);g.witnesses.remove("ready");invalid(()->g.oracle.evaluate(g.evidence()));
-        var report=new KeyedBatchReport(List.of(new KeyedBatchReport.Receipt("writer",ActionId.generated(2),List.of(new KeyedBatchReport.Record(0,0,"key-a","a"),new KeyedBatchReport.Record(1,0,"key-b","b")))));
+        var report=new KeyedBatchReport(List.of(new KeyedBatchReport.Receipt("writer",ActionId.generated(2),"t",List.of(new KeyedBatchReport.Record(0,0,"key-a","a"),new KeyedBatchReport.Record(1,0,"key-b","b")))));
         var oracle=new KeyedLogOracle("writer",List.of(ActionRef.generated(2)),"t",List.of("p0","p1"));
         var logs=new HashMap<String,StateSnapshot>();logs.put("p0",log(0,List.of(new StateValue.LogRecord(0,"key-a".getBytes(),"a".getBytes())),true));logs.put("p1",log(1,List.of(new StateValue.LogRecord(0,"key-b".getBytes(),"b".getBytes())),true));
         check(oracle.evaluate(new Evidence(List.of(),logs,Optional.of(report))).passed());invalid(()->oracle.evaluate(new Evidence(List.of(),logs,Optional.empty())));

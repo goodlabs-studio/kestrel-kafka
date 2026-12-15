@@ -280,7 +280,7 @@ final class ManagedCompletions {
                 }
             } else if (claim instanceof studio.goodlabs.kafka.kestrel.domain.assertion.KeyedBatchReport keyed) {
                 for (var r : keyed.receipts()) {
-                    var wire = ActorKeyedBatchObservation.newBuilder().setAction(ActionRefs.encode(r.action()));
+                    var wire = ActorKeyedBatchObservation.newBuilder().setAction(ActionRefs.encode(r.action())).setTopic(r.topic());
                     for (var v : r.records()) wire.addRecords(KeyedRecordObservation.newBuilder().setPartition(v.partition()).setOffset(v.offset()).setKey(v.key()).setValue(v.value()));
                     actor(actors, r.actor()).addKeyedBatches(wire);
                 }

@@ -1,0 +1,377 @@
+schema_version: 1
+name: "authored.keyed-produce-named-topic"
+cluster {
+  brokers: 1
+  topics {
+    name: "orders"
+    partitions: 2
+  }
+  topics {
+    name: "audit"
+    partitions: 4
+  }
+  kafka_release {
+    major: 3
+    minor: 7
+  }
+}
+steps {
+  start_workload {
+  }
+}
+steps {
+  await_workload {
+  }
+}
+steps {
+  witness {
+    name: "log-orders-0"
+    timing: WITNESS_TIMING_AFTER_WORKLOAD
+    query {
+      log {
+        partition {
+          topic: "orders"
+        }
+        max_records: 256
+        isolation: READ_ISOLATION_READ_UNCOMMITTED
+      }
+    }
+    minimum: STATE_GUARANTEE_UNORDERED
+  }
+}
+steps {
+  witness {
+    name: "log-orders-1"
+    timing: WITNESS_TIMING_AFTER_WORKLOAD
+    query {
+      log {
+        partition {
+          topic: "orders"
+          partition: 1
+        }
+        max_records: 256
+        isolation: READ_ISOLATION_READ_UNCOMMITTED
+      }
+    }
+    minimum: STATE_GUARANTEE_UNORDERED
+  }
+}
+steps {
+  witness {
+    name: "log-audit-0"
+    timing: WITNESS_TIMING_AFTER_WORKLOAD
+    query {
+      log {
+        partition {
+          topic: "audit"
+        }
+        max_records: 256
+        isolation: READ_ISOLATION_READ_UNCOMMITTED
+      }
+    }
+    minimum: STATE_GUARANTEE_UNORDERED
+  }
+}
+steps {
+  witness {
+    name: "log-audit-1"
+    timing: WITNESS_TIMING_AFTER_WORKLOAD
+    query {
+      log {
+        partition {
+          topic: "audit"
+          partition: 1
+        }
+        max_records: 256
+        isolation: READ_ISOLATION_READ_UNCOMMITTED
+      }
+    }
+    minimum: STATE_GUARANTEE_UNORDERED
+  }
+}
+steps {
+  witness {
+    name: "log-audit-2"
+    timing: WITNESS_TIMING_AFTER_WORKLOAD
+    query {
+      log {
+        partition {
+          topic: "audit"
+          partition: 2
+        }
+        max_records: 256
+        isolation: READ_ISOLATION_READ_UNCOMMITTED
+      }
+    }
+    minimum: STATE_GUARANTEE_UNORDERED
+  }
+}
+steps {
+  witness {
+    name: "log-audit-3"
+    timing: WITNESS_TIMING_AFTER_WORKLOAD
+    query {
+      log {
+        partition {
+          topic: "audit"
+          partition: 3
+        }
+        max_records: 256
+        isolation: READ_ISOLATION_READ_UNCOMMITTED
+      }
+    }
+    minimum: STATE_GUARANTEE_UNORDERED
+  }
+}
+assertions {
+  keyed_log {
+    actor: "writer"
+    topic: "orders"
+    log_witnesses: "log-orders-0"
+    log_witnesses: "log-orders-1"
+    produce {
+      id: "send-orders"
+    }
+  }
+}
+assertions {
+  keyed_log {
+    actor: "writer"
+    topic: "audit"
+    log_witnesses: "log-audit-0"
+    log_witnesses: "log-audit-1"
+    log_witnesses: "log-audit-2"
+    log_witnesses: "log-audit-3"
+    produce {
+      id: "send-audit"
+    }
+  }
+}
+assertions {
+  action_answer {
+    answers {
+      keyed_destinations {
+      }
+      action {
+        id: "send-orders"
+      }
+    }
+    answers {
+      keyed_destinations {
+        partitions: 0
+        partitions: 1
+        partitions: 2
+        partitions: 3
+      }
+      action {
+        id: "send-audit"
+      }
+    }
+  }
+}
+deadline_millis: 180000
+workload {
+  actor_plan {
+    topic: "orders"
+    actors {
+      id: "writer"
+      role: WORKLOAD_ACTOR_ROLE_PRODUCER
+      max_inflight: 1
+    }
+    actions {
+      open_keyed_producer {
+        actor: "writer"
+      }
+      id: "open-writer"
+    }
+    actions {
+      produce_keyed {
+        actor: "writer"
+        records {
+          key: "orders-key-0"
+          value: "orders-value-0"
+        }
+        records {
+          key: "orders-key-1"
+          value: "orders-value-1"
+        }
+        records {
+          key: "orders-key-2"
+          value: "orders-value-2"
+        }
+        records {
+          key: "orders-key-3"
+          value: "orders-value-3"
+        }
+        records {
+          key: "orders-key-4"
+          value: "orders-value-4"
+        }
+        records {
+          key: "orders-key-5"
+          value: "orders-value-5"
+        }
+        records {
+          key: "orders-key-6"
+          value: "orders-value-6"
+        }
+        records {
+          key: "orders-key-7"
+          value: "orders-value-7"
+        }
+        batch_size: 8
+        partition_limit: 2
+        timeout_millis: 60000
+      }
+      id: "send-orders"
+    }
+    actions {
+      produce_keyed {
+        actor: "writer"
+        records {
+          key: "audit-key-0"
+          value: "audit-value-0"
+        }
+        records {
+          key: "audit-key-1"
+          value: "audit-value-1"
+        }
+        records {
+          key: "audit-key-2"
+          value: "audit-value-2"
+        }
+        records {
+          key: "audit-key-3"
+          value: "audit-value-3"
+        }
+        records {
+          key: "audit-key-4"
+          value: "audit-value-4"
+        }
+        records {
+          key: "audit-key-5"
+          value: "audit-value-5"
+        }
+        records {
+          key: "audit-key-6"
+          value: "audit-value-6"
+        }
+        records {
+          key: "audit-key-7"
+          value: "audit-value-7"
+        }
+        records {
+          key: "audit-key-8"
+          value: "audit-value-8"
+        }
+        records {
+          key: "audit-key-9"
+          value: "audit-value-9"
+        }
+        records {
+          key: "audit-key-10"
+          value: "audit-value-10"
+        }
+        records {
+          key: "audit-key-11"
+          value: "audit-value-11"
+        }
+        records {
+          key: "audit-key-12"
+          value: "audit-value-12"
+        }
+        records {
+          key: "audit-key-13"
+          value: "audit-value-13"
+        }
+        records {
+          key: "audit-key-14"
+          value: "audit-value-14"
+        }
+        records {
+          key: "audit-key-15"
+          value: "audit-value-15"
+        }
+        records {
+          key: "audit-key-16"
+          value: "audit-value-16"
+        }
+        records {
+          key: "audit-key-17"
+          value: "audit-value-17"
+        }
+        records {
+          key: "audit-key-18"
+          value: "audit-value-18"
+        }
+        records {
+          key: "audit-key-19"
+          value: "audit-value-19"
+        }
+        records {
+          key: "audit-key-20"
+          value: "audit-value-20"
+        }
+        records {
+          key: "audit-key-21"
+          value: "audit-value-21"
+        }
+        records {
+          key: "audit-key-22"
+          value: "audit-value-22"
+        }
+        records {
+          key: "audit-key-23"
+          value: "audit-value-23"
+        }
+        records {
+          key: "audit-key-24"
+          value: "audit-value-24"
+        }
+        records {
+          key: "audit-key-25"
+          value: "audit-value-25"
+        }
+        records {
+          key: "audit-key-26"
+          value: "audit-value-26"
+        }
+        records {
+          key: "audit-key-27"
+          value: "audit-value-27"
+        }
+        records {
+          key: "audit-key-28"
+          value: "audit-value-28"
+        }
+        records {
+          key: "audit-key-29"
+          value: "audit-value-29"
+        }
+        records {
+          key: "audit-key-30"
+          value: "audit-value-30"
+        }
+        records {
+          key: "audit-key-31"
+          value: "audit-value-31"
+        }
+        batch_size: 4
+        partition_limit: 4
+        timeout_millis: 60000
+        until_partitions: 0
+        until_partitions: 1
+        until_partitions: 2
+        until_partitions: 3
+        topic: "audit"
+      }
+      id: "send-audit"
+    }
+    actions {
+      close {
+        actor: "writer"
+      }
+      id: "close-writer"
+    }
+  }
+}

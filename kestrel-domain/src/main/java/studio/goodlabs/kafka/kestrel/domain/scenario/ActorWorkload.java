@@ -128,9 +128,10 @@ public record ActorWorkload(String topic, List<Actor> actors, List<PlannedAction
         public OpenKeyedProducer {name(actor);metadataAges(metadataMinAgeMillis,metadataMaxAgeMillis);}
     }
     public record KeyedRecord(String key,String value){public KeyedRecord{if(key.isEmpty() || value.isEmpty())throw new IllegalArgumentException("empty keyed record");}}
-    /** Complete declared batches in order until required destinations have acknowledged. Never replay a failed send. */
-    public record ProduceKeyed(String actor,List<KeyedRecord> records,int batchSize,int partitionLimit,List<Integer> untilPartitions,int timeoutMillis) implements Action {
-        public ProduceKeyed {name(actor);timeout(timeoutMillis);records=nonempty(records);untilPartitions=List.copyOf(untilPartitions);
+    /** Complete declared batches in order until required destinations have acknowledged. Never replay a failed send. The batches are sent to the topic the action addresses (the plan topic unless it names another), whose layout the partition limit states. */
+    public record ProduceKeyed(String actor,List<KeyedRecord> records,int batchSize,int partitionLimit,List<Integer> untilPartitions,int timeoutMillis,TopicRef topic) implements Action {
+        public ProduceKeyed(String actor,List<KeyedRecord> records,int batchSize,int partitionLimit,List<Integer> untilPartitions,int timeoutMillis){this(actor,records,batchSize,partitionLimit,untilPartitions,timeoutMillis,TopicRef.primary());}
+        public ProduceKeyed {name(actor);timeout(timeoutMillis);Objects.requireNonNull(topic);records=nonempty(records);untilPartitions=List.copyOf(untilPartitions);
             if(batchSize<1 || records.size()>256 || records.size()%batchSize!=0 || partitionLimit<1 || partitionLimit>256 || untilPartitions.size()!=new HashSet<>(untilPartitions).size() || untilPartitions.stream().anyMatch(p->p<0 || p>=partitionLimit) || records.stream().map(KeyedRecord::value).distinct().count()!=records.size() || untilPartitions.isEmpty() && batchSize!=records.size())throw new IllegalArgumentException("invalid keyed batch");}
     }
     /** Exact partition/offset/value deliveries of a preceding keyed batch on the same live group client. */
@@ -1107,7 +1108,7 @@ public record ActorWorkload(String topic, List<Actor> actors, List<PlannedAction
             else if(action instanceof AwaitAcks a) outstanding.remove(a.actor());
             else if(action instanceof Checkpoint a) quiet.put(a.name(), consumers.isEmpty() && outstanding.isEmpty());
             if(action instanceof TopicAdmin a && a.kind()==TopicAdminKind.EXPAND && !a.validateOnly())for(var r:a.resources())if(r.topic().equals(topic))keyedPartitionLimit=Math.max(keyedPartitionLimit,r.partitions());
-            if(action instanceof ProduceKeyed a && a.partitionLimit()!=keyedPartitionLimit)throw new IllegalArgumentException("keyed partition limit must match declared layout");
+            if(action instanceof ProduceKeyed a && a.topic().isPrimary() && a.partitionLimit()!=keyedPartitionLimit)throw new IllegalArgumentException("keyed partition limit must match declared layout");
             if(action instanceof SetFetchPaused a && a.partitions().stream().anyMatch(p->p>=partitionCount))throw new IllegalArgumentException("paused partition outside topic");
             if(action instanceof OpenDirectConsumer a && a.partitions().stream().anyMatch(p->p.partition()>=partitionCount)) throw new IllegalArgumentException("direct consumer partition outside topic");
             if(action instanceof NativeListOffset a && a.partition()>=partitionCount) throw new IllegalArgumentException("ListOffsets partition outside topic");
@@ -1189,6 +1190,7 @@ public record ActorWorkload(String topic, List<Actor> actors, List<PlannedAction
             if(a instanceof WirePartitionRead w && !w.topic().isPrimary()) { named(counts,w.topic()); if(w.partition()>=counts.get(w.topic().name())) throw new IllegalArgumentException("wire read partition outside declared topic "+w.topic().name()); }
             if(a instanceof PartitionedOffsetCommit c && !c.topic().isPrimary()) { named(counts,c.topic()); if(c.partitions().stream().anyMatch(p->p>=counts.get(c.topic().name()))) throw new IllegalArgumentException("committed partition outside declared topic "+c.topic().name()); }
             if(a instanceof PartitionedOffsetFetch f && !f.topic().isPrimary()) { named(counts,f.topic()); if(f.partitions().stream().anyMatch(p->p>=counts.get(f.topic().name()))) throw new IllegalArgumentException("fetched partition outside declared topic "+f.topic().name()); }
+            if(a instanceof ProduceKeyed k && !k.topic().isPrimary()) { named(counts,k.topic()); if(k.partitionLimit()!=counts.get(k.topic().name())) throw new IllegalArgumentException("keyed partition limit must match the layout of declared topic "+k.topic().name()); }
             if(a instanceof NativeListOffset l && !l.topic().isPrimary()) { named(counts,l.topic()); if(l.partition()>=counts.get(l.topic().name())) throw new IllegalArgumentException("native ListOffsets partition outside declared topic "+l.topic().name()); }
             if(a instanceof CaptureLeaderEpoch c && !c.topic().isPrimary()) { named(counts,c.topic()); if(c.partition()>=counts.get(c.topic().name())) throw new IllegalArgumentException("epoch capture partition outside declared topic "+c.topic().name()); }
             if(a instanceof NoCommittedRecords n && !n.topic().isPrimary()) { named(counts,n.topic()); if(n.partition()>=counts.get(n.topic().name())) throw new IllegalArgumentException("negative read partition outside declared topic "+n.topic().name()); }
@@ -1206,7 +1208,8 @@ public record ActorWorkload(String topic, List<Actor> actors, List<PlannedAction
         return operations().stream().anyMatch(a->a instanceof Produce p1 && !p1.topic().isPrimary() || a instanceof QueueProduce p0 && !p0.topic().isPrimary() || a instanceof WireProduce p2 && !p2.topic().isPrimary() || a instanceof WireAcksProduce p3 && !p3.topic().isPrimary()
                 || a instanceof WireListOffset p4 && !p4.topic().isPrimary() || a instanceof WirePartitionRead p5 && !p5.topic().isPrimary() || a instanceof NoCommittedRecords p6 && !p6.topic().isPrimary()
                 || a instanceof PartitionedOffsetCommit p7 && !p7.topic().isPrimary() || a instanceof PartitionedOffsetFetch p8 && !p8.topic().isPrimary()
-                || a instanceof NativeListOffset p9 && !p9.topic().isPrimary() || a instanceof CaptureLeaderEpoch p10 && !p10.topic().isPrimary());
+                || a instanceof NativeListOffset p9 && !p9.topic().isPrimary()
+                || a instanceof ProduceKeyed p11 && !p11.topic().isPrimary() || a instanceof CaptureLeaderEpoch p10 && !p10.topic().isPrimary());
     }
     public boolean requiresProduceRecoveryProfile() {return actors.stream().anyMatch(a->a.metadataMinAgeMillis()!=0) || operations().stream().anyMatch(a->a instanceof WireProduce w && w.version()==10);}
     public boolean requiresTopicIdFetch() {return operations().stream().anyMatch(a->a instanceof WirePartitionRead r && r.operation()==PartitionReadOperation.FETCH && (r.version()==16 || r.version()==13));}

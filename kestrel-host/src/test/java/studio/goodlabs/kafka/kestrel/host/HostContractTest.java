@@ -12185,6 +12185,69 @@ class HostContractTest {
     }
 
     @Test
+    void c310_aKeyedProduceThatNamesATopicIsHandedItAndItsReceiptMustNameThatTopicOrTheRunIsInvalid() {
+        var declaration = RemoteProto.BindingDeclaration.newBuilder().addOperations("open_keyed_producer").addOperations("produce_keyed").addOperations("close")
+                .setImplementationName("keyed-writer").setImplementationVersion("1.0.0");
+        java.util.function.Function<String, RemoteProto.ActorKeyedBatchObservation.Builder> batchOf = topic -> RemoteProto.ActorKeyedBatchObservation.newBuilder().setTopic(topic);
+        var plan = RemoteProto.ActorWorkload.newBuilder().setTopic("t")
+                .addActors(RemoteProto.WorkloadActor.newBuilder().setId("writer").setRole(RemoteProto.WorkloadActorRole.WORKLOAD_ACTOR_ROLE_PRODUCER).setMaxInflight(1))
+                .addActions(RemoteProto.ActorAction.newBuilder().setId("#1").setOpenKeyedProducer(RemoteProto.ActorOpenKeyedProducer.newBuilder().setActor("writer")))
+                .addActions(RemoteProto.ActorAction.newBuilder().setId("#2").setProduceKeyed(RemoteProto.ActorProduceKeyed.newBuilder().setActor("writer").setBatchSize(2).setPartitionLimit(2).setTimeoutMillis(30000).setTopic("audit")
+                        .addRecords(RemoteProto.KeyedInputRecord.newBuilder().setKey("a").setValue("a")).addRecords(RemoteProto.KeyedInputRecord.newBuilder().setKey("b").setValue("b"))))
+                .addActions(RemoteProto.ActorAction.newBuilder().setId("#3").setProduceKeyed(RemoteProto.ActorProduceKeyed.newBuilder().setActor("writer").setBatchSize(2).setPartitionLimit(1).setTimeoutMillis(30000)
+                        .addRecords(RemoteProto.KeyedInputRecord.newBuilder().setKey("c").setValue("c")).addRecords(RemoteProto.KeyedInputRecord.newBuilder().setKey("d").setValue("d"))))
+                .addActions(RemoteProto.ActorAction.newBuilder().setId("#4").setClose(RemoteProto.ActorRef.newBuilder().setActor("writer")));
+        var built = definition("c310");
+        built.getClusterBuilder().addTopics(RemoteProto.TopicSpec.newBuilder().setName("audit").setPartitions(2));
+        // each batch is judged on the complete logs of its own topic, which the scripted state returns as the honest client's records would have left them
+        var definition = built.addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep())
+                .addSteps(witnessQuery("log-audit-0", logQuery("audit", 0), RemoteProto.StateGuarantee.STATE_GUARANTEE_UNORDERED))
+                .addSteps(witnessQuery("log-audit-1", logQuery("audit", 1), RemoteProto.StateGuarantee.STATE_GUARANTEE_UNORDERED))
+                .addSteps(witnessQuery("log-t-0", logQuery("t", 0), RemoteProto.StateGuarantee.STATE_GUARANTEE_UNORDERED))
+                .setWorkload(RemoteProto.WorkloadContract.newBuilder().setActorPlan(plan))
+                .addAssertions(RemoteProto.ScenarioAssertion.newBuilder().setActionAnswer(RemoteProto.ActionAnswerAssertion.newBuilder()
+                        .addAnswers(RemoteProto.ActionAnswer.newBuilder().setAction(ordinalRef(2)).setKeyedDestinations(RemoteProto.KeyedDestinationsAnswer.getDefaultInstance()))
+                        .addAnswers(RemoteProto.ActionAnswer.newBuilder().setAction(ordinalRef(3)).setKeyedDestinations(RemoteProto.KeyedDestinationsAnswer.getDefaultInstance()))))
+                .addAssertions(RemoteProto.ScenarioAssertion.newBuilder().setKeyedLog(RemoteProto.KeyedLogAssertion.newBuilder().setActor("writer").addProduce(ordinalRef(2)).setTopic("audit")
+                        .addLogWitnesses("log-audit-0").addLogWitnesses("log-audit-1")))
+                .addAssertions(RemoteProto.ScenarioAssertion.newBuilder().setKeyedLog(RemoteProto.KeyedLogAssertion.newBuilder().setActor("writer").addProduce(ordinalRef(3)).setTopic("t")
+                        .addLogWitnesses("log-t-0")))
+                .build();
+        backend.statesAdvertised = true;
+        backend.logsAdvertised = true;
+        backend.stateScript = request -> {
+            var read = (StateQuery.LogRead) request.query();
+            var records = read.partition().partition() != 0 ? List.<StateValue.LogRecord>of()
+                    : read.partition().topic().equals("audit") ? List.of(new StateValue.LogRecord(0, "a".getBytes(), "a".getBytes()), new StateValue.LogRecord(1, "b".getBytes(), "b".getBytes()))
+                    : List.of(new StateValue.LogRecord(0, "c".getBytes(), "c".getBytes()), new StateValue.LogRecord(1, "d".getBytes(), "d".getBytes()));
+            return snapshot(read, new StateValue.LogValue(0, records.size(), records, true), OptionalLong.empty(), ConsistencyGuarantee.UNORDERED);
+        };
+        // what the tool reports as the topic of each batch: for the batch that addressed audit and for the one that addressed the primary topic
+        java.util.function.BiFunction<String, String, RemoteProto.Run> run = (auditTopic, primaryTopic) -> {
+            String id = createBound("keyed-writer-" + java.util.UUID.randomUUID(), definition, declaration);
+            serve(attach(id, 1, "process-1"), new java.util.HashMap<>(), invoke -> {
+                if (!invoke.getRequest().hasProduceKeyed()) return null;
+                var asked = invoke.getRequest().getProduceKeyed().getTopic();
+                var batch = batchOf.apply(asked.equals("audit") ? auditTopic : primaryTopic).setAction(invoke.getAction());
+                if (!asked.equals("audit") && !asked.isEmpty()) throw new AssertionError("a batch that names no second topic is handed none, got " + asked);
+                int partition = 0;
+                long offset = 0;
+                for (var record : invoke.getRequest().getProduceKeyed().getRecordsList())
+                    batch.addRecords(RemoteProto.KeyedRecordObservation.newBuilder().setPartition(partition).setOffset(offset++).setKey(record.getKey()).setValue(record.getValue()));
+                return RemoteProto.ActorCompletionReport.newBuilder().addActors(RemoteProto.ActorObservation.newBuilder().setActor("writer").addKeyedBatches(batch)).build();
+            });
+            return awaitTerminal(id);
+        };
+        var honest = run.apply("audit", "t");
+        assertThat(RUNS.isRunPass(honest)).as("receipts that name the topic each batch addressed pass: %s", honest.getOutcome()).isTrue();
+        var invalid = RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_INVALID;
+        assertThat(run.apply("t", "t").getOutcome().getKind()).as("the primary topic's batch for a request that named the second").isEqualTo(invalid);
+        assertThat(run.apply("other", "t").getOutcome().getKind()).as("an unrelated topic").isEqualTo(invalid);
+        assertThat(run.apply("", "t").getOutcome().getKind()).as("no topic").isEqualTo(invalid);
+        assertThat(run.apply("audit", "audit").getOutcome().getKind()).as("the second topic's batch for a request that named none").isEqualTo(invalid);
+    }
+
+    @Test
     void c262_aRemoteBindingIsHandedTheTopicEachSendAddressesAndAReceiptForAnotherTopicOrNoReceiptOfItsOwnIsInvalidNeverAPass() {
         var declaration = RemoteProto.BindingDeclaration.newBuilder().addOperations("open").addOperations("produce").addOperations("close")
                 .setImplementationName("order-publisher").setImplementationVersion("1.0.0");

@@ -64,6 +64,7 @@ import studio.goodlabs.kafka.kestrel.domain.assertion.ProtocolProbeReport;
 import studio.goodlabs.kafka.kestrel.domain.assertion.OverlappingInitReport;
 import studio.goodlabs.kafka.kestrel.domain.assertion.TopicIdFetchReport;
 import studio.goodlabs.kafka.kestrel.domain.assertion.TransactionResolutionReport;
+import studio.goodlabs.kafka.kestrel.domain.assertion.KeyedBatchReport;
 import studio.goodlabs.kafka.kestrel.domain.assertion.WorkloadObservations;
 import studio.goodlabs.kafka.kestrel.domain.cluster.BootstrapEndpoints;
 import studio.goodlabs.kafka.kestrel.domain.compatibility.ClientProfile;
@@ -101,7 +102,13 @@ final class ConsumerClientBinding implements OperationBinding {
         /** The transactional offset is never sent: the staging reports the two answers a successful one would have had. */
         STAGES_NOTHING,
         /** The native offset lookup asks the primary topic whatever topic it was told to ask, and reports the topic it was asked. */
-        LISTS_THE_PRIMARY_TOPIC }
+        LISTS_THE_PRIMARY_TOPIC,
+        /** The keyed Produce reports each acknowledgement at another partition than the one the broker wrote it to. */
+        REPORTS_A_WRONG_KEYED_PARTITION,
+        /** The keyed Produce sends nothing and reports an acknowledgement for every record it was asked to send. */
+        SENDS_NO_KEYED_RECORDS,
+        /** The keyed Produce sends every batch to the primary topic whatever topic it was told to send to, and reports the topic it was asked. */
+        PRODUCES_TO_THE_PRIMARY_TOPIC }
 
     private final Defect defect;
 
@@ -137,7 +144,9 @@ final class ConsumerClientBinding implements OperationBinding {
                 // group, and the stable offset fetch that waits out a pending one
                 ActorWorkload.GroupExchange.class, ActorWorkload.StageTransactionalOffset.class, ActorWorkload.StableOffsetFetch.class,
                 // the transactional producer client (S24d): sends inside a transaction (one at a time, or queued and awaited), ends it, resolves it with budgets, settles it and is recovered by a fresh producer
-                ActorWorkload.QueueProduce.class, ActorWorkload.AwaitAcks.class, ActorWorkload.EndTransaction.class, ActorWorkload.SettleTransaction.class).intervening(PERSIST_TOPIC_IDENTITY);
+                ActorWorkload.QueueProduce.class, ActorWorkload.AwaitAcks.class, ActorWorkload.EndTransaction.class, ActorWorkload.SettleTransaction.class,
+                // the keyed producer (S24g): a native producer that leaves the partition to the default key partitioner, sending keyed records in declared batches
+                ActorWorkload.OpenKeyedProducer.class, ActorWorkload.ProduceKeyed.class).intervening(PERSIST_TOPIC_IDENTITY);
     }
 
     /**
@@ -210,6 +219,13 @@ final class ConsumerClientBinding implements OperationBinding {
             if (actor.role() == ActorWorkload.Role.SUBSCRIBED_CONSUMER) return java.util.Optional.of("the consumer client cannot subscribe to a topic without a group (actor " + actor.id() + "): the Java client has no ungrouped subscription");
         for (var actor : request.plan().actors())
             if (actor.metadataMinAgeMillis() != 0) return java.util.Optional.of("the consumer client cannot state a minimum metadata refresh age (actor " + actor.id() + "): the Java client has no such setting");
+        for (var operation : request.plan().operations()) {
+            if (operation instanceof ActorWorkload.OpenKeyedProducer keyed && keyed.metadataMinAgeMillis() != 0)
+                return java.util.Optional.of("the consumer client cannot state a minimum metadata refresh age (actor " + keyed.actor() + "): the Java producer has no such setting");
+            // the reader of a keyed batch is a manual group consumer of a group nothing has committed for: kfake answers its first OffsetFetch GROUP_ID_NOT_FOUND and the Java client treats that as fatal
+            if (operation instanceof ActorWorkload.PollProduced poll)
+                return java.util.Optional.of("the consumer client does not perform PollProduced (actor " + poll.actor() + "): its reader is a manual group consumer whose first OffsetFetch, for a group that has never committed, kfake answers GROUP_ID_NOT_FOUND and the Java client treats as fatal (#410)");
+        }
         for (var operation : request.plan().operations())
             // the exact route over the controller the Metadata advertises is not an operation of this application (it administers topics through the Kafka Admin client only); the exact route
             // that addresses the controller directly is the engine's own negotiation (a plan that needs it needs a performer that declares the controller endpoint, which this one does not)
@@ -292,6 +308,7 @@ final class ConsumerClientBinding implements OperationBinding {
         private final Map<String, GroupMemberClient> members = new HashMap<>();
         private final Map<String, Integer> bound = new HashMap<>();
         private final List<ClientOperationReport.Receipt> sends = new ArrayList<>();
+        private final List<KeyedBatchReport.Receipt> keyedBatches = new ArrayList<>();
         private final List<NativeConsumerReport.Receipt> polls = new ArrayList<>();
         private final List<ControlLaneReport.Receipt> control = new ArrayList<>();
         private final List<ActorWireReport.Response> responses = new ArrayList<>();
@@ -328,6 +345,8 @@ final class ConsumerClientBinding implements OperationBinding {
             if (inputs instanceof ActorWorkload.Open open) open(open.actor());
             else if (inputs instanceof ActorWorkload.Close close) close(close.actor());
             else if (inputs instanceof ActorWorkload.Metadata refresh) producers.get(refresh.actor()).partitionsFor(plan.topic());
+            else if (inputs instanceof ActorWorkload.OpenKeyedProducer open) openKeyedProducer(open);
+            else if (inputs instanceof ActorWorkload.ProduceKeyed keyed) produceKeyed(id, keyed);
             else if (inputs instanceof ActorWorkload.Produce produce && isTransactionalProducer(produce.actor())) transactionalProduce(id, produce);
             else if (inputs instanceof ActorWorkload.QueueProduce queue) transactionalQueue(queue);
             else if (inputs instanceof ActorWorkload.AwaitAcks await) sends.add(new ClientOperationReport.Produced(id, await.actor(), producerTransactions.get(await.actor()).await(await.timeoutMillis())));
@@ -612,6 +631,65 @@ final class ConsumerClientBinding implements OperationBinding {
                 }
             }
             recoveries.add(new TransactionResolutionReport.Recovery(request.actor(), id, request.prior().id(), skipped, !skipped, java.util.Optional.empty()));
+        }
+
+        /**
+         * A native producer that leaves the partition to the Kafka Java client's default key partitioner (the plan's one-in-flight, idempotent-free profile), bounded by the metadata age the
+         * action declares. The client has no setting for a minimum interval between metadata refreshes, so an action that declares one is refused at preflight and never run.
+         */
+        private void openKeyedProducer(ActorWorkload.OpenKeyedProducer open) {
+            var config = common(open.actor());
+            config.put(ProducerConfig.ACKS_CONFIG, "all");
+            config.put(ProducerConfig.MAX_IN_FLIGHT_REQUESTS_PER_CONNECTION, 1);
+            if (open.metadataMaxAgeMillis() != 0) config.put(ProducerConfig.METADATA_MAX_AGE_CONFIG, open.metadataMaxAgeMillis());
+            producers.put(open.actor(), new KafkaProducer<>(config, new ByteArraySerializer(), new ByteArraySerializer()));
+        }
+
+        /**
+         * Sends the declared records in batches, in order, and reports the partition and offset every acknowledgement named. It stops after the first complete batch at which every
+         * destination the action sends until has acknowledged a record, never replays a send and never reports a record that was not acknowledged: a batch with a failed send ends the
+         * operation and is not reported (the records it did write are in the log, where the independent evidence finds them).
+         */
+        private void produceKeyed(ActionId id, ActorWorkload.ProduceKeyed request) throws Exception {
+            var producer = producers.get(request.actor());
+            // the topic the batch addresses (the primary topic unless it names another), which the receipt names
+            var reported = plan.topicOf(request.topic());
+            var topic = defect == Defect.PRODUCES_TO_THE_PRIMARY_TOPIC ? plan.topic() : reported;
+            var acknowledged = new ArrayList<KeyedBatchReport.Record>();
+            var visited = new java.util.HashSet<Integer>();
+            for (int start = 0; start < request.records().size() && defect != Defect.SENDS_NO_KEYED_RECORDS; start += request.batchSize()) {
+                var batch = request.records().subList(start, start + request.batchSize());
+                var futures = new ArrayList<java.util.concurrent.Future<org.apache.kafka.clients.producer.RecordMetadata>>();
+                for (var record : batch)
+                    futures.add(producer.send(new ProducerRecord<>(topic, record.key().getBytes(StandardCharsets.UTF_8), record.value().getBytes(StandardCharsets.UTF_8))));
+                var landed = new ArrayList<KeyedBatchReport.Record>();
+                try {
+                    for (int i = 0; i < batch.size(); i++) {
+                        var metadata = futures.get(i).get(request.timeoutMillis(), TimeUnit.MILLISECONDS);
+                        landed.add(new KeyedBatchReport.Record(metadata.partition(), metadata.offset(), batch.get(i).key(), batch.get(i).value()));
+                    }
+                } catch (java.util.concurrent.ExecutionException failed) {
+                    break;
+                }
+                acknowledged.addAll(landed);
+                for (var record : landed) visited.add(record.partition());
+                if (!request.untilPartitions().isEmpty() && visited.containsAll(request.untilPartitions())) break;
+            }
+            if (defect == Defect.SENDS_NO_KEYED_RECORDS) {
+                // a plausible account of a send that never happened: the records spread over the partitions in turn, batch by batch, until the destinations the action sends until are covered
+                var next = new java.util.HashMap<Integer, Long>();
+                for (int start = 0; start < request.records().size(); start += request.batchSize()) {
+                    for (int i = start; i < start + request.batchSize(); i++) {
+                        int partition = i % request.partitionLimit();
+                        acknowledged.add(new KeyedBatchReport.Record(partition, next.merge(partition, 1L, Long::sum) - 1, request.records().get(i).key(), request.records().get(i).value()));
+                        visited.add(partition);
+                    }
+                    if (!request.untilPartitions().isEmpty() && visited.containsAll(request.untilPartitions())) break;
+                }
+            }
+            if (defect == Defect.REPORTS_A_WRONG_KEYED_PARTITION)
+                acknowledged.replaceAll(r -> new KeyedBatchReport.Record((r.partition() + 1) % request.partitionLimit(), r.offset(), r.key(), r.value()));
+            keyedBatches.add(new KeyedBatchReport.Receipt(request.actor(), id, reported, acknowledged));
         }
 
         private void produce(ActionId id, ActorWorkload.Produce produce) throws Exception {
@@ -1268,6 +1346,7 @@ final class ConsumerClientBinding implements OperationBinding {
         @Override public List<WorkloadObservations> reports() {
             var reports = new ArrayList<WorkloadObservations>();
             if (!sends.isEmpty()) reports.add(new ClientOperationReport(sends));
+            if (!keyedBatches.isEmpty()) reports.add(new KeyedBatchReport(keyedBatches));
             if (!polls.isEmpty()) reports.add(new NativeConsumerReport(polls));
             if (!control.isEmpty()) reports.add(new ControlLaneReport(control));
             if (!responses.isEmpty()) reports.add(new ActorWireReport(responses));

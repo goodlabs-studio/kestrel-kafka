@@ -1,0 +1,347 @@
+schema_version: 1
+name: "authored.keyed-produce"
+cluster {
+  brokers: 1
+  topics {
+    name: "orders"
+    partitions: 4
+  }
+  kafka_release {
+    major: 3
+    minor: 7
+  }
+}
+steps {
+  start_workload {
+  }
+}
+steps {
+  await_workload {
+  }
+}
+steps {
+  witness {
+    name: "log-orders-0"
+    timing: WITNESS_TIMING_AFTER_WORKLOAD
+    query {
+      log {
+        partition {
+          topic: "orders"
+        }
+        max_records: 256
+        isolation: READ_ISOLATION_READ_UNCOMMITTED
+      }
+    }
+    minimum: STATE_GUARANTEE_UNORDERED
+  }
+}
+steps {
+  witness {
+    name: "log-orders-1"
+    timing: WITNESS_TIMING_AFTER_WORKLOAD
+    query {
+      log {
+        partition {
+          topic: "orders"
+          partition: 1
+        }
+        max_records: 256
+        isolation: READ_ISOLATION_READ_UNCOMMITTED
+      }
+    }
+    minimum: STATE_GUARANTEE_UNORDERED
+  }
+}
+steps {
+  witness {
+    name: "log-orders-2"
+    timing: WITNESS_TIMING_AFTER_WORKLOAD
+    query {
+      log {
+        partition {
+          topic: "orders"
+          partition: 2
+        }
+        max_records: 256
+        isolation: READ_ISOLATION_READ_UNCOMMITTED
+      }
+    }
+    minimum: STATE_GUARANTEE_UNORDERED
+  }
+}
+steps {
+  witness {
+    name: "log-orders-3"
+    timing: WITNESS_TIMING_AFTER_WORKLOAD
+    query {
+      log {
+        partition {
+          topic: "orders"
+          partition: 3
+        }
+        max_records: 256
+        isolation: READ_ISOLATION_READ_UNCOMMITTED
+      }
+    }
+    minimum: STATE_GUARANTEE_UNORDERED
+  }
+}
+assertions {
+  keyed_log {
+    actor: "writer"
+    topic: "orders"
+    log_witnesses: "log-orders-0"
+    log_witnesses: "log-orders-1"
+    log_witnesses: "log-orders-2"
+    log_witnesses: "log-orders-3"
+    produce {
+      id: "send-first"
+    }
+    produce {
+      id: "send-until"
+    }
+  }
+}
+assertions {
+  action_answer {
+    answers {
+      keyed_destinations {
+      }
+      action {
+        id: "send-first"
+      }
+    }
+    answers {
+      keyed_destinations {
+        partitions: 0
+        partitions: 1
+        partitions: 2
+        partitions: 3
+      }
+      action {
+        id: "send-until"
+      }
+    }
+  }
+}
+deadline_millis: 180000
+workload {
+  actor_plan {
+    topic: "orders"
+    actors {
+      id: "writer"
+      role: WORKLOAD_ACTOR_ROLE_PRODUCER
+      max_inflight: 1
+    }
+    actions {
+      open_keyed_producer {
+        actor: "writer"
+      }
+      id: "open-writer"
+    }
+    actions {
+      produce_keyed {
+        actor: "writer"
+        records {
+          key: "first-key-0"
+          value: "first-value-0"
+        }
+        records {
+          key: "first-key-1"
+          value: "first-value-1"
+        }
+        records {
+          key: "first-key-2"
+          value: "first-value-2"
+        }
+        records {
+          key: "first-key-3"
+          value: "first-value-3"
+        }
+        records {
+          key: "first-key-4"
+          value: "first-value-4"
+        }
+        records {
+          key: "first-key-5"
+          value: "first-value-5"
+        }
+        records {
+          key: "first-key-6"
+          value: "first-value-6"
+        }
+        records {
+          key: "first-key-7"
+          value: "first-value-7"
+        }
+        records {
+          key: "first-key-8"
+          value: "first-value-8"
+        }
+        records {
+          key: "first-key-9"
+          value: "first-value-9"
+        }
+        records {
+          key: "first-key-10"
+          value: "first-value-10"
+        }
+        records {
+          key: "first-key-11"
+          value: "first-value-11"
+        }
+        batch_size: 12
+        partition_limit: 4
+        timeout_millis: 60000
+      }
+      id: "send-first"
+    }
+    actions {
+      produce_keyed {
+        actor: "writer"
+        records {
+          key: "second-key-0"
+          value: "second-value-0"
+        }
+        records {
+          key: "second-key-1"
+          value: "second-value-1"
+        }
+        records {
+          key: "second-key-2"
+          value: "second-value-2"
+        }
+        records {
+          key: "second-key-3"
+          value: "second-value-3"
+        }
+        records {
+          key: "second-key-4"
+          value: "second-value-4"
+        }
+        records {
+          key: "second-key-5"
+          value: "second-value-5"
+        }
+        records {
+          key: "second-key-6"
+          value: "second-value-6"
+        }
+        records {
+          key: "second-key-7"
+          value: "second-value-7"
+        }
+        records {
+          key: "second-key-8"
+          value: "second-value-8"
+        }
+        records {
+          key: "second-key-9"
+          value: "second-value-9"
+        }
+        records {
+          key: "second-key-10"
+          value: "second-value-10"
+        }
+        records {
+          key: "second-key-11"
+          value: "second-value-11"
+        }
+        records {
+          key: "second-key-12"
+          value: "second-value-12"
+        }
+        records {
+          key: "second-key-13"
+          value: "second-value-13"
+        }
+        records {
+          key: "second-key-14"
+          value: "second-value-14"
+        }
+        records {
+          key: "second-key-15"
+          value: "second-value-15"
+        }
+        records {
+          key: "second-key-16"
+          value: "second-value-16"
+        }
+        records {
+          key: "second-key-17"
+          value: "second-value-17"
+        }
+        records {
+          key: "second-key-18"
+          value: "second-value-18"
+        }
+        records {
+          key: "second-key-19"
+          value: "second-value-19"
+        }
+        records {
+          key: "second-key-20"
+          value: "second-value-20"
+        }
+        records {
+          key: "second-key-21"
+          value: "second-value-21"
+        }
+        records {
+          key: "second-key-22"
+          value: "second-value-22"
+        }
+        records {
+          key: "second-key-23"
+          value: "second-value-23"
+        }
+        records {
+          key: "second-key-24"
+          value: "second-value-24"
+        }
+        records {
+          key: "second-key-25"
+          value: "second-value-25"
+        }
+        records {
+          key: "second-key-26"
+          value: "second-value-26"
+        }
+        records {
+          key: "second-key-27"
+          value: "second-value-27"
+        }
+        records {
+          key: "second-key-28"
+          value: "second-value-28"
+        }
+        records {
+          key: "second-key-29"
+          value: "second-value-29"
+        }
+        records {
+          key: "second-key-30"
+          value: "second-value-30"
+        }
+        records {
+          key: "second-key-31"
+          value: "second-value-31"
+        }
+        batch_size: 4
+        partition_limit: 4
+        timeout_millis: 60000
+        until_partitions: 0
+        until_partitions: 1
+        until_partitions: 2
+        until_partitions: 3
+      }
+      id: "send-until"
+    }
+    actions {
+      close {
+        actor: "writer"
+      }
+      id: "close-writer"
+    }
+  }
+}

@@ -78,6 +78,12 @@ const (
 	CommitsWhatItWasToldToAbort
 	// FetchesNothing never sends the Fetch addressed by topic id and reports an answer that looks plausible (no error, nothing read).
 	FetchesNothing
+	// ReportsAWrongKeyedPartition makes the keyed producer report each acknowledgement at another partition than the one the broker wrote it to.
+	ReportsAWrongKeyedPartition
+	// SendsNoKeyedRecords makes the keyed producer send nothing and report a plausible acknowledgement for every record it was asked to send.
+	SendsNoKeyedRecords
+	// ProducesToThePrimaryTopic makes the keyed producer send every batch to the primary topic whatever topic it was told to send to, and report the topic it was asked.
+	ProducesToThePrimaryTopic
 )
 
 // ConsumerClient is a team's consumer application: the order publisher (a publisher on franz-go), a directly assigned consumer that resets by a policy, a
@@ -93,6 +99,8 @@ type ConsumerClient struct {
 	received  map[string][]string
 	wires     map[string]*groupWire
 	admins    map[string]*kgo.Client
+	// keyed are the producers that leave the partition to the default key partitioner (S24g).
+	keyed map[string]*kgo.Client
 	txns      map[string]*txnWriter
 	members   map[string]*groupMember
 	// groupTxns are the transactional group clients, and resolved says whether each resolution (by the action that made it) committed: a recovery acts on what its original did.
@@ -116,7 +124,7 @@ type ConsumerClient struct {
 
 // NewConsumerClient is the application; the defect is its negative control.
 func NewConsumerClient(defect ConsumerDefect) *ConsumerClient {
-	return &ConsumerClient{publisher: NewOrderPublisher(true), defect: defect, consumers: map[string]*kgo.Client{}, received: map[string][]string{}, wires: map[string]*groupWire{}, admins: map[string]*kgo.Client{}, txns: map[string]*txnWriter{}, members: map[string]*groupMember{}, groupTxns: map[string]*groupTxn{}, resolved: map[string]bool{}, producerTxns: map[string]*producerTxn{}, nativeResolutions: map[string]*nativeResolution{}, topicIDs: map[string][16]byte{}, inits: map[string]*pendingInit{}, lastInit: map[string]initOutcome{}, memberships: map[string]groupMembership{}}
+	return &ConsumerClient{publisher: NewOrderPublisher(true), defect: defect, consumers: map[string]*kgo.Client{}, received: map[string][]string{}, wires: map[string]*groupWire{}, admins: map[string]*kgo.Client{}, keyed: map[string]*kgo.Client{}, txns: map[string]*txnWriter{}, members: map[string]*groupMember{}, groupTxns: map[string]*groupTxn{}, resolved: map[string]bool{}, producerTxns: map[string]*producerTxn{}, nativeResolutions: map[string]*nativeResolution{}, topicIDs: map[string][16]byte{}, inits: map[string]*pendingInit{}, lastInit: map[string]initOutcome{}, memberships: map[string]groupMembership{}}
 }
 
 // Binding registers the publisher's operations and the consumer's.
@@ -168,6 +176,9 @@ func (c *ConsumerClient) Binding() *bs.Binding {
 	binding.Operations["group_exchange"] = c.groupExchange
 	binding.Operations["stage_transactional_offset"] = c.stageTransactionalOffset
 	binding.Operations["stable_offset_fetch"] = c.stableOffsetFetch
+	// the keyed producer (S24g)
+	binding.Operations["open_keyed_producer"] = c.openKeyedProducer
+	binding.Operations["produce_keyed"] = c.produceKeyed
 	return binding
 }
 
@@ -197,6 +208,10 @@ func (c *ConsumerClient) releaseClients() {
 	for actor, client := range c.admins {
 		client.Close()
 		delete(c.admins, actor)
+	}
+	for actor, client := range c.keyed {
+		client.Close()
+		delete(c.keyed, actor)
 	}
 	for actor, t := range c.txns {
 		t.close()
@@ -286,6 +301,10 @@ func (c *ConsumerClient) close(ctx context.Context, call *bs.Call) (*remotev1.Ac
 	if client, ok := c.consumers[actor]; ok {
 		client.Close()
 		delete(c.consumers, actor)
+	}
+	if client, ok := c.keyed[actor]; ok {
+		client.Close()
+		delete(c.keyed, actor)
 	}
 	if w, ok := c.wires[actor]; ok {
 		w.close()
