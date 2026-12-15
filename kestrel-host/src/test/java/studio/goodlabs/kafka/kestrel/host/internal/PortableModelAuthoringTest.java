@@ -49,6 +49,7 @@ import studio.goodlabs.kafka.kestrel.domain.state.StateRequest;
 import studio.goodlabs.kafka.kestrel.host.wire.RemoteProto;
 import studio.goodlabs.kafka.kestrel.domain.assertion.Comparison;
 import studio.goodlabs.kafka.kestrel.domain.assertion.StateInvariant;
+import org.junit.jupiter.api.Tag;
 
 /**
  * Before and after of authoring (#525, S5): a real custom experiment, written through the public model, to show what symbolic action
@@ -59,6 +60,7 @@ import studio.goodlabs.kafka.kestrel.domain.assertion.StateInvariant;
  * ({@link LeaderEpochHistoryOracle}) names the two captures. The tests state four things an author gains and the property that makes
  * them one definition for Java and for the remote API.
  */
+@Tag("slice:S5")
 class PortableModelAuthoringTest {
     private static final String TOPIC = "orders";
     private static final TopicPartition P = new TopicPartition(TOPIC, 0);

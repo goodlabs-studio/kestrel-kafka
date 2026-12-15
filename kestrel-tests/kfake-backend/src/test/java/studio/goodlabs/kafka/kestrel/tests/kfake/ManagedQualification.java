@@ -86,21 +86,29 @@ final class ManagedQualification {
         }));
     }
 
-    /** The report row of what was established, in the lane that established it. */
-    static QualificationReport.Row row(Established e, ActorExecutorProvider.Reference provider, String backend, String lane) {
+    /**
+     * The report row of what was established, in the lane that established it. Its three statuses are separate: the admission and the result
+     * come from the provider's preflight and the run, the source status from the executor's contract-test evidence ({@code source}).
+     */
+    static QualificationReport.Row row(Established e, ActorExecutorProvider.Reference provider, String backend, String lane, QualificationReport.SourceVerification source) {
         var ref = provider.id() + "@" + provider.revision();
         return e.qualified()
-                ? new QualificationReport.Row(e.reference().id(), e.reference().revision(), ref, backend, QualificationReport.Admission.ADMITTED,
+                ? new QualificationReport.Row(e.reference().id(), e.reference().revision(), ref, backend, QualificationReport.Admission.ADMITTED, source,
                         QualificationReport.Result.PASSED, "", lane)
-                : new QualificationReport.Row(e.reference().id(), e.reference().revision(), ref, backend, QualificationReport.Admission.REFUSED_AT_PREFLIGHT,
+                : new QualificationReport.Row(e.reference().id(), e.reference().revision(), ref, backend, QualificationReport.Admission.REFUSED_AT_PREFLIGHT, source,
                         QualificationReport.Result.NOT_QUALIFIED, e.blocker().orElseThrow(), lane);
     }
 
-    /** Writes the generated report where the build asked for it ({@code kestrel.qualification.report}); generated evidence, never committed. */
-    static void writeReport(List<Established> established, ActorExecutorProvider.Reference provider, String backend, String lane) {
+    /**
+     * Writes the generated report where the build asked for it ({@code kestrel.qualification.report}); generated evidence, never committed. The
+     * source-verification status of each revision is read from the contract-test evidence the build supplies, from the revision's own plan.
+     */
+    static void writeReport(Kestrel kestrel, List<Established> established, ActorExecutorProvider.Reference provider, String backend, String lane,
+            SourceVerificationEvidence evidence) {
         var target = System.getProperty("kestrel.qualification.report");
         if (target == null || target.isBlank()) return;
-        QualificationReport.write(Path.of(target), established.stream().map(e -> row(e, provider, backend, lane)).toList());
+        QualificationReport.write(Path.of(target), established.stream()
+                .map(e -> row(e, provider, backend, lane, evidence.statusOf(kestrel.catalogue().instantiate(e.reference(), Arguments.none())))).toList());
     }
 
     static String label(Catalogue.Reference reference) { return reference.id() + "@" + reference.revision(); }

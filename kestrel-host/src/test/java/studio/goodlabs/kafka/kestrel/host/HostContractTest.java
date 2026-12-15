@@ -44,6 +44,7 @@ import studio.goodlabs.kafka.kestrel.domain.state.StateRequest;
 import studio.goodlabs.kafka.kestrel.domain.state.StateSnapshot;
 import studio.goodlabs.kafka.kestrel.domain.state.StateValue;
 import studio.goodlabs.kafka.kestrel.host.wire.RemoteProto;
+import org.junit.jupiter.api.Tag;
 
 /**
  * The shared consumer contract (kestrel-tests/remote-go/contracts/contracts.tsv), as the Java suite implements it. A
@@ -52,6 +53,7 @@ import studio.goodlabs.kafka.kestrel.host.wire.RemoteProto;
  * fails the build on a row without one or a test without a row, so the Go suite, which implements the same ids, and this
  * one cannot drift apart without a build failing.
  */
+@Tag("slice:S10")
 class HostContractTest {
 
     private static final String PRINCIPAL = "principal-secret-for-tests-0123456789";

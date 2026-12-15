@@ -20,14 +20,14 @@ import java.util.Objects;
  * deterministic order, as tab-separated text. It is generated evidence of what one run established, written by the inventory itself; it is
  * never committed and is not a support matrix. {@link QualificationComparison} compares two such reports.
  *
- * <p>The format has a header line and one line per row: {@code id, revision, provider, backend, admission, result, blocker, lane}. The
+ * <p>The format has a header line and one line per row: {@code id, revision, provider, backend, admission, source, result, blocker, lane}. The
  * blocker is the provider's refusal text verbatim, with backslash, tab, line feed and carriage return escaped as {@code \\ \t \n \r}.
  * The consumer-acceptance project writes the same format from its own source, because it may depend on the published artifacts only.
  */
 public final class QualificationReport {
     private QualificationReport() {}
 
-    public static final String HEADER = "id\trevision\tprovider\tbackend\tadmission\tresult\tblocker\tlane";
+    public static final String HEADER = "id\trevision\tprovider\tbackend\tadmission\tsource\tresult\tblocker\tlane";
 
     /** Whether the provider's preflight admitted the revision. */
     public enum Admission {
@@ -39,6 +39,24 @@ public final class QualificationReport {
         static Admission of(String text) {
             for (var a : values()) if (a.text.equals(text)) return a;
             throw new IllegalArgumentException("unknown admission status: " + text);
+        }
+    }
+
+    /**
+     * Whether every operation kind the revision's plan hands an executor has a passing source-verification contract test: the second of the three
+     * separate statuses of S15 (preflight admitted, source verified, artifact qualified). It is established by the contract tests of the executor
+     * over a fake peer and never derived from admission or from a run. {@link #NOT_ASSESSED} is not a weaker verified: the lane had no source
+     * verification evidence to consult (the pinned lane sees only artifacts, never the sources' tests).
+     */
+    public enum SourceVerification {
+        VERIFIED("verified"), UNVERIFIED("unverified"), NOT_ASSESSED("not-assessed");
+
+        private final String text;
+        SourceVerification(String text) { this.text = text; }
+        public String text() { return text; }
+        static SourceVerification of(String text) {
+            for (var v : values()) if (v.text.equals(text)) return v;
+            throw new IllegalArgumentException("unknown source verification status: " + text);
         }
     }
 
@@ -55,11 +73,16 @@ public final class QualificationReport {
         }
     }
 
-    /** One revision as one lane established it. An admitted row is passed and has no blocker; a refused row is not qualified and names its blocker. */
-    public record Row(String id, String revision, String provider, String backend, Admission admission, Result result, String blocker, String lane) {
+    /**
+     * One revision as one lane established it, with three separate statuses: {@code admission} (the provider's preflight accepted the plan),
+     * {@code source} (the executor's contract tests verify every operation kind of the plan) and {@code result} (the revision ran in this lane
+     * and ended with a recorded outcome; in the pinned lane that is artifact qualification). An admitted row is passed and has no blocker; a
+     * refused row is not qualified and names its blocker. No status is derived from another.
+     */
+    public record Row(String id, String revision, String provider, String backend, Admission admission, SourceVerification source, Result result, String blocker, String lane) {
         public Row {
             Objects.requireNonNull(id); Objects.requireNonNull(revision); Objects.requireNonNull(provider); Objects.requireNonNull(backend);
-            Objects.requireNonNull(admission); Objects.requireNonNull(result); Objects.requireNonNull(blocker); Objects.requireNonNull(lane);
+            Objects.requireNonNull(admission); Objects.requireNonNull(source); Objects.requireNonNull(result); Objects.requireNonNull(blocker); Objects.requireNonNull(lane);
             if (id.isBlank() || revision.isBlank() || lane.isBlank()) throw new IllegalArgumentException("a row names its id, revision and lane");
             if (admission == Admission.ADMITTED && (result != Result.PASSED || !blocker.isEmpty()))
                 throw new IllegalArgumentException(QualificationReport.key(id, revision) + ": an admitted revision is passed and has no blocker");
@@ -87,7 +110,7 @@ public final class QualificationReport {
         sorted.sort(ORDER);
         var out = new StringBuilder(HEADER).append('\n');
         for (var r : sorted) {
-            out.append(String.join("\t", r.id(), r.revision(), r.provider(), r.backend(), r.admission().text(), r.result().text(), escape(r.blocker()), r.lane())).append('\n');
+            out.append(String.join("\t", r.id(), r.revision(), r.provider(), r.backend(), r.admission().text(), r.source().text(), r.result().text(), escape(r.blocker()), r.lane())).append('\n');
         }
         return out.toString();
     }
@@ -116,8 +139,8 @@ public final class QualificationReport {
         for (int i = 1; i < lines.size(); i++) {
             if (lines.get(i).isEmpty()) continue;
             var f = lines.get(i).split("\t", -1);
-            if (f.length != 8) throw new IllegalArgumentException("line " + (i + 1) + ": expected 8 fields, found " + f.length);
-            rows.add(new Row(f[0], f[1], f[2], f[3], Admission.of(f[4]), Result.of(f[5]), unescape(f[6]), f[7]));
+            if (f.length != 9) throw new IllegalArgumentException("line " + (i + 1) + ": expected 9 fields, found " + f.length);
+            rows.add(new Row(f[0], f[1], f[2], f[3], Admission.of(f[4]), SourceVerification.of(f[5]), Result.of(f[6]), unescape(f[7]), f[8]));
         }
         return List.copyOf(rows);
     }

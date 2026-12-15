@@ -17,12 +17,14 @@ import studio.goodlabs.kafka.kestrel.domain.compatibility.ApiVersionRange;
 import studio.goodlabs.kafka.kestrel.domain.compatibility.CompatibilityRequirement.ApiVersions;
 import studio.goodlabs.kafka.kestrel.domain.kafka.KafkaApiKey;
 import studio.goodlabs.kafka.kestrel.domain.kafka.KnownKafkaIds;
+import org.junit.jupiter.api.Tag;
 
 /**
  * Exact-wire version legality (#525, S20; algebra F6, fixture 6). An exact-wire action states the protocol version it exchanges and
  * holds no list of the versions that exist: whether the target supports that version is decided at preflight against what the target
  * presents, from the requirement the plan itself implies. These tests state that implication and that no constructor decides it.
  */
+@Tag("slice:S20")
 class ExactWireVersionsTest {
     private static ActorWorkload plan(ActorWorkload.Action... actions) {
         var all = new ArrayList<ActorWorkload.Action>();

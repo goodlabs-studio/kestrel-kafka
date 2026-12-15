@@ -25,6 +25,7 @@ import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.api.Tag;
 
 /**
  * Pinned consumption (#122): KESTREL is obtained by a version and a SHA-256 from an archive of the staged
@@ -39,6 +40,7 @@ import org.junit.jupiter.api.io.TempDir;
  * fails when the pinned run was asked for and the verified repository was not the one used.
  */
 @Timeout(300)
+@Tag("slice:S11")
 class PinnedConsumptionTest {
 
     /** The PATH the build had, before the Go directories were taken off it for the rest of the acceptance. */

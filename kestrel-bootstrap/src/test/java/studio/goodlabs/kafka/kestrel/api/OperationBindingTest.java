@@ -43,6 +43,7 @@ import studio.goodlabs.kafka.kestrel.domain.scenario.Scenario;
 import studio.goodlabs.kafka.kestrel.domain.scenario.Step;
 import studio.goodlabs.kafka.kestrel.domain.scenario.WorkloadContract;
 import studio.goodlabs.kafka.kestrel.domain.state.ReadIsolation;
+import org.junit.jupiter.api.Tag;
 
 /**
  * The operation-binding contract (#525 S7, consolidation design 8.2 and 8.3), against a lifecycle double backend: KESTREL invokes the
@@ -50,6 +51,7 @@ import studio.goodlabs.kafka.kestrel.domain.state.ReadIsolation;
  * once at its checkpoint and judges the result; a binding that omits, contradicts, fails or hangs is never a pass. No Kafka client is
  * involved: the binding below is a script, the point being what the engine does with it.
  */
+@Tag("slice:S7")
 class OperationBindingTest {
     private static final Duration BOUND = Duration.ofSeconds(30);
     private static final ActorBinding.Intervention FLUSH = new ActorBinding.Intervention("cut", ActorBinding.Mode.EXTERNAL, "flush-cache");

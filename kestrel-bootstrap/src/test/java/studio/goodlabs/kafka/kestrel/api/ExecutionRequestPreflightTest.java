@@ -25,11 +25,13 @@ import studio.goodlabs.kafka.kestrel.domain.kafka.KnownKafkaIds;
 import studio.goodlabs.kafka.kestrel.domain.outcome.ScenarioOutcome;
 import studio.goodlabs.kafka.kestrel.domain.outcome.UnsupportedStage;
 import studio.goodlabs.kafka.kestrel.domain.scenario.Step;
+import org.junit.jupiter.api.Tag;
 
 /**
  * An execution request is judged as one value and nothing is provisioned to do it: the structured preflight names the part of the
  * request that is refused, a start repeats the same checks, and a preflight is never a token.
  */
+@Tag("slice:S1")
 class ExecutionRequestPreflightTest {
     private static final ActorExecutorProvider.Reference REF = new ActorExecutorProvider.Reference("test-executor", "1");
     private static final ActorExecutorProvider.Reference UNSUPPORTING = new ActorExecutorProvider.Reference("unsupporting", "1");

@@ -38,12 +38,14 @@ import studio.goodlabs.kafka.kestrel.domain.scenario.Step;
 import studio.goodlabs.kafka.kestrel.domain.state.ConsistencyGuarantee;
 import studio.goodlabs.kafka.kestrel.domain.state.StateQuery;
 import studio.goodlabs.kafka.kestrel.domain.state.StateRequest;
+import org.junit.jupiter.api.Tag;
 
 /**
  * Composition of a definition (consolidation design 5.5, algebra R10, #525 S6). The base is the catalogue's lost-response experiment,
  * whose plan is {@code #1 Open, #2 Produce, #3 Checkpoint baseline, #4 Produce, #5 Checkpoint retried, #6 Readback, #7 Close} and whose
  * fault selector matches Produce requests of {@code orders}.
  */
+@Tag("slice:S6")
 class ScenarioCompositionTest {
     private static final String DIGEST = "sha-256:" + "a".repeat(64);
     private static final TopicPartition PARTITION = new TopicPartition("orders", 0);

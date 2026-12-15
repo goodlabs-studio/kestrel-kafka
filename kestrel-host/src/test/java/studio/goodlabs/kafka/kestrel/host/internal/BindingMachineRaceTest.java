@@ -14,12 +14,14 @@ import studio.goodlabs.kafka.kestrel.host.internal.BindingMachine.Msg;
 import studio.goodlabs.kafka.kestrel.host.internal.BindingMachine.Phase;
 import studio.goodlabs.kafka.kestrel.host.internal.BindingMachine.Resolved;
 import studio.goodlabs.kafka.kestrel.host.internal.BindingMachine.ResumeState;
+import org.junit.jupiter.api.Tag;
 
 /**
  * Every race of the design's table (consolidation design 8.8.1), each in both orders, decided by lane order alone. Two things that "happen at once" are
  * two events, and the one the lane takes first wins; a test fixes that order by the order of its calls, or, for a timer and a message at one instant, by
  * which was armed first. No test sleeps and no test depends on how threads are scheduled.
  */
+@Tag("slice:S7b")
 class BindingMachineRaceTest {
     private static final String ACTION = BindingWorld.RUN + "/produce-1";
     private static final String LAST = BindingWorld.RUN + "/close-1";

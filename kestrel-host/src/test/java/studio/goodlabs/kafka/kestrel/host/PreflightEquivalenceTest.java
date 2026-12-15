@@ -40,6 +40,7 @@ import studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload;
 import studio.goodlabs.kafka.kestrel.domain.scenario.Catalogue;
 import studio.goodlabs.kafka.kestrel.domain.scenario.PortableScenario;
 import studio.goodlabs.kafka.kestrel.host.wire.RemoteProto;
+import org.junit.jupiter.api.Tag;
 
 /**
  * Java and remote preflight agree on the same definitions (#525, S4): for every registered catalogue revision, on every lane and at
@@ -50,6 +51,7 @@ import studio.goodlabs.kafka.kestrel.host.wire.RemoteProto;
  *
  * <p>There is no deliberate difference: the host exports every receipt family of a completion, so it refuses no plan the Java admission admits.
  */
+@Tag("slice:S4")
 class PreflightEquivalenceTest {
     private static final String PRINCIPAL = "principal-secret-for-tests-0123456789";
     private static final ClientProfile CLIENT = ClientProfile.undeclared();

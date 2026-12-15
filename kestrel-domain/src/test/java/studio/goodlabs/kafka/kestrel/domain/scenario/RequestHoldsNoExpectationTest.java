@@ -13,6 +13,7 @@ import java.util.Set;
 import java.util.TreeSet;
 import java.util.regex.Pattern;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Tag;
 
 /**
  * The request, the actual and the expectation are three statements (API vision, section 6; algebra rule R2; #525 S21): an action is the request, a
@@ -21,6 +22,7 @@ import org.junit.jupiter.api.Test;
  * separated yet. The list can only shrink (a name that no longer carries such a component fails this test until it is removed from the list), and a
  * new action that embeds an expectation is refused.
  */
+@Tag("slice:S21")
 class RequestHoldsNoExpectationTest {
     static final Pattern STATES_AN_ANSWER = Pattern.compile("expected.*|errors?|outcome|requiredToken|requireRecords|requireNewIdentity|requiredReplicas|requiredOfflineReplicas|absentBrokers");
 

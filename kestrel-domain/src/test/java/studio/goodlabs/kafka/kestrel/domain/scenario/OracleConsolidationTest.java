@@ -18,12 +18,14 @@ import java.util.TreeSet;
 import org.junit.jupiter.api.Test;
 import studio.goodlabs.kafka.kestrel.domain.assertion.StateInvariant;
 import studio.goodlabs.kafka.kestrel.domain.assertion.StateInvariantOracle;
+import org.junit.jupiter.api.Tag;
 
 /**
  * The conditional oracle consolidation (#525, S19): the specialised oracles whose facts the generic state invariants state, each proved equivalent by
  * {@code StateInvariantEquivalenceTest} in S18, are replaced by those invariants in the catalogue, and the revisions that stated them are replaced by
  * the revisions that state them generically. What was kept, and why, is in the design record, not here.
  */
+@Tag("slice:S19")
 class OracleConsolidationTest {
 
     private static final String ASSERTIONS = "studio.goodlabs.kafka.kestrel.domain.assertion.";

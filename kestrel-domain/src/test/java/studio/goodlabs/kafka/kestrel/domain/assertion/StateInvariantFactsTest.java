@@ -32,6 +32,7 @@ import studio.goodlabs.kafka.kestrel.domain.state.StateAnswer;
 import studio.goodlabs.kafka.kestrel.domain.state.StateQuery;
 import studio.goodlabs.kafka.kestrel.domain.state.StateSnapshot;
 import studio.goodlabs.kafka.kestrel.domain.state.StateValue;
+import org.junit.jupiter.api.Tag;
 
 /**
  * The generic state invariants that state a coordinator placement, a coordinator movement, a resolved transaction and the members of a group (#525,
@@ -40,6 +41,7 @@ import studio.goodlabs.kafka.kestrel.domain.state.StateValue;
  * verdicts the oracles gave are the expectations here, and the witnesses and capabilities every catalogue revision declared are held equal to the
  * recorded ones by {@code OracleConsolidationTest}.
  */
+@Tag("slice:S18")
 class StateInvariantFactsTest {
 
     private static final String PASSED = "PASSED";

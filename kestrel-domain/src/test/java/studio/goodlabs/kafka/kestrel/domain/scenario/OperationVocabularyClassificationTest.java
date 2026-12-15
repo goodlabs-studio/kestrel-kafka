@@ -16,6 +16,7 @@ import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Tag;
 
 /**
  * The semantic audit of the operation vocabulary (#525, S21; review of the second tranche): every component of every record of the typed actor plan, nested
@@ -29,6 +30,7 @@ import org.junit.jupiter.api.Test;
  * component that no longer exists, so a new request cannot slip in an expectation by a name the regular expression of {@link RequestHoldsNoExpectationTest}
  * does not know. The expectation rows are the families still to be separated; they can only shrink.
  */
+@Tag("slice:S21")
 class OperationVocabularyClassificationTest {
     enum Kind { INPUT, BOUND, COORDINATION, ACTOR_CONFIG, EXPECTATION }
 

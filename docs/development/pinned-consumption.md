@@ -65,13 +65,18 @@ How consumption is verified:
 
 The managed qualification inventories (the source one, `ManagedQualificationTest`, and the packaged one run by `acceptPinnedConsumption`) each write a
 tab-separated report, in a deterministic order, with one record per registered catalogue revision: id, revision, provider reference, backend,
-admission status (`admitted` or `refused-at-preflight`), qualification result (`passed` or `not-qualified`), the blocker text verbatim and the lane
-(`source` or `pinned`). They are written to `kestrel-tests/kfake-backend/build/qualification/source.tsv` and
+admission status (`admitted` or `refused-at-preflight`), source-verification status (`verified`, `unverified` or `not-assessed`), the result of the run
+in that lane (`passed` or `not-qualified`; artifact qualification in the pinned lane), the blocker text verbatim and the lane (`source` or `pinned`). The
+three statuses are separate fields and none is derived from another: the source lane takes the source status from the operation kinds whose contract tests
+(`@SourceVerifies`, in `kestrel-adapters/kafka-actors`) passed in the same build, which `:kestrel-adapters:kafka-actors:sourceVerification` records and the source
+inventory depends on; the pinned lane sees only artifacts and writes `not-assessed`. They are written to `kestrel-tests/kfake-backend/build/qualification/source.tsv` and
 `kestrel-consumer-acceptance/build/qualification/pinned.tsv`. They are generated evidence of one run: never committed, not a support matrix.
 
 `:kestrel-tests:simulator-conformance:compareQualification` reads them (it runs no inventory) and fails when
 
 - the source and the pinned lane disagree on any revision (admission, result, blocker, provider or backend), or one lane lacks a revision the other has;
+- an admitted revision in the source lane is not source-verified (the operation kind of its plan that has no passing contract test is the cause), the
+  source lane assessed no source verification at all, or the pinned lane claims one;
 - compared with a baseline report, a revision that passed there is refused, not qualified or absent now, unless a justification names it (reduced
   admission must be justified).
 
@@ -90,6 +95,23 @@ takes as the baseline the source report artifact of the last successful `build` 
 or after the artifact expired, it compares the lanes only and says so) and reads justifications from `.github/qualification-justifications.txt`, so a
 justified reduction is a reviewed line in the pull request that makes it. To compare against a build of your own, download its
 `managed-qualification-source` artifact and pass it as the baseline.
+
+## The final integration gate
+
+`:kestrel-tests:simulator-conformance:verifySliceGate` (part of `verifyDistribution`) is the executable gate of the final integration slice (S22 of the
+[consolidation design](../design/consumer-api-consolidation.md#15-ordered-implementation-plan-cohesive-bdd-slices)). It lists nothing: the **required slices** are
+the rows of the plan table of that design (without the gate's own row and the documentation row that is carried alongside every slice, which it names in a
+note); the **evidence** of a slice is the test classes that declare it with a JUnit tag, `@Tag("slice:S13")`, one tag to a line on the class; and **green** is
+read from the JUnit results the build produced. The gate fails, by slice name, when
+
+- a slice of the plan has no test that declares it (the negative control: remove the evidence of a slice and the gate names that slice);
+- a declared test class has no result (it did not run) or is not green (no test, a failure, an error or a skipped test);
+- a tag names a slice the plan does not hold, so a mark can neither outlive its slice nor be misspelt into silence.
+
+It depends on the `test` tasks of the modules that own tagged tests, found from their sources, and on `acceptPinnedConsumption` for the tests that run from
+the pin, so running it runs those tests (or reuses their recorded results). It establishes that the declared evidence exists and passed; that the declared
+tests are enough for a slice's done-criteria remains a review judgement. A new test that is the evidence of a slice carries the tag of the slice in the same
+change, and a slice added to the plan is required with no edit to the gate. `SliceGateTest` holds the controls, including one over the real plan.
 
 ## Starting the remote host
 

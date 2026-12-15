@@ -20,11 +20,13 @@ import studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload.Fixed;
 import studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload.Open;
 import studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload.Produce;
 import studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload.Record;
+import org.junit.jupiter.api.Tag;
 
 /**
  * Action identity is one concept: a name the author chose, or an id the builder generated from the action's position. The two are
  * ordinary alternatives of one plan, in any order, and a plan of generated ids is no separate mode (#525, the identity review).
  */
+@Tag("slice:S5")
 class PlanBuilderTest {
     private static Produce send() { return new Produce("w", List.of(new Record(new Fixed(0), "v"))); }
 

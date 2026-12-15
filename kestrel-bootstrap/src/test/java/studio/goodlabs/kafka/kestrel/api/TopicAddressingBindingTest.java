@@ -38,6 +38,7 @@ import studio.goodlabs.kafka.kestrel.domain.scenario.Scenario;
 import studio.goodlabs.kafka.kestrel.domain.scenario.Step;
 import studio.goodlabs.kafka.kestrel.domain.scenario.WorkloadContract;
 import studio.goodlabs.kafka.kestrel.domain.state.ReadIsolation;
+import org.junit.jupiter.api.Tag;
 
 /**
  * Multi-topic addressing for a consumer's own implementation (#525, S17). One producer sends to the primary topic and to a second topic of the
@@ -45,6 +46,7 @@ import studio.goodlabs.kafka.kestrel.domain.state.ReadIsolation;
  * addresses, and the receipt of a send is admitted only for that topic. The negative controls are the two ways per-topic evidence can be wrong:
  * attributed to another topic, and absent.
  */
+@Tag("slice:S17")
 class TopicAddressingBindingTest {
     private static final Duration BOUND = Duration.ofSeconds(30);
 
