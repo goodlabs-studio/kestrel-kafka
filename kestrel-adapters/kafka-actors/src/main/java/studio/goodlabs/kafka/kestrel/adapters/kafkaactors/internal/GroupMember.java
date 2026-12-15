@@ -86,14 +86,14 @@ final class GroupMember implements AutoCloseable {
                 try {
                     // A task already queued is run before this thread blocks in poll: the nudge below is only for a thread that is inside it.
                     if (enterPoll()) {
-                        boolean consumed = false, nudged;
+                        boolean consumed = false;
                         try { take(consumer.poll(Duration.ofMillis(100))); }
                         catch (WakeupException wake) { consumed = true; if (closing) break; }
-                        finally { nudged = leavePoll(); }
-                        // A nudge that arrived as the poll returned on its own is still pending, and would be met by the commit that follows
-                        // (after its request was sent), which would then be sent again. It is consumed here, on a poll that cannot block.
-                        if (nudged && !consumed) {
-                            try { take(consumer.poll(Duration.ZERO)); } catch (WakeupException wake) { if (closing) break; }
+                        finally {
+                            // On every way out of poll: a nudge that was not consumed by it (it returned on its own, or failed for another
+                            // reason) is still pending, and would be met by the commit that follows (after its request was sent), which would
+                            // then be sent again. It is consumed here, on a poll that cannot block.
+                            if (leavePoll() && !consumed) drainWakeup();
                         }
                     }
                 } catch (org.apache.kafka.common.KafkaException failure) {
@@ -115,6 +115,12 @@ final class GroupMember implements AutoCloseable {
             var decoded = new String(record.value(), StandardCharsets.UTF_8);
             synchronized (this) { values.add(decoded); notifyAll(); }
         }
+    }
+
+    private void drainWakeup() {
+        try { take(consumer.poll(Duration.ZERO)); }
+        catch (WakeupException consumedNow) { /* the pending wake-up, now gone */ }
+        catch (org.apache.kafka.common.KafkaException failure) { record(failure); }
     }
 
     private final Object pollLock = new Object();
@@ -144,7 +150,7 @@ final class GroupMember implements AutoCloseable {
     /** Wakes the thread if (and only if) it is inside poll, so no wake-up is ever left for the blocking call of the task it is about to run. */
     private void nudge() {
         synchronized (pollLock) {
-            if (!polling) return;
+            if (!polling || nudged) return; // one wake-up per polling interval: a second would outlive the poll that consumed the first
             nudged = true;
             consumer.wakeup();
         }

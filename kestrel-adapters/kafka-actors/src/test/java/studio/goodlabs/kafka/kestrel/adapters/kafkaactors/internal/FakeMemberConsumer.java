@@ -41,6 +41,11 @@ final class FakeMemberConsumer implements MemberConsumer {
     /** When set, a commit blocks inside commitSync, after being admitted, until this is counted down. */
     volatile CountDownLatch commitGate;
     final CountDownLatch commitEntered = new CountDownLatch(1);
+    /** When set, a poll that consumed a wake-up waits here before it returns, so the thread is still inside poll after the wake-up is gone. */
+    volatile CountDownLatch holdAfterWake;
+    final CountDownLatch wokenInPoll = new CountDownLatch(1);
+    /** When set, the next poll that is woken fails with this instead (once), leaving the wake-up pending as a real consumer does. */
+    volatile Supplier<RuntimeException> failAfterWake;
     /** A shared logical clock: the order in which tests observe events across threads, with no reference to elapsed time. */
     static final java.util.concurrent.atomic.AtomicInteger TICK = new java.util.concurrent.atomic.AtomicInteger();
     volatile int commitSettledAt;
@@ -70,8 +75,12 @@ final class FakeMemberConsumer implements MemberConsumer {
                     if (left <= 0) throw new IllegalStateException("the fake consumer was never woken");
                     TimeUnit.NANOSECONDS.timedWait(this, left);
                 }
+                var other = failAfterWake;
+                if (other != null) { failAfterWake = null; throw other.get(); } // poll fails for another reason; the wake-up stays pending
                 wakeupPending = false; // consumed: the next poll blocks again
             }
+            var hold = holdAfterWake;
+            if (hold != null) { wokenInPoll.countDown(); hold.await(); } // consumed, but poll has not yet returned to its caller
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
         }
