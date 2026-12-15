@@ -119,6 +119,16 @@ class SliceGateTest {
         assertThat(results.get("p.TwoTest").tests()).isEqualTo(4);
     }
 
+    @Test void resultsIgnoreNestedToolWorktreesSoStaleSkipsDoNotFailTheCheckout(@TempDir Path repository) throws IOException {
+        write(repository.resolve("kestrel-consumer-acceptance/build/test-results/test/TEST-example.Pinned.xml"), "example.Pinned", 15, 0, 0, 0);
+        write(repository.resolve(".claude/worktrees/old/kestrel-consumer-acceptance/build/test-results/test/TEST-example.Pinned.xml"), "example.Pinned", 465, 0, 0, 16);
+        write(repository.resolve(".claude/worktrees/old/kestrel-adapters/kafka-actors/build/test-results/sourceVerification/TEST-p.Source.xml"), "p.Source", 6, 1, 0, 0);
+        var results = SliceGate.results(repository);
+        assertThat(results.get("example.Pinned").green()).isTrue();
+        assertThat(results.get("example.Pinned").tests()).isEqualTo(15);
+        assertThat(results).doesNotContainKey("p.Source");
+    }
+
     private static void write(Path file, String name, int tests, int failures, int errors, int skipped) throws IOException {
         Files.createDirectories(file.getParent());
         Files.writeString(file, "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<testsuite name=\"" + name + "\" tests=\"" + tests + "\" skipped=\"" + skipped

@@ -8,8 +8,11 @@ package studio.goodlabs.kafka.kestrel.conformance;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.SimpleFileVisitor;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -17,9 +20,9 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.TreeMap;
 import java.util.TreeSet;
+import java.util.function.Consumer;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
-import java.util.stream.Stream;
 import javax.xml.parsers.DocumentBuilderFactory;
 import org.w3c.dom.Element;
 
@@ -130,8 +133,13 @@ public final class SliceGate {
     /** The test sources of a checkout: every Java file under a {@code src/test/java} directory, outside build output, by fully qualified class name. */
     public static Map<String, String> testSources(Path repository) {
         var sources = new LinkedHashMap<String, String>();
-        try (Stream<Path> files = Files.walk(repository)) {
-            for (var file : files.filter(f -> f.getFileName().toString().endsWith(".java")).filter(SliceGate::isTestSource).sorted().toList()) {
+        var files = new ArrayList<Path>();
+        visitCheckout(repository, file -> {
+            if (file.getFileName().toString().endsWith(".java") && isTestSource(file)) files.add(file);
+        });
+        files.sort(Path::compareTo);
+        try {
+            for (var file : files) {
                 var text = Files.readString(file, StandardCharsets.UTF_8);
                 var name = file.getFileName().toString().replaceFirst("\\.java$", "");
                 var pkg = PACKAGE.matcher(text);
@@ -145,14 +153,45 @@ public final class SliceGate {
 
     private static boolean isTestSource(Path file) {
         var path = file.toString().replace('\\', '/');
-        return path.contains("/src/test/java/") && !path.contains("/build/") && !path.contains("/.git/");
+        return path.contains("/src/test/java/") && !path.contains("/build/");
+    }
+
+    /**
+     * Walk this checkout and skip nested tool worktrees and VCS metadata. Nested {@code .claude/worktrees} (and similar) carry their own
+     * {@code build/test-results}; merging them would make the gate fail on stale skips and failures that are not of this tip. Directories are
+     * pruned, not filtered after the fact, so a workstation with many nested worktrees stays fast.
+     */
+    private static void visitCheckout(Path repository, Consumer<Path> visitor) {
+        try {
+            Files.walkFileTree(repository, new SimpleFileVisitor<>() {
+                @Override
+                public FileVisitResult preVisitDirectory(Path dir, BasicFileAttributes attrs) {
+                    var name = dir.getFileName() == null ? "" : dir.getFileName().toString();
+                    if (name.equals(".git") || name.equals(".claude") || name.equals(".cursor")) return FileVisitResult.SKIP_SUBTREE;
+                    return FileVisitResult.CONTINUE;
+                }
+
+                @Override
+                public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) {
+                    visitor.accept(file);
+                    return FileVisitResult.CONTINUE;
+                }
+            });
+        } catch (IOException e) {
+            throw new UncheckedIOException("cannot walk the checkout under " + repository, e);
+        }
     }
 
     /** The JUnit results of a checkout, by class: every {@code TEST-<class>.xml} under a {@code build/test-results} directory. */
     public static Map<String, Result> results(Path repository) {
         var results = new LinkedHashMap<String, Result>();
-        try (Stream<Path> files = Files.walk(repository)) {
-            for (var file : files.filter(f -> f.getFileName().toString().matches("TEST-.+\\.xml")).filter(f -> f.toString().replace('\\', '/').contains("/build/test-results/")).sorted().toList()) {
+        var files = new ArrayList<Path>();
+        visitCheckout(repository, file -> {
+            if (file.getFileName().toString().matches("TEST-.+\\.xml") && file.toString().replace('\\', '/').contains("/build/test-results/")) files.add(file);
+        });
+        files.sort(Path::compareTo);
+        try {
+            for (var file : files) {
                 var suite = DocumentBuilderFactory.newInstance().newDocumentBuilder().parse(file.toFile()).getDocumentElement();
                 var type = suite.getAttribute("name");
                 var result = new Result(count(suite, "tests"), count(suite, "failures"), count(suite, "errors"), count(suite, "skipped"));
