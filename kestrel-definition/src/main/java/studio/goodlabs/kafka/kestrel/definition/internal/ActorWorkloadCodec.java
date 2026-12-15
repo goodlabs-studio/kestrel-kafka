@@ -47,7 +47,7 @@ public final class ActorWorkloadCodec {
             else if(action instanceof OpenSubscription a) w.setOpenSubscription(RemoteProto.ActorOpenSubscription.newBuilder().setActor(a.actor()).addAllTopics(a.topics()).setMetadataMinAgeMillis(a.metadataMinAgeMillis()).setMetadataMaxAgeMillis(a.metadataMaxAgeMillis()).setFetchMaxWaitMillis(a.fetchMaxWaitMillis()));
             else if(action instanceof PollTopicRecords a) w.setPollTopicRecords(RemoteProto.ActorPollTopicRecords.newBuilder().setActor(a.actor()).setStopAfterRecords(a.records()).setTolerateErrors(a.tolerateErrors()).setTimeoutMillis(a.timeoutMillis()));
             else if(action instanceof CheckConsumerErrors a){var c=RemoteProto.ActorCheckConsumerErrors.newBuilder().setActor(a.actor()).setUntilNonRetriable(a.untilNonRetriable()).setTimeoutMillis(a.timeoutMillis());a.untilError().ifPresent(c::setUntilError);w.setCheckConsumerErrors(c);}
-            else if(action instanceof CaptureLeaderEpoch a){var c=RemoteProto.ActorCaptureLeaderEpoch.newBuilder().setActor(a.actor()).setPartition(a.partition()).setIncrement(a.increment()).setTimeoutMillis(a.timeoutMillis());a.prior().ifPresent(x->c.setPrior(ActionRefs.encode(x)));w.setCaptureLeaderEpoch(c);}
+            else if(action instanceof CaptureLeaderEpoch a){var c=RemoteProto.ActorCaptureLeaderEpoch.newBuilder().setActor(a.actor()).setPartition(a.partition()).setIncrement(a.increment()).setTimeoutMillis(a.timeoutMillis()).setTopic(a.topic().wire());a.prior().ifPresent(x->c.setPrior(ActionRefs.encode(x)));w.setCaptureLeaderEpoch(c);}
             else if(action instanceof EpochEndOffset a) w.setEpochEndOffset(RemoteProto.ActorEpochEndOffset.newBuilder().setActor(a.actor()).setPartition(a.partition()).setCurrent(ActionRefs.encode(a.current())).setRequested(ActionRefs.encode(a.requested())).setTimeoutMillis(a.timeoutMillis()));
             else if(action instanceof SetFetchPaused a) w.setSetFetchPaused(RemoteProto.ActorSetFetchPaused.newBuilder().setActor(a.actor()).addAllPartitions(a.partitions()).setPaused(a.paused()));
             else if(action instanceof WaitInterval a) w.setWaitInterval(RemoteProto.ActorWaitInterval.newBuilder().setDurationMillis(a.durationMillis()));
@@ -95,7 +95,7 @@ public final class ActorWorkloadCodec {
                 x.addAllKeyNames(a.keys());w.setLookupCoordinator(x);
             }
             else if(action instanceof InitAtCoordinator a)w.setInitAtCoordinator(RemoteProto.ActorInitAtCoordinator.newBuilder().setActor(a.actor()).setLookup(ActionRefs.encode(a.lookup())).setKey(a.key()).setRoute(RemoteProto.CoordinatorRoute.valueOf("COORDINATOR_ROUTE_"+a.route().name())).setTimeoutMillis(a.timeoutMillis()));
-            else if(action instanceof NativeListOffset a) w.setNativeListOffset(RemoteProto.ActorNativeListOffset.newBuilder().setActor(a.actor()).setPartition(a.partition()).setTimestamp(a.timestamp()).setTimeoutMillis(a.timeoutMillis()));
+            else if(action instanceof NativeListOffset a) w.setNativeListOffset(RemoteProto.ActorNativeListOffset.newBuilder().setActor(a.actor()).setPartition(a.partition()).setTimestamp(a.timestamp()).setTimeoutMillis(a.timeoutMillis()).setTopic(a.topic().wire()));
             else if(action instanceof WireListOffset a) w.setWireListOffset(RemoteProto.ActorWireListOffset.newBuilder().setActor(a.actor()).setPartition(a.partition()).setVersion(a.version()).setTimestamp(a.timestamp()).setTimeoutMillis(a.timeoutMillis()).setTopic(a.topic().wire()));
             else if(action instanceof Close a) w.setClose(ref(a.actor()));
             else if(action instanceof ObserveProducerIdentity a) w.setObserveProducerIdentity(RemoteProto.ActorWait.newBuilder().setActor(a.actor()).setTimeoutMillis(a.timeoutMillis()));
@@ -217,7 +217,7 @@ public final class ActorWorkloadCodec {
             case OPEN_SUBSCRIPTION -> {var a=w.getOpenSubscription();yield new OpenSubscription(a.getActor(),a.getTopicsList(),a.getMetadataMinAgeMillis(),a.getMetadataMaxAgeMillis(),a.getFetchMaxWaitMillis());}
             case POLL_TOPIC_RECORDS -> {var a=w.getPollTopicRecords();yield new PollTopicRecords(a.getActor(),a.getStopAfterRecords(),a.getTolerateErrors(),a.getTimeoutMillis());}
             case CHECK_CONSUMER_ERRORS -> {var a=w.getCheckConsumerErrors();yield new CheckConsumerErrors(a.getActor(),a.hasUntilError()?java.util.OptionalInt.of(a.getUntilError()):java.util.OptionalInt.empty(),a.getUntilNonRetriable(),a.getTimeoutMillis());}
-            case CAPTURE_LEADER_EPOCH -> {var a=w.getCaptureLeaderEpoch();yield new CaptureLeaderEpoch(a.getActor(),a.getPartition(),ActionRefs.decodeOptional(a.hasPrior(),a.getPrior()),a.getIncrement(),a.getTimeoutMillis());}
+            case CAPTURE_LEADER_EPOCH -> {var a=w.getCaptureLeaderEpoch();yield new CaptureLeaderEpoch(a.getActor(),a.getPartition(),ActionRefs.decodeOptional(a.hasPrior(),a.getPrior()),a.getIncrement(),a.getTimeoutMillis(),TopicRef.fromWire(a.getTopic()));}
             case EPOCH_END_OFFSET -> {var a=w.getEpochEndOffset();yield new EpochEndOffset(a.getActor(),a.getPartition(),ActionRefs.decode(a.getCurrent()),ActionRefs.decode(a.getRequested()),a.getTimeoutMillis());}
             case SET_FETCH_PAUSED -> {var a=w.getSetFetchPaused();yield new SetFetchPaused(a.getActor(),a.getPartitionsList(),a.getPaused());}
             case WAIT_INTERVAL -> new WaitInterval(w.getWaitInterval().getDurationMillis());
@@ -263,7 +263,7 @@ public final class ActorWorkloadCodec {
             case BIND_GROUP_COORDINATOR -> {var a=w.getBindGroupCoordinator();yield new BindGroupCoordinator(a.getActor(),a.getLookupActor(),ActionRefs.decode(a.getLookup()),a.getTimeoutMillis());}
             case LOOKUP_COORDINATOR -> {var a=w.getLookupCoordinator();yield new LookupCoordinator(a.getActor(),coordinatorKind(a.getKind()),a.getVersion(),a.getKeyNamesList(),a.getRetryRetriable(),a.getTimeoutMillis());}
             case INIT_AT_COORDINATOR -> {var a=w.getInitAtCoordinator();yield new InitAtCoordinator(a.getActor(),ActionRefs.decode(a.getLookup()),a.getKey(),coordinatorRoute(a.getRoute()),a.getTimeoutMillis());}
-            case NATIVE_LIST_OFFSET -> {var a=w.getNativeListOffset();if(!a.hasTimestamp())throw new IllegalArgumentException("native ListOffsets timestamp missing");yield new NativeListOffset(a.getActor(),a.getPartition(),a.getTimestamp(),a.getTimeoutMillis());}
+            case NATIVE_LIST_OFFSET -> {var a=w.getNativeListOffset();if(!a.hasTimestamp())throw new IllegalArgumentException("native ListOffsets timestamp missing");yield new NativeListOffset(a.getActor(),a.getPartition(),a.getTimestamp(),a.getTimeoutMillis(),TopicRef.fromWire(a.getTopic()));}
             case WIRE_LIST_OFFSET -> {
                 var a=w.getWireListOffset(); if(!a.hasTimestamp()) throw new IllegalArgumentException("ListOffsets timestamp missing");
                 yield new WireListOffset(a.getActor(),a.getPartition(),a.getVersion(),a.getTimestamp(),a.getTimeoutMillis(),TopicRef.fromWire(a.getTopic()));

@@ -496,6 +496,7 @@ public final class KafkaActorSession implements OperationBinding.Session {
      */
     private void captureLeaderEpoch(ActionId ordinal, CaptureLeaderEpoch a) throws Exception {
         var wire = wire(a.actor());
+        var topic = addressed(a.topic());
         int required = 0;
         if (a.prior().isPresent()) {
             var prior = Objects.requireNonNull(epochCaptures.get(a.prior().get().id()), "no epoch capture at " + a.prior().get());
@@ -503,10 +504,10 @@ public final class KafkaActorSession implements OperationBinding.Session {
         }
         var deadline = new Deadline(a.timeoutMillis());
         while (true) {
-            var read = WireOperations.leaderEpoch(wire, plan.topic(), a.partition(), deadline.millis());
+            var read = WireOperations.leaderEpoch(wire, topic, a.partition(), deadline.millis());
             deadline.remaining(); // an answer that arrives after the action's budget is late, not a capture
             if ((Integer) read[1] >= required && (Integer) read[0] >= 0) {
-                var capture = new LeaderEpochReport.Capture(a.actor(), ordinal, a.partition(), (Integer) read[0], (Integer) read[1], (String) read[2]);
+                var capture = new LeaderEpochReport.Capture(a.actor(), ordinal, topic, a.partition(), (Integer) read[0], (Integer) read[1], (String) read[2]);
                 epochCaptures.put(ordinal, capture);
                 captured.add(capture);
                 return;
@@ -521,11 +522,13 @@ public final class KafkaActorSession implements OperationBinding.Session {
         var requested = Objects.requireNonNull(epochCaptures.get(a.requested().id()), "no epoch capture at " + a.requested().id());
         var retained = wire(a.actor());
         var deadline = new Deadline(a.timeoutMillis());
-        var selected = WireOperations.epochEndOffset(retained, plan.topic(), a.partition(), current.epoch(), requested.epoch(), deadline.millis());
-        var address = WireOperations.leaderAddress(retained, plan.topic(), a.partition(), deadline.millis());
+        // the lookup is of the topic its captures name (admission requires both to name the same one)
+        var topic = current.topic();
+        var selected = WireOperations.epochEndOffset(retained, topic, a.partition(), current.epoch(), requested.epoch(), deadline.millis());
+        var address = WireOperations.leaderAddress(retained, topic, a.partition(), deadline.millis());
         LeaderEpochReport.Result direct;
         try (var fresh = WireConnection.open(address, deadline.millis())) {
-            direct = WireOperations.epochEndOffset(fresh, plan.topic(), a.partition(), current.epoch(), requested.epoch(), deadline.millis());
+            direct = WireOperations.epochEndOffset(fresh, topic, a.partition(), current.epoch(), requested.epoch(), deadline.millis());
         }
         queried.add(new LeaderEpochReport.Query(a.actor(), ordinal, current.epoch(), requested.epoch(), selected, direct));
     }
@@ -1041,7 +1044,7 @@ public final class KafkaActorSession implements OperationBinding.Session {
         var faults = m.faultsSoFar();
         var observed = faults.stream().map(f -> new NativeConsumerReport.Error(f.message(), f.code(), f.retriable())).toList();
         var receipt = new NativeConsumerReport.Errors(a.actor(), ordinal, observed);
-        NativeConsumerAdmission.validate(Map.of(ordinal, a), Optional.of(new NativeConsumerReport(List.of(receipt))));
+        NativeConsumerAdmission.validate(plan.topic(), Map.of(ordinal, a), Optional.of(new NativeConsumerReport(List.of(receipt))));
         polls.add(receipt);
     }
     /** Real group and transaction routing on the actor's own connection: one FindCoordinator per key, each answered without error. */
@@ -1528,15 +1531,16 @@ public final class KafkaActorSession implements OperationBinding.Session {
         admitPoll(ordinal,a,new NativeConsumerReport.Poll(a.actor(),ordinal,records,errors,codes));
     }
     private void listOffset(ActionId ordinal, NativeListOffset a) throws Exception {
-        var entity = tp(plan.topic(),a.partition());
+        var topic = addressed(a.topic());
+        var entity = tp(topic,a.partition());
         var client = reader(a.actor()); var bound = Duration.ofMillis(a.timeoutMillis());
         var offsets = a.timestamp() == -2 ? client.beginningOffsets(List.of(entity),bound) : client.endOffsets(List.of(entity),bound);
         long offset = Objects.requireNonNull(offsets.get(entity),"missing native offset");
-        admitPoll(ordinal,a,new NativeConsumerReport.ListOffset(a.actor(),ordinal,a.partition(),offset));
+        admitPoll(ordinal,a,new NativeConsumerReport.ListOffset(a.actor(),ordinal,topic,a.partition(),offset));
     }
 
     private void admitPoll(ActionId ordinal, Action action, NativeConsumerReport.Receipt receipt) {
-        NativeConsumerAdmission.validate(Map.of(ordinal,action),Optional.of(new NativeConsumerReport(List.of(receipt))));
+        NativeConsumerAdmission.validate(plan.topic(),Map.of(ordinal,action),Optional.of(new NativeConsumerReport(List.of(receipt))));
         polls.add(receipt);
     }
 

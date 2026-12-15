@@ -109,7 +109,7 @@ public final class ActorReportContract {
         ClientOperationAdmission.validate(plan.topic(),actions,control,values(reports,ClientOperationReport.class,ClientOperationReport::receipts),complete);
         ProducerOutcomeAdmission.validate(plan.topic(),actions,first(reports,ProducerOutcomeReport.class),values(reports,NativeProducerIdentityReport.class,NativeProducerIdentityReport::observations),resolved);
         ProtocolExchangeAdmission.validate(actions,first(reports,ProtocolExchangeReport.class),complete);
-        NativeConsumerAdmission.validate(actions,first(reports,NativeConsumerReport.class),complete);
+        NativeConsumerAdmission.validate(plan.topic(),actions,first(reports,NativeConsumerReport.class),complete);
         ActorReceiptFamilies.batchOffsets(actions,values(reports,BatchOffsetFetchReport.class,BatchOffsetFetchReport::receipts));
         ActorReceiptFamilies.partitionedOffsets(plan.topic(),actions,values(reports,PartitionedOffsetReport.class,PartitionedOffsetReport::receipts));
         ActorReceiptFamilies.offsetDeparture(actions,values(reports,OffsetDepartureReport.class,OffsetDepartureReport::receipts));
@@ -120,7 +120,7 @@ public final class ActorReportContract {
         var groups=new HashMap<String,String>();for(var actor:plan.actors())groups.put(actor.id(),actor.group());
         ActorReceiptFamilies.groupBindings(actions,groups,lookups,values(reports,CoordinatorDiscoveryReport.class,CoordinatorDiscoveryReport::groupBindings));
         ActorReceiptFamilies.external(actions,values(reports,ExternalNativeReport.class,ExternalNativeReport::receipts),values(reports,ApiVersionReport.class,ApiVersionReport::probes));
-        ActorReceiptFamilies.leaderEpoch(actions,values(reports,LeaderEpochReport.class,LeaderEpochReport::captures),values(reports,LeaderEpochReport.class,LeaderEpochReport::queries));
+        ActorReceiptFamilies.leaderEpoch(plan.topic(),actions,values(reports,LeaderEpochReport.class,LeaderEpochReport::captures),values(reports,LeaderEpochReport.class,LeaderEpochReport::queries));
         ActorReceiptFamilies.outstanding(actions,values(reports,OutstandingRequestReport.class,OutstandingRequestReport::members),values(reports,OutstandingRequestReport.class,OutstandingRequestReport::raw),complete);
         ActorReceiptFamilies.transactionResolution(actions,values(reports,TransactionResolutionReport.class,TransactionResolutionReport::resolutions),values(reports,TransactionResolutionReport.class,TransactionResolutionReport::recoveries),complete);
         ActorReadAdmission.validate(plan.topic(),actions,values(reports,ActorReadReport.class,ActorReadReport::reads));

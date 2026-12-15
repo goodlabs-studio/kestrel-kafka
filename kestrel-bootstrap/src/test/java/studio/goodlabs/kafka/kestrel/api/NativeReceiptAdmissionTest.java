@@ -9,6 +9,7 @@ import org.junit.jupiter.api.Test;
 
 class NativeReceiptAdmissionTest {
     @Test void polls(){NativeReceiptAdmissionCases.polls();}
+    @Test void namedTopicOffsetLookups(){NativeReceiptAdmissionCases.namedTopicOffsetLookups();}
     @Test void consumerLifecycle(){NativeReceiptAdmissionCases.consumerLifecycle();}
     @Test void protocolExchanges(){NativeReceiptAdmissionCases.protocolExchanges();}
     @Test void producerOutcomes(){NativeReceiptAdmissionCases.producerOutcomes();}

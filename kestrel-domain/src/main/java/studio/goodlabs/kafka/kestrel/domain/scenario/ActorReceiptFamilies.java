@@ -151,15 +151,15 @@ public final class ActorReceiptFamilies {
         require(remaining.isEmpty(),"unexpected external native receipt");
         each(actions,ProbeApiVersions.class,probes,ApiVersionReport.Probe::action,ProbeApiVersions::actor,ApiVersionReport.Probe::actor,(a,r)->require(new HashSet<>(a.apis()).equals(new HashSet<>(r.ranges().stream().map(ApiVersionReport.Range::api).toList())),"wrong API ranges"));
     }
-    public static void leaderEpoch(Map<ActionId,Action> actions,List<LeaderEpochReport.Capture> captures,List<LeaderEpochReport.Query> queries) {
+    public static void leaderEpoch(String primaryTopic,Map<ActionId,Action> actions,List<LeaderEpochReport.Capture> captures,List<LeaderEpochReport.Query> queries) {
         var seen=new HashMap<ActionId,LeaderEpochReport.Capture>();
         // Preserve the old rule that a prior capture must appear before its dependent receipt.
         var byOrdinal=receipts(captures,LeaderEpochReport.Capture::action);
-        each(actions,CaptureLeaderEpoch.class,captures,LeaderEpochReport.Capture::action,CaptureLeaderEpoch::actor,LeaderEpochReport.Capture::actor,(a,r)->require(a.partition()==r.partition(),"unexpected epoch capture"));
+        each(actions,CaptureLeaderEpoch.class,captures,LeaderEpochReport.Capture::action,CaptureLeaderEpoch::actor,LeaderEpochReport.Capture::actor,(a,r)->require(a.partition()==r.partition() && r.topic().equals(a.topic().resolve(primaryTopic)),"unexpected epoch capture, or a capture of another topic than the request addressed"));
         for(var r:captures){var a=(CaptureLeaderEpoch)actions.get(r.action());if(a.prior().isPresent()){var prior=seen.get(a.prior().get().id());require(prior!=null && prior.actor().equals(r.actor()) && prior.topicId().equals(r.topicId()) && (long)prior.epoch()+a.increment()==r.epoch(),"incorrect epoch advance");}seen.put(r.action(),r);}
         each(actions,EpochEndOffset.class,queries,LeaderEpochReport.Query::action,EpochEndOffset::actor,LeaderEpochReport.Query::actor,(a,r)->{
             var current=byOrdinal.get(a.current().id());var requested=byOrdinal.get(a.requested().id());
-            require(current!=null && requested!=null && current.actor().equals(r.actor()) && requested.actor().equals(r.actor()) && current.partition()==a.partition() && requested.partition()==a.partition() && current.topicId().equals(requested.topicId()) && r.currentEpoch()==current.epoch() && r.requestedEpoch()==requested.epoch(),"epoch lookup differs from captured epochs");
+            require(current!=null && requested!=null && current.actor().equals(r.actor()) && requested.actor().equals(r.actor()) && current.partition()==a.partition() && requested.partition()==a.partition() && current.topicId().equals(requested.topicId()) && current.topic().equals(requested.topic()) && r.currentEpoch()==current.epoch() && r.requestedEpoch()==requested.epoch(),"epoch lookup differs from captured epochs");
         });
     }
     public static void outstanding(Map<ActionId,Action> actions,List<OutstandingRequestReport.Member> members,List<OutstandingRequestReport.Raw> raw) {outstanding(actions,members,raw,true);}

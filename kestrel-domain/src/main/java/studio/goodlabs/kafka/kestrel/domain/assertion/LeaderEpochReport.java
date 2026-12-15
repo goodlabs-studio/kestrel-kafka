@@ -9,7 +9,8 @@ import studio.goodlabs.kafka.kestrel.domain.identity.ActionId;
 import java.util.*;
 /** Actual client Metadata claims, not independent backend topology. */
 public record LeaderEpochReport(List<Capture> captures, List<Query> queries) implements WorkloadObservations {
-    public record Capture(String actor,ActionId action,int partition,int broker,int epoch,String topicId){public Capture {if(actor.isBlank() || partition<0 || broker<0 || epoch<0 || !topicId.matches("[0-9a-f]{32}") || topicId.equals("00000000000000000000000000000000"))throw new IllegalArgumentException("invalid leader epoch capture");}}
+    /** {@code topic} is the name of the topic the client asked: the receipt names it, so a capture of another topic is never read as this one's. */
+    public record Capture(String actor,ActionId action,String topic,int partition,int broker,int epoch,String topicId){public Capture {if(actor.isBlank() || topic==null || topic.isBlank() || partition<0 || broker<0 || epoch<0 || !topicId.matches("[0-9a-f]{32}") || topicId.equals("00000000000000000000000000000000"))throw new IllegalArgumentException("invalid leader epoch capture");}}
     public record Result(int error, int epoch, long endOffset) {}
     public record Query(String actor, ActionId action, int currentEpoch, int requestedEpoch, Result selected, Result direct) {
         public Query { Objects.requireNonNull(selected); Objects.requireNonNull(direct);

@@ -16,7 +16,7 @@ final class NativeConsumerReports {
     private NativeConsumerReports() {}
     static void validate(RemoteProto.ActorWorkload plan,RemoteProto.ActorObservation o){
         var id=o.getActor();
-        ReportActions.admit(()->NativeConsumerAdmission.validate(ReportActions.select(plan,a->switch(a.getKindCase()){
+        ReportActions.admit(()->NativeConsumerAdmission.validate(plan.getTopic(),ReportActions.select(plan,a->switch(a.getKindCase()){
             case POLL_RECORDS -> a.getPollRecords().getActor().equals(id) && plan.getActorsList().stream().anyMatch(x->x.getId().equals(id) && switch(x.getRole()){case WORKLOAD_ACTOR_ROLE_SUBSCRIBED_CONSUMER,WORKLOAD_ACTOR_ROLE_DIRECT_CONSUMER,WORKLOAD_ACTOR_ROLE_MANUAL_GROUP_CONSUMER->true;default->false;});
             case POLL_NATIVE -> a.getPollNative().getActor().equals(id);
             case POLL_TOPIC_RECORDS -> a.getPollTopicRecords().getActor().equals(id);
@@ -40,7 +40,7 @@ final class NativeConsumerReports {
             for(var r:o.getTopicPollsList())receipts.add(new TopicPoll(id,ActionRefs.idOf(r.getAction()),r.getRecordsList().stream().map(x->{present(x.hasOffset());return new TopicRecord(x.getTopic(),x.getPartition(),x.getOffset(),x.getValue());}).toList(),r.getErrorsList()));
             for(var i:o.getCompletedCommitList())receipts.add(new Commit(id,ActionRefs.idOf(i)));
             for(var r:o.getCommittedRecordsList()){present(r.hasOffset());receipts.add(new SelectedCommit(id,ActionRefs.idOf(r.getAction()),r.getPartition(),r.getOffset()));}
-            for(var r:o.getNativeListOffsetsList()){present(r.hasOffset());receipts.add(new ListOffset(id,ActionRefs.idOf(r.getAction()),r.getPartition(),r.getOffset()));}
+            for(var r:o.getNativeListOffsetsList()){present(r.hasOffset());receipts.add(new ListOffset(id,ActionRefs.idOf(r.getAction()),r.getTopic(),r.getPartition(),r.getOffset()));}
             for(var r:o.getPollWindowsList())receipts.add(new Window(id,ActionRefs.idOf(r.getJoin()),ActionRefs.idOf(r.getStart()),r.getElapsedMillis(),r.getPolls()));
             for(var r:o.getFetchStartsList()){present(r.hasWritten());receipts.add(new FetchStart(id,ActionRefs.idOf(r.getAction()),r.getWritten(),r.getPollCalls()));}
             for(var r:o.getResetPollsList())receipts.add(new Reset(id,ActionRefs.idOf(r.getAction()),r.getSocketsReset(),r.getPollPending(),r.getJoined()));

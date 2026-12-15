@@ -139,9 +139,10 @@ public record ActorWorkload(String topic, List<Actor> actors, List<PlannedAction
         public PollProduced {name(actor);name(producer);timeout(timeoutMillis);Objects.requireNonNull(produce);if(actor.equals(producer))throw new IllegalArgumentException("invalid produced-record reference");}
     }
     /** Commit the actual consumed record at this offset, not the last record in a fetched batch. */
-    /** A native consumer's offset lookup (earliest -2 or latest -1) of one partition. The offset it must answer is the definition's {@code ActionAnswerOracle.ListOffset}. */
-    public record NativeListOffset(String actor,int partition,long timestamp,int timeoutMillis) implements Action {
-        public NativeListOffset { name(actor);timeout(timeoutMillis);if(partition<0 || timestamp!= -2 && timestamp!= -1)throw new IllegalArgumentException("invalid native ListOffsets"); }
+    /** A native consumer's offset lookup (earliest -2 or latest -1) of one partition of the topic it addresses (the plan topic unless it names another). The offset it must answer is the definition's {@code ActionAnswerOracle.ListOffset}. */
+    public record NativeListOffset(String actor,int partition,long timestamp,int timeoutMillis,TopicRef topic) implements Action {
+        public NativeListOffset { name(actor);timeout(timeoutMillis);Objects.requireNonNull(topic);if(partition<0 || timestamp!= -2 && timestamp!= -1)throw new IllegalArgumentException("invalid native ListOffsets"); }
+        public NativeListOffset(String actor,int partition,long timestamp,int timeoutMillis) { this(actor,partition,timestamp,timeoutMillis,TopicRef.primary()); }
     }
     public record CommitRecord(String actor,int partition,long offset,int timeoutMillis) implements Action { public CommitRecord { name(actor); timeout(timeoutMillis); if(partition<0 || offset<0 || offset==Long.MAX_VALUE) throw new IllegalArgumentException("invalid commit record"); } }
     /**
@@ -358,9 +359,10 @@ public record ActorWorkload(String topic, List<Actor> actors, List<PlannedAction
     public record ObserveProducerIdentity(String actor,int timeoutMillis) implements Action { public ObserveProducerIdentity { name(actor); timeout(timeoutMillis); } }
     public record AwaitDirectFetch(String actor,int timeoutMillis) implements Action { public AwaitDirectFetch { name(actor); timeout(timeoutMillis); } }
     /** A fresh exact Metadata v12 read. A later capture may await a declared delta from a preceding capture. */
-    public record CaptureLeaderEpoch(String actor,int partition,Optional<ActionRef> prior,int increment,int timeoutMillis) implements Action {
+    public record CaptureLeaderEpoch(String actor,int partition,Optional<ActionRef> prior,int increment,int timeoutMillis,TopicRef topic) implements Action {
+        public CaptureLeaderEpoch(String actor,int partition,Optional<ActionRef> prior,int increment,int timeoutMillis) { this(actor,partition,prior,increment,timeoutMillis,TopicRef.primary()); }
         @Override public List<Reference> references(){return prior.map(r->List.of(new Reference(r,CaptureLeaderEpoch.class))).orElse(List.of());}
-        public CaptureLeaderEpoch {name(actor);timeout(timeoutMillis);Objects.requireNonNull(prior);if(partition<0 || increment<0 || prior.isEmpty()==(increment!=0))throw new IllegalArgumentException("invalid epoch capture");}
+        public CaptureLeaderEpoch {name(actor);timeout(timeoutMillis);Objects.requireNonNull(prior);Objects.requireNonNull(topic);if(partition<0 || increment<0 || prior.isEmpty()==(increment!=0))throw new IllegalArgumentException("invalid epoch capture");}
     }
     /** Exact OffsetForLeaderEpoch v4 using actual captured epochs, on retained leader route and an independent direct route. */
     public record EpochEndOffset(String actor,int partition,ActionRef current,ActionRef requested,int timeoutMillis) implements Action {
@@ -867,12 +869,12 @@ public record ActorWorkload(String topic, List<Actor> actors, List<PlannedAction
                 if(lookup==null || !lookup.actor().equals(a.actor()) || lookup.kind()!=CoordinatorKind.TRANSACTION || !lookup.keys().contains(a.key()))throw new IllegalArgumentException("InitProducerID requires a preceding successful transaction coordinator binding on the same actor");
             } else if(action instanceof CaptureLeaderEpoch a) {
                 active(declarations,opened,closed,a.actor(),Role.WIRE);
-                if(a.prior().isPresent()){var prior=epochCaptures.get(a.prior().get().id());if(prior==null || !prior.actor().equals(a.actor()) || prior.partition()!=a.partition())throw new IllegalArgumentException("epoch capture requires preceding same actor and partition");}
+                if(a.prior().isPresent()){var prior=epochCaptures.get(a.prior().get().id());if(prior==null || !prior.actor().equals(a.actor()) || prior.partition()!=a.partition() || !prior.topic().equals(a.topic()))throw new IllegalArgumentException("epoch capture requires preceding same actor, topic and partition");}
                 epochCaptures.put(id,a);
             } else if(action instanceof EpochEndOffset a) {
                 active(declarations,opened,closed,a.actor(),Role.WIRE);
                 var current=epochCaptures.get(a.current().id());var requested=epochCaptures.get(a.requested().id());
-                if(position.get(a.requested().id())>position.get(a.current().id()) || alternateWireRoutes.contains(a.actor()) || !Objects.equals(wireRoutes.get(a.actor()),a.partition()) || current==null || requested==null || !current.actor().equals(a.actor()) || !requested.actor().equals(a.actor()) || current.partition()!=a.partition() || requested.partition()!=a.partition())throw new IllegalArgumentException("epoch lookup requires retained route and preceding captures");
+                if(current==null || requested==null || position.get(a.requested().id())>position.get(a.current().id()) || !current.topic().equals(requested.topic()) || !routedTo(a.actor(),wireRoutes,wireRouteTopics,current.topic().resolve(topic),a.partition()) || !current.actor().equals(a.actor()) || !requested.actor().equals(a.actor()) || current.partition()!=a.partition() || requested.partition()!=a.partition())throw new IllegalArgumentException("epoch lookup requires the retained route of its captures' topic and preceding captures of one topic");
             } else if(action instanceof WireMetadata a) {
                 if(metadataPending.containsKey(a.actor()))throw new IllegalArgumentException("Metadata exchange with outstanding pipeline");
                 if(!metadataConnections.add(a.actor()) && a.retryFreshTransport())throw new IllegalArgumentException("transport retry requires a fresh Metadata actor");
@@ -1187,6 +1189,8 @@ public record ActorWorkload(String topic, List<Actor> actors, List<PlannedAction
             if(a instanceof WirePartitionRead w && !w.topic().isPrimary()) { named(counts,w.topic()); if(w.partition()>=counts.get(w.topic().name())) throw new IllegalArgumentException("wire read partition outside declared topic "+w.topic().name()); }
             if(a instanceof PartitionedOffsetCommit c && !c.topic().isPrimary()) { named(counts,c.topic()); if(c.partitions().stream().anyMatch(p->p>=counts.get(c.topic().name()))) throw new IllegalArgumentException("committed partition outside declared topic "+c.topic().name()); }
             if(a instanceof PartitionedOffsetFetch f && !f.topic().isPrimary()) { named(counts,f.topic()); if(f.partitions().stream().anyMatch(p->p>=counts.get(f.topic().name()))) throw new IllegalArgumentException("fetched partition outside declared topic "+f.topic().name()); }
+            if(a instanceof NativeListOffset l && !l.topic().isPrimary()) { named(counts,l.topic()); if(l.partition()>=counts.get(l.topic().name())) throw new IllegalArgumentException("native ListOffsets partition outside declared topic "+l.topic().name()); }
+            if(a instanceof CaptureLeaderEpoch c && !c.topic().isPrimary()) { named(counts,c.topic()); if(c.partition()>=counts.get(c.topic().name())) throw new IllegalArgumentException("epoch capture partition outside declared topic "+c.topic().name()); }
             if(a instanceof NoCommittedRecords n && !n.topic().isPrimary()) { named(counts,n.topic()); if(n.partition()>=counts.get(n.topic().name())) throw new IllegalArgumentException("negative read partition outside declared topic "+n.topic().name()); }
             if(a instanceof ReadTopics r) for(var t:r.topics()) if(t.extent().stream().anyMatch(rec->rec.partition()>=counts.getOrDefault(t.topic(),0)))throw new IllegalArgumentException("readback partition outside declared topic");
         }
@@ -1201,7 +1205,8 @@ public record ActorWorkload(String topic, List<Actor> actors, List<PlannedAction
     public boolean addressesNamedTopics() {
         return operations().stream().anyMatch(a->a instanceof Produce p1 && !p1.topic().isPrimary() || a instanceof QueueProduce p0 && !p0.topic().isPrimary() || a instanceof WireProduce p2 && !p2.topic().isPrimary() || a instanceof WireAcksProduce p3 && !p3.topic().isPrimary()
                 || a instanceof WireListOffset p4 && !p4.topic().isPrimary() || a instanceof WirePartitionRead p5 && !p5.topic().isPrimary() || a instanceof NoCommittedRecords p6 && !p6.topic().isPrimary()
-                || a instanceof PartitionedOffsetCommit p7 && !p7.topic().isPrimary() || a instanceof PartitionedOffsetFetch p8 && !p8.topic().isPrimary());
+                || a instanceof PartitionedOffsetCommit p7 && !p7.topic().isPrimary() || a instanceof PartitionedOffsetFetch p8 && !p8.topic().isPrimary()
+                || a instanceof NativeListOffset p9 && !p9.topic().isPrimary() || a instanceof CaptureLeaderEpoch p10 && !p10.topic().isPrimary());
     }
     public boolean requiresProduceRecoveryProfile() {return actors.stream().anyMatch(a->a.metadataMinAgeMillis()!=0) || operations().stream().anyMatch(a->a instanceof WireProduce w && w.version()==10);}
     public boolean requiresTopicIdFetch() {return operations().stream().anyMatch(a->a instanceof WirePartitionRead r && r.operation()==PartitionReadOperation.FETCH && (r.version()==16 || r.version()==13));}

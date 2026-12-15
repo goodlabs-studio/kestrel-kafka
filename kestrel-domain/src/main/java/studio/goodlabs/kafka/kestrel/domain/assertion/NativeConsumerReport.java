@@ -28,7 +28,10 @@ public record NativeConsumerReport(List<Receipt> receipts) implements WorkloadOb
     }
     public record Commit(String actor,ActionId action) implements Receipt {}
     public record SelectedCommit(String actor,ActionId action,int partition,long offset) implements Receipt {}
-    public record ListOffset(String actor,ActionId action,int partition,long offset) implements Receipt {}
+    /** {@code topic} is the name of the topic the client asked: the receipt names it, so an answer for another topic is never read as this lookup's. */
+    public record ListOffset(String actor,ActionId action,String topic,int partition,long offset) implements Receipt {
+        public ListOffset { if(topic==null || topic.isBlank())throw new IllegalArgumentException("a native ListOffsets receipt names its topic"); }
+    }
     /** Ordinal is the join action, not the start. */
     public record Window(String actor,ActionId action,ActionId start,long elapsedMillis,int polls) implements Receipt {}
     public record FetchStart(String actor,ActionId action,boolean written,int pollCalls) implements Receipt {}

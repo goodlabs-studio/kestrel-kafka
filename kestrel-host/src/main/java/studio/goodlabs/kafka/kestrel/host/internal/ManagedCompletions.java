@@ -85,7 +85,7 @@ final class ManagedCompletions {
                         actor(actors, poll.actor()).addNativePolls(wire);
                     } else if (receipt instanceof NativeConsumerReport.ListOffset list) {
                         actor(actors, list.actor()).addNativeListOffsets(ActorListOffsetObservation.newBuilder()
-                                .setAction(ActionRefs.encode(list.action())).setPartition(list.partition()).setOffset(list.offset()));
+                                .setAction(ActionRefs.encode(list.action())).setTopic(list.topic()).setPartition(list.partition()).setOffset(list.offset()));
                     } else if (receipt instanceof NativeConsumerReport.Commit commit) {
                         actor(actors, commit.actor()).addCompletedCommit(ActionRefs.encode(commit.action()));
                     } else if (receipt instanceof NativeConsumerReport.SelectedCommit selected) {
@@ -160,7 +160,7 @@ final class ManagedCompletions {
                 }
             } else if (claim instanceof studio.goodlabs.kafka.kestrel.domain.assertion.LeaderEpochReport epochs) {
                 for (var c : epochs.captures()) actor(actors, c.actor()).addLeaderEpochs(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.ActorLeaderEpochCapture.newBuilder()
-                        .setAction(ActionRefs.encode(c.action())).setPartition(c.partition()).setBroker(c.broker()).setEpoch(c.epoch()).setTopicId(c.topicId()));
+                        .setAction(ActionRefs.encode(c.action())).setTopic(c.topic()).setPartition(c.partition()).setBroker(c.broker()).setEpoch(c.epoch()).setTopicId(c.topicId()));
                 for (var q : epochs.queries()) actor(actors, q.actor()).addEpochEndOffsets(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.ActorEpochEndOffsetObservation.newBuilder()
                         .setAction(ActionRefs.encode(q.action())).setCurrentEpoch(q.currentEpoch()).setRequestedEpoch(q.requestedEpoch())
                         .setSelected(epochResult(q.selected())).setDirect(epochResult(q.direct())));

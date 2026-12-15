@@ -49,7 +49,45 @@ class TopicAddressingWireTest {
                 new ActorWorkload.WireAcksProduce("w", 1, 7, 1, "v", false, 20_000, topic),
                 new ActorWorkload.WireListOffset("w", 1, 7, -1, 20_000, topic),
                 new ActorWorkload.WirePartitionRead("w", 1, ActorWorkload.PartitionReadOperation.LIST_OFFSETS, 7, -1, 20_000, Optional.empty(), 0, topic),
-                new ActorWorkload.NoCommittedRecords(1, 1_000, topic));
+                new ActorWorkload.NoCommittedRecords(1, 1_000, topic),
+                new ActorWorkload.NativeListOffset("r", 1, -1, 20_000, topic),
+                new ActorWorkload.CaptureLeaderEpoch("w", 1, Optional.empty(), 0, 20_000, topic));
+    }
+
+    /** A plan whose only addressing action is the one given, performed by a direct consumer. */
+    private static ActorWorkload planWith(Action action) {
+        var plan = new PlanBuilder();
+        plan.operation("open", new ActorWorkload.OpenDirectConsumer("r", List.of(new ActorWorkload.DirectPartition(0, 0)), ActorWorkload.ResetPolicy.EARLIEST, 0));
+        plan.operation("addressed", action);
+        plan.operation("close", new ActorWorkload.Close("r"));
+        return plan.build("orders", List.of(ActorWorkload.Actor.directConsumer("r")));
+    }
+
+    @Test void aNativeOffsetLookupThatNamesATopicIsCheckedAgainstTheClusterAndDerivesTheFeature() {
+        var named = planWith(new ActorWorkload.NativeListOffset("r", 0, -1, 20_000, AUDIT));
+        assertThat(named.addressesNamedTopics()).isTrue();
+        assertThat(planWith(new ActorWorkload.NativeListOffset("r", 0, -1, 20_000)).addressesNamedTopics()).isFalse();
+        var cluster = List.of(new TopicSpec("orders", 2), new TopicSpec("audit", 1));
+        named.validateTopics(cluster);
+        assertThatThrownBy(() -> planWith(new ActorWorkload.NativeListOffset("r", 1, -1, 20_000, AUDIT)).validateTopics(cluster)).as("a partition the second topic does not have").isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> planWith(new ActorWorkload.NativeListOffset("r", 0, -1, 20_000, TopicRef.named("missing"))).validateTopics(cluster)).as("a topic the cluster does not declare").isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test void aLeaderEpochCaptureThatNamesATopicIsCheckedAgainstTheClusterAndDerivesTheFeature() {
+        java.util.function.Function<ActorWorkload.CaptureLeaderEpoch, ActorWorkload> plan = capture -> {
+            var builder = new PlanBuilder();
+            builder.operation("open", new ActorWorkload.Open("w"));
+            builder.operation("capture", capture);
+            builder.operation("close", new ActorWorkload.Close("w"));
+            return builder.build("orders", List.of(ActorWorkload.Actor.wire("w")));
+        };
+        var cluster = List.of(new TopicSpec("orders", 2), new TopicSpec("audit", 1));
+        var named = plan.apply(new ActorWorkload.CaptureLeaderEpoch("w", 0, Optional.empty(), 0, 20_000, AUDIT));
+        assertThat(named.addressesNamedTopics()).isTrue();
+        assertThat(plan.apply(new ActorWorkload.CaptureLeaderEpoch("w", 0, Optional.empty(), 0, 20_000)).addressesNamedTopics()).isFalse();
+        named.validateTopics(cluster);
+        assertThatThrownBy(() -> plan.apply(new ActorWorkload.CaptureLeaderEpoch("w", 1, Optional.empty(), 0, 20_000, AUDIT)).validateTopics(cluster)).as("a partition the second topic does not have").isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> plan.apply(new ActorWorkload.CaptureLeaderEpoch("w", 0, Optional.empty(), 0, 20_000, TopicRef.named("missing"))).validateTopics(cluster)).as("a topic the cluster does not declare").isInstanceOf(IllegalArgumentException.class);
     }
 
     @Test void everyAddressingActionCarriesItsNamedTopicAcrossTheWireAndBack() {

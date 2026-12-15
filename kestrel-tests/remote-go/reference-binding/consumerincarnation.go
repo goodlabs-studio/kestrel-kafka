@@ -228,10 +228,16 @@ func (c *ConsumerClient) nativeListOffset(ctx context.Context, call *bs.Call) (*
 	if action.Timestamp != nil {
 		timestamp = action.GetTimestamp()
 	}
+	// the topic the lookup addresses (the primary topic unless it names another), which the receipt names
+	topic := topicOf(call, action.GetTopic())
+	asked := topic
+	if c.defect == ListsThePrimaryTopic {
+		asked = call.Opened.Topic
+	}
 	request := kmsg.NewPtrListOffsetsRequest()
 	request.ReplicaID = -1
 	t := kmsg.NewListOffsetsRequestTopic()
-	t.Topic = call.Opened.Topic
+	t.Topic = asked
 	p := kmsg.NewListOffsetsRequestTopicPartition()
 	p.Partition, p.Timestamp, p.CurrentLeaderEpoch = int32(action.GetPartition()), timestamp, -1
 	t.Partitions = []kmsg.ListOffsetsRequestTopicPartition{p}
@@ -249,7 +255,7 @@ func (c *ConsumerClient) nativeListOffset(ctx context.Context, call *bs.Call) (*
 	}
 	for _, rt := range response.(*kmsg.ListOffsetsResponse).Topics {
 		for _, rp := range rt.Partitions {
-			if rt.Topic != call.Opened.Topic || rp.Partition != int32(action.GetPartition()) {
+			if rt.Topic != asked || rp.Partition != int32(action.GetPartition()) {
 				continue
 			}
 			if rp.ErrorCode != 0 {
@@ -260,7 +266,7 @@ func (c *ConsumerClient) nativeListOffset(ctx context.Context, call *bs.Call) (*
 				offset++
 			}
 			return &remotev1.ActorCompletionReport{Actors: []*remotev1.ActorObservation{{Actor: action.GetActor(),
-				NativeListOffsets: []*remotev1.ActorListOffsetObservation{{Action: call.Ref, Partition: action.GetPartition(), Offset: &offset}}}}}, nil
+				NativeListOffsets: []*remotev1.ActorListOffsetObservation{{Action: call.Ref, Topic: topic, Partition: action.GetPartition(), Offset: &offset}}}}}, nil
 		}
 	}
 	return nil, fmt.Errorf("the offset lookup does not name partition %d", action.GetPartition())

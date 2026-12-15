@@ -18,7 +18,7 @@ final class NativeReceiptAdmissionCases {
     private static void pass(Runnable body){body.run();checks.incrementAndGet();}
     private static void reject(Runnable body){try{body.run();}catch(IllegalArgumentException expected){checks.incrementAndGet();return;}throw new AssertionError("invalid report admitted");}
     private static Map<studio.goodlabs.kafka.kestrel.domain.identity.ActionId,Action> actions(Action... a){var all=new java.util.LinkedHashMap<studio.goodlabs.kafka.kestrel.domain.identity.ActionId,Action>();for(int i=0;i<a.length;i++)all.put(studio.goodlabs.kafka.kestrel.domain.identity.ActionId.generated(i+1),a[i]);return all;}
-    private static void consumer(Map<studio.goodlabs.kafka.kestrel.domain.identity.ActionId,Action> a,NativeConsumerReport.Receipt... r){NativeConsumerAdmission.validate(a,Optional.of(new NativeConsumerReport(List.of(r))));}
+    private static void consumer(Map<studio.goodlabs.kafka.kestrel.domain.identity.ActionId,Action> a,NativeConsumerReport.Receipt... r){NativeConsumerAdmission.validate("t",a,Optional.of(new NativeConsumerReport(List.of(r))));}
     private static void protocol(Map<studio.goodlabs.kafka.kestrel.domain.identity.ActionId,Action> a,ProtocolExchangeReport.Receipt... r){ProtocolExchangeAdmission.validate(a,Optional.of(new ProtocolExchangeReport(List.of(r))));}
     private static void producer(Map<studio.goodlabs.kafka.kestrel.domain.identity.ActionId,Action> a,ProducerOutcomeReport.Receipt... r){ProducerOutcomeAdmission.validate("topic",a,Optional.of(new ProducerOutcomeReport(List.of(r))),List.of());}
     static void polls(){
@@ -27,7 +27,7 @@ final class NativeReceiptAdmissionCases {
         var p=actions(new PollRecords("r",2,BOUND),new CommitRecord("r",0,0,BOUND),new NativeListOffset("r",0,-1,BOUND));
         var a=new NativeConsumerReport.Record(0,0,"a");var b=new NativeConsumerReport.Record(0,1,"b");
         var poll=new NativeConsumerReport.Poll("r",ActionId.generated(1),List.of(a,b),List.of(),List.of());
-        var commit=new NativeConsumerReport.SelectedCommit("r",ActionId.generated(2),0,0);var offset=new NativeConsumerReport.ListOffset("r",ActionId.generated(3),0,2);
+        var commit=new NativeConsumerReport.SelectedCommit("r",ActionId.generated(2),0,0);var offset=new NativeConsumerReport.ListOffset("r",ActionId.generated(3),"t",0,2);
         pass(()->consumer(p,poll,commit,offset));
         reject(()->consumer(p,poll,offset));
         reject(()->consumer(p,poll,commit,offset,offset));
@@ -36,7 +36,7 @@ final class NativeReceiptAdmissionCases {
         pass(()->consumer(p,new NativeConsumerReport.Poll("r",ActionId.generated(1),List.of(b,a),List.of(),List.of()),commit,offset));
         pass(()->consumer(actions(new PollRecords("r",2,BOUND)),new NativeConsumerReport.Poll("r",ActionId.generated(1),List.of(),List.of(),List.of())));
         reject(()->consumer(p,poll,new NativeConsumerReport.SelectedCommit("r",ActionId.generated(2),0,1),offset));
-        reject(()->consumer(p,poll,commit,new NativeConsumerReport.ListOffset("r",ActionId.generated(3),1,2)));
+        reject(()->consumer(p,poll,commit,new NativeConsumerReport.ListOffset("r",ActionId.generated(3),"t",1,2)));
         var noPrior=actions(new CommitRecord("r",0,0,BOUND));
         reject(()->consumer(noPrior,new NativeConsumerReport.SelectedCommit("r",ActionId.generated(1),0,0)));
         // errors: a poll that did not record them reports none; one that did reports each with its code, bounded and unblank
@@ -59,6 +59,15 @@ final class NativeReceiptAdmissionCases {
         pass(()->consumer(topicPlan,new NativeConsumerReport.TopicPoll("r",ActionId.generated(1),List.of(x,x),List.of())));
         reject(()->consumer(topicPlan,new NativeConsumerReport.TopicPoll("r",ActionId.generated(1),List.of(x),List.of("late"))));
     }
+    /** An offset lookup that names a topic is answered by a receipt that names that topic: another topic's answer, the primary topic's for a named request and none are refused (#525, S24f). */
+    static void namedTopicOffsetLookups(){
+        var named=actions(new NativeListOffset("r",0,-1,BOUND,studio.goodlabs.kafka.kestrel.domain.identity.TopicRef.named("audit")),new NativeListOffset("r",0,-1,BOUND));
+        pass(()->consumer(named,new NativeConsumerReport.ListOffset("r",ActionId.generated(1),"audit",0,2),new NativeConsumerReport.ListOffset("r",ActionId.generated(2),"t",0,1)));
+        reject(()->consumer(named,new NativeConsumerReport.ListOffset("r",ActionId.generated(1),"t",0,2),new NativeConsumerReport.ListOffset("r",ActionId.generated(2),"t",0,1)));
+        reject(()->consumer(named,new NativeConsumerReport.ListOffset("r",ActionId.generated(1),"audit",0,2),new NativeConsumerReport.ListOffset("r",ActionId.generated(2),"audit",0,1)));
+        reject(()->consumer(named,new NativeConsumerReport.ListOffset("r",ActionId.generated(1),"other",0,2),new NativeConsumerReport.ListOffset("r",ActionId.generated(2),"t",0,1)));
+        reject(()->consumer(named,new NativeConsumerReport.ListOffset("r",ActionId.generated(1),"",0,2),new NativeConsumerReport.ListOffset("r",ActionId.generated(2),"t",0,1)));
+    }
     static void consumerLifecycle(){
         var p=actions(new StartPollWindow("r",100),new JoinPollWindow("r"),new AwaitDirectFetch("r",BOUND),new ResetAbandonablePoll("r",BOUND),new AwaitDiscovery("r",true,BOUND),new CommitConsumed("r",BOUND));
         var w=new NativeConsumerReport.Window("r",ActionId.generated(2),ActionId.generated(1),100,2);var f=new NativeConsumerReport.FetchStart("r",ActionId.generated(3),true,1);var r=new NativeConsumerReport.Reset("r",ActionId.generated(4),2,true,true);var d=new NativeConsumerReport.Discovery("r",ActionId.generated(5),1,Optional.of(true));var c=new NativeConsumerReport.Commit("r",ActionId.generated(6));
@@ -71,11 +80,11 @@ final class NativeReceiptAdmissionCases {
         reject(()->consumer(p,w,f,r,d));
         var e=actions(new CheckConsumerErrors("r",OptionalInt.empty(),false,BOUND),new CheckConsumerErrors("r",OptionalInt.of(29),true,BOUND));
         var auth=new NativeConsumerReport.Error("auth",OptionalInt.of(29),Optional.of(false));var initial=new NativeConsumerReport.Errors("r",ActionId.generated(1),List.of());var finalErrors=new NativeConsumerReport.Errors("r",ActionId.generated(2),List.of(auth));
-        pass(()->NativeConsumerAdmission.validate(e,Optional.of(new NativeConsumerReport(List.of(initial,finalErrors)))));
+        pass(()->NativeConsumerAdmission.validate("t",e,Optional.of(new NativeConsumerReport(List.of(initial,finalErrors)))));
         // the receipts of one consumer's errors only grow: a later one that drops an error an earlier one reported is refused, and the terminal list is no part of the claim
         var shrunk=new NativeConsumerReport.Errors("r",ActionId.generated(2),List.of());var seen=new NativeConsumerReport.Errors("r",ActionId.generated(1),List.of(auth));
-        reject(()->NativeConsumerAdmission.validate(e,Optional.of(new NativeConsumerReport(List.of(seen,shrunk)))));
-        reject(()->NativeConsumerAdmission.validate(e,Optional.of(new NativeConsumerReport(List.of(finalErrors,initial)))));
+        reject(()->NativeConsumerAdmission.validate("t",e,Optional.of(new NativeConsumerReport(List.of(seen,shrunk)))));
+        reject(()->NativeConsumerAdmission.validate("t",e,Optional.of(new NativeConsumerReport(List.of(finalErrors,initial)))));
     }
     static void protocolExchanges(){
         var meta=new WireMetadata("wire","topic",12,BOUND,false,true);

@@ -28,12 +28,12 @@ public final class NativeConsumerAdmission {
     private static <T extends Receipt> T take(Map<ActionId,Receipt> receipts,ActionId ordinal,String actor,Class<T> type){
         var value=receipts.remove(ordinal);require(type.isInstance(value) && actor.equals(value.actor()),"missing or foreign native consumer receipt "+ordinal);return type.cast(value);
     }
-    public static void validate(Map<ActionId,Action> actions,Optional<NativeConsumerReport> report){validate(actions,report,true);}
+    public static void validate(String primaryTopic,Map<ActionId,Action> actions,Optional<NativeConsumerReport> report){validate(primaryTopic,actions,report,true);}
     /**
-     * As {@link #validate(Map,Optional)}; with {@code complete} false the actions are only a prefix of a plan whose receipts are admitted one action at a time
+     * As {@link #validate(String,Map,Optional)}; with {@code complete} false the actions are only a prefix of a plan whose receipts are admitted one action at a time
      * (polls, commits and offset lookups), so a poll window still open is not yet judged.
      */
-    public static void validate(Map<ActionId,Action> actions,Optional<NativeConsumerReport> report,boolean complete){
+    public static void validate(String primaryTopic,Map<ActionId,Action> actions,Optional<NativeConsumerReport> report,boolean complete){
         var remaining=new HashMap<ActionId,Receipt>();var ordered=report.map(NativeConsumerReport::receipts).orElse(List.of());for(var r:ordered)remaining.put(r.action(),r);
         // These wire lists were ordered, unlike independent per-action receipts. Preserve that guarantee per actor.
         for(var type:List.of(Commit.class,Window.class,Errors.class)){
@@ -47,7 +47,7 @@ public final class NativeConsumerAdmission {
             else if(action instanceof PollTopicRecords a){var r=take(remaining,i,a.actor(),TopicPoll.class);require(r.records().size()<=4096 && r.errors().size()<=4096 && r.errors().stream().noneMatch(String::isBlank) && (a.tolerateErrors() || r.errors().isEmpty()),"topic poll receipt is oversized or reports errors of a poll that did not record them");}
             else if(action instanceof CommitConsumed a)take(remaining,i,a.actor(),Commit.class);
             else if(action instanceof CommitRecord a){var r=take(remaining,i,a.actor(),SelectedCommit.class);require(r.partition()==a.partition() && r.offset()==a.offset() && priorPolls.getOrDefault(a.actor(),List.of()).stream().anyMatch(x->x.partition()==r.partition() && x.offset()==r.offset()),"selected commit lacks preceding consumed record evidence");}
-            else if(action instanceof NativeListOffset a){var r=take(remaining,i,a.actor(),ListOffset.class);require(r.partition()==a.partition(),"native ListOffsets differs");}
+            else if(action instanceof NativeListOffset a){var r=take(remaining,i,a.actor(),ListOffset.class);require(r.partition()==a.partition(),"native ListOffsets differs");require(r.topic().equals(a.topic().resolve(primaryTopic)),"native ListOffsets receipt names another topic than the request");}
             else if(action instanceof StartPollWindow a)require(starts.putIfAbsent(a.actor(),Map.entry(i,a))==null,"overlapping poll windows");
             else if(action instanceof JoinPollWindow a){var start=starts.remove(a.actor());var r=take(remaining,i,a.actor(),Window.class);require(start!=null && r.start().equals(start.getKey()) && r.elapsedMillis()>=start.getValue().durationMillis() && r.elapsedMillis()<=start.getValue().durationMillis()+120000L && r.polls()>0,"incomplete native polling window");}
             else if(action instanceof AwaitDirectFetch a){var r=take(remaining,i,a.actor(),FetchStart.class);require(r.written() && r.pollCalls()>0,"invalid first Fetch readiness");}
