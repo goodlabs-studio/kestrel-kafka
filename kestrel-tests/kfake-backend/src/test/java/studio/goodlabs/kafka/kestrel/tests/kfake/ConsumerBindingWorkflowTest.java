@@ -95,7 +95,11 @@ class ConsumerBindingWorkflowTest {
     static final Catalogue.Reference COORDINATOR_RESTART = new Catalogue.Reference("transaction.coordinator-restart-atomicity", "7");
     static final Catalogue.Reference COORDINATOR_RESTART_ABORT = new Catalogue.Reference("transaction.coordinator-restart-abort", "6");
     static final Catalogue.Reference UNKNOWN_PRODUCER = new Catalogue.Reference("transaction.unknown-producer-recovery", "6");
-    static final List<Catalogue.Reference> PRODUCER_TRANSACTIONS = List.of(LEADER_CRASH, COORDINATOR_RESTART, COORDINATOR_RESTART_ABORT, UNKNOWN_PRODUCER);
+    /**
+     * The recipes the Go application performs too (equivalence fixtures). The unknown-producer recovery asks that the commit not be retried, which franz-go cannot do per call, so the Go
+     * application refuses it by name; the Java application qualifies it alone (see {@link #theUnknownProducerRecoveryIsPerformedByTheJavaApplicationWithTheVerdictOfTheManagedExecutor}).
+     */
+    static final List<Catalogue.Reference> PRODUCER_TRANSACTIONS = List.of(LEADER_CRASH, COORDINATOR_RESTART, COORDINATOR_RESTART_ABORT);
     /** Exactly the recipes the Java consumer application performs in this suite, and so the ones whose qualification {@link SuccessorQualificationTest} holds to recorded runs. */
     static final List<Catalogue.Reference> RECIPES = java.util.stream.Stream.concat(
             List.of(RETENTION, LIFECYCLE, SHORTFALL, DUPLICATE, FENCED_EPOCH, FUTURE_EPOCH, DELETE_TOPICS, EXPAND_TOPIC, COOPERATIVE_CHURN, MEMBER_LEAVE, GROUP_TRANSACTION).stream(),
@@ -129,6 +133,23 @@ class ConsumerBindingWorkflowTest {
                         .as("the same assertions are judged, whoever performed the operations (%s)", recipe)
                         .isEqualTo(assertions(managed.scenario().outcome()).stream().map(a -> a.assertion() + "=" + a.passed()).sorted().toList());
             }
+        }
+    }
+
+    @Test void theUnknownProducerRecoveryIsPerformedByTheJavaApplicationWithTheVerdictOfTheManagedExecutor() throws Exception {
+        try (var sidecar = new SidecarProcess(0);
+                var registry = BackendRegistry.of(List.of(new KfakeBackendProvider()));
+                var kestrel = Kestrel.builder().sharedRegistry(registry).actorExecutor(new KafkaActorExecutorProvider()).build()) {
+            var entry = kestrel.catalogue().instantiate(UNKNOWN_PRODUCER, Arguments.of());
+            var binding = ExecutionRequest.of(entry).on(target(sidecar)).policy(JUDGED).operations(new ConsumerClientBinding(ConsumerClientBinding.Defect.NONE));
+            assertThat(kestrel.scenarios().preflight(binding).refusal()).isEmpty();
+            var managed = kestrel.scenarios().run(ExecutionRequest.of(entry).on(target(sidecar)).policy(JUDGED).managed(KafkaActorExecutorProvider.REFERENCE), BOUND);
+            assertThat(managed.scenario().outcome()).as("managed: %s", managed.scenario().outcome()).isInstanceOf(ScenarioOutcome.Passed.class);
+            var performed = kestrel.scenarios().run(binding, BOUND);
+            assertThat(performed.scenario().outcome()).as("bound: %s", performed.scenario().outcome()).isInstanceOf(ScenarioOutcome.Passed.class);
+            assertThat(assertions(performed.scenario().outcome()).stream().map(a -> a.assertion() + "=" + a.passed()).sorted().toList())
+                    .isEqualTo(assertions(managed.scenario().outcome()).stream().map(a -> a.assertion() + "=" + a.passed()).sorted().toList());
+            assertThat(bound(kestrel, sidecar, UNKNOWN_PRODUCER, new UnreportingBinding(new ConsumerClientBinding(ConsumerClientBinding.Defect.NONE)))).isInstanceOf(ScenarioOutcome.Invalid.class);
         }
     }
 

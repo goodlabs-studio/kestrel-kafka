@@ -22,7 +22,9 @@ import (
 // awaited), ends it, resolves it with the budgets it is given, and settles what it could not commit. It does what the plan's operations ask of it and holds no expectation: it reports
 // each record's acknowledgement and the outcome of each transition exactly as it saw them. The Java application's TransactionalProducerClient is its counterpart.
 type producerTxn struct {
-	client  *kgo.Client
+	client *kgo.Client
+	// end is the client's EndTransaction; a test replaces it with one that fails or does not complete.
+	end     func(context.Context, kgo.TransactionEndTry) error
 	mu      sync.Mutex
 	pending []*queued
 }
@@ -40,10 +42,14 @@ func newProducerTxn(call *bs.Call, actor string) (*producerTxn, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &producerTxn{client: client}, nil
+	return &producerTxn{client: client, end: client.EndTransaction}, nil
 }
 
-func (p *producerTxn) close() { p.client.Close() }
+func (p *producerTxn) close() {
+	if p.client != nil {
+		p.client.Close()
+	}
+}
 
 // nativeResolution is what one resolution of a transactional producer observed; the receipt of a native resolution is reported by the settlement that completes it.
 type nativeResolution struct {
@@ -55,6 +61,8 @@ type nativeResolution struct {
 	commitError     string
 	abortAttempted  bool
 	abortError      string
+	// abortBudget is the abort budget the resolution was given: the settlement that completes it is bounded by it.
+	abortBudget time.Duration
 }
 
 // producerTransactionProblem is why this application does not perform a transactional operation of a transactional producer as it was asked, empty when it does; the same meaning as
@@ -78,6 +86,10 @@ func producerTransactionProblem(call *bs.Call) string {
 		r := call.Action.GetResolveTransaction()
 		if role(r.GetActor()) == producer && r.GetAbortMillis() == 0 {
 			return "the consumer application resolves a transactional producer's transaction within an abort budget it is given: a resolution of a producer that states none is not performed"
+		}
+		// franz-go retries a retriable commit error itself, until the commit budget ends, and offers no per-call way to turn that off: a resolution that asks for no retry cannot be performed as asked
+		if role(r.GetActor()) == producer && !r.GetRetryCommit() {
+			return "the consumer application's client retries a retriable commit error itself and offers no per-call way to stop it: a resolution that asks for the commit not to be retried is not performed"
 		}
 	case call.Action.GetRecoverTransaction() != nil:
 		r := call.Action.GetRecoverTransaction()
@@ -266,7 +278,7 @@ func (c *ConsumerClient) endTransaction(ctx context.Context, call *bs.Call) (*re
 	wait, cancel := context.WithTimeout(ctx, millis(limit))
 	defer cancel()
 	receipt := &remotev1.ActorEndReceipt{Actor: action.GetActor(), Commit: commit}
-	if err := p.client.EndTransaction(wait, try); err != nil {
+	if err := p.end(wait, try); err != nil {
 		receipt.Error = err.Error()
 	} else if identity, _ := heldIdentityErr(ctx, p.client); identity != nil {
 		receipt.Identity = identity
@@ -288,10 +300,10 @@ func (c *ConsumerClient) resolveProducerTransaction(ctx context.Context, call *b
 	if outstanding != 0 {
 		return nil, fmt.Errorf("ResolveTransaction needs an open transaction with no outstanding callbacks")
 	}
-	observed := &nativeResolution{actor: action.GetActor(), produced: action.GetLastRecord() != nil}
+	observed := &nativeResolution{actor: action.GetActor(), produced: action.GetLastRecord() != nil, abortBudget: millis(action.GetAbortMillis())}
 	if c.defect == AbortsWhatItReportsCommitted {
 		// the defect claims a commit it never made: it aborted the transaction instead, and nothing the broker shows is the commit that is reported
-		_ = p.client.EndTransaction(ctx, kgo.TryAbort)
+		_ = p.end(ctx, kgo.TryAbort)
 		observed.commitAttempted, observed.committed = true, true
 	} else {
 		if last := action.GetLastRecord(); last != nil {
@@ -309,7 +321,7 @@ func (c *ConsumerClient) resolveProducerTransaction(ctx context.Context, call *b
 		observed.commitAttempted = observed.produceError == ""
 		if observed.commitAttempted {
 			wait, cancel := context.WithTimeout(ctx, millis(action.GetCommitMillis()))
-			err := p.client.EndTransaction(wait, kgo.TryCommit)
+			err := p.end(wait, kgo.TryCommit)
 			cancel()
 			if err == nil {
 				observed.committed = true
@@ -342,8 +354,9 @@ func (c *ConsumerClient) settleProducerTransaction(ctx context.Context, call *bs
 	}
 	observed.abortAttempted = !observed.committed
 	if observed.abortAttempted {
-		wait, cancel := context.WithTimeout(ctx, 60*time.Second)
-		if err := p.client.EndTransaction(wait, kgo.TryAbort); err != nil {
+		// the abort is bounded by the budget the resolution was given, kept for this deferred settlement
+		wait, cancel := context.WithTimeout(ctx, observed.abortBudget)
+		if err := p.end(wait, kgo.TryAbort); err != nil {
 			observed.abortError = err.Error()
 		}
 		cancel()

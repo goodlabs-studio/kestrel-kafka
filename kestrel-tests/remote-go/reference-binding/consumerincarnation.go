@@ -236,7 +236,12 @@ func (c *ConsumerClient) nativeListOffset(ctx context.Context, call *bs.Call) (*
 	p.Partition, p.Timestamp, p.CurrentLeaderEpoch = int32(action.GetPartition()), timestamp, -1
 	t.Partitions = []kmsg.ListOffsetsRequestTopicPartition{p}
 	request.Topics = []kmsg.ListOffsetsRequestTopic{t}
-	bound, cancel := context.WithTimeout(ctx, 30*time.Second)
+	// the lookup is bounded by the timeout the request declares (a request that declares none keeps the application's own bound)
+	limit := 30 * time.Second
+	if action.GetTimeoutMillis() != 0 {
+		limit = millis(action.GetTimeoutMillis())
+	}
+	bound, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
 	response, err := client.Request(bound, request)
 	if err != nil {

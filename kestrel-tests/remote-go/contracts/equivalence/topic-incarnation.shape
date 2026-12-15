@@ -33,10 +33,10 @@ metadata #6 orders error=0 partitions=[0:0] brokers=2
 metadata #16 orders error=0 partitions=[0:0] brokers=2
 listed #28 p0=0
 listed #29 p0=2
-topicfetch #19 p0 error=100 hwm=0 records=false values=[]
-topicfetch #21 p0 error=0 hwm=2 records=true values=[old0, old1]
-topicfetch #23 p0 error=1 hwm=2 records=false values=[]
-topicfetch #8 p0 error=0 hwm=3 records=true values=[old0, old1, old2]
+topicfetch #19 p0 error=100 hwm=0 records=false values=0
+topicfetch #21 p0 error=0 hwm=2 records=true values=2
+topicfetch #23 p0 error=1 hwm=2 records=false values=0
+topicfetch #8 p0 error=0 hwm=3 records=true values=3
 sent #2 [0@0=old0 0@1=old1 0@2=old2]
 sent #13 [0@0=new0 0@1=new1]
-poll #27 [0@0=old0 0@1=old1] errors=[]
+poll #27 [0@0 0@1] errors=[]

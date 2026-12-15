@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	bs "github.com/goodlabs-studio/kestrel-kafka/kestrel-tests/remote-go/bindingsession"
 	rb "github.com/goodlabs-studio/kestrel-kafka/kestrel-tests/remote-go/reference-binding"
 	"github.com/goodlabs-studio/kestrel-kafka/kestrel-tests/remote-go/remotev1"
 )
@@ -84,5 +85,25 @@ func TestQualification_aRecipeTheConsumerApplicationCannotPerformWithItsClientIs
 		if !strings.Contains(answer.String(), c.needs) {
 			t.Fatalf("%s: the refusal names the operation the application lacks (%s): %v", c.recipe.id, c.needs, answer)
 		}
+	}
+}
+
+// The unknown-producer recovery asks that the commit not be retried, which the application's Go client (franz-go retries a retriable commit error itself and offers no per-call way to
+// stop it) cannot do as asked: the run ends at the resolution with the refusal named, before the resolution is made, and is never run on a substitute. The Java application's client honours the policy
+// and qualifies the recipe (ConsumerBindingWorkflowTest).
+func TestQualification_aResolutionThatAsksForNoCommitRetryEndsOnTheGoApplicationAtTheInvocation(t *testing.T) {
+	s := connect(t)
+	binding := rb.NewConsumerClient(rb.ConsumerHonest).Binding()
+	declaration := binding.Declaration("consumer-client", "1.0.0")
+	run := s.createBound(t, "unknown-producer-no-retry", s.instantiate(t, unknownProducerTransaction), declaration)
+	_ = s.serve(s.scenarios, run, binding, bs.NewJournal())
+	result, _ := s.finish(t, run.ID)
+	// the host reports a refusal at an invocation as the run's failure, with the binding's own words: the resolution was never made
+	detail := result.GetOutcome().GetDetail()
+	if !strings.Contains(detail, "unsupported") || !strings.Contains(detail, "not to be retried") {
+		t.Fatalf("the run ends on the refusal, naming it: %v", result.GetOutcome())
+	}
+	if passed(result) {
+		t.Fatalf("a refused resolution is never a pass: %v", result.GetOutcome())
 	}
 }

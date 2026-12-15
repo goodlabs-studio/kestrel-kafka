@@ -595,6 +595,10 @@ val stageHostForPin by tasks.registering(Sync::class) {
         into("studio/goodlabs/kafka/kestrel/kestrel-remote-go-binding-session/$releaseVersion/bindingsession")
         filesMatching("go.mod") { filter { line -> if (line.startsWith("replace ")) null else line } }
     }
+    // The runnable host distribution (kestrel-host-<version>.zip) beside the host jar; it needs the staging repository, so it is built after the checks.
+    from(tasks.named("hostDistribution")) {
+        into("studio/goodlabs/kafka/kestrel/kestrel-host/$releaseVersion")
+    }
     into(hostPinDir)
 }
 
@@ -609,6 +613,33 @@ fun gitOutput(vararg args: String): String {
 val verifiedForPinning by tasks.registering {
     description = "What the pin depends on: the checks of verifyDistribution that do not consume the pin."
     dependsOn(verifyVersionCoherence, verifyPackageClassification, verifyPackageClassificationBites, verifySidecarImportGraph, verifyReproducibleSidecar, acceptConsumer, ":kestrel-host:verifyHostLegalMerge", ":kestrel-dist:kestrel-backend-kfake-sidecar:verifySidecarNoticeGateBites")
+}
+
+/**
+ * The runnable host distribution (#525, S11, 13.3 item 1): the jars of lib/ (the self-contained host jar, the core, the kfake backend and the
+ * sidecar jar of every packaged platform, all as the verified staging repository holds them), `bin/kestrel-host` and the project's legal
+ * files. Like the host jar it is not a Maven artifact and travels only in a pin; `acceptPinnedHostLauncher` launches it from the pin.
+ */
+val hostDistribution by tasks.registering(Zip::class) {
+    description = "Assembles kestrel-host-<version>.zip: lib/*.jar and bin/kestrel-host."
+    dependsOn(verifiedForPinning, ":kestrel-host:hostAllJar")
+    archiveFileName.set("kestrel-host-$releaseVersion.zip")
+    destinationDirectory.set(layout.buildDirectory.dir("host-distribution"))
+    isPreserveFileTimestamps = false
+    isReproducibleFileOrder = true
+    filePermissions { unix("rw-r--r--") }
+    dirPermissions { unix("rwxr-xr-x") }
+    into("lib") {
+        from(project(":kestrel-host").layout.buildDirectory.file("libs/kestrel-host-$releaseVersion-all.jar"))
+        // Resolved when the task runs: while the task graph is built the staging repository may not exist yet, and a missing jar is then no element, not an error.
+        for (id in listOf(core, backend)) from(java.util.concurrent.Callable { listOfNotNull(staged(id).singleOrNull { it.type == "jar" && it.suffix == "" && it.classifier == "" }?.file) }) { rename { "$id-$releaseVersion.jar" } }
+        for (p in platforms) from(java.util.concurrent.Callable { listOfNotNull(staged(sidecar).singleOrNull { it.type == "jar" && it.suffix == "" && it.classifier == p }?.file) }) { rename { "$sidecar-$releaseVersion-$p.jar" } }
+    }
+    into("bin") {
+        from(layout.projectDirectory.file("host-launcher/kestrel-host"))
+        filePermissions { unix("rwxr-xr-x") }
+    }
+    from(rootProject.layout.projectDirectory.files("LICENSE", "NOTICE", "THIRD_PARTY.md"))
 }
 
 /**
@@ -669,6 +700,7 @@ val writePinManifest by tasks.registering {
             |java.minimum=${providers.gradleProperty("kestrel.javaRelease").get()}
             |artifacts=${artifactIds.joinToString(",")}
             |unpublished=kestrel-host-all,kestrel-remote-go-bindings,kestrel-remote-go-binding-session
+            |host.distribution=kestrel-host-$releaseVersion.zip
             |platforms.packaged=${packaged.joinToString(",")}
             |platforms.exercised-by-ci=linux-amd64
             |files=${sums.size}
@@ -1005,10 +1037,101 @@ val acceptPinnedRemoteConsumer by tasks.registering(Exec::class) {
     doLast { requireSidecarFromPin(scratch.get().asFile) }
 }
 
+/**
+ * The host distribution of the pin, launched the way a remote consumer launches it (#525, S11, 13.3 item 1): the zip is taken out of the
+ * pin the script verified, extracted, and its `bin/kestrel-host` is started with nothing but the Java launcher in the environment. It must
+ * be executable in the archive, print `kestrel-host-ready` after the credential line, and exit 0 when its standard input closes.
+ */
+val acceptPinnedHostLauncher by tasks.registering {
+    description = "Launches bin/kestrel-host from the host distribution zip of the verified pin: ready line, then a clean exit on stdin close."
+    group = "verification"
+    dependsOn(consumePin)
+    val work = layout.buildDirectory.dir("host-launcher")
+    doLast {
+        val zip = File(pinDir.get().dir("consumed/repo").asFile, "studio/goodlabs/kafka/kestrel/kestrel-host/$releaseVersion/kestrel-host-$releaseVersion.zip")
+        if (!zip.isFile) throw GradleException("the verified pin carries no host distribution: $zip")
+        val into = work.get().asFile
+        into.deleteRecursively()
+        into.mkdirs()
+        val modes = hashMapOf<String, Int>()
+        java.io.RandomAccessFile(zip, "r").use { f ->
+            // The unix mode of every entry lives in the high half of the external attributes of its central directory record.
+            val tail = ByteArray(minOf(f.length(), 70_000L).toInt())
+            f.seek(f.length() - tail.size)
+            f.readFully(tail)
+            val bb = java.nio.ByteBuffer.wrap(tail).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+            var eocd = tail.size - 22
+            while (eocd >= 0 && bb.getInt(eocd) != 0x06054b50) eocd--
+            if (eocd < 0) throw GradleException("${zip.name} has no end-of-central-directory record")
+            var at = (bb.getInt(eocd + 16).toLong() and 0xffffffffL) - (f.length() - tail.size)
+            repeat(bb.getShort(eocd + 10).toInt()) {
+                val nameLength = bb.getShort(at.toInt() + 28).toInt() and 0xffff
+                val extraLength = bb.getShort(at.toInt() + 30).toInt() and 0xffff
+                val commentLength = bb.getShort(at.toInt() + 32).toInt() and 0xffff
+                val name = String(tail, at.toInt() + 46, nameLength, Charsets.UTF_8)
+                modes[name] = bb.getInt(at.toInt() + 38) ushr 16
+                at += 46 + nameLength + extraLength + commentLength
+            }
+        }
+        val problems = mutableListOf<String>()
+        val inside = modes.keys
+        if ("bin/kestrel-host" !in inside) problems += "${zip.name} has no bin/kestrel-host"
+        else if ((modes.getValue("bin/kestrel-host") and 0b001_001_001) == 0) problems += "bin/kestrel-host is not executable in ${zip.name}"
+        for (f in listOf("LICENSE", "NOTICE", "THIRD_PARTY.md")) if (f !in inside) problems += "${zip.name} has no $f at its root"
+        val jars = inside.filter { it.startsWith("lib/") && it.endsWith(".jar") }
+        for (needed in listOf("kestrel-host-$releaseVersion-all.jar", "kestrel-core-$releaseVersion.jar", "kestrel-backend-kfake-$releaseVersion.jar")) {
+            if ("lib/$needed" !in jars) problems += "${zip.name} has no lib/$needed"
+        }
+        for (p in platforms) if (jars.none { it.contains("-$p.jar") }) problems += "${zip.name} has no sidecar jar for $p in lib/"
+        fail(problems, "the host distribution is not what the pin promises")
+        java.util.zip.ZipFile(zip).use { z ->
+            for (e in z.entries().asSequence().filter { !it.isDirectory }) {
+                val target = File(into, e.name).canonicalFile
+                if (!target.path.startsWith(into.canonicalPath + File.separator)) throw GradleException("${zip.name} has an entry outside its root: ${e.name}")
+                target.parentFile.mkdirs()
+                z.getInputStream(e).use { input -> target.outputStream().use { input.copyTo(it) } }
+            }
+        }
+        val launcher = File(into, "bin/kestrel-host")
+        val os = System.getProperty("os.name").lowercase()
+        val builder = ProcessBuilder(listOf(pinBash, launcher.invariantSeparatorsPath))
+        builder.environment().apply {
+            keys.filter { it.startsWith("KESTREL_") || it == "JAVA_HOME" }.toList().forEach { remove(it) }
+            put("KESTREL_JAVA", File(System.getProperty("java.home"), if (os.contains("win")) "bin/java.exe" else "bin/java").absolutePath)
+        }
+        val process = builder.redirectError(ProcessBuilder.Redirect.INHERIT).start()
+        val ready = java.util.concurrent.CompletableFuture<String>()
+        Thread {
+            try {
+                process.inputStream.bufferedReader().useLines { lines ->
+                    lines.forEach { line -> if (line.startsWith("kestrel-host-ready ")) ready.complete(line) }
+                }
+            } finally {
+                ready.completeExceptionally(GradleException("the launcher closed its output without printing kestrel-host-ready"))
+            }
+        }.also { it.isDaemon = true }.start()
+        try {
+            process.outputStream.write(("sha-256:" + "0".repeat(64) + "\n").toByteArray())
+            process.outputStream.flush()
+            val line = try {
+                ready.get(180, java.util.concurrent.TimeUnit.SECONDS)
+            } catch (e: Exception) {
+                throw GradleException("bin/kestrel-host did not print kestrel-host-ready: ${e.cause?.message ?: e}")
+            }
+            if (!Regex("kestrel-host-ready address=\\S+ instance=\\S+ protocol=kestrel\\.remote\\.v1").matches(line)) throw GradleException("unexpected ready line: $line")
+            process.outputStream.close()
+            if (!process.waitFor(60, java.util.concurrent.TimeUnit.SECONDS)) throw GradleException("bin/kestrel-host did not exit when its standard input closed")
+            if (process.exitValue() != 0) throw GradleException("bin/kestrel-host exited with status ${process.exitValue()} after its standard input closed")
+        } finally {
+            if (process.isAlive) process.destroyForcibly()
+        }
+    }
+}
+
 val verifyDistribution by tasks.registering {
     description = "The dry run: publish to the local staging repository and verify everything."
     group = "verification"
-    dependsOn(verifiedForPinning, verifyPinLegalMetadata, acceptPinnedConsumption, acceptPinnedRemote, acceptPinnedRemoteConsumer, acceptPinnedRemoteManaged)
+    dependsOn(verifiedForPinning, verifyPinLegalMetadata, acceptPinnedConsumption, acceptPinnedHostLauncher, acceptPinnedRemote, acceptPinnedRemoteConsumer, acceptPinnedRemoteManaged)
 }
 
 // ---- release inputs ------------------------------------------------------------------------------------

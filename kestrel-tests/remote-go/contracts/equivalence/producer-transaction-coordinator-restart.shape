@@ -1,5 +1,4 @@
 experiment transaction.coordinator-restart-atomicity 7
-derived the branch after the fault is the client's and the timing's own, and the definition passes either (the commit, or the abort and the replacement; after an injected UNKNOWN_PRODUCER_ID the Java client retries the Produce and commits while franz-go reports the error): the acknowledgements, reads, resolution and recovery are not compared, the outcome and the judged assertions are
 digest sha-256:aa3a2aa241610915606f83ef09dabc86ad6923abc4d1c335aea7bffbe72cbebb
 outcome PASSED
 assertion required action answers true
