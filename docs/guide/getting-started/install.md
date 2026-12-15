@@ -67,7 +67,7 @@ The remote API is experimental and pre-1.0, so a binding generated from a differ
 
 ## 5. Verify the installation
 
-Send one record to an isolated cluster. This is a smoke test of the installation only: no fault runs, and it says nothing about your system's resilience. [Step 3 of the Java quickstart](java.md#3-first-send-a-record-to-an-isolated-cluster) is the test; it passes when the record is produced and read back.
+Send one record to an isolated cluster. This is a smoke test of the installation only: no fault runs, and it says nothing about your system's resilience. [Step 6 of the Java quickstart](java.md#6-open-a-cluster-yourself-imperative-control) is the test; it passes when the record is produced and read back.
 
 If something fails, see [Troubleshooting](../troubleshooting.md#kestrel-does-not-resolve-or-start).
 
