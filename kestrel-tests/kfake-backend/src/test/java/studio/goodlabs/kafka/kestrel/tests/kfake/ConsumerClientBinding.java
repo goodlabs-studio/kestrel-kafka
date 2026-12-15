@@ -145,8 +145,10 @@ final class ConsumerClientBinding implements OperationBinding {
                 // the transactional offset client (S24c): a classic group member that finds its coordinator, joins and syncs over its own connection, a transaction that stages an offset for the
                 // group, and the stable offset fetch that waits out a pending one
                 ActorWorkload.GroupExchange.class, ActorWorkload.StageTransactionalOffset.class, ActorWorkload.StableOffsetFetch.class,
-                // the transactional producer client (S24d): sends inside a transaction (one at a time, or queued and awaited), ends it, resolves it with budgets, settles it and is recovered by a fresh producer
+                // the transactional producer client (S24d): sends inside a transaction (one at a time, or queued and awaited), ends it, resolves it with budgets, settles it and is recovered by a fresh producer;
+                // ProduceAttempt, CommitAttempt and AbandonTransaction are the remaining transaction variants (#615)
                 ActorWorkload.QueueProduce.class, ActorWorkload.AwaitAcks.class, ActorWorkload.EndTransaction.class, ActorWorkload.SettleTransaction.class,
+                ActorWorkload.CommitAttempt.class, ActorWorkload.AbandonTransaction.class,
                 // the keyed producer (S24g): a native producer that leaves the partition to the default key partitioner, sending keyed records in declared batches
                 ActorWorkload.OpenKeyedProducer.class, ActorWorkload.ProduceKeyed.class).intervening(PERSIST_TOPIC_IDENTITY);
     }
@@ -168,10 +170,14 @@ final class ConsumerClientBinding implements OperationBinding {
         }
         for (int i = 0; i < operations.size(); i++) {
             var operation = operations.get(i);
+            if (operation instanceof ActorWorkload.ObserveProducerIdentity o)
+                return java.util.Optional.of("the consumer client does not observe producer identity: the public Kafka clients expose neither producer id nor epoch (actor " + o.actor() + ")");
             String actor = operation instanceof ActorWorkload.BeginTransaction b ? b.actor() : operation instanceof ActorWorkload.ProcessOne p ? p.actor()
                     : operation instanceof ActorWorkload.ResolveTransaction r ? r.actor() : operation instanceof ActorWorkload.RecoverTransaction r ? r.actor()
                     : operation instanceof ActorWorkload.EndTransaction e ? e.actor() : operation instanceof ActorWorkload.SettleTransaction s ? s.actor()
-                    : operation instanceof ActorWorkload.QueueProduce q ? q.actor() : operation instanceof ActorWorkload.AwaitAcks a ? a.actor() : null;
+                    : operation instanceof ActorWorkload.QueueProduce q ? q.actor() : operation instanceof ActorWorkload.AwaitAcks a ? a.actor()
+                    : operation instanceof ActorWorkload.ProduceAttempt pa ? pa.actor() : operation instanceof ActorWorkload.CommitAttempt ca ? ca.actor()
+                    : operation instanceof ActorWorkload.AbandonTransaction ab ? ab.actor() : null;
             if (operation instanceof ActorWorkload.Metadata m && actors.get(m.actor()) != null
                     && (actors.get(m.actor()).role() == ActorWorkload.Role.TRANSACTIONAL_PRODUCER || actors.get(m.actor()).role() == ActorWorkload.Role.GROUP_TRANSACTION))
                 return java.util.Optional.of("the consumer client's transactional actors perform no Metadata refresh of their own: actor " + m.actor() + " is a " + actors.get(m.actor()).role());
@@ -183,8 +189,12 @@ final class ConsumerClientBinding implements OperationBinding {
                 return java.util.Optional.of("the consumer client performs " + name + " for a transactional group client only: actor " + actor + " is a " + role);
             if (operation instanceof ActorWorkload.BeginTransaction && !group && !producer)
                 return java.util.Optional.of("the consumer client performs " + name + " for a transactional group client or a transactional producer only: actor " + actor + " is a " + role);
-            if ((operation instanceof ActorWorkload.EndTransaction || operation instanceof ActorWorkload.SettleTransaction || operation instanceof ActorWorkload.QueueProduce || operation instanceof ActorWorkload.AwaitAcks) && !producer)
+            if ((operation instanceof ActorWorkload.EndTransaction || operation instanceof ActorWorkload.SettleTransaction || operation instanceof ActorWorkload.QueueProduce || operation instanceof ActorWorkload.AwaitAcks
+                    || operation instanceof ActorWorkload.CommitAttempt || operation instanceof ActorWorkload.AbandonTransaction) && !producer)
                 return java.util.Optional.of("the consumer client performs " + name + " for a transactional producer only: actor " + actor + " is a " + role);
+            // ProduceAttempt is performed for a plain or transactional producer; a group client does not perform it
+            if (operation instanceof ActorWorkload.ProduceAttempt && !producer && role != ActorWorkload.Role.PRODUCER && role != ActorWorkload.Role.IDEMPOTENT_PRODUCER)
+                return java.util.Optional.of("the consumer client performs " + name + " for a producer or a transactional producer only: actor " + actor + " is a " + role);
             if (operation instanceof ActorWorkload.ResolveTransaction r) {
                 if (!group && !producer) return java.util.Optional.of("the consumer client performs " + name + " for a transactional group client or a transactional producer only: actor " + actor + " is a " + role);
                 if (group && (r.abortMillis() != 0 || r.lastRecord().isPresent()))
@@ -387,6 +397,8 @@ final class ConsumerClientBinding implements OperationBinding {
             else if (inputs instanceof ActorWorkload.RecoverTransaction recover && isTransactionalProducer(recover.actor())) recoverProducerTransaction(id, recover);
             else if (inputs instanceof ActorWorkload.RecoverTransaction recover) recoverTransaction(id, recover);
             else if (inputs instanceof ActorWorkload.ProduceAttempt attempt) attempt(id, attempt);
+            else if (inputs instanceof ActorWorkload.CommitAttempt commit) commitAttempt(id, commit);
+            else if (inputs instanceof ActorWorkload.AbandonTransaction abandon) abandonTransaction(id, abandon);
             else if (inputs instanceof ActorWorkload.ReadValuesWindow window) window(id, window);
             else if (inputs instanceof ActorWorkload.Readback readback) reads.add(new ActorReadReport.Read(id, ActorReadReport.Kind.READBACK, readback.isolation(), 0, readTopic(readback.isolation())));
             else throw new UnsupportedOperationException(inputs.getClass().getSimpleName());
@@ -554,6 +566,9 @@ final class ConsumerClientBinding implements OperationBinding {
             for (var operation : plan.operations()) {
                 if (operation instanceof ActorWorkload.Produce p && p.actor().equals(actor)) longest = Math.max(longest, p.timeoutMillis());
                 if (operation instanceof ActorWorkload.AwaitAcks p && p.actor().equals(actor)) longest = Math.max(longest, p.timeoutMillis());
+                if (operation instanceof ActorWorkload.ProduceAttempt p && p.actor().equals(actor)) longest = Math.max(longest, Math.max(p.timeoutMillis(), p.retryMillis()));
+                if (operation instanceof ActorWorkload.CommitAttempt p && p.actor().equals(actor)) longest = Math.max(longest, p.timeoutMillis());
+                if (operation instanceof ActorWorkload.AbandonTransaction p && p.actor().equals(actor)) longest = Math.max(longest, p.timeoutMillis());
                 if (operation instanceof ActorWorkload.EndTransaction p && p.actor().equals(actor)) longest = Math.max(longest, Math.max(p.timeoutMillis(), p.retryMillis()));
                 if (operation instanceof ActorWorkload.ResolveTransaction p && p.actor().equals(actor))
                     longest = Math.max(longest, Math.max(p.produceMillis() + (long) p.produceRetryMillis(), Math.max(p.commitMillis(), p.abortMillis())));
@@ -1315,12 +1330,36 @@ final class ConsumerClientBinding implements OperationBinding {
             responses.add(new ActorWireReport.Response(id, ActorWireReport.Kind.PRODUCE, List.of(defect == Defect.ACCEPTS_EVERY_PRODUCE ? 0 : (int) answered.errorCode()), OptionalLong.empty()));
         }
 
-        /** One native Produce, awaited for as long as the request allows (the client retries what it can, as it does): what the client reported, and nothing the experiment expects. */
-        private void attempt(ActionId id, ActorWorkload.ProduceAttempt request) {
+        /**
+         * One native ProduceAttempt: on a transactional producer it sends inside the open transaction (with the request's retry bound), and on a plain producer it sends once
+         * (or retries within the bound). What the client reported is the receipt; nothing the experiment expects is.
+         */
+        private void attempt(ActionId id, ActorWorkload.ProduceAttempt request) throws Exception {
             var topic = request.topic().isEmpty() ? plan.topic() : request.topic();
             int partition = ((ActorWorkload.Fixed) request.record().partition()).partition();
+            if (isTransactionalProducer(request.actor())) {
+                outcomes.add(producerTransactions.get(request.actor()).attempt(request.actor(), id, topic, partition, request.record().value(), request.timeoutMillis(), request.retryMillis()));
+                return;
+            }
+            var producer = producers.get(request.actor());
+            if (request.retryMillis() != 0) {
+                long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(request.retryMillis());
+                while (true) {
+                    try {
+                        producer.send(new ProducerRecord<>(topic, partition, null, request.record().value().getBytes(StandardCharsets.UTF_8)))
+                                .get(Math.max(1, request.timeoutMillis()), TimeUnit.MILLISECONDS);
+                        outcomes.add(new ProducerOutcomeReport.Attempt(request.actor(), id, topic, partition, true, "", java.util.OptionalInt.empty(), false));
+                        return;
+                    } catch (java.util.concurrent.ExecutionException failed) {
+                        if (!(failed.getCause() instanceof KafkaException) || System.nanoTime() >= deadline) throw failed;
+                    } catch (KafkaException refused) {
+                        if (System.nanoTime() >= deadline) throw refused;
+                    }
+                    TimeUnit.MILLISECONDS.sleep(200);
+                }
+            }
             try {
-                producers.get(request.actor()).send(new ProducerRecord<>(topic, partition, null, request.record().value().getBytes(StandardCharsets.UTF_8))).get(request.timeoutMillis(), TimeUnit.MILLISECONDS);
+                producer.send(new ProducerRecord<>(topic, partition, null, request.record().value().getBytes(StandardCharsets.UTF_8))).get(request.timeoutMillis(), TimeUnit.MILLISECONDS);
                 outcomes.add(new ProducerOutcomeReport.Attempt(request.actor(), id, topic, partition, true, "", java.util.OptionalInt.empty(), false));
             } catch (java.util.concurrent.ExecutionException failed) {
                 var cause = failed.getCause();
@@ -1329,6 +1368,17 @@ final class ConsumerClientBinding implements OperationBinding {
             } catch (java.util.concurrent.TimeoutException | InterruptedException expired) {
                 throw new IllegalStateException(expired);
             }
+        }
+
+        /** Attempts the commit of the open transaction and reports what became of it; a refusal leaves the producer for an abandon. */
+        private void commitAttempt(ActionId id, ActorWorkload.CommitAttempt request) {
+            outcomes.add(producerTransactions.get(request.actor()).commitAttempt(request.actor(), id));
+        }
+
+        /** Disposes of a failed or fenced producer; an optional abort is an attempt only. */
+        private void abandonTransaction(ActionId id, ActorWorkload.AbandonTransaction request) {
+            String abortError = producerTransactions.remove(request.actor()).abandon(request.attemptAbort());
+            sends.add(new ClientOperationReport.Abandoned(id, request.actor(), request.attemptAbort(), abortError));
         }
 
         /** The values a fresh consumer of the partition receives over the whole interval it is asked to read for, reported against the witness the request names. */

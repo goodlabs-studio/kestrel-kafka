@@ -1,0 +1,163 @@
+id	revision	provider	backend	admission	result	blocker	lane
+admin.expand-alter-topic	1	apache-kafka-java-client@1	kfake	admitted	passed		source
+admin.multi-resource-create-topics	1	apache-kafka-java-client@1	kfake	refused-at-preflight	not-qualified	[kfake qualification] native CreateTopics against kfake: a topic created without configuration is answered with a null configuration list (kfake builds the list only when there are entries) and the Java Admin client fails with a NullPointerException decoding it (a change to kfake needs its own ADR-0018 authorisation; #379)	source
+admin.multi-resource-delete-topics	1	apache-kafka-java-client@1	kfake	admitted	passed		source
+admin.not-controller-recovery	1	apache-kafka-java-client@1	kfake	refused-at-preflight	not-qualified	[kfake qualification] native CreateTopics against kfake: a topic created without configuration is answered with a null configuration list (kfake builds the list only when there are entries) and the Java Admin client fails with a NullPointerException decoding it (a change to kfake needs its own ADR-0018 authorisation; #379)	source
+admin.validate-only	1	apache-kafka-java-client@1	kfake	refused-at-preflight	not-qualified	[not implemented] exact controller administration route (CONTROLLER) is not executed (#363)	source
+authorization.scoped-topic-batch	1	apache-kafka-java-client@1	kfake	refused-at-preflight	not-qualified	managed actor execution requires a plan without external interventions or barriers (#361)	source
+client.broker-incarnation-recovery	1	apache-kafka-java-client@1	kfake	refused-at-preflight	not-qualified	[client limit] writer requires a minimum metadata refresh age; the Java producer has no setting that states a minimum interval between refreshes (metadata.max.age.ms is a maximum; retry.backoff.ms paces refreshes only after a failure), so the declared refresh behaviour is not reproduced faithfully (#372)	source
+client.broker-retirement-recovery	1	apache-kafka-java-client@1	kfake	refused-at-preflight	not-qualified	[client limit] writer requires a minimum metadata refresh age; the Java producer has no setting that states a minimum interval between refreshes (metadata.max.age.ms is a maximum; retry.backoff.ms paces refreshes only after a failure), so the declared refresh behaviour is not reproduced faithfully (#372)	source
+client.java37-broker-roll	1	apache-kafka-java-client@1	kfake	refused-at-preflight	not-qualified	[consumer binding] unsupported native actor role: EXTERNAL_NATIVE (the actor is a client of another library or language in the consumer's own runtime, supplied through startExternal; this executor drives only the Java client; #360)	source
+client.java4-broker-roll	1	apache-kafka-java-client@1	kfake	refused-at-preflight	not-qualified	[consumer binding] unsupported native actor role: EXTERNAL_NATIVE (the actor is a client of another library or language in the consumer's own runtime, supplied through startExternal; this executor drives only the Java client; #360)	source
+client.librdkafka-broker-roll	1	apache-kafka-java-client@1	kfake	refused-at-preflight	not-qualified	[consumer binding] unsupported native actor role: EXTERNAL_NATIVE (the actor is a client of another library or language in the consumer's own runtime, supplied through startExternal; this executor drives only the Java client; #360)	source
+client.native-version-broker-roll	1	apache-kafka-java-client@1	kfake	refused-at-preflight	not-qualified	[client limit] writer requires a minimum metadata refresh age; the Java producer has no setting that states a minimum interval between refreshes (metadata.max.age.ms is a maximum; retry.backoff.ms paces refreshes only after a failure), so the declared refresh behaviour is not reproduced faithfully (#372)	source
+client.new-broker-discovery	1	apache-kafka-java-client@1	kfake	refused-at-preflight	not-qualified	[client limit] writer requires a minimum metadata refresh age; the Java producer has no setting that states a minimum interval between refreshes (metadata.max.age.ms is a maximum; retry.backoff.ms paces refreshes only after a failure), so the declared refresh behaviour is not reproduced faithfully (#372)	source
+client.sarama-broker-roll	1	apache-kafka-java-client@1	kfake	refused-at-preflight	not-qualified	[consumer binding] unsupported native actor role: EXTERNAL_NATIVE (the actor is a client of another library or language in the consumer's own runtime, supplied through startExternal; this executor drives only the Java client; #360)	source
+client.throttle-response-and-recovery	1	apache-kafka-java-client@1	kfake	refused-at-preflight	not-qualified	[not implemented] unsupported native action: WireThrottleProbe (#363)	source
+consumer.applied-commit-timeout-retained	2	apache-kafka-java-client@1	kfake	admitted	passed		source
+consumer.classic-wire-lifecycle	2	apache-kafka-java-client@1	kfake	admitted	passed		source
+consumer.commit-coordinator-loading	1	apache-kafka-java-client@1	kfake	admitted	passed		source
+consumer.commit-unavailable-isolation	1	apache-kafka-java-client@1	kfake	admitted	passed		source
+consumer.concurrent-produce-poll	1	apache-kafka-java-client@1	kfake	refused-at-preflight	not-qualified	[client limit] unsupported native actor role: SUBSCRIBED_CONSUMER (an ungrouped topic subscription is a franz-go behaviour; the Java consumer cannot subscribe without a group, so it cannot be executed faithfully; #359)	source
+consumer.cooperative-member-churn	1	apache-kafka-java-client@1	kfake	admitted	passed		source
+consumer.coordinator-loading-retained	2	apache-kafka-java-client@1	kfake	admitted	passed		source
+consumer.coordinator-move-commit	2	apache-kafka-java-client@1	kfake	admitted	passed		source
+consumer.coordinator-move-fetch	2	apache-kafka-java-client@1	kfake	admitted	passed		source
+consumer.coordinator-move-join	2	apache-kafka-java-client@1	kfake	admitted	passed		source
+consumer.coordinator-move-leave	2	apache-kafka-java-client@1	kfake	admitted	passed		source
+consumer.coordinator-move-sync	2	apache-kafka-java-client@1	kfake	admitted	passed		source
+consumer.coordinator-outage-expiry	1	apache-kafka-java-client@1	kfake	refused-at-preflight	not-qualified	[client limit] group expiry within PT45S cannot be met by a Java consumer with its default 45 s session timeout, which the plan does not override (run on kfake with the boundary case of a 45 s wait admitted, the group did not expire within it in three of three runs; #534)	source
+consumer.coordinator-unavailable-rediscovery	2	apache-kafka-java-client@1	kfake	admitted	passed		source
+consumer.departed-offset-commit	2	apache-kafka-java-client@1	kfake	refused-at-preflight	not-qualified	managed actor execution requires a plan without external interventions or barriers (#361)	source
+consumer.duplicate-static-fencing	1	apache-kafka-java-client@1	kfake	admitted	passed		source
+consumer.explicit-member-leave	1	apache-kafka-java-client@1	kfake	admitted	passed		source
+consumer.group-authorization-retained	2	apache-kafka-java-client@1	kfake	admitted	passed		source
+consumer.group-capacity-retained	2	apache-kafka-java-client@1	kfake	admitted	passed		source
+consumer.group-retention-disconnected	1	apache-kafka-java-client@1	kfake	refused-at-preflight	not-qualified	[kfake qualification] a manual group consumer's first OffsetFetch for a group that has never committed is answered GROUP_ID_NOT_FOUND by kfake, which the pinned Java client treats as fatal; no earlier action of the plan commits offsets for group orders-reset (#410)	source
+consumer.isolated-coordinator-move	1	apache-kafka-java-client@1	kfake	refused-at-preflight	not-qualified	[kfake qualification] the native Java consumer's own heartbeat cadence did not produce the declared refused Heartbeat response in its window (cause not established; a temporary conservative admission blocker pending investigation, #533)	source
+consumer.late-join-after-removal	2	apache-kafka-java-client@1	kfake	admitted	passed		source
+consumer.live-illegal-generation	1	apache-kafka-java-client@1	kfake	admitted	passed		source
+consumer.live-rebalance-in-progress	1	apache-kafka-java-client@1	kfake	admitted	passed		source
+consumer.live-unknown-member	2	apache-kafka-java-client@1	kfake	admitted	passed		source
+consumer.membership-errors-then-move	1	apache-kafka-java-client@1	kfake	admitted	passed		source
+consumer.mixed-coordinator-discovery	2	apache-kafka-java-client@1	kfake	admitted	passed		source
+consumer.mixed-offset-fetch	2	apache-kafka-java-client@1	kfake	admitted	passed		source
+consumer.native-broker-outage	1	apache-kafka-java-client@1	kfake	refused-at-preflight	not-qualified	[client limit] unsupported native actor role: SUBSCRIBED_CONSUMER (an ungrouped topic subscription is a franz-go behaviour; the Java consumer cannot subscribe without a group, so it cannot be executed faithfully; #359)	source
+consumer.native-classic-lifecycle	1	apache-kafka-java-client@1	kfake	admitted	passed		source
+consumer.native-coordinator-move	1	apache-kafka-java-client@1	kfake	admitted	passed		source
+consumer.retired-generation-late-heartbeat	2	apache-kafka-java-client@1	kfake	admitted	passed		source
+consumer.static-member-intervention	1	apache-kafka-java-client@1	kfake	refused-at-preflight	not-qualified	managed actor execution requires a plan without external interventions or barriers (#361)	source
+consumer.subscription-all-partitions	1	apache-kafka-java-client@1	kfake	refused-at-preflight	not-qualified	[client limit] unsupported native actor role: SUBSCRIBED_CONSUMER (an ungrouped topic subscription is a franz-go behaviour; the Java consumer cannot subscribe without a group, so it cannot be executed faithfully; #359)	source
+consumer.transactional-offset-stability	2	apache-kafka-java-client@1	kfake	admitted	passed		source
+coordinator.ordered-directory-batches	1	apache-kafka-java-client@1	kfake	admitted	passed		source
+coordinator.share-partition-isolation	1	apache-kafka-java-client@1	kfake	admitted	passed		source
+fetch.abandoned-native-poll	1	apache-kafka-java-client@1	kfake	refused-at-preflight	not-qualified	managed actor execution requires a plan without external interventions or barriers (#361)	source
+fetch.compaction-offset-gaps	1	apache-kafka-java-client@1	kfake	admitted	passed		source
+fetch.concurrent-reader-sessions	1	apache-kafka-java-client@1	kfake	refused-at-preflight	not-qualified	[client limit] unsupported native actor role: SUBSCRIBED_CONSUMER (an ungrouped topic subscription is a franz-go behaviour; the Java consumer cannot subscribe without a group, so it cannot be executed faithfully; #359)	source
+fetch.fenced-epoch-relay	3	apache-kafka-java-client@1	kfake	admitted	passed		source
+fetch.future-epoch-relay	3	apache-kafka-java-client@1	kfake	admitted	passed		source
+fetch.held-response-leader-move	1	apache-kafka-java-client@1	kfake	refused-at-preflight	not-qualified	[client limit] unsupported native actor role: SUBSCRIBED_CONSUMER (an ungrouped topic subscription is a franz-go behaviour; the Java consumer cannot subscribe without a group, so it cannot be executed faithfully; #359)	source
+fetch.latest-offset-election	1	apache-kafka-java-client@1	kfake	refused-at-preflight	not-qualified	[client limit] unsupported native action: AwaitDirectFetch (the Java consumer exposes no public signal that its first Fetch has been written; #534)	source
+fetch.live-fenced-epoch	2	apache-kafka-java-client@1	kfake	refused-at-preflight	not-qualified	[kfake qualification] the declared FENCED_LEADER_EPOCH Fetch fault is not applied the declared number of times to the native Java consumer: its incremental Fetches name no partition after the first two requests (measured), so the selector has nothing to match until the client names the partition again; the cause is not established beyond that; a temporary conservative admission blocker pending investigation (#532, #362)	source
+fetch.live-inconsistent-topic-id	1	apache-kafka-java-client@1	kfake	refused-at-preflight	not-qualified	[kfake qualification] the declared topic ID Fetch error fault is not applied the declared number of times to the native Java consumer: the consumer sends Fetch addressed by topic ID (v17, measured) but after its first two requests its incremental Fetches name no partition, so a selector that names the partition has nothing to match until the client names it again; whether and when it does after an error is not established; this is a temporary conservative admission blocker pending investigation, not a finding that the client cannot express the fault (#532, #362)	source
+fetch.live-unknown-topic-id	1	apache-kafka-java-client@1	kfake	refused-at-preflight	not-qualified	[kfake qualification] the declared topic ID Fetch error fault is not applied the declared number of times to the native Java consumer: the consumer sends Fetch addressed by topic ID (v17, measured) but after its first two requests its incremental Fetches name no partition, so a selector that names the partition has nothing to match until the client names it again; whether and when it does after an error is not established; this is a temporary conservative admission blocker pending investigation, not a finding that the client cannot express the fault (#532, #362)	source
+fetch.retention-mid-read	2	apache-kafka-java-client@1	kfake	admitted	passed		source
+fetch.retention-reset-policy	2	apache-kafka-java-client@1	kfake	admitted	passed		source
+fetch.sequential-reader-sessions	1	apache-kafka-java-client@1	kfake	refused-at-preflight	not-qualified	[client limit] unsupported native actor role: SUBSCRIBED_CONSUMER (an ungrouped topic subscription is a franz-go behaviour; the Java consumer cannot subscribe without a group, so it cannot be executed faithfully; #359)	source
+fetch.session-epoch-recovery	1	apache-kafka-java-client@1	kfake	refused-at-preflight	not-qualified	[client limit] unsupported native actor role: SUBSCRIBED_CONSUMER (an ungrouped topic subscription is a franz-go behaviour; the Java consumer cannot subscribe without a group, so it cannot be executed faithfully; #359)	source
+fetch.session-id-recovery	1	apache-kafka-java-client@1	kfake	refused-at-preflight	not-qualified	[client limit] unsupported native actor role: SUBSCRIBED_CONSUMER (an ungrouped topic subscription is a franz-go behaviour; the Java consumer cannot subscribe without a group, so it cannot be executed faithfully; #359)	source
+fetch.session-partition-move	1	apache-kafka-java-client@1	kfake	refused-at-preflight	not-qualified	[client limit] unsupported native actor role: SUBSCRIBED_CONSUMER (an ungrouped topic subscription is a franz-go behaviour; the Java consumer cannot subscribe without a group, so it cannot be executed faithfully; #359)	source
+fetch.session-pause-resume	1	apache-kafka-java-client@1	kfake	refused-at-preflight	not-qualified	[client limit] unsupported native actor role: SUBSCRIBED_CONSUMER (an ungrouped topic subscription is a franz-go behaviour; the Java consumer cannot subscribe without a group, so it cannot be executed faithfully; #359)	source
+fetch.session-reuse	1	apache-kafka-java-client@1	kfake	refused-at-preflight	not-qualified	[client limit] unsupported native actor role: SUBSCRIBED_CONSUMER (an ungrouped topic subscription is a franz-go behaviour; the Java consumer cannot subscribe without a group, so it cannot be executed faithfully; #359)	source
+fetch.session-topic-id-recovery	1	apache-kafka-java-client@1	kfake	refused-at-preflight	not-qualified	[client limit] unsupported native actor role: SUBSCRIBED_CONSUMER (an ungrouped topic subscription is a franz-go behaviour; the Java consumer cannot subscribe without a group, so it cannot be executed faithfully; #359)	source
+fetch.successor-fresh-session	1	apache-kafka-java-client@1	kfake	refused-at-preflight	not-qualified	[kfake qualification] tolerated consumer errors in a native poll are not admitted on kfake: the declaring plan did not pass there in an observed run (no incremental Fetch was observed; cause not established), a temporary conservative admission blocker and not an established limit of kfake or of the client (#532)	source
+fetch.triggered-leader-move	1	apache-kafka-java-client@1	kfake	refused-at-preflight	not-qualified	[client limit] unsupported native actor role: SUBSCRIBED_CONSUMER (an ungrouped topic subscription is a franz-go behaviour; the Java consumer cannot subscribe without a group, so it cannot be executed faithfully; #359)	source
+fetch.truncation-reset-policy	1	apache-kafka-java-client@1	kfake	refused-at-preflight	not-qualified	[kfake qualification] tolerated consumer-error poll policy DATA_LOSS_ONLY is not admitted on kfake: the plans declaring it did not pass there in observed runs (the truncation fault was not matched; cause not established), a temporary conservative admission blocker and not an established limit of kfake or of the client (#532)	source
+metadata.absent-leader-recovery	2	apache-kafka-java-client@1	kfake	admitted	passed		source
+metadata.auto-create-transient	1	apache-kafka-java-client@1	kfake	refused-at-preflight	not-qualified	[client limit] writer counts unknown-topic retries; a Java producer has no such count (max.block.ms bounds how long it waits for the topic's metadata; #372)	source
+metadata.broker-directory-omission	1	apache-kafka-java-client@1	kfake	refused-at-preflight	not-qualified	[client limit] producer profile of writer states a produce overhead (client socket time beyond the broker's timeout); the Java producer has one request.timeout.ms bounding both, so the profile is not translated faithfully (#372)	source
+metadata.concurrent-auto-create	1	apache-kafka-java-client@1	kfake	admitted	passed		source
+metadata.controller-advertisement-follow	1	apache-kafka-java-client@1	kfake	refused-at-preflight	not-qualified	[not implemented] unsupported native action: ControllerExchange (the controller probes are not implemented; #363)	source
+metadata.create-after-discovery	1	apache-kafka-java-client@1	kfake	refused-at-preflight	not-qualified	[client limit] unsupported native actor role: SUBSCRIBED_CONSUMER (an ungrouped topic subscription is a franz-go behaviour; the Java consumer cannot subscribe without a group, so it cannot be executed faithfully; #359)	source
+metadata.deleted-subscription-topic	1	apache-kafka-java-client@1	kfake	refused-at-preflight	not-qualified	[client limit] unsupported native actor role: SUBSCRIBED_CONSUMER (an ungrouped topic subscription is a franz-go behaviour; the Java consumer cannot subscribe without a group, so it cannot be executed faithfully; #359)	source
+metadata.election-window	1	apache-kafka-java-client@1	kfake	admitted	passed		source
+metadata.leader-epoch-history	1	apache-kafka-java-client@1	kfake	admitted	passed		source
+metadata.leader-unavailable-recovery	1	apache-kafka-java-client@1	kfake	admitted	passed		source
+metadata.missing-topic-bounded	1	apache-kafka-java-client@1	kfake	refused-at-preflight	not-qualified	managed actor execution requires a plan without external interventions or barriers (#361)	source
+metadata.offline-replica-routing	1	apache-kafka-java-client@1	kfake	admitted	passed		source
+metadata.partition-growth-live-clients	1	apache-kafka-java-client@1	kfake	refused-at-preflight	not-qualified	[not implemented] unsupported native action: OpenKeyedProducer (#363)	source
+metadata.pipeline-fifo	1	apache-kafka-java-client@1	kfake	admitted	passed		source
+metadata.pipeline-isolation	1	apache-kafka-java-client@1	kfake	admitted	passed		source
+metadata.topic-incarnation	1	apache-kafka-java-client@1	kfake	refused-at-preflight	not-qualified	managed actor execution requires a plan without external interventions or barriers (#361)	source
+produce.acknowledgment-modes	3	apache-kafka-java-client@1	kfake	admitted	passed		source
+produce.acks-all-idempotent-rolls	1	apache-kafka-java-client@1	kfake	admitted	passed		source
+produce.acks-all-plain-rolls	1	apache-kafka-java-client@1	kfake	admitted	passed		source
+produce.after-append-replica-shortfall	3	apache-kafka-java-client@1	kfake	admitted	passed		source
+produce.before-apply-disconnect-idempotent	2	apache-kafka-java-client@1	kfake	admitted	passed		source
+produce.before-apply-disconnect-plain	2	apache-kafka-java-client@1	kfake	admitted	passed		source
+produce.compressed-leader-roll-gzip	2	apache-kafka-java-client@1	kfake	admitted	passed		source
+produce.compressed-leader-roll-lz4	2	apache-kafka-java-client@1	kfake	admitted	passed		source
+produce.compressed-leader-roll-snappy	2	apache-kafka-java-client@1	kfake	admitted	passed		source
+produce.compressed-leader-roll-zstd	2	apache-kafka-java-client@1	kfake	admitted	passed		source
+produce.crash-after-apply-election	1	apache-kafka-java-client@1	kfake	refused-at-preflight	not-qualified	[client limit] unsupported native actor role: SUBSCRIBED_CONSUMER (an ungrouped topic subscription is a franz-go behaviour; the Java consumer cannot subscribe without a group, so it cannot be executed faithfully; #359)	source
+produce.delivery-timeout-outage	1	apache-kafka-java-client@1	kfake	refused-at-preflight	not-qualified	[client limit] producer profile of writer states a produce overhead (client socket time beyond the broker's timeout); the Java producer has one request.timeout.ms bounding both, so the profile is not translated faithfully (#372)	source
+produce.duplicate-sequence-relay	2	apache-kafka-java-client@1	kfake	admitted	passed		source
+produce.existing-client-leader-move	2	apache-kafka-java-client@1	kfake	admitted	passed		source
+produce.first-init-loss-unknown-id	1	apache-kafka-java-client@1	kfake	refused-at-preflight	not-qualified	[client limit] writer requires retrying a first read that ends in EOF, a franz-go connection behaviour for which the Java client has no stated equivalent setting (#372)	source
+produce.graceful-leader-restart	1	apache-kafka-java-client@1	kfake	refused-at-preflight	not-qualified	[client limit] unsupported native actor role: SUBSCRIBED_CONSUMER (an ungrouped topic subscription is a franz-go behaviour; the Java consumer cannot subscribe without a group, so it cannot be executed faithfully; #359)	source
+produce.held-head-pipeline	2	apache-kafka-java-client@1	kfake	admitted	passed		source
+produce.inflight-backend-disconnect	1	apache-kafka-java-client@1	kfake	admitted	passed		source
+produce.invalid-epoch-recovery	1	apache-kafka-java-client@1	kfake	admitted	passed		source
+produce.leader-outage-bootstrap-up	1	apache-kafka-java-client@1	kfake	refused-at-preflight	not-qualified	[not implemented] unsupported native action: WireMetadata (#363)	source
+produce.leader-recovery-intervention	2	apache-kafka-java-client@1	kfake	refused-at-preflight	not-qualified	managed actor execution requires a plan without external interventions or barriers (#361)	source
+produce.mixed-topic-outcomes	1	apache-kafka-java-client@1	kfake	admitted	passed		source
+produce.native-all-broker-outage	1	apache-kafka-java-client@1	kfake	refused-at-preflight	not-qualified	[client limit] unsupported native actor role: SUBSCRIBED_CONSUMER (an ungrouped topic subscription is a franz-go behaviour; the Java consumer cannot subscribe without a group, so it cannot be executed faithfully; #359)	source
+produce.native-broker-outage	1	apache-kafka-java-client@1	kfake	refused-at-preflight	not-qualified	[client limit] unsupported native actor role: SUBSCRIBED_CONSUMER (an ungrouped topic subscription is a franz-go behaviour; the Java consumer cannot subscribe without a group, so it cannot be executed faithfully; #359)	source
+produce.non-transactional-init	2	apache-kafka-java-client@1	kfake	admitted	passed		source
+produce.oversized-terminal	2	apache-kafka-java-client@1	kfake	admitted	passed		source
+produce.repeated-leader-flips	1	apache-kafka-java-client@1	kfake	admitted	passed		source
+produce.replica-shortfall-before-apply	2	apache-kafka-java-client@1	kfake	refused-at-preflight	not-qualified	[client limit] native requires a minimum metadata refresh age; the Java producer has no setting that states a minimum interval between refreshes (metadata.max.age.ms is a maximum; retry.backoff.ms paces refreshes only after a failure), so the declared refresh behaviour is not reproduced faithfully (#372)	source
+produce.sequence-error-route-stability	2	apache-kafka-java-client@1	kfake	refused-at-preflight	not-qualified	managed actor execution requires a plan without external interventions or barriers (#361)	source
+produce.spurious-unknown-topic	1	apache-kafka-java-client@1	kfake	admitted	passed		source
+produce.stale-leader-answer	2	apache-kafka-java-client@1	kfake	admitted	passed		source
+produce.topic-authorization-isolation	1	apache-kafka-java-client@1	kfake	admitted	passed		source
+produce.two-topic-leader-move	1	apache-kafka-java-client@1	kfake	admitted	passed		source
+produce.unknown-producer-recovery	1	apache-kafka-java-client@1	kfake	admitted	passed		source
+protocol.unknown-tag-equivalence	1	apache-kafka-java-client@1	kfake	admitted	passed		source
+transaction.abortable-end-recovery	2	apache-kafka-java-client@1	kfake	refused-at-preflight	not-qualified	managed actor execution requires a plan without external interventions or barriers (#361)	source
+transaction.abortable-produce-recovery	2	apache-kafka-java-client@1	kfake	refused-at-preflight	not-qualified	managed actor execution requires a plan without external interventions or barriers (#361)	source
+transaction.acknowledged-abort-finality	2	apache-kafka-java-client@1	kfake	admitted	passed		source
+transaction.broker-timeout-recovery	2	apache-kafka-java-client@1	kfake	admitted	passed		source
+transaction.classic-coordinator-move	2	apache-kafka-java-client@1	kfake	admitted	passed		source
+transaction.classic-offset-atomicity	2	apache-kafka-java-client@1	kfake	admitted	passed		source
+transaction.classic-protocol-order	2	apache-kafka-java-client@1	kfake	admitted	passed		source
+transaction.competing-producer-fencing	2	apache-kafka-java-client@1	kfake	admitted	passed		source
+transaction.concurrent-transactions-retry	2	apache-kafka-java-client@1	kfake	admitted	passed		source
+transaction.coordinator-discovery	1	apache-kafka-java-client@1	kfake	admitted	passed		source
+transaction.coordinator-restart-abort	2	apache-kafka-java-client@1	kfake	admitted	passed		source
+transaction.coordinator-restart-atomicity	1	apache-kafka-java-client@1	kfake	admitted	passed		source
+transaction.end-abort-response-loss	2	apache-kafka-java-client@1	kfake	admitted	passed		source
+transaction.end-commit-response-loss	2	apache-kafka-java-client@1	kfake	admitted	passed		source
+transaction.enrol-response-loss	2	apache-kafka-java-client@1	kfake	admitted	passed		source
+transaction.group-coordinator-move-atomicity	1	apache-kafka-java-client@1	kfake	admitted	passed		source
+transaction.implicit-offset-atomicity	2	apache-kafka-java-client@1	kfake	refused-at-preflight	not-qualified	[client limit] transaction version 2 implicit enrolment (KIP-890) needs a Java client newer than the pinned 3.9.2, which enrols with legacy AddPartitionsToTxn; independent protocol evidence rejected it on kfake (#534)	source
+transaction.implicit-protocol-order	2	apache-kafka-java-client@1	kfake	refused-at-preflight	not-qualified	[client limit] transaction version 2 implicit enrolment (KIP-890) needs a Java client newer than the pinned 3.9.2, which enrols with legacy AddPartitionsToTxn; independent protocol evidence rejected it on kfake (#534)	source
+transaction.init-response-loss	2	apache-kafka-java-client@1	kfake	admitted	passed		source
+transaction.invalid-epoch-end	2	apache-kafka-java-client@1	kfake	admitted	passed		source
+transaction.invalid-epoch-enrol	2	apache-kafka-java-client@1	kfake	admitted	passed		source
+transaction.invalid-state-end	2	apache-kafka-java-client@1	kfake	admitted	passed		source
+transaction.invalid-state-enrol	2	apache-kafka-java-client@1	kfake	admitted	passed		source
+transaction.leader-crash-atomicity	1	apache-kafka-java-client@1	kfake	admitted	passed		source
+transaction.multi-partition-leader-move	2	apache-kafka-java-client@1	kfake	admitted	passed		source
+transaction.native-produce-identity	2	apache-kafka-java-client@1	kfake	admitted	passed		source
+transaction.overlapping-init-fencing	3	apache-kafka-java-client@1	kfake	admitted	passed		source
+transaction.producer-fenced-end	2	apache-kafka-java-client@1	kfake	admitted	passed		source
+transaction.producer-fenced-enrol	2	apache-kafka-java-client@1	kfake	admitted	passed		source
+transaction.rejected-end-reuse	2	apache-kafka-java-client@1	kfake	admitted	passed		source
+transaction.unknown-producer-recovery	1	apache-kafka-java-client@1	kfake	admitted	passed		source
+transaction.wire-commit-abort-continuity	3	apache-kafka-java-client@1	kfake	admitted	passed		source
+transaction.wire-competing-sockets	3	apache-kafka-java-client@1	kfake	admitted	passed		source
+transaction.wire-fenced-end-relay	3	apache-kafka-java-client@1	kfake	admitted	passed		source
+transaction.wire-repeated-abort	3	apache-kafka-java-client@1	kfake	admitted	passed		source
+transaction.wire-unknown-producer-reinit	3	apache-kafka-java-client@1	kfake	admitted	passed		source
+transaction.wire-wrong-epoch-recovery	3	apache-kafka-java-client@1	kfake	admitted	passed		source

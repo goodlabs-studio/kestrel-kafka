@@ -78,6 +78,17 @@ func producerTransactionProblem(call *bs.Call) string {
 		if a := call.Action.GetEndTransaction().GetActor(); role(a) != producer {
 			return only("EndTransaction", a)
 		}
+	case call.Action.GetCommitAttempt() != nil:
+		if a := call.Action.GetCommitAttempt().GetActor(); role(a) != producer {
+			return only("CommitAttempt", a)
+		}
+	case call.Action.GetAbandonTransaction() != nil:
+		if a := call.Action.GetAbandonTransaction().GetActor(); role(a) != producer {
+			return only("AbandonTransaction", a)
+		}
+	case call.Action.GetObserveProducerIdentity() != nil:
+		a := call.Action.GetObserveProducerIdentity().GetActor()
+		return fmt.Sprintf("the consumer application does not observe producer identity: the public Kafka clients expose neither producer id nor epoch (actor %s)", a)
 	case call.Action.GetSettleTransaction() != nil:
 		if a := call.Action.GetSettleTransaction().GetActor(); role(a) != producer {
 			return only("SettleTransaction", a)
@@ -255,6 +266,98 @@ func (c *ConsumerClient) awaitInTransaction(ctx context.Context, call *bs.Call) 
 		receipt.Records = append(receipt.Records, sent)
 	}
 	return ledgerReceipt(call, &remotev1.ActorClientOperationReceipt{Operation: &remotev1.ActorClientOperationReceipt_Produce{Produce: receipt}}), nil
+}
+
+// produceAttempt sends one record as a ProduceAttempt: on a transactional producer inside the open transaction, otherwise through the ordinary publisher. The receipt is the attempt's
+// outcome, never an expectation of the experiment.
+func (c *ConsumerClient) produceAttempt(ctx context.Context, call *bs.Call) (*remotev1.ActorCompletionReport, error) {
+	action := call.Action.GetProduceAttempt()
+	actor := action.GetActor()
+	topic := topicOf(call, action.GetTopic())
+	input := action.GetRecord()
+	partition := uint32(input.GetPartition().GetFixed())
+	observation := &remotev1.ActorProduceAttemptObservation{Action: call.Ref, Topic: topic, Partition: partition}
+	limit := action.GetTimeoutMillis()
+	if action.GetRetryMillis() > limit {
+		limit = action.GetRetryMillis()
+	}
+	wait, cancel := context.WithTimeout(ctx, millis(limit))
+	defer cancel()
+	var results kgo.ProduceResults
+	if c.isTransactionalProducer(call, actor) {
+		p, err := c.producerTxnOf(actor)
+		if err != nil {
+			return nil, err
+		}
+		results = p.client.ProduceSync(wait, transactionalRecord(topic, input))
+	} else {
+		pub, err := c.publisher.publisherOf(actor)
+		if err != nil {
+			return nil, err
+		}
+		record := &kgo.Record{Topic: topic, Value: []byte(input.GetValue()), Partition: int32(input.GetPartition().GetFixed())}
+		if input.Key != nil {
+			record.Key = []byte(input.GetKey())
+		}
+		results = pub.client.ProduceSync(wait, record)
+	}
+	if err := results.FirstErr(); err != nil {
+		observation.Succeeded = proto.Bool(false)
+		observation.Error = err.Error()
+		if code, ok := kafkaCode(err); ok {
+			observation.KafkaErrorCode = &code
+		}
+	} else {
+		observation.Succeeded = proto.Bool(true)
+	}
+	return &remotev1.ActorCompletionReport{Actors: []*remotev1.ActorObservation{{Actor: actor, ProduceAttempts: []*remotev1.ActorProduceAttemptObservation{observation}}}}, nil
+}
+
+// commitAttempt attempts to commit the open transaction and reports what became of it. A refusal leaves the producer for an abandon.
+func (c *ConsumerClient) commitAttempt(ctx context.Context, call *bs.Call) (*remotev1.ActorCompletionReport, error) {
+	action := call.Action.GetCommitAttempt()
+	p, err := c.producerTxnOf(action.GetActor())
+	if err != nil {
+		return nil, err
+	}
+	p.mu.Lock()
+	outstanding := len(p.pending)
+	p.mu.Unlock()
+	if outstanding != 0 {
+		return nil, fmt.Errorf("CommitAttempt needs an active transaction with no outstanding callbacks")
+	}
+	wait, cancel := context.WithTimeout(ctx, millis(action.GetTimeoutMillis()))
+	defer cancel()
+	observation := &remotev1.ActorCommitAttemptObservation{Action: call.Ref, ReturnedBeforeDeadline: proto.Bool(true)}
+	if err := p.end(wait, kgo.TryCommit); err != nil {
+		observation.Error = err.Error()
+		if code, ok := kafkaCode(err); ok {
+			observation.KafkaErrorCode = &code
+		}
+	}
+	return &remotev1.ActorCompletionReport{Actors: []*remotev1.ActorObservation{{Actor: action.GetActor(), CommitAttempts: []*remotev1.ActorCommitAttemptObservation{observation}}}}, nil
+}
+
+// abandonTransaction disposes of a failed or fenced producer; an optional abort is an attempt only.
+func (c *ConsumerClient) abandonTransaction(ctx context.Context, call *bs.Call) (*remotev1.ActorCompletionReport, error) {
+	action := call.Action.GetAbandonTransaction()
+	p, err := c.producerTxnOf(action.GetActor())
+	if err != nil {
+		return nil, err
+	}
+	receipt := &remotev1.ActorAbandonReceipt{Actor: action.GetActor(), AbortAttempted: action.GetAttemptAbort()}
+	if action.GetAttemptAbort() {
+		wait, cancel := context.WithTimeout(ctx, millis(action.GetTimeoutMillis()))
+		if err := p.end(wait, kgo.TryAbort); err != nil {
+			receipt.AbortError = err.Error()
+		}
+		cancel()
+	}
+	c.mu.Lock()
+	delete(c.producerTxns, action.GetActor())
+	c.mu.Unlock()
+	p.close()
+	return ledgerReceipt(call, &remotev1.ActorClientOperationReceipt{Operation: &remotev1.ActorClientOperationReceipt_Abandon{Abandon: receipt}}), nil
 }
 
 // endTransaction commits or aborts the transaction as the action says and reports the resolution it performed, the identity it then held and the error it saw. A retriable error is

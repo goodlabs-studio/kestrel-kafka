@@ -96,6 +96,8 @@ or after the artifact expired, it compares the lanes only and says so) and reads
 justified reduction is a reviewed line in the pull request that makes it. To compare against a build of your own, download its
 `managed-qualification-source` artifact and pass it as the baseline.
 
+The S22 final acceptance comparison uses the **pre-consolidation historical baseline** preserved from [#525](https://github.com/goodlabs-studio/kestrel-kafka/issues/525#issuecomment-7625051059): the original eight-field TSV (no `source` column) is kept under `kestrel-tests/simulator-conformance/src/test/resources/qualification/pre-consolidation-source.8field.tsv` and converted by `HistoricalQualificationBaseline` to the current nine-field form with `source=not-assessed` (never inferred from admission or from a pass). The converted file is committed at `.github/qualification/pre-consolidation-baseline.tsv`. `:kestrel-tests:simulator-conformance:compareQualification` defaults to that baseline and to `.github/qualification-justifications.txt` when the Gradle properties are omitted; for S22 both the source and the pinned reports of the final tip must be supplied so the regression gate covers artifact qualification, not only the source inventory.
+
 ## The final integration gate
 
 `:kestrel-tests:simulator-conformance:verifySliceGate` (part of `verifyDistribution`) is the executable gate of the final integration slice (S22 of the

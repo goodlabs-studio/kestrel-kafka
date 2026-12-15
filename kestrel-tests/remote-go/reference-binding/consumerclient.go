@@ -161,6 +161,13 @@ func (c *ConsumerClient) Binding() *bs.Binding {
 	binding.Operations["recover_transaction"] = c.recoverAny
 	binding.Operations["end_transaction"] = c.refusing(producerTransactionProblem, c.endTransaction)
 	binding.Operations["settle_transaction"] = c.refusing(producerTransactionProblem, c.settleProducerTransaction)
+	// the remaining transaction variants (#615): ProduceAttempt (plain or transactional), CommitAttempt and AbandonTransaction; ObserveProducerIdentity is refused by name
+	binding.Operations["produce_attempt"] = c.produceAttempt
+	binding.Operations["commit_attempt"] = c.refusing(producerTransactionProblem, c.commitAttempt)
+	binding.Operations["abandon_transaction"] = c.refusing(producerTransactionProblem, c.abandonTransaction)
+	binding.Operations["observe_producer_identity"] = c.refusing(producerTransactionProblem, func(context.Context, *bs.Call) (*remotev1.ActorCompletionReport, error) {
+		return nil, fmt.Errorf("observe_producer_identity must be refused before any effect")
+	})
 	ordinaryProduce, ordinaryQueue, ordinaryAwait, ordinaryMetadata := binding.Operations["produce"], binding.Operations["queue_produce"], binding.Operations["await_acks"], binding.Operations["metadata"]
 	binding.Operations["produce"] = c.byRole(func(call *bs.Call) string { return call.Action.GetProduce().GetActor() }, c.produceInTransaction, ordinaryProduce)
 	binding.Operations["queue_produce"] = c.byRole(func(call *bs.Call) string { return call.Action.GetQueueProduce().GetActor() }, c.queueInTransaction, ordinaryQueue)

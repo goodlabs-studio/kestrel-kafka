@@ -48,7 +48,15 @@ val compareQualification by tasks.registering(JavaExec::class) {
         fun property(name: String) = providers.gradleProperty("kestrel.qualification.$name").orNull
         val source = property("source") ?: rootProject.file("kestrel-tests/kfake-backend/build/qualification/source.tsv").absolutePath
         val arguments = mutableListOf("--source", source)
-        for (name in listOf("pinned", "baseline", "justifications")) property(name)?.let { arguments += listOf("--$name", it) }
+        // The pre-consolidation baseline (#525) is the default historical comparison for S22 when no other baseline is supplied: it is the
+        // converted nine-field form of the preserved eight-field original, with source verification not assessed.
+        val baseline = property("baseline") ?: rootProject.file(".github/qualification/pre-consolidation-baseline.tsv").absolutePath
+        arguments += listOf("--baseline", baseline)
+        for (name in listOf("pinned", "justifications")) property(name)?.let { arguments += listOf("--$name", it) }
+        if (property("justifications") == null) {
+            val justifications = rootProject.file(".github/qualification-justifications.txt")
+            if (justifications.isFile) arguments += listOf("--justifications", justifications.absolutePath)
+        }
         args = arguments
     }
 }

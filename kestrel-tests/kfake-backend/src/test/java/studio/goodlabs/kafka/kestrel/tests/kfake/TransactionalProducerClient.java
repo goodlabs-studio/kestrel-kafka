@@ -21,8 +21,10 @@ import org.apache.kafka.clients.producer.ProducerRecord;
 import org.apache.kafka.common.KafkaException;
 import org.apache.kafka.common.errors.InterruptException;
 import org.apache.kafka.common.errors.RetriableException;
+import org.apache.kafka.common.protocol.Errors;
 import org.apache.kafka.common.serialization.ByteArraySerializer;
 import studio.goodlabs.kafka.kestrel.domain.assertion.ClientOperationReport;
+import studio.goodlabs.kafka.kestrel.domain.assertion.ProducerOutcomeReport;
 
 /**
  * A team's transactional producer: a native Kafka producer under a transactional id that begins a transaction, sends records inside it (one at a time, or queued and awaited), ends
@@ -42,6 +44,8 @@ final class TransactionalProducerClient implements AutoCloseable {
     private final List<Queued> queued = new ArrayList<>();
     private boolean identified;
     private boolean inTransaction;
+    /** True after a CommitAttempt that left the transaction unresolved (refused or succeeded) until an abandon or close. */
+    private boolean unresolved;
 
     TransactionalProducerClient(String bootstrap, String actor, String transactionalId, int transactionTimeoutMillis, long blockMillis) {
         var config = new Properties();
@@ -213,5 +217,85 @@ final class TransactionalProducerClient implements AutoCloseable {
         fresh.inTransaction = false;
     }
 
-    @Override public void close() { producer.close(inTransaction ? Duration.ZERO : Duration.ofSeconds(5)); }
+    /**
+     * One ProduceAttempt inside an open transaction: sends the record and reports what the client saw. A non-zero retry bound resends until the record is acknowledged or the
+     * bound expires; only the final success is reported when the bound is used.
+     */
+    ProducerOutcomeReport.Attempt attempt(String actor, studio.goodlabs.kafka.kestrel.domain.identity.ActionId action, String topic, int partition, String value, long timeoutMillis, long retryMillis) throws Exception {
+        if (!inTransaction) throw new IllegalStateException("ProduceAttempt needs an open transaction");
+        if (retryMillis != 0) {
+            long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(retryMillis);
+            while (true) {
+                try {
+                    producer.send(new ProducerRecord<>(topic, partition, null, bytes(value))).get(Math.max(1, timeoutMillis), TimeUnit.MILLISECONDS);
+                    return new ProducerOutcomeReport.Attempt(actor, action, topic, partition, true, "", java.util.OptionalInt.empty(), false);
+                } catch (ExecutionException failure) {
+                    if (!(failure.getCause() instanceof KafkaException) || failure.getCause() instanceof InterruptException) throw failure;
+                    if (System.nanoTime() >= deadline) throw failure;
+                } catch (KafkaException failure) {
+                    if (failure instanceof InterruptException) throw failure;
+                    if (System.nanoTime() >= deadline) throw failure;
+                }
+                TimeUnit.MILLISECONDS.sleep(200);
+            }
+        }
+        try {
+            producer.send(new ProducerRecord<>(topic, partition, null, bytes(value))).get(timeoutMillis, TimeUnit.MILLISECONDS);
+            return new ProducerOutcomeReport.Attempt(actor, action, topic, partition, true, "", java.util.OptionalInt.empty(), false);
+        } catch (ExecutionException failure) {
+            var cause = failure.getCause();
+            if (!(cause instanceof KafkaException) || cause instanceof InterruptException) throw failure;
+            return attemptFailure(actor, action, topic, partition, cause);
+        } catch (TimeoutException expired) {
+            throw new IllegalStateException(expired);
+        } catch (KafkaException refused) {
+            if (refused instanceof InterruptException) throw refused;
+            return attemptFailure(actor, action, topic, partition, refused);
+        }
+    }
+
+    private static ProducerOutcomeReport.Attempt attemptFailure(String actor, studio.goodlabs.kafka.kestrel.domain.identity.ActionId action, String topic, int partition, Throwable cause) {
+        int code = Errors.forException(cause).code();
+        return new ProducerOutcomeReport.Attempt(actor, action, topic, partition, false, String.valueOf(cause),
+                code > 0 && Errors.forException(cause) != Errors.UNKNOWN_SERVER_ERROR ? java.util.OptionalInt.of(code) : java.util.OptionalInt.empty(), false);
+    }
+
+    /**
+     * Attempts to commit the open transaction and reports what became of it. A refusal leaves the producer unresolved for an abandon; a success also ends the open
+     * transaction for the plan's next disposal. A local timeout is neither a refusal nor a success.
+     */
+    ProducerOutcomeReport.CommitAttempt commitAttempt(String actor, studio.goodlabs.kafka.kestrel.domain.identity.ActionId action) {
+        if (!inTransaction || !queued.isEmpty()) throw new IllegalStateException("CommitAttempt needs an active transaction with no outstanding callbacks");
+        try {
+            producer.commitTransaction();
+            inTransaction = false;
+            unresolved = true;
+            return new ProducerOutcomeReport.CommitAttempt(actor, action, "", java.util.OptionalInt.empty(), true);
+        } catch (KafkaException refusal) {
+            if (refusal instanceof InterruptException || refusal instanceof org.apache.kafka.common.errors.TimeoutException) throw refusal;
+            inTransaction = false;
+            unresolved = true;
+            var errors = Errors.forException(refusal);
+            return new ProducerOutcomeReport.CommitAttempt(actor, action, refusal.getClass().getName(),
+                    errors == Errors.UNKNOWN_SERVER_ERROR || errors == Errors.NONE ? java.util.OptionalInt.empty() : java.util.OptionalInt.of(errors.code()), true);
+        }
+    }
+
+    /**
+     * Disposes of the producer. An optional abort is an attempt only; its error is observed here and never reported as a commit outcome. Returns the abort error (empty when
+     * none was attempted or the abort completed).
+     */
+    String abandon(boolean attemptAbort) {
+        if (!inTransaction && !unresolved) throw new IllegalStateException("AbandonTransaction needs an active or failed transaction");
+        String abortError = "";
+        if (attemptAbort) {
+            try { producer.abortTransaction(); } catch (KafkaException refused) { abortError = String.valueOf(refused); }
+        }
+        inTransaction = false;
+        unresolved = false;
+        producer.close(Duration.ZERO);
+        return abortError;
+    }
+
+    @Override public void close() { producer.close(inTransaction || unresolved ? Duration.ZERO : Duration.ofSeconds(5)); }
 }
