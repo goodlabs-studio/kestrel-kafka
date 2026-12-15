@@ -68,7 +68,7 @@ class ConsumerBindingWorkflowTest {
      * A transactional group client: it consumes a seeded record of its input as a member of a group and writes what it made of it, the move of the group's coordinator on its offset commit
      * decides whether that transaction commits, and a fresh session under the same transactional identity reprocesses the input if it did not (S24b).
      */
-    static final Catalogue.Reference GROUP_TRANSACTION = new Catalogue.Reference("transaction.group-coordinator-move-atomicity", "8");
+    static final Catalogue.Reference GROUP_TRANSACTION = new Catalogue.Reference("transaction.group-coordinator-move-atomicity", "9");
     /** Exactly the recipes the Java consumer application performs in this suite, and so the ones whose qualification {@link SuccessorQualificationTest} holds to recorded runs. */
     static final List<Catalogue.Reference> RECIPES = java.util.stream.Stream.concat(
             List.of(RETENTION, LIFECYCLE, SHORTFALL, DUPLICATE, FENCED_EPOCH, FUTURE_EPOCH, DELETE_TOPICS, EXPAND_TOPIC, COOPERATIVE_CHURN, MEMBER_LEAVE, GROUP_TRANSACTION).stream(), TRANSACTION_RECIPES.stream()).toList();
