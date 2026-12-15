@@ -13,12 +13,14 @@ import org.junit.jupiter.api.Test;
 import studio.goodlabs.kafka.kestrel.definition.DefinitionDigest;
 import studio.goodlabs.kafka.kestrel.definition.internal.DefinitionEncoder;
 import studio.goodlabs.kafka.kestrel.domain.scenario.Catalogue;
+import org.junit.jupiter.api.Tag;
 
 /**
  * Java and remote report one digest for one definition (#525, O3): the digest the Java engine puts in a run's provenance and the one
  * the host puts in the provenance of the run it creates are computed by the same codec, and this proves it over every registered
  * catalogue revision, through the host's own admission of the definition a remote client sends.
  */
+@Tag("slice:S2")
 class DefinitionDigestParityTest {
 
     @Test

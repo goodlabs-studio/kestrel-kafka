@@ -1132,6 +1132,8 @@ val verifyDistribution by tasks.registering {
     description = "The dry run: publish to the local staging repository and verify everything."
     group = "verification"
     dependsOn(verifiedForPinning, verifyPinLegalMetadata, acceptPinnedConsumption, acceptPinnedHostLauncher, acceptPinnedRemote, acceptPinnedRemoteConsumer, acceptPinnedRemoteManaged)
+    // The final integration gate (S22): every slice of the consolidation plan has green executable evidence, or the distribution is not verified.
+    dependsOn(":kestrel-tests:simulator-conformance:verifySliceGate")
 }
 
 // ---- release inputs ------------------------------------------------------------------------------------

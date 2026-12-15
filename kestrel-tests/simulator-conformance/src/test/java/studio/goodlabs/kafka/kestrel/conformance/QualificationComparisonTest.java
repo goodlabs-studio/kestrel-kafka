@@ -15,13 +15,19 @@ import org.junit.jupiter.api.Test;
 import studio.goodlabs.kafka.kestrel.conformance.QualificationReport.Admission;
 import studio.goodlabs.kafka.kestrel.conformance.QualificationReport.Result;
 import studio.goodlabs.kafka.kestrel.conformance.QualificationReport.Row;
+import studio.goodlabs.kafka.kestrel.conformance.QualificationReport.SourceVerification;
+import org.junit.jupiter.api.Tag;
 
 /** The qualification gate over fixture reports: regression, justified regression, improvement, lane disagreement, and the report format. */
+@Tag("slice:S15")
 class QualificationComparisonTest {
-    private static Row passed(String id, String lane) { return new Row(id, "1", "provider@1", "kfake", Admission.ADMITTED, Result.PASSED, "", lane); }
+    /** The pinned lane sees only artifacts, so it assesses no source verification; the source lane has verified every revision here. */
+    private static SourceVerification assessed(String lane) { return lane.equals("pinned") ? SourceVerification.NOT_ASSESSED : SourceVerification.VERIFIED; }
+
+    private static Row passed(String id, String lane) { return new Row(id, "1", "provider@1", "kfake", Admission.ADMITTED, assessed(lane), Result.PASSED, "", lane); }
 
     private static Row refused(String id, String blocker, String lane) {
-        return new Row(id, "1", "provider@1", "kfake", Admission.REFUSED_AT_PREFLIGHT, Result.NOT_QUALIFIED, blocker, lane);
+        return new Row(id, "1", "provider@1", "kfake", Admission.REFUSED_AT_PREFLIGHT, assessed(lane), Result.NOT_QUALIFIED, blocker, lane);
     }
 
     @Test void aRevisionThatPassedAndIsNowRefusedIsARegression() {
@@ -102,8 +108,8 @@ class QualificationComparisonTest {
     @Test void aReportIsDeterministicAndKeepsABlockerVerbatim() {
         var odd = "[x] tab\there, new\nline, back\\slash\r";
         var rows = List.of(refused("z", odd, "source"), passed("a", "source"),
-                new Row("a", "10", "provider@1", "kfake", Admission.ADMITTED, Result.PASSED, "", "source"),
-                new Row("a", "2", "provider@1", "kfake", Admission.ADMITTED, Result.PASSED, "", "source"));
+                new Row("a", "10", "provider@1", "kfake", Admission.ADMITTED, SourceVerification.UNVERIFIED, Result.PASSED, "", "source"),
+                new Row("a", "2", "provider@1", "kfake", Admission.ADMITTED, SourceVerification.NOT_ASSESSED, Result.PASSED, "", "source"));
         var text = QualificationReport.render(rows);
         assertThat(QualificationReport.render(java.util.stream.Stream.concat(rows.subList(2, 4).stream(), rows.subList(0, 2).stream()).toList())).isEqualTo(text);
         assertThat(text.lines().skip(1).map(l -> l.split("\t")[0] + "@" + l.split("\t")[1]).toList()).containsExactly("a@1", "a@2", "a@10", "z@1");
@@ -112,9 +118,45 @@ class QualificationComparisonTest {
         assertThat(QualificationReport.parse(text).stream().filter(r -> r.id().equals("z")).findFirst().orElseThrow().blocker()).isEqualTo(odd);
     }
 
+    /** The three statuses of S15 are three columns: each row can hold any combination, and the report keeps them apart through a round trip. */
+    @Test void theThreeStatusesAreSeparateColumnsOfARowAndSurviveARoundTrip() {
+        var rows = List.of(
+                new Row("a", "1", "provider@1", "kfake", Admission.ADMITTED, SourceVerification.VERIFIED, Result.PASSED, "", "source"),
+                new Row("b", "1", "provider@1", "kfake", Admission.ADMITTED, SourceVerification.UNVERIFIED, Result.PASSED, "", "source"),
+                new Row("c", "1", "provider@1", "kfake", Admission.REFUSED_AT_PREFLIGHT, SourceVerification.VERIFIED, Result.NOT_QUALIFIED, "[x] blocked", "source"),
+                new Row("a", "1", "provider@1", "kfake", Admission.ADMITTED, SourceVerification.NOT_ASSESSED, Result.PASSED, "", "pinned"));
+        var text = QualificationReport.render(rows);
+        assertThat(text.lines().findFirst()).contains("id\trevision\tprovider\tbackend\tadmission\tsource\tresult\tblocker\tlane");
+        assertThat(QualificationReport.parse(text)).containsExactlyInAnyOrderElementsOf(rows);
+        assertThatThrownBy(() -> QualificationReport.parse(text.replace("\tverified\t", "\tproven\t"))).isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("source verification");
+    }
+
+    @Test void anAdmittedRevisionWithAnUnverifiedOperationKindFailsTheGateByName() {
+        var unverified = new Row("a", "1", "provider@1", "kfake", Admission.ADMITTED, SourceVerification.UNVERIFIED, Result.PASSED, "", "source");
+        var result = QualificationComparison.compare(List.of(unverified, passed("b", "source")), Optional.empty(), Optional.empty(), Map.of());
+        assertThat(result.passed()).isFalse();
+        assertThat(result.failures()).singleElement().asString().contains("a@1", "not source-verified");
+    }
+
+    @Test void aRefusedRevisionNeedsNoSourceVerificationButTheSourceLaneMustHaveAssessedIt() {
+        var refusedUnverified = new Row("r", "1", "provider@1", "kfake", Admission.REFUSED_AT_PREFLIGHT, SourceVerification.UNVERIFIED, Result.NOT_QUALIFIED, "[x] blocked", "source");
+        assertThat(QualificationComparison.compare(List.of(refusedUnverified), Optional.empty(), Optional.empty(), Map.of()).passed()).isTrue();
+        var unassessed = new Row("r", "1", "provider@1", "kfake", Admission.ADMITTED, SourceVerification.NOT_ASSESSED, Result.PASSED, "", "source");
+        assertThat(QualificationComparison.compare(List.of(unassessed), Optional.empty(), Optional.empty(), Map.of()).failures())
+                .singleElement().asString().contains("r@1", "did not assess");
+    }
+
+    @Test void thePinnedLaneCannotClaimASourceVerificationItCannotEstablish() {
+        var source = List.of(passed("a", "source"));
+        var claiming = List.of(new Row("a", "1", "provider@1", "kfake", Admission.ADMITTED, SourceVerification.VERIFIED, Result.PASSED, "", "pinned"));
+        var result = QualificationComparison.compare(source, Optional.of(claiming), Optional.empty(), Map.of());
+        assertThat(result.failures()).singleElement().asString().contains("a@1", "pinned lane", "only the source lane");
+    }
+
     @Test void aRowThatContradictsItselfIsRefused() {
-        assertThatThrownBy(() -> new Row("a", "1", "p@1", "kfake", Admission.ADMITTED, Result.NOT_QUALIFIED, "", "source")).isInstanceOf(IllegalArgumentException.class);
-        assertThatThrownBy(() -> new Row("a", "1", "p@1", "kfake", Admission.REFUSED_AT_PREFLIGHT, Result.NOT_QUALIFIED, " ", "source")).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new Row("a", "1", "p@1", "kfake", Admission.ADMITTED, SourceVerification.VERIFIED, Result.NOT_QUALIFIED, "", "source")).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new Row("a", "1", "p@1", "kfake", Admission.REFUSED_AT_PREFLIGHT, SourceVerification.VERIFIED, Result.NOT_QUALIFIED, " ", "source")).isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> QualificationReport.parse("nonsense\n")).isInstanceOf(IllegalArgumentException.class);
     }
 }

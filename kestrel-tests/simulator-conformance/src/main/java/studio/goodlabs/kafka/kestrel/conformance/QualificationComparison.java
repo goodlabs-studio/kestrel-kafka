@@ -18,9 +18,12 @@ import java.util.TreeMap;
 import java.util.TreeSet;
 
 /**
- * The gate over qualification reports (#344). Three rules, none of which lists a revision:
+ * The gate over qualification reports (#344). Four rules, none of which lists a revision:
  *
  * <ol>
+ *   <li>The three statuses stay separate (S15): the source lane must have assessed source verification for every revision, and an admitted
+ *       revision whose plan holds an operation kind that no passing contract test verifies fails by name; the pinned lane sees only the
+ *       artifacts and so must not claim a source verification it cannot establish. Neither is derived from admission or from a run.</li>
  *   <li>The source lane and the pinned lane must agree on every revision (admission, result, blocker, provider and backend): what the
  *       repository qualifies and what the distributed artifacts qualify are one statement.</li>
  *   <li>Against a baseline (the report of a previous build), a revision that passed there and is refused, not qualified or absent now is a
@@ -74,6 +77,18 @@ public final class QualificationComparison {
         var sourceByKey = byKey(source);
         var regressed = new TreeSet<String>();
 
+        for (var row : sourceByKey.values()) {
+            if (row.source() == QualificationReport.SourceVerification.NOT_ASSESSED)
+                failures.add(row.key() + ": the source lane did not assess source verification (no source-verification evidence was supplied to the inventory)");
+            else if (row.admission() == QualificationReport.Admission.ADMITTED && row.source() == QualificationReport.SourceVerification.UNVERIFIED)
+                failures.add(row.key() + ": admitted by the provider but not source-verified: an operation kind of its plan has no passing source-verification contract test");
+        }
+        pinned.ifPresent(rows -> {
+            for (var row : rows)
+                if (row.source() != QualificationReport.SourceVerification.NOT_ASSESSED)
+                    failures.add(row.key() + ": the pinned lane reports source verification '" + row.source().text() + "', which only the source lane can establish");
+        });
+
         if (pinned.isPresent()) {
             var pinnedByKey = byKey(pinned.get());
             var keys = new TreeSet<>(sourceByKey.keySet());
@@ -124,7 +139,7 @@ public final class QualificationComparison {
     }
 
     private static String describe(QualificationReport.Row r) {
-        return r.result().text() + " [" + r.admission().text() + "]" + (r.blocker().isEmpty() ? "" : " " + r.blocker());
+        return r.result().text() + " [" + r.admission().text() + ", source " + r.source().text() + "]" + (r.blocker().isEmpty() ? "" : " " + r.blocker());
     }
 
     private static Map<String, QualificationReport.Row> byKey(List<QualificationReport.Row> rows) {

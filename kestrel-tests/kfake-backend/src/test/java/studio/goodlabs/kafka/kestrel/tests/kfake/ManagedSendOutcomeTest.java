@@ -49,6 +49,7 @@ import studio.goodlabs.kafka.kestrel.domain.scenario.PlanBuilder;
 import studio.goodlabs.kafka.kestrel.domain.scenario.PortableScenario;
 import studio.goodlabs.kafka.kestrel.domain.scenario.Step;
 import studio.goodlabs.kafka.kestrel.domain.state.StateQuery;
+import org.junit.jupiter.api.Tag;
 
 /**
  * Managed and consumer-bound execution report a failed send the same way (#525, S13): as a receipt the definition then judges. The managed executor used to
@@ -57,6 +58,7 @@ import studio.goodlabs.kafka.kestrel.domain.state.StateQuery;
  * a definition that expects the first send to fail passes, one that requires it to be acknowledged fails on that obligation, and one that expects the second send
  * to fail, which was acknowledged, fails too. The independent log evidence is the same in all three and is judged beside the receipt, never instead of it.
  */
+@Tag("slice:S13")
 class ManagedSendOutcomeTest {
     private static final TopicPartition P = new TopicPartition("orders", 0);
     private static final RuleId REFUSE = new RuleId("refuse-first");

@@ -46,6 +46,7 @@ import studio.goodlabs.kafka.kestrel.domain.scenario.Expect;
 import studio.goodlabs.kafka.kestrel.domain.scenario.PlanBuilder;
 import studio.goodlabs.kafka.kestrel.domain.scenario.PortableScenario;
 import studio.goodlabs.kafka.kestrel.domain.scenario.Step;
+import org.junit.jupiter.api.Tag;
 
 /**
  * The managed executor reports the transaction transitions it really made (#525, S14), never ones constructed from the plan: it begins, commits and abandons a
@@ -54,6 +55,7 @@ import studio.goodlabs.kafka.kestrel.domain.scenario.Step;
  * failed transition the executor reports and the definition judges, in the three ways a definition can: it expected the refusal, it required the commit to
  * complete, and a refusal that never happened where one was expected.
  */
+@Tag("slice:S14")
 class ManagedTransactionReceiptTest {
     private static final RuleId REFUSE = new RuleId("refuse-end");
     private static SidecarProcess sidecar;

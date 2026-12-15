@@ -11,6 +11,7 @@ import java.lang.reflect.Modifier;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Tag;
 
 /**
  * The pinned acceptance suite names every consumer workflow of the programme (W1 to W12, the Java side of the plan's table 14.1) and
@@ -19,6 +20,7 @@ import org.junit.jupiter.api.Test;
  * and W11 (remote reconciliation) are remote workflows, run by {@code :kestrel-dist:acceptPinnedRemote} from the same pin; W13 is this
  * suite and that task together.
  */
+@Tag("slice:S11")
 class PinnedWorkflowSuiteTest {
     private static final Map<String, String> JAVA_WORKFLOWS = new LinkedHashMap<>();
     static {

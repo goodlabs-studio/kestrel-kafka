@@ -44,11 +44,13 @@ import studio.goodlabs.kafka.kestrel.domain.state.StateRequest;
 import studio.goodlabs.kafka.kestrel.host.HostLimits;
 import studio.goodlabs.kafka.kestrel.host.RunLimits;
 import studio.goodlabs.kafka.kestrel.host.wire.RemoteProto;
+import org.junit.jupiter.api.Tag;
 
 /**
  * Remote composition is a representation of the one shared transformation: same refusals, same output, no second semantics. A composed
  * definition has the same canonical definition and digest whether Java or the remote host composed it (#525 S6).
  */
+@Tag("slice:S6")
 class ComposeScenarioTest {
     private static final TopicPartition PARTITION = new TopicPartition("orders", 0);
     private static final Footprint READER = Footprint.requests(1, 2, 3).onTopics("orders").openingConnection();

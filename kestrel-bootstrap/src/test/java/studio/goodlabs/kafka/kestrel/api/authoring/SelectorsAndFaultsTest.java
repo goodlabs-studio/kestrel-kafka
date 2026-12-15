@@ -20,8 +20,10 @@ import studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch;
 import studio.goodlabs.kafka.kestrel.domain.fault.RuleAction;
 import studio.goodlabs.kafka.kestrel.domain.fault.RuleId;
 import studio.goodlabs.kafka.kestrel.domain.kafka.KnownKafkaIds;
+import org.junit.jupiter.api.Tag;
 
 /** The selector and fault factories build exactly the rules the raw constructors did, and name the phase in the method (#445.2). */
+@Tag("slice:S8")
 class SelectorsAndFaultsTest {
 
     private static final RuleId ID = new RuleId("r");

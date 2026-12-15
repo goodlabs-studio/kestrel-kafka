@@ -18,6 +18,7 @@ import org.junit.jupiter.api.Test;
 import studio.goodlabs.kafka.kestrel.definition.internal.DefinitionEncoder;
 import studio.goodlabs.kafka.kestrel.domain.scenario.Catalogue;
 import studio.goodlabs.kafka.kestrel.host.wire.RemoteProto;
+import org.junit.jupiter.api.Tag;
 
 /**
  * The fixed regression baseline of definition digests (consolidation design 5.4, constraint C4): the digest of the ENTIRE
@@ -31,6 +32,7 @@ import studio.goodlabs.kafka.kestrel.host.wire.RemoteProto;
  * affected lines, with a deterministic canonical encoding, the intended obligations preserved and the Java and remote forms verified to agree;
  * a new revision or fixture APPENDS the line this test prints. See docs/development/runbook.md, "Definition digest baseline".
  */
+@Tag("slice:S2")
 class DefinitionDigestGoldenTest {
 
     private static final String RESOURCE = "/golden/definition-digests.golden";

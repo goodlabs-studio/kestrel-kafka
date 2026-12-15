@@ -18,12 +18,14 @@ import studio.goodlabs.kafka.kestrel.domain.assertion.ClientOperationReport;
 import studio.goodlabs.kafka.kestrel.domain.assertion.ClientOperationReport.Ack;
 import studio.goodlabs.kafka.kestrel.domain.assertion.WorkloadObservations;
 import studio.goodlabs.kafka.kestrel.domain.identity.ActionId;
+import org.junit.jupiter.api.Tag;
 
 /**
  * Operation and evidence algebra F1, slice S13: {@code Produce} and {@code SeedRecord} are no longer ordinal-only. Each reports what the
  * client actually did (the record it sent and the offset it was acknowledged at, or the error it saw) and a plan whose operation has no
  * receipt is refused, so a skipped operation is invalid and not a pass. {@code Metadata} is audited and stays ordinal-only by design.
  */
+@Tag("slice:S13")
 class ClientOperationReceiptTest {
     private static final ActionId OPEN = ActionId.generated(1), PRODUCE = ActionId.generated(2), SEED = ActionId.generated(3), CLOSE = ActionId.generated(4);
     private static final List<String> ACTORS = List.of("w");

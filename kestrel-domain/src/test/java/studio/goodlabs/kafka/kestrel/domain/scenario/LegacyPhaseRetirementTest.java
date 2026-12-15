@@ -11,12 +11,14 @@ import java.util.List;
 import java.util.Map;
 import java.util.NoSuchElementException;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Tag;
 
 /**
  * S7c (#525): the recipes that were ordered lists of phases (run only through the Java-only PhaseExecutor bridge) are retired, and each has a typed actor-plan
  * successor. A retired revision is removed from the registration, not filtered: requesting it is an unknown revision, and nothing resolves it to the successor;
  * the caller that wants the successor names it.
  */
+@Tag("slice:S7c")
 class LegacyPhaseRetirementTest {
     private record Retirement(Catalogue.Reference retired, Catalogue.Reference successor) {}
 

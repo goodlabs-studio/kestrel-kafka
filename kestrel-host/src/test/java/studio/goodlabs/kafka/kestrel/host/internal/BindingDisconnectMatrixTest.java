@@ -20,6 +20,7 @@ import studio.goodlabs.kafka.kestrel.host.internal.BindingMachine.EndKind;
 import studio.goodlabs.kafka.kestrel.host.internal.BindingMachine.Host;
 import studio.goodlabs.kafka.kestrel.host.internal.BindingMachine.Phase;
 import studio.goodlabs.kafka.kestrel.host.internal.BindingMachine.Resolved;
+import org.junit.jupiter.api.Tag;
 
 /**
  * The disconnect matrix (consolidation design 8.8.1, "required, S7b"), generated from the state table: for every state of {@link Phase}, a drop before
@@ -28,6 +29,7 @@ import studio.goodlabs.kafka.kestrel.host.internal.BindingMachine.Resolved;
  * for the states that invoke, that the operation was performed at most once. A phase with no row fails the build, so a state added to the table is a
  * state the matrix has to answer for.
  */
+@Tag("slice:S7b")
 class BindingDisconnectMatrixTest {
 
     enum Drop { BEFORE_THE_HOSTS_LAST_MESSAGE, AFTER_THE_HOSTS_LAST_MESSAGE }

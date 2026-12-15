@@ -45,17 +45,20 @@ import studio.goodlabs.kafka.kestrel.domain.scenario.Catalogue;
  *
  * <p>When {@code kestrel.qualification.report} names a file, the inventory writes its report there, in the tab-separated format of
  * {@code QualificationReport} (kestrel-tests/simulator-conformance), which this project cannot depend on: it sees only the staged artifacts.
- * The format is: header {@code id revision provider backend admission result blocker lane}, one row per revision ordered by id then numeric
- * revision, the blocker verbatim with backslash, tab, line feed and carriage return escaped.
+ * The format is: header {@code id revision provider backend admission source result blocker lane}, one row per revision ordered by id then numeric
+ * revision, the blocker verbatim with backslash, tab, line feed and carriage return escaped. Here {@code result} is artifact qualification (the
+ * revision ran from the distributed artifacts), and {@code source} is always {@code not-assessed}: source verification is the repository's, and
+ * the report keeps the three statuses separate rather than deriving one from another.
  */
 @Tag("packaged-qualification")
 @Timeout(1800)
+@Tag("slice:S15")
 class PackagedManagedQualificationTest {
     private static final Duration RUN = Duration.ofMinutes(4);
 
     private record Established(Catalogue.Reference reference, Optional<String> blocker) {}
 
-    private static final String HEADER = "id\trevision\tprovider\tbackend\tadmission\tresult\tblocker\tlane";
+    private static final String HEADER = "id\trevision\tprovider\tbackend\tadmission\tsource\tresult\tblocker\tlane";
 
     private static String escape(String s) {
         return s.replace("\\", "\\\\").replace("\t", "\\t").replace("\n", "\\n").replace("\r", "\\r");
@@ -73,7 +76,9 @@ class PackagedManagedQualificationTest {
         established.stream()
                 .sorted(Comparator.comparing((Established e) -> e.reference().id()).thenComparing((a, b) -> compareRevisions(a.reference().revision(), b.reference().revision())))
                 .forEach(e -> out.append(String.join("\t", e.reference().id(), e.reference().revision(), provider, "kfake",
-                        e.blocker().isEmpty() ? "admitted" : "refused-at-preflight", e.blocker().isEmpty() ? "passed" : "not-qualified",
+                        e.blocker().isEmpty() ? "admitted" : "refused-at-preflight",
+                        // Source verification is established by the executor's contract tests in the repository, which a project that sees only the staged artifacts cannot consult.
+                        "not-assessed", e.blocker().isEmpty() ? "passed" : "not-qualified",
                         escape(e.blocker().orElse("")), "pinned")).append('\n'));
         Files.createDirectories(Path.of(target).toAbsolutePath().getParent());
         Files.writeString(Path.of(target), out.toString(), StandardCharsets.UTF_8);

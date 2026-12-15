@@ -53,13 +53,18 @@ wire exchanges or inventing receipts. The adapter declares no product interventi
 Three statements are kept apart, and none is listed in this documentation:
 
 - **Preflight-admitted:** `preflight` found no refusal for that exact catalogue revision. Admission is not a run.
-- **Source-verified:** the repository runs a generated inventory (`ManagedQualificationTest`) over every registered catalogue revision that declares an actor
-  plan. The inventory is derived from the catalogue and from the provider's own preflight, so a new revision is judged without editing a list. A
-  revision the provider admits is run end to end against the kfake sidecar through a `managed` request and must be `Passed` on judged evidence. A revision
-  it refuses must be refused at preflight as `Unsupported` with the blocker named; that is reported as not qualified and is never counted as a pass.
-  Any other result, including an admitted revision with a bad outcome, fails the inventory.
-- **Artifact-qualified:** the same inventory is run from the pinned consumer (`PackagedManagedQualificationTest` in `kestrel-consumer-acceptance`),
+- **Source-verified:** every operation kind the executor is handed has a contract test over a fake peer (`SourceVerificationTest` and the tests it
+  collects, in `kestrel-adapters/kafka-actors`) that passes: the real Kafka clients run against the peer, and the test asserts the effect that reached it and
+  the receipt the session reports. The kinds are derived (the sealed set of operations, restricted to those some registered, admitted plan contains), a kind
+  with no passing test fails the build by name, and a revision is source-verified when every kind of its own plan is. It is established by the tests alone:
+  never inferred from admission and never from a run.
+- **Artifact-qualified:** the generated inventory is run from the pinned consumer (`PackagedManagedQualificationTest` in `kestrel-consumer-acceptance`),
   which resolves only the staged artifacts, with the distributed provider and the packaged sidecar, as part of `:kestrel-dist:acceptPinnedConsumption`.
+  The inventory is derived from the catalogue and from the provider's own preflight, so a new revision is judged without editing a list. A revision the
+  provider admits is run end to end against the kfake sidecar through a `managed` request and must be `Passed` on judged evidence. A revision it refuses
+  must be refused at preflight as `Unsupported` with the blocker named; that is reported as not qualified and is never counted as a pass. Any other
+  result, including an admitted revision with a bad outcome, fails the inventory. The repository runs the same inventory against the source modules
+  (`ManagedQualificationTest`), and that run is the source lane of the report below, not artifact qualification.
 
 Every refusal names its blocker and its kind. A `[kfake qualification]` blocker, and any text that says its cause is not established, is a
 **temporary conservative admission blocker**: a plan declaring it did not pass in an observed run on that backend, and the executor does not admit
@@ -70,12 +75,16 @@ edit to a list. A `[client limit]` states what the Java client's API lacks, a `[
 #### The qualification report and the regression gate
 
 Each inventory run writes a machine-readable report, one tab-separated record per registered revision in a deterministic order: its id and
-revision, the provider reference, the backend, the admission status (`admitted` or `refused-at-preflight`), the qualification result (`passed` or
-`not-qualified`), the blocker text verbatim, and the lane (`source` or `pinned`). The reports are generated evidence: CI uploads them as the
+revision, the provider reference, the backend, the admission status (`admitted` or `refused-at-preflight`), the source-verification status (`verified`,
+`unverified`, or `not-assessed`), the qualification result of the run in that lane (`passed` or `not-qualified`; in the pinned lane that is artifact
+qualification), the blocker text verbatim, and the lane (`source` or `pinned`). The three statuses are three fields and none is derived from another. The source
+lane reads the source-verification status from the operation kinds whose contract tests passed in the same build; the pinned lane sees only the staged
+artifacts, cannot consult those tests, and reports `not-assessed`. The reports are generated evidence: CI uploads them as the
 artifacts `managed-qualification-source` and `managed-qualification-pinned`, and they are never committed or kept as a support matrix.
 
 A gate (`:kestrel-tests:simulator-conformance:compareQualification`, the `qualification-gate` job of CI) compares them. The source and pinned
-lanes must agree on every revision. Against the report of a previous build, a revision that passed there and is now refused, not qualified or absent
+lanes must agree on every revision's admission, result and blocker; an admitted revision that is not source-verified fails the gate by name, as does a
+source lane that assessed nothing or a pinned lane that claims a source verification it cannot establish. Against the report of a previous build, a revision that passed there and is now refused, not qualified or absent
 fails the gate unless a justification names that revision and says why, so reduced admission is always a stated decision; a revision that newly
 passes is reported as an improvement. How to run it, and how to supply a baseline and justifications, is in
 [pinned consumption](../../development/pinned-consumption.md#managed-qualification-report-and-regression-gate).
