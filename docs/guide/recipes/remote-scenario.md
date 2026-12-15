@@ -60,7 +60,7 @@ against them, signals the workload, and reads the terminal event that carries th
 ```
 
 The host lifecycle (start, credential, ready line, stop) is the first excerpt of the
-[quickstart](../getting-started/remote.md#run-the-complete-scenario), and the complete file is
+[quickstart](../getting-started/remote.md#advanced-run-a-scenario-with-an-external-workload), and the complete file is
 [`quickstart_test.go`](../../../kestrel-tests/remote-go/quickstart/quickstart_test.go). To run it:
 
 ```sh
