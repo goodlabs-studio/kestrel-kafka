@@ -974,7 +974,7 @@ val acceptPinnedRemoteManaged by tasks.registering(Exec::class) {
     val scratch = rootProject.layout.buildDirectory.dir("remote-pinned-managed")
     doFirst {
         pinnedHostEnvironment(scratch.get().asFile, withManagedExecutor = true)
-        commandLine("go", "test", "-count=1", "-timeout", "40m", "-tags", "managed", "-run", "TestManaged_", "-p", "1", "./conformance/")
+        commandLine("go", "test", "-count=1", "-timeout", "40m", "-tags", "managed", "-run", "TestManaged_|TestWorkflowManaged_", "-p", "1", "./conformance/", "./workflows/")
     }
     doLast { requireSidecarFromPin(scratch.get().asFile) }
 }

@@ -25,7 +25,7 @@ Take the first row that fits.
 
 | You want to... | Use | Start here |
 |---|---|---|
-| Run a standard experiment and read its verdict, with no client code of yours | **Managed catalogue execution**: `Catalogue`, then `Scenarios.PreflightRun` and `CreateManagedRun`, with the host's managed executor installed | [catalogue](../using/catalogue.md) and [managed actors](../using/managed-actors.md) |
+| Run a standard experiment and read its verdict, with no client code of yours | **Managed catalogue execution**: `Catalogue`, then `Scenarios.PreflightRun` and `CreateManagedRun`, with the host's managed executor installed | [Run a catalogue scenario](#run-a-catalogue-scenario-with-the-managed-executor), [catalogue](../using/catalogue.md) and [managed actors](../using/managed-actors.md) |
 | Test **your own** client or application against a standard experiment | **Bind your implementation** (feature `scenario.binding-session.v1`): register the operations you perform, `CreateBoundRun`, serve `OpenBindingSession`; the host sequences, injects and judges | [Bind your own implementation](#bind-your-own-implementation) below |
 | Own the sequence of a scenario yourself (advanced) | A **scenario run** with an *external workload*: `CreateRun`, drive your client, `SignalRun` | [the external workload quickstart](#advanced-run-a-scenario-with-an-external-workload) below |
 | Control a cluster step by step from your own harness | An **imperative session**: `Sessions`, `Faults`, `State`, `Events` | [external harness](../using/external-harness.md) |
@@ -157,6 +157,18 @@ studio.goodlabs.kafka.kestrel.adapters.kafkaactors.KafkaActorExecutorProvider` (
 [managed actors](../using/managed-actors.md#the-optional-kafka-java-client-adapter) and
 [the host launcher](../../development/pinned-consumption.md#the-host-distribution-and-its-launcher)). The calls and the discovery
 step are in [the catalogue guide](../using/catalogue.md).
+
+The whole workflow is one preflight, one creation and one wait on the run's events (`s.instantiate`, `s.features`, `s.scenarios`, `s.finish` and `target`
+are the test's own helpers over the RPCs of that name; the experiment is selected by id and revision and the consumer holds no knowledge of its steps):
+
+```go title="workflow_managed_test.go (excerpt)"
+--8<-- "kestrel-tests/remote-go/workflows/workflow_managed_test.go:managed-remote"
+```
+
+This is the first thing to run: it needs no client code of yours and shows the verdict, the evidence and the provenance of a real experiment.
+The same definition then runs against your own implementation by [binding it](#bind-your-own-implementation): only who performs the operations changes.
+The test is opt-in (it needs the executor on the host's classpath): `./gradlew :kestrel-tests:remote-go:goTestManaged`, and against the pin
+`:kestrel-dist:acceptPinnedRemoteManaged`.
 
 ## Bind your own implementation
 
@@ -306,9 +318,9 @@ three assertions the definition states, each once and each passed: a Produce was
 clean response after the fault, within 30 seconds. A pass with fewer, more or other assertions fails the test, because it
 would not be the evidence the scenario asked for.
 
-## What to assert
+## What to assert (external workload)
 
-Injecting a fault is not a test. A remote test checks the verdict the host recorded **and** the application's own result:
+Injecting a fault is not a test. A remote test of an external workload checks the verdict the host recorded **and** the application's own result:
 
 - The run's `outcome.kind` is `RUN_OUTCOME_KIND_PASSED`, `outcome.assertions` holds exactly the assertions your
   definition states, and every one has `passed` true. A pass with a missing, repeated or unexpected assertion is not
