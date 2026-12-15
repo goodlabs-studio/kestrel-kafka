@@ -42,7 +42,7 @@ distribution beside the other artifacts. It declares the Apache Kafka client and
 client; the exact-wire operations are qualified against the client version recorded in the qualification runs, so keep to it.
 Nothing discovers the executor: register `new KafkaActorExecutorProvider()` with `Kestrel.builder().actorExecutor(...)`. A remote
 host installs it by putting the artifact and the Kafka client with its dependencies on the host classpath and naming the provider,
-`studio.goodlabs.kafka.kestrel.adapters.kafkaactors.KafkaActorExecutorProvider`, with `--managed-executor`. The adapter is an `OperationBinding` like your own: the same contract, with KESTREL as the implementer.
+`studio.goodlabs.kafka.kestrel.adapters.kafkaactors.KafkaActorExecutorProvider`, with `--managed-executor`; a remote consumer puts the executor jar and the Kafka client on `KESTREL_HOST_CLASSPATH` of the pin's `bin/kestrel-host` launcher ([pinned consumption](../../development/pinned-consumption.md#the-host-distribution-and-its-launcher)). The adapter is an `OperationBinding` like your own: the same contract, with KESTREL as the implementer.
 
 The adapter supports a subset of native producer and direct-consumer operations. It refuses unsupported profiles,
 actions and target configurations, including unsupported security configurations, rather than approximating

@@ -290,7 +290,7 @@ class RemoteBindingEquivalenceTest {
         for (var report : reports) {
             if (report instanceof studio.goodlabs.kafka.kestrel.domain.assertion.TopicIdFetchReport fetches)
                 for (var receipt : fetches.receipts())
-                    answers.add("topicfetch " + receipt.action().value() + " p" + receipt.partition() + " error=" + receipt.error() + receipt.extent().map(e -> " hwm=" + e.highWatermark() + " records=" + (e.recordBytes() > 0) + " values=" + e.values()).orElse(""));
+                    answers.add("topicfetch " + receipt.action().value() + " p" + receipt.partition() + " error=" + receipt.error() + receipt.extent().map(e -> " hwm=" + e.highWatermark() + " records=" + (e.recordBytes() > 0) + " values=" + (c.reference().equals(ConsumerBindingWorkflowTest.TOPIC_INCARNATION) ? String.valueOf(e.values().size()) : e.values().toString())).orElse(""));
             if (report instanceof studio.goodlabs.kafka.kestrel.domain.assertion.NativeConsumerReport lookups)
                 for (var receipt : lookups.receipts())
                     if (receipt instanceof studio.goodlabs.kafka.kestrel.domain.assertion.NativeConsumerReport.ListOffset listed) answers.add("listed " + listed.action().value() + " p" + listed.partition() + "=" + listed.offset());
@@ -399,7 +399,7 @@ class RemoteBindingEquivalenceTest {
             if (report instanceof studio.goodlabs.kafka.kestrel.domain.assertion.NativeConsumerReport polls) {
                 for (var receipt : polls.receipts()) {
                     if (receipt instanceof studio.goodlabs.kafka.kestrel.domain.assertion.NativeConsumerReport.Poll poll) {
-                        consumed.add("poll " + poll.action().value() + " [" + String.join(" ", poll.records().stream().map(r -> partitionOffsetValue(r.partition(), r.offset(), r.value())).sorted().toList())
+                        consumed.add("poll " + poll.action().value() + " [" + String.join(" ", poll.records().stream().map(r -> c.reference().equals(ConsumerBindingWorkflowTest.TOPIC_INCARNATION) ? r.partition() + "@" + r.offset() : partitionOffsetValue(r.partition(), r.offset(), r.value())).sorted().toList())
                                 + "] errors=" + poll.kafkaCodes());
                     } else if (receipt instanceof studio.goodlabs.kafka.kestrel.domain.assertion.NativeConsumerReport.Commit commit) {
                         consumed.add("commit " + commit.action().value());

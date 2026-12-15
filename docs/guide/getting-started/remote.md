@@ -69,7 +69,7 @@ Follow [Install KESTREL](install.md) to pin and verify a distribution. Match thi
 
 The host is a child process with a small, fixed protocol. The test owns it:
 
-1. **Start**: `java -cp <host jar and its modules> studio.goodlabs.kafka.kestrel.host.HostMain`. From a pin the classpath
+1. **Start**: `bin/kestrel-host` from the `kestrel-host-<v>.zip` of your pin (see [the host distribution](../../development/pinned-consumption.md#the-host-distribution-and-its-launcher); set `KESTREL_JAVA`), or `java -cp <host jar and its modules> studio.goodlabs.kafka.kestrel.host.HostMain`. From a pin the classpath
    is the self-contained `kestrel-host-<v>-all.jar` plus the core, the kfake backend and the sidecar jar of your
    platform (the exact command is in [pinned consumption](../../development/pinned-consumption.md#starting-the-remote-host)). On Windows, `java` is a native program: give it Windows-form paths (`D:/...`, or `cygpath -m` from Git Bash) separated by `;`. Git Bash paths such as `/d/...` fail with `Could not find or load main class`.
 2. **Credential**: write one line, `sha-256:<hex of sha-256 of a secret you generate>`, to the host's standard input.
