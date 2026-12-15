@@ -2,9 +2,9 @@
 
 **Status:** Ready for owner review. Stopped without merge to `main`, tag or publish.
 
-**Product S22 tip (pinned + qualification evidence):** `4d64f3453f40521cc7f5586484f21b290baf6e9f`.
+**Product S22 tip (pinned + qualification evidence):** `4d64f3453f40521cc7f5586484f21b290baf6e9f` on `feature/consumer-api-consolidation`.
 
-**Report tip (this document):** `f2d790cc813ef98f8a5085bded7c99ac5ca8e528` on `feature/consumer-api-consolidation` — documentation-only delta after the product tip; covered by a fresh `./gradlew docs` on this commit (see below).
+**This report** is documentation-only on top of that tip (commits that touch only this file and related issue comments). Re-run `./gradlew docs` on the branch tip that contains this document so the report commit is covered by docs evidence; do not treat an earlier S22 product run as covering untested later product changes.
 
 ## Integrated tip
 
@@ -13,7 +13,7 @@
 | Integration base | `88edd33f` — merge of PR #617 (Topic-ID Fetch v16) into the feature branch; CI run [49611215126](https://github.com/goodlabs-studio/kestrel-kafka/actions/runs/49611215126) succeeded (`jvm`, `dist`, `go`, `qualification-gate`, `docs`) |
 | Residual Gate 3 commit | `53c01bf2` — historical qualification baseline conversion; ProduceAttempt / CommitAttempt / AbandonTransaction Java+Go authored experiments; ObserveProducerIdentity refused on consumer apps |
 | Slice-gate hygiene + ergonomics | `4d64f345` — exclude nested `.claude`/`.cursor` worktree results from `SliceGate`; remasured consumer-workflow ergonomics |
-| Gate 3 report | `f2d790cc` — this file; docs re-verified on the report tip |
+| Gate 3 report | this file (documentation-only commits after `4d64f345`) |
 
 S1–S21 and S23/S24a–g were already on `88edd33f`. No stacked PR merges remained.
 
@@ -50,9 +50,9 @@ S1–S21 and S23/S24a–g were already on `88edd33f`. No stacked PR merges remai
 → qualification gate: passed
 → 174 source rows + 174 pinned rows vs converted historical baseline + justifications
 
-# Report tip f2d790cc (documentation-only)
+# Documentation-only report commits after 4d64f345
 ./gradlew docs
-→ BUILD SUCCESSFUL (covers this report commit)
+→ BUILD SUCCESSFUL (covers the tip that contains this report)
 ```
 
 Local note: the first `verifyDistribution` attempt failed only because `SliceGate.results` merged stale nested-worktree JUnit XMLs under `.claude/worktrees` (480 aggregated tests / 16 skips for `PinnedConsumptionTest`). That is not a product failure of the tip; the prune in `4d64f345` makes the gate read this checkout only. CI on `88edd33f` never saw that pollution.
@@ -81,4 +81,4 @@ Getting-started guides ([java](../guide/getting-started/java.md), [remote](../gu
 
 ## Recommendation
 
-Accept product tip `4d64f345` (with this report on `f2d790cc`) as Gate 3 complete for the consumer API consolidation programme on the feature branch. Owner may merge the feature branch to the default branch when ready; this report does not authorize that merge.
+Accept product tip `4d64f345` (with this report on the documentation tip that follows it) as Gate 3 complete for the consumer API consolidation programme on the feature branch. Owner may merge the feature branch to the default branch when ready; this report does not authorize that merge.
