@@ -205,6 +205,17 @@ func shapeOf(experiment reference, run *remotev1.Run, events []*remotev1.RunEven
 			}
 			answers = append(answers, fmt.Sprintf("superseded %s %s codes=[%s]", refText(receipt.GetAction()), actor.GetActor(), strings.Join(codes, ", ")))
 		}
+		// the staged transactional offset and the stable offset fetches (S24c): the producer identity is the cluster's, the answers are the experiment's
+		for _, receipt := range actor.GetStagedOffsets() {
+			answers = append(answers, fmt.Sprintf("staged %s %s group=%s add=%d commit=%d", refText(receipt.GetAction()), actor.GetActor(), receipt.GetGroupActor(), receipt.GetAddOffsetsError(), receipt.GetTxnOffsetCommitError()))
+		}
+		for _, receipt := range actor.GetStableOffsets() {
+			offset := "none"
+			if receipt.Offset != nil {
+				offset = fmt.Sprintf("%d", receipt.GetOffset())
+			}
+			answers = append(answers, fmt.Sprintf("stable %s top=%d partition=%d offset=%s", refText(receipt.GetAction()), receipt.GetTopError(), receipt.GetPartitionError(), offset))
+		}
 		for _, receipt := range actor.GetTopicAdminObservations() {
 			var verdicts []string
 			for _, v := range receipt.GetVerdicts() {
@@ -597,6 +608,13 @@ func TestEquivalence_TheGoRemoteBindingIsJudgedLikeTheJavaLocalBinding(t *testin
 		}
 		cases = append(cases, bound{experiment.file, experiment.ref, binding, "consumer-client", "", 0, false, false})
 	}
+	for _, experiment := range transactionalOffsetEquivalents {
+		binding := rb.NewConsumerClient(experiment.defect).Binding()
+		if experiment.unreported {
+			binding = rb.Unreported(binding)
+		}
+		cases = append(cases, bound{experiment.file, experiment.ref, binding, "consumer-client", "", 0, false, false})
+	}
 	for _, experiment := range producedAtEquivalents {
 		binding := rb.NewConsumerClient(experiment.defect).Binding()
 		if experiment.unreported {
@@ -719,4 +737,13 @@ var overlappingInitEquivalents = []consumerEquivalent{
 	{"overlapping-init", overlappingInit, rb.ConsumerHonest, false},
 	{"overlapping-init-unreported", overlappingInit, rb.ConsumerHonest, true},
 	{"overlapping-init-transaction-sends-nothing", overlappingInit, rb.SkipsTheTransactionRequest, false},
+}
+
+// transactionalOffsetEquivalents is the transactional offset client (S24c): the honest application passes, and the ones that report nothing, report a pending offset as stable or never
+// stage the offset do not.
+var transactionalOffsetEquivalents = []consumerEquivalent{
+	{"transactional-offset", transactionalOffset, rb.ConsumerHonest, false},
+	{"transactional-offset-unreported", transactionalOffset, rb.ConsumerHonest, true},
+	{"transactional-offset-reports-a-pending-offset-as-stable", transactionalOffset, rb.ReportsAPendingOffsetAsStable, false},
+	{"transactional-offset-stages-nothing", transactionalOffset, rb.StagesNothing, false},
 }

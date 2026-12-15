@@ -194,6 +194,11 @@ class RemoteBindingEquivalenceTest {
             new Case("overlapping-init", ConsumerBindingWorkflowTest.OVERLAPPING_INIT, consumer(ConsumerClientBinding.Defect.NONE)),
             new Case("overlapping-init-unreported", ConsumerBindingWorkflowTest.OVERLAPPING_INIT, () -> new UnreportingBinding(new ConsumerClientBinding(ConsumerClientBinding.Defect.NONE))),
             new Case("overlapping-init-transaction-sends-nothing", ConsumerBindingWorkflowTest.OVERLAPPING_INIT, consumer(ConsumerClientBinding.Defect.SKIPS_THE_TRANSACTION_REQUEST)),
+            // The transactional offset client (S24c): a group member that joins and syncs, a transaction that stages an offset for the group, the stable fetch that waits it out.
+            new Case("transactional-offset", ConsumerBindingWorkflowTest.TRANSACTIONAL_OFFSET, consumer(ConsumerClientBinding.Defect.NONE)),
+            new Case("transactional-offset-unreported", ConsumerBindingWorkflowTest.TRANSACTIONAL_OFFSET, () -> new UnreportingBinding(new ConsumerClientBinding(ConsumerClientBinding.Defect.NONE))),
+            new Case("transactional-offset-reports-a-pending-offset-as-stable", ConsumerBindingWorkflowTest.TRANSACTIONAL_OFFSET, consumer(ConsumerClientBinding.Defect.REPORTS_A_PENDING_OFFSET_AS_STABLE)),
+            new Case("transactional-offset-stages-nothing", ConsumerBindingWorkflowTest.TRANSACTIONAL_OFFSET, consumer(ConsumerClientBinding.Defect.STAGES_NOTHING)),
             // An observed-only statement still requires every receipt (owner review): the honest application passes, the one that removed its receipts is INVALID, on both surfaces.
             Case.observedOnly("group-member-lifecycle-observed-only", ConsumerBindingWorkflowTest.LIFECYCLE, consumer(ConsumerClientBinding.Defect.NONE)),
             Case.observedOnly("group-member-lifecycle-observed-only-unreported", ConsumerBindingWorkflowTest.LIFECYCLE, () -> new UnreportingBinding(new ConsumerClientBinding(ConsumerClientBinding.Defect.NONE))),
@@ -284,6 +289,16 @@ class RemoteBindingEquivalenceTest {
                 for (var init : overlapping.inits()) answers.add("init " + init.action().value() + " " + init.actor() + " start=" + init.start().value() + " error=" + init.error() + " issued=" + init.producerId().isPresent());
                 for (var probe : overlapping.probes()) answers.add("superseded " + probe.action().value() + " " + probe.actor() + " codes=" + probe.codes());
             }
+        }
+        // The staged transactional offset and the stable offset fetches (S24c): the producer identity is the cluster's, the answers are the experiment's.
+        for (var report : reports) {
+            if (report instanceof studio.goodlabs.kafka.kestrel.domain.assertion.ProducerOutcomeReport outcomes)
+                for (var receipt : outcomes.receipts()) {
+                    if (receipt instanceof studio.goodlabs.kafka.kestrel.domain.assertion.ProducerOutcomeReport.StagedOffset staged)
+                        answers.add("staged " + staged.action().value() + " " + staged.actor() + " group=" + staged.groupActor() + " add=" + staged.addOffsetsError() + " commit=" + staged.txnOffsetCommitError());
+                    if (receipt instanceof studio.goodlabs.kafka.kestrel.domain.assertion.ProducerOutcomeReport.StableOffset stable)
+                        answers.add("stable " + stable.action().value() + " top=" + stable.topError() + " partition=" + stable.partitionError() + " offset=" + (stable.offset().isPresent() ? stable.offset().getAsLong() : "none"));
+                }
         }
         // The legs of a paired protocol probe, by the fields that are the same on every run (a producer id, a digest, a topic id and an endpoint are the cluster's, not the experiment's).
         for (var report : reports) {

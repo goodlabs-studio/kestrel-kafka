@@ -81,6 +81,11 @@ class ConsumerBindingWorkflowTest {
      * {@link OverlappingInitClientTest} and the equivalence fixtures; the managed executor is not asked to agree (the recipe holds a response of the broker).
      */
     static final Catalogue.Reference OVERLAPPING_INIT = new Catalogue.Reference("transaction.overlapping-init-fencing", "6");
+    /**
+     * A transactional offset that stays pending: a classic group member joins and syncs, a transaction stages an offset for the group, the stable offset fetch is answered
+     * UNSTABLE_OFFSET_COMMIT until the transaction ends and answers the committed offset after (S24c). Qualified by {@link TransactionalOffsetClientTest} and the equivalence fixtures.
+     */
+    static final Catalogue.Reference TRANSACTIONAL_OFFSET = new Catalogue.Reference("consumer.transactional-offset-stability", "4");
     /** Exactly the recipes the Java consumer application performs in this suite, and so the ones whose qualification {@link SuccessorQualificationTest} holds to recorded runs. */
     static final List<Catalogue.Reference> RECIPES = java.util.stream.Stream.concat(
             List.of(RETENTION, LIFECYCLE, SHORTFALL, DUPLICATE, FENCED_EPOCH, FUTURE_EPOCH, DELETE_TOPICS, EXPAND_TOPIC, COOPERATIVE_CHURN, MEMBER_LEAVE, GROUP_TRANSACTION).stream(), TRANSACTION_RECIPES.stream()).toList();
@@ -265,8 +270,7 @@ class ConsumerBindingWorkflowTest {
             Map.entry("transaction.leader-crash-atomicity", "performs no SettleTransaction"),
             Map.entry("transaction.coordinator-restart-atomicity", "performs no SettleTransaction"),
             Map.entry("transaction.coordinator-restart-abort", "transactional group client only"),
-            Map.entry("transaction.unknown-producer-recovery", "performs no SettleTransaction"),
-            Map.entry("consumer.transactional-offset-stability", "StageTransactionalOffset"));
+            Map.entry("transaction.unknown-producer-recovery", "performs no SettleTransaction"));
 
     @Test void aRecipeThatTheJavaClientCannotPerformFaithfullyIsRefusedAtPreflightWithTheBlockerNamed() throws Exception {
         try (var sidecar = new SidecarProcess(0);

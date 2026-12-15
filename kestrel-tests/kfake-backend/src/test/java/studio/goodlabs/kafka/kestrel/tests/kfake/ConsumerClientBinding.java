@@ -89,7 +89,11 @@ final class ConsumerClientBinding implements OperationBinding {
         /** The Fetch addressed by topic id reports the identity of the newest incarnation it learned of, not the one it addressed. */
         REPORTS_THE_CURRENT_TOPIC_ID,
         /** The Fetch addressed by topic id is never sent: it reports an answer that looks plausible (no error, nothing read). */
-        FETCHES_NOTHING }
+        FETCHES_NOTHING,
+        /** The stable offset fetch reports the offset the transaction will commit as stable, whatever the coordinator answered while it was still pending. */
+        REPORTS_A_PENDING_OFFSET_AS_STABLE,
+        /** The transactional offset is never sent: the staging reports the two answers a successful one would have had. */
+        STAGES_NOTHING }
 
     private final Defect defect;
 
@@ -120,7 +124,10 @@ final class ConsumerClientBinding implements OperationBinding {
                 ActorWorkload.WireMetadata.class, ActorWorkload.NativeListOffset.class,
                 // the overlapping initialization client (S24c): an InitProducerId that stays outstanding while another connection takes the transactional id over, its join, and the probe of the
                 // identity the older one was issued
-                ActorWorkload.StartTransactionInit.class, ActorWorkload.AwaitTransactionInit.class, ActorWorkload.ProbeSupersededTransaction.class).intervening(PERSIST_TOPIC_IDENTITY);
+                ActorWorkload.StartTransactionInit.class, ActorWorkload.AwaitTransactionInit.class, ActorWorkload.ProbeSupersededTransaction.class,
+                // the transactional offset client (S24c): a classic group member that finds its coordinator, joins and syncs over its own connection, a transaction that stages an offset for the
+                // group, and the stable offset fetch that waits out a pending one
+                ActorWorkload.GroupExchange.class, ActorWorkload.StageTransactionalOffset.class, ActorWorkload.StableOffsetFetch.class).intervening(PERSIST_TOPIC_IDENTITY);
     }
 
     /**
@@ -184,6 +191,10 @@ final class ConsumerClientBinding implements OperationBinding {
             // the Fetch addressed by the identity an exact Metadata reported (v13) is performed; the one that leaves the application to find the identity itself (v16) is not an operation of it
             if (operation instanceof ActorWorkload.WirePartitionRead read && read.version() == 16)
                 return java.util.Optional.of("the consumer client performs the Fetch addressed by the topic id of an exact Metadata (v13) and no other addressing by topic id: the Fetch v16, where the application finds the identity itself, is not performed by this application");
+            // the group member performs the exchanges that discover, join and sync; the others (commit, fetch, heartbeat, leave and the bounded recoveries) are not operations of it
+            if (operation instanceof ActorWorkload.GroupExchange exchange && !java.util.Set.of(ActorWorkload.GroupOperation.DISCOVER, ActorWorkload.GroupOperation.JOIN_PHASE_ONE,
+                    ActorWorkload.GroupOperation.JOIN, ActorWorkload.GroupOperation.SYNC).contains(exchange.operation()))
+                return java.util.Optional.of("the consumer client's group member discovers its coordinator, joins and syncs over its own connection: the group exchange " + exchange.operation() + " is not performed by this application");
             if (operation instanceof ActorWorkload.WireMetadata metadata && (metadata.allowAutoCreation() || metadata.retryFreshTransport()))
                 return java.util.Optional.of("the consumer client asks the exact Metadata of an existing topic: a request that creates the topic or retries it on a fresh transport is not performed by this application");
         }
@@ -241,6 +252,7 @@ final class ConsumerClientBinding implements OperationBinding {
         private final List<ActorReadReport.Read> reads = new ArrayList<>();
         private final Map<String, Admin> admins = new HashMap<>();
         private final Map<String, TransactionWireClient> transactions = new HashMap<>();
+        private final Map<String, ClassicGroupWire> groupWires = new HashMap<>();
         private final List<ProtocolExchangeReport.Receipt> exchanges = new ArrayList<>();
         private final List<ApiVersionReport.Probe> versions = new ArrayList<>();
         private final List<ProtocolProbeReport.Receipt> probePairs = new ArrayList<>();
@@ -282,6 +294,9 @@ final class ConsumerClientBinding implements OperationBinding {
             else if (inputs instanceof ActorWorkload.ProtocolProbePair pair) protocolProbe(id, pair);
             else if (inputs instanceof ActorWorkload.WireMetadata ask) wireMetadata(id, ask);
             else if (inputs instanceof ActorWorkload.NativeListOffset ask) nativeListOffset(id, ask);
+            else if (inputs instanceof ActorWorkload.GroupExchange exchange) groupExchange(id, exchange);
+            else if (inputs instanceof ActorWorkload.StageTransactionalOffset stage) stageTransactionalOffset(id, stage);
+            else if (inputs instanceof ActorWorkload.StableOffsetFetch fetch) stableOffsetFetch(id, fetch);
             else if (inputs instanceof ActorWorkload.StartTransactionInit start) startTransactionInit(id, start);
             else if (inputs instanceof ActorWorkload.AwaitTransactionInit await) awaitTransactionInit(id, await);
             else if (inputs instanceof ActorWorkload.ProbeSupersededTransaction probe) probeSuperseded(id, probe);
@@ -318,6 +333,7 @@ final class ConsumerClientBinding implements OperationBinding {
                     producers.put(actor, new KafkaProducer<>(config, new ByteArraySerializer(), new ByteArraySerializer()));
                 }
                 case WIRE -> wires.put(actor, ProtocolWire.open(bootstrap, 20_000));
+                case CLASSIC_GROUP_WIRE -> groupWires.put(actor, new ClassicGroupWire(declared.group(), plan.topic(), ProtocolWire.open(bootstrap, 20_000)));
                 case CLASSIC_TRANSACTION_WIRE -> transactions.put(actor, new TransactionWireClient(declared.transactionalId(), plan.topic(), ProtocolWire.open(bootstrap, 20_000)));
                 case GROUP_TRANSACTION -> groupTransactions.put(actor, groupTransaction(declared));
                 case CONSUMER -> {
@@ -364,6 +380,8 @@ final class ConsumerClientBinding implements OperationBinding {
             if (wire != null) wire.close();
             var transaction = transactions.remove(actor);
             if (transaction != null) transaction.close();
+            var groupWire = groupWires.remove(actor);
+            if (groupWire != null) groupWire.close();
             var groupTransaction = groupTransactions.remove(actor);
             if (groupTransaction != null) groupTransaction.close();
         }
@@ -737,6 +755,58 @@ final class ConsumerClientBinding implements OperationBinding {
             topicIdFetches.add(new TopicIdFetchReport.Receipt(request.actor(), id, request.partition(), hex(reported), error, partition.highWatermark(), bytes, values));
         }
 
+        /** One exact group exchange on the member's own connection: the error the coordinator answered, exactly as received. */
+        private void groupExchange(ActionId id, ActorWorkload.GroupExchange request) throws IOException {
+            var member = groupWires.get(request.actor());
+            int t = request.timeoutMillis();
+            int error = switch (request.operation()) {
+                case DISCOVER -> member.discover(t);
+                case JOIN_PHASE_ONE -> member.join(true, t);
+                case JOIN -> member.join(false, t);
+                case SYNC -> member.sync(t);
+                default -> throw new UnsupportedOperationException("the group exchange " + request.operation() + " is not performed");
+            };
+            responses.add(new ActorWireReport.Response(id, ActorWireReport.Kind.GROUP, List.of(error), OptionalLong.empty()));
+        }
+
+        /**
+         * A pending transactional offset: the transaction actor ties the group to its transaction (AddOffsetsToTxn at its own coordinator) and commits the offset (TxnOffsetCommit over the
+         * group member's connection to its coordinator), both with the identity it was issued. It reports the two answers.
+         */
+        private void stageTransactionalOffset(ActionId id, ActorWorkload.StageTransactionalOffset request) throws IOException {
+            var writer = transactions.get(request.transactionActor());
+            var member = groupWires.get(request.groupActor());
+            var group = plan.actors().stream().filter(a -> a.id().equals(request.groupActor())).findFirst().orElseThrow().group();
+            int add;
+            int commit;
+            if (defect == Defect.STAGES_NOTHING) {
+                add = 0;
+                commit = 0;
+            } else {
+                add = writer.addOffsets(group, request.timeoutMillis());
+                commit = add == 0 ? writer.commitOffset(member.connection(), group, request.offset(), request.timeoutMillis()) : -1;
+            }
+            outcomes.add(new ProducerOutcomeReport.StagedOffset(request.transactionActor(), id, request.groupActor(), writer.producerId(), writer.epoch(), add, Math.max(commit, 0)));
+        }
+
+        /** An OffsetFetch with the stable requirement on the member's coordinator connection; an unstable answer is asked again, within the budget, only when the request says so. */
+        private void stableOffsetFetch(ActionId id, ActorWorkload.StableOffsetFetch request) throws Exception {
+            var member = groupWires.get(request.actor());
+            long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(request.timeoutMillis());
+            int attempts = 0;
+            while (true) {
+                attempts++;
+                var read = member.fetchStable((int) Math.max(1, TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime())));
+                if (request.retryUnstable() && read[1] == 88 && System.nanoTime() < deadline) {
+                    Thread.sleep(100);
+                    continue;
+                }
+                if (defect == Defect.REPORTS_A_PENDING_OFFSET_AS_STABLE && read[1] == 88) read = new long[] {0, 0, 6};
+                outcomes.add(new ProducerOutcomeReport.StableOffset(request.actor(), id, (int) read[0], (int) read[1], read[1] == 0 && read[0] == 0 ? OptionalLong.of(read[2]) : OptionalLong.empty(), attempts));
+                return;
+            }
+        }
+
         /** Starts an InitProducerId on the actor's own connection and returns at once: the answer is joined by the action that names this one, and may arrive long after other connections have acted. */
         private void startTransactionInit(ActionId id, ActorWorkload.StartTransactionInit request) {
             var writer = transactions.get(request.actor());
@@ -1074,6 +1144,8 @@ final class ConsumerClientBinding implements OperationBinding {
             admins.values().forEach(a -> a.close(Duration.ofSeconds(5)));
             admins.clear();
             initWorkers.shutdownNow();
+            groupWires.values().forEach(ClassicGroupWire::close);
+            groupWires.clear();
             transactions.values().forEach(TransactionWireClient::close);
             transactions.clear();
             groupTransactions.values().forEach(GroupTransactionClient::close);

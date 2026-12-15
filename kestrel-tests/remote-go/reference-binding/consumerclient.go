@@ -64,6 +64,10 @@ const (
 	OmitsTheConsumedValue
 	// ReportsTheCurrentTopicID makes the Fetch addressed by topic id report the identity of the newest incarnation it learned of, not the one it addressed.
 	ReportsTheCurrentTopicID
+	// ReportsAPendingOffsetAsStable makes the stable offset fetch report the offset the transaction will commit as stable, whatever the coordinator answered while it was pending.
+	ReportsAPendingOffsetAsStable
+	// StagesNothing never sends the transactional offset and reports the two answers a successful staging would have had.
+	StagesNothing
 	// FetchesNothing never sends the Fetch addressed by topic id and reports an answer that looks plausible (no error, nothing read).
 	FetchesNothing
 )
@@ -95,11 +99,13 @@ type ConsumerClient struct {
 	// inits are the initializations that were started and not yet joined, by the action that started them, and lastInit what the last one joined for each actor answered.
 	inits    map[string]*pendingInit
 	lastInit map[string]initOutcome
+	// memberships is the identity each classic group member of the application holds after it joined.
+	memberships map[string]groupMembership
 }
 
 // NewConsumerClient is the application; the defect is its negative control.
 func NewConsumerClient(defect ConsumerDefect) *ConsumerClient {
-	return &ConsumerClient{publisher: NewOrderPublisher(true), defect: defect, consumers: map[string]*kgo.Client{}, received: map[string][]string{}, wires: map[string]*groupWire{}, admins: map[string]*kgo.Client{}, txns: map[string]*txnWriter{}, members: map[string]*groupMember{}, groupTxns: map[string]*groupTxn{}, resolved: map[string]bool{}, topicIDs: map[string][16]byte{}, inits: map[string]*pendingInit{}, lastInit: map[string]initOutcome{}}
+	return &ConsumerClient{publisher: NewOrderPublisher(true), defect: defect, consumers: map[string]*kgo.Client{}, received: map[string][]string{}, wires: map[string]*groupWire{}, admins: map[string]*kgo.Client{}, txns: map[string]*txnWriter{}, members: map[string]*groupMember{}, groupTxns: map[string]*groupTxn{}, resolved: map[string]bool{}, topicIDs: map[string][16]byte{}, inits: map[string]*pendingInit{}, lastInit: map[string]initOutcome{}, memberships: map[string]groupMembership{}}
 }
 
 // Binding registers the publisher's operations and the consumer's.
@@ -139,6 +145,10 @@ func (c *ConsumerClient) Binding() *bs.Binding {
 	binding.Operations["start_transaction_init"] = c.startTransactionInit
 	binding.Operations["await_transaction_init"] = c.awaitTransactionInit
 	binding.Operations["probe_superseded_transaction"] = c.probeSupersededTransaction
+	// the transactional offset client (S24c)
+	binding.Operations["group_exchange"] = c.groupExchange
+	binding.Operations["stage_transactional_offset"] = c.stageTransactionalOffset
+	binding.Operations["stable_offset_fetch"] = c.stableOffsetFetch
 	return binding
 }
 
@@ -221,7 +231,7 @@ func (c *ConsumerClient) open(ctx context.Context, call *bs.Call) (*remotev1.Act
 		c.groupTxns[actor] = g
 		c.mu.Unlock()
 		return nil, nil
-	case remotev1.WorkloadActorRole_WORKLOAD_ACTOR_ROLE_WIRE:
+	case remotev1.WorkloadActorRole_WORKLOAD_ACTOR_ROLE_WIRE, remotev1.WorkloadActorRole_WORKLOAD_ACTOR_ROLE_CLASSIC_GROUP_WIRE:
 		w, err := dialWire(call.Opened.BootstrapServers[0], 20*time.Second)
 		if err != nil {
 			return nil, err

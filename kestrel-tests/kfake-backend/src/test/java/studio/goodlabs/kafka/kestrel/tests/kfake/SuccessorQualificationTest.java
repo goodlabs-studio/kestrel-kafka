@@ -89,7 +89,7 @@ class SuccessorQualificationTest {
      * The catalogue recipes whose read, poll, commit or exact-wire operations a real consumer application has performed (#525, S21). Listing one here is a claim that is
      * held to the same standard as a successor: a recorded run that passed and a recorded run that did not, each produced by the Java binding and the Go binding.
      */
-    private static final List<Catalogue.Reference> CONSUMER_BOUND = java.util.stream.Stream.concat(ConsumerBindingWorkflowTest.RECIPES.stream(), java.util.stream.Stream.of(ConsumerBindingWorkflowTest.TOPIC_INCARNATION, ConsumerBindingWorkflowTest.OVERLAPPING_INIT)).toList();
+    private static final List<Catalogue.Reference> CONSUMER_BOUND = java.util.stream.Stream.concat(ConsumerBindingWorkflowTest.RECIPES.stream(), java.util.stream.Stream.of(ConsumerBindingWorkflowTest.TOPIC_INCARNATION, ConsumerBindingWorkflowTest.OVERLAPPING_INIT, ConsumerBindingWorkflowTest.TRANSACTIONAL_OFFSET)).toList();
 
     /**
      * The experiments a consumer derived from a catalogue revision by changing one stated input, and the derivation each is qualified for. They are not catalogue revisions and
@@ -161,7 +161,7 @@ class SuccessorQualificationTest {
                 var outcome = Files.readAllLines(fixture).stream().filter(l -> l.startsWith("outcome ")).findFirst().orElseThrow();
                 if (name.contains("defective") || name.contains("unreported") || name.contains("another-offset") || name.contains("wrong-coordinator") || name.contains("accepts-every")
                         || name.contains("begins-lazily") || name.contains("impatient") || name.contains("skips-the-poll") || name.contains("shifted-offsets") || name.contains("sends-nothing") || name.contains("wrong-range") || name.contains("wrong-throttle") || name.contains("wrong-outcome")
-                        || name.contains("transaction-sends-nothing") || name.contains("fetches-nothing") || name.contains("reports-the-current-topic-id") || name.contains("resolves-nothing") || name.contains("wrong-consumed") || name.contains("empty-consumed") || name.contains("omits-consumed"))
+                        || name.contains("reports-a-pending-offset-as-stable") || name.contains("stages-nothing") || name.contains("transaction-sends-nothing") || name.contains("fetches-nothing") || name.contains("reports-the-current-topic-id") || name.contains("resolves-nothing") || name.contains("wrong-consumed") || name.contains("empty-consumed") || name.contains("omits-consumed"))
                     assertThat(outcome).as("the run of a defective consumer, %s, is never a pass", name).isNotEqualTo("outcome PASSED");
             }
         }

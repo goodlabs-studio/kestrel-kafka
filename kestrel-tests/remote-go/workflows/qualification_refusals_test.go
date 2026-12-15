@@ -36,7 +36,6 @@ var unperformable = []struct {
 	{reference{"authorization.scoped-topic-batch", "1"}, "intervention checkpoints"},
 	// the recipes whose operations the application does not perform at all, refused with the operation it lacks (the exact reason is the operation's)
 	{reference{"fetch.triggered-leader-move", "4"}, "PollNative"},
-	{reference{"consumer.transactional-offset-stability", "4"}, "StageTransactionalOffset"},
 }
 
 // The transactional operations a transactional group client performs are begin, consume-and-produce, resolve and recover (S24b); it performs no settlement (the abort that
