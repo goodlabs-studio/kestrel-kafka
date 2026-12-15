@@ -276,3 +276,70 @@ func TestC306_theResolutionOfATransactionalProducerIsReportedByItsSettlementAndA
 	hasOutcome(t, run("c306-skipped-after-abort", report{abortAttempted: true, skipped: true}), invalid)
 	hasOutcome(t, run("c306-consumed-a-value", report{abortAttempted: true, consumed: true}), invalid)
 }
+
+// S24e: a multi-partition offset commit and fetch may name a topic of the cluster (ActorPartitionedOffsetCommit.topic and ActorPartitionedOffsetFetch.topic, feature
+// scenario.topic-addressing.v1; empty is the primary topic), the binding is handed it in the request, and its receipt names the topic it asked (ActorPartitionedOffsetObservation.topic).
+// A receipt that names another topic than the request addressed, the primary topic's answer for a request that named the second, and a receipt that names none are INVALID, never a pass.
+func TestC307_aPartitionedOffsetRequestThatNamesATopicIsHandedItAndItsReceiptMustNameThatTopicOrTheRunIsInvalid(t *testing.T) {
+	f := newFixture(t)
+	d := scenarioDefinition("c307")
+	d.Cluster.Topics = append(d.Cluster.Topics, &remotev1.TopicSpec{Name: "audit", Partitions: 1})
+	d.Workload = actorPlan(&remotev1.ActorWorkload{Topic: "t",
+		Actors: []*remotev1.WorkloadActor{{Id: "committer", Role: remotev1.WorkloadActorRole_WORKLOAD_ACTOR_ROLE_CLASSIC_GROUP_WIRE, Group: "g"}},
+		Actions: []*remotev1.ActorAction{
+			{Kind: &remotev1.ActorAction_Open{Open: &remotev1.ActorRef{Actor: "committer"}}},
+			{Kind: &remotev1.ActorAction_Checkpoint{Checkpoint: &remotev1.AwaitWorkloadCheckpointStep{Name: "ready"}}},
+			{Kind: &remotev1.ActorAction_GroupExchange{GroupExchange: &remotev1.ActorGroupExchange{Actor: "committer", Operation: remotev1.ClassicGroupOperation_CLASSIC_GROUP_OPERATION_DISCOVER,
+				TimeoutMillis: 30000, CoordinatorWitness: "coordinator-start"}}},
+			{Kind: &remotev1.ActorAction_PartitionedOffsetCommit{PartitionedOffsetCommit: &remotev1.ActorPartitionedOffsetCommit{Actor: "committer", TimeoutMillis: 30000, Topic: "audit",
+				Offsets: []*remotev1.ActorCommitOffset{{Partition: 0, Offset: 5}}}}},
+			{Kind: &remotev1.ActorAction_PartitionedOffsetFetch{PartitionedOffsetFetch: &remotev1.ActorPartitionedOffsetFetch{Actor: "committer", TimeoutMillis: 30000, Partitions: []uint32{0}}}},
+			{Kind: &remotev1.ActorAction_Close{Close: &remotev1.ActorRef{Actor: "committer"}}},
+		}})
+	five := int64(5)
+	// the checkpoint is reached while the workload runs: its steps sit between the start and the end of the workload
+	last := len(d.Steps) - 1
+	d.Steps = append(append(append([]*remotev1.ScenarioStep{}, d.Steps[:last]...), checkpointStep("ready"),
+		witnessWhenReached("coordinator-start", topologyQ(nil, []string{"g"}), remotev1.StateGuarantee_STATE_GUARANTEE_AT_LEAST_FRONTIER), resumeStep("ready")), d.Steps[last:]...)
+	d.Assertions = []*remotev1.ScenarioAssertion{
+		{Kind: &remotev1.ScenarioAssertion_ActorWire{ActorWire: &remotev1.ActorWireAssertion{Responses: []*remotev1.ActorWireExpectation{
+			{Action: ord(3), Kind: remotev1.ActorWireKind_ACTOR_WIRE_KIND_GROUP, Match: remotev1.ActorWireMatch_ACTOR_WIRE_MATCH_EXACT, ErrorCodes: []int32{0}}}}}},
+		{Kind: &remotev1.ScenarioAssertion_PartitionedOffset{PartitionedOffset: &remotev1.PartitionedOffsetAssertion{Actor: "committer", Action: ord(4), Expected: []*remotev1.ActorPartitionOffset{{Partition: 0, Offset: &five}}}}},
+		{Kind: &remotev1.ScenarioAssertion_PartitionedOffset{PartitionedOffset: &remotev1.PartitionedOffsetAssertion{Actor: "committer", Action: ord(5), Expected: []*remotev1.ActorPartitionOffset{{Partition: 0, Absent: true}}}}}}
+	declaration := &remotev1.BindingDeclaration{Operations: []string{"open", "group_exchange", "partitioned_offset_commit", "partitioned_offset_fetch", "close"}, ImplementationName: "group-tool", ImplementationVersion: "1.0.0"}
+	// what the tool reports as the topic of each receipt: for the commit (which addressed audit) and for the fetch (which addressed the primary topic)
+	run := func(key, commitTopic, fetchTopic string) *remotev1.Run {
+		id := f.createBound(t, key, d, declaration)
+		consumer := f.attachBound(t, id, 1, "process-1")
+		consumer.openAndServe(t, true)
+		consumer.serve(t, map[string]int{}, func(i *remotev1.BindingInvoke) *remotev1.ActorCompletionReport {
+			if i.GetRequest().GetGroupExchange() != nil {
+				return &remotev1.ActorCompletionReport{WireResponses: []*remotev1.ActorWireObservation{{Action: i.GetAction(), Kind: remotev1.ActorWireKind_ACTOR_WIRE_KIND_GROUP, ErrorCodes: []int32{0}}}}
+			}
+			if c := i.GetRequest().GetPartitionedOffsetCommit(); c != nil {
+				if c.GetTopic() != "audit" {
+					t.Errorf("the commit is handed the topic it addresses, got %q", c.GetTopic())
+				}
+				return &remotev1.ActorCompletionReport{Actors: []*remotev1.ActorObservation{{Actor: "committer", PartitionedOffsets: []*remotev1.ActorPartitionedOffsetObservation{{
+					Action: i.GetAction(), Topic: commitTopic, Results: []*remotev1.ActorPartitionOffset{{Partition: 0, Offset: &five}}}}}}}
+			}
+			if fetch := i.GetRequest().GetPartitionedOffsetFetch(); fetch != nil {
+				if fetch.GetTopic() != "" {
+					t.Errorf("a fetch that names no topic addresses the primary topic, got %q", fetch.GetTopic())
+				}
+				return &remotev1.ActorCompletionReport{Actors: []*remotev1.ActorObservation{{Actor: "committer", PartitionedOffsets: []*remotev1.ActorPartitionedOffsetObservation{{
+					Action: i.GetAction(), Topic: fetchTopic, Results: []*remotev1.ActorPartitionOffset{{Partition: 0, Absent: true}}}}}}}
+			}
+			return nil
+		})
+		return f.awaitTerminal(t, id)
+	}
+	if passed := run("c307-named", "audit", "t"); !isRunPass(passed) {
+		t.Fatalf("receipts that name the topic each request addressed pass: %v", passed.GetOutcome())
+	}
+	invalid := remotev1.RunOutcomeKind_RUN_OUTCOME_KIND_INVALID
+	hasOutcome(t, run("c307-primary-for-named", "t", "t"), invalid)
+	hasOutcome(t, run("c307-other-topic", "other", "t"), invalid)
+	hasOutcome(t, run("c307-no-topic", "", "t"), invalid)
+	hasOutcome(t, run("c307-named-for-primary", "audit", "audit"), invalid)
+}

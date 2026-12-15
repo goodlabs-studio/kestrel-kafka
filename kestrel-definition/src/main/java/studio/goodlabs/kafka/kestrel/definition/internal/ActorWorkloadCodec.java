@@ -86,8 +86,8 @@ public final class ActorWorkloadCodec {
                 var c=RemoteProto.ActorCreateTopics.newBuilder().setActor(a.actor()).setValidateOnly(a.validateOnly()).setTimeoutMillis(a.timeoutMillis());
                 a.topics().forEach(t->c.addTopics(RemoteProto.ActorTopicCreation.newBuilder().setTopic(t.topic()).setPartitions(t.partitions()))); w.setCreateTopics(c);
             } else if(action instanceof WireInitProducerId a) w.setWireInitProducerId(RemoteProto.ActorWireInitProducerId.newBuilder().setActor(a.actor()).setVersion(a.version()).setTimeoutMillis(a.timeoutMillis()));
-            else if(action instanceof PartitionedOffsetCommit a) w.setPartitionedOffsetCommit(RemoteProto.ActorPartitionedOffsetCommit.newBuilder().setActor(a.actor()).setTimeoutMillis(a.timeoutMillis()).addAllOffsets(a.offsets().stream().map(o->RemoteProto.ActorCommitOffset.newBuilder().setPartition(o.partition()).setOffset(o.offset()).build()).toList()));
-            else if(action instanceof PartitionedOffsetFetch a) w.setPartitionedOffsetFetch(RemoteProto.ActorPartitionedOffsetFetch.newBuilder().setActor(a.actor()).setTimeoutMillis(a.timeoutMillis()).addAllPartitions(a.partitions()));
+            else if(action instanceof PartitionedOffsetCommit a) w.setPartitionedOffsetCommit(RemoteProto.ActorPartitionedOffsetCommit.newBuilder().setActor(a.actor()).setTimeoutMillis(a.timeoutMillis()).setTopic(a.topic().wire()).addAllOffsets(a.offsets().stream().map(o->RemoteProto.ActorCommitOffset.newBuilder().setPartition(o.partition()).setOffset(o.offset()).build()).toList()));
+            else if(action instanceof PartitionedOffsetFetch a) w.setPartitionedOffsetFetch(RemoteProto.ActorPartitionedOffsetFetch.newBuilder().setActor(a.actor()).setTimeoutMillis(a.timeoutMillis()).setTopic(a.topic().wire()).addAllPartitions(a.partitions()));
             else if(action instanceof BatchOffsetFetch a) w.setBatchOffsetFetch(RemoteProto.ActorBatchOffsetFetch.newBuilder().setActor(a.actor()).setPartition(a.partition()).setTimeoutMillis(a.timeoutMillis()).addAllGroupNames(a.groups()));
             else if(action instanceof BindGroupCoordinator a) w.setBindGroupCoordinator(RemoteProto.ActorBindGroupCoordinator.newBuilder().setActor(a.actor()).setLookupActor(a.lookupActor()).setLookup(ActionRefs.encode(a.lookup())).setTimeoutMillis(a.timeoutMillis()));
             else if(action instanceof LookupCoordinator a) {
@@ -257,8 +257,8 @@ public final class ActorWorkloadCodec {
                 var a=w.getWireInitProducerId(); if(!a.hasVersion()) throw new IllegalArgumentException("InitProducerId version missing");
                 yield new WireInitProducerId(a.getActor(),a.getVersion(),a.getTimeoutMillis());
             }
-            case PARTITIONED_OFFSET_COMMIT -> {var a=w.getPartitionedOffsetCommit();yield new PartitionedOffsetCommit(a.getActor(),a.getOffsetsList().stream().map(o->new CommitOffset(o.getPartition(),o.getOffset())).toList(),a.getTimeoutMillis());}
-            case PARTITIONED_OFFSET_FETCH -> {var a=w.getPartitionedOffsetFetch();yield new PartitionedOffsetFetch(a.getActor(),a.getPartitionsList(),a.getTimeoutMillis());}
+            case PARTITIONED_OFFSET_COMMIT -> {var a=w.getPartitionedOffsetCommit();yield new PartitionedOffsetCommit(a.getActor(),a.getOffsetsList().stream().map(o->new CommitOffset(o.getPartition(),o.getOffset())).toList(),a.getTimeoutMillis(),TopicRef.fromWire(a.getTopic()));}
+            case PARTITIONED_OFFSET_FETCH -> {var a=w.getPartitionedOffsetFetch();yield new PartitionedOffsetFetch(a.getActor(),a.getPartitionsList(),a.getTimeoutMillis(),TopicRef.fromWire(a.getTopic()));}
             case BATCH_OFFSET_FETCH -> {var a=w.getBatchOffsetFetch();yield new BatchOffsetFetch(a.getActor(),a.getPartition(),a.getGroupNamesList(),a.getTimeoutMillis());}
             case BIND_GROUP_COORDINATOR -> {var a=w.getBindGroupCoordinator();yield new BindGroupCoordinator(a.getActor(),a.getLookupActor(),ActionRefs.decode(a.getLookup()),a.getTimeoutMillis());}
             case LOOKUP_COORDINATOR -> {var a=w.getLookupCoordinator();yield new LookupCoordinator(a.getActor(),coordinatorKind(a.getKind()),a.getVersion(),a.getKeyNamesList(),a.getRetryRetriable(),a.getTimeoutMillis());}

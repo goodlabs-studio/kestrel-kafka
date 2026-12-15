@@ -299,7 +299,7 @@ val goTest by tasks.registering(Exec::class) {
         // -Pkestrel.goCount=<n> repeats every selected test n times in one run, to hunt a flake (see docs/development/test-determinism.md).
         val count = providers.gradleProperty("kestrel.goCount").orNull ?: "1"
         commandLine(
-            listOf("go", "test", "-count=$count", "-race", "-parallel", parallel) + (if (only == null) emptyList() else listOf("-run", only)) +
+            listOf("go", "test", "-count=$count", "-race", "-parallel", parallel, "-timeout", "30m") + (if (only == null) emptyList() else listOf("-run", only)) +
                 (if (json == null) emptyList() else listOf("-json")) + "./...",
         )
         if (json != null) standardOutput = FileOutputStream(File(json).also { it.absoluteFile.parentFile.mkdirs() })

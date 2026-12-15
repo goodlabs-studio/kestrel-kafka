@@ -111,7 +111,7 @@ public final class ActorReportContract {
         ProtocolExchangeAdmission.validate(actions,first(reports,ProtocolExchangeReport.class),complete);
         NativeConsumerAdmission.validate(actions,first(reports,NativeConsumerReport.class),complete);
         ActorReceiptFamilies.batchOffsets(actions,values(reports,BatchOffsetFetchReport.class,BatchOffsetFetchReport::receipts));
-        ActorReceiptFamilies.partitionedOffsets(actions,values(reports,PartitionedOffsetReport.class,PartitionedOffsetReport::receipts));
+        ActorReceiptFamilies.partitionedOffsets(plan.topic(),actions,values(reports,PartitionedOffsetReport.class,PartitionedOffsetReport::receipts));
         ActorReceiptFamilies.offsetDeparture(actions,values(reports,OffsetDepartureReport.class,OffsetDepartureReport::receipts));
         ActorReceiptFamilies.overlappingInit(actions,values(reports,OverlappingInitReport.class,OverlappingInitReport::inits),values(reports,OverlappingInitReport.class,OverlappingInitReport::probes));
         ActorReceiptFamilies.keyed(actions,values(reports,KeyedBatchReport.class,KeyedBatchReport::receipts));

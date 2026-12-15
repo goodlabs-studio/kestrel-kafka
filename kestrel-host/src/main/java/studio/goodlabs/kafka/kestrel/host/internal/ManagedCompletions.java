@@ -209,7 +209,7 @@ final class ManagedCompletions {
                 }
             } else if (claim instanceof studio.goodlabs.kafka.kestrel.domain.assertion.PartitionedOffsetReport partitioned) {
                 for (var receipt : partitioned.receipts()) {
-                    var wire = ActorPartitionedOffsetObservation.newBuilder().setAction(ActionRefs.encode(receipt.action()));
+                    var wire = ActorPartitionedOffsetObservation.newBuilder().setAction(ActionRefs.encode(receipt.action())).setTopic(receipt.topic());
                     for (var r : receipt.results()) wire.addResults(studio.goodlabs.kafka.kestrel.definition.internal.ActorWorkloadCodec.partitionOffset(r));
                     actor(actors, receipt.actor()).addPartitionedOffsets(wire);
                 }

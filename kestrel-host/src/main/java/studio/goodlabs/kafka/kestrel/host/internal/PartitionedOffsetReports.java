@@ -17,10 +17,10 @@ import studio.goodlabs.kafka.kestrel.host.wire.RemoteProto;
 final class PartitionedOffsetReports {
     private PartitionedOffsetReports(){}
     private static PartitionedOffsetReport.Receipt receipt(String actor,RemoteProto.ActorPartitionedOffsetObservation r) {
-        return new PartitionedOffsetReport.Receipt(actor,ActionRefs.idOf(r.getAction()),r.getResultsList().stream().map(ActorWorkloadCodec::partitionOffset).toList());
+        return new PartitionedOffsetReport.Receipt(actor,ActionRefs.idOf(r.getAction()),r.getTopic(),r.getResultsList().stream().map(ActorWorkloadCodec::partitionOffset).toList());
     }
     static void validate(RemoteProto.ActorWorkload workload,RemoteProto.ActorObservation actor){
-        ReportActions.admit(()->ActorReceiptFamilies.partitionedOffsets(ReportActions.select(workload,a->(a.hasPartitionedOffsetCommit() && a.getPartitionedOffsetCommit().getActor().equals(actor.getActor()))
+        ReportActions.admit(()->ActorReceiptFamilies.partitionedOffsets(workload.getTopic(),ReportActions.select(workload,a->(a.hasPartitionedOffsetCommit() && a.getPartitionedOffsetCommit().getActor().equals(actor.getActor()))
                 || (a.hasPartitionedOffsetFetch() && a.getPartitionedOffsetFetch().getActor().equals(actor.getActor()))),actor.getPartitionedOffsetsList().stream().map(r->receipt(actor.getActor(),r)).toList()));
     }
     static Optional<PartitionedOffsetReport> domain(RemoteProto.ActorCompletionReport report){

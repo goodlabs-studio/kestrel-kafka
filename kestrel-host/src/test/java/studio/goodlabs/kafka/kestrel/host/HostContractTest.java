@@ -12011,6 +12011,68 @@ class HostContractTest {
     }
 
     @Test
+    void c307_aPartitionedOffsetRequestThatNamesATopicIsHandedItAndItsReceiptMustNameThatTopicOrTheRunIsInvalid() {
+        backend.statesAdvertised = true;
+        backend.stateScript = request -> snapshot(request.query(), new StateValue.TopologyValue(List.of(0), List.of(), List.of(new StateValue.GroupCoordinator("g", 0)), List.of()),
+                OptionalLong.of(1), ConsistencyGuarantee.AT_LEAST_FRONTIER);
+        var declaration = RemoteProto.BindingDeclaration.newBuilder().addOperations("open").addOperations("group_exchange").addOperations("partitioned_offset_commit").addOperations("partitioned_offset_fetch").addOperations("close")
+                .setImplementationName("group-tool").setImplementationVersion("1.0.0");
+        var plan = RemoteProto.ActorWorkload.newBuilder().setTopic("t")
+                .addActors(RemoteProto.WorkloadActor.newBuilder().setId("committer").setRole(RemoteProto.WorkloadActorRole.WORKLOAD_ACTOR_ROLE_CLASSIC_GROUP_WIRE).setGroup("g"))
+                .addActions(RemoteProto.ActorAction.newBuilder().setId("#1").setOpen(RemoteProto.ActorRef.newBuilder().setActor("committer")))
+                .addActions(RemoteProto.ActorAction.newBuilder().setId("#2").setCheckpoint(RemoteProto.AwaitWorkloadCheckpointStep.newBuilder().setName("ready")))
+                .addActions(RemoteProto.ActorAction.newBuilder().setId("#3").setGroupExchange(RemoteProto.ActorGroupExchange.newBuilder().setActor("committer")
+                        .setOperation(RemoteProto.ClassicGroupOperation.CLASSIC_GROUP_OPERATION_DISCOVER).setTimeoutMillis(30000).setCoordinatorWitness("coordinator-start")))
+                .addActions(RemoteProto.ActorAction.newBuilder().setId("#4").setPartitionedOffsetCommit(RemoteProto.ActorPartitionedOffsetCommit.newBuilder().setActor("committer").setTimeoutMillis(30000).setTopic("audit")
+                        .addOffsets(RemoteProto.ActorCommitOffset.newBuilder().setPartition(0).setOffset(5))))
+                .addActions(RemoteProto.ActorAction.newBuilder().setId("#5").setPartitionedOffsetFetch(RemoteProto.ActorPartitionedOffsetFetch.newBuilder().setActor("committer").setTimeoutMillis(30000).addPartitions(0)))
+                .addActions(RemoteProto.ActorAction.newBuilder().setId("#6").setClose(RemoteProto.ActorRef.newBuilder().setActor("committer")));
+        var built = definition("c307");
+        built.getClusterBuilder().addTopics(RemoteProto.TopicSpec.newBuilder().setName("audit").setPartitions(1));
+        var definition = built.addSteps(startWorkloadStep()).addSteps(checkpointStep("ready"))
+                .addSteps(RemoteProto.ScenarioStep.newBuilder().setWitness(RemoteProto.WitnessStep.newBuilder().setName("coordinator-start").setTiming(RemoteProto.WitnessTiming.WITNESS_TIMING_WHEN_REACHED)
+                        .setMinimum(RemoteProto.StateGuarantee.STATE_GUARANTEE_AT_LEAST_FRONTIER)
+                        .setQuery(RemoteProto.StateQuery.newBuilder().setTopology(RemoteProto.TopologyQuery.newBuilder().addGroups("g")))))
+                .addSteps(resumeStep("ready")).addSteps(awaitWorkloadStep()).setWorkload(RemoteProto.WorkloadContract.newBuilder().setActorPlan(plan))
+                .addAssertions(RemoteProto.ScenarioAssertion.newBuilder().setActorWire(RemoteProto.ActorWireAssertion.newBuilder().addResponses(RemoteProto.ActorWireExpectation.newBuilder().setAction(ordinalRef(3))
+                        .setKind(RemoteProto.ActorWireKind.ACTOR_WIRE_KIND_GROUP).setMatch(RemoteProto.ActorWireMatch.ACTOR_WIRE_MATCH_EXACT).addErrorCodes(0))))
+                .addAssertions(RemoteProto.ScenarioAssertion.newBuilder().setPartitionedOffset(RemoteProto.PartitionedOffsetAssertion.newBuilder().setActor("committer").setAction(ordinalRef(4))
+                        .addExpected(RemoteProto.ActorPartitionOffset.newBuilder().setPartition(0).setOffset(5))))
+                .addAssertions(RemoteProto.ScenarioAssertion.newBuilder().setPartitionedOffset(RemoteProto.PartitionedOffsetAssertion.newBuilder().setActor("committer").setAction(ordinalRef(5))
+                        .addExpected(RemoteProto.ActorPartitionOffset.newBuilder().setPartition(0).setAbsent(true)))).build();
+        // what the tool reports as the topic of each receipt: for the commit (which addressed audit) and for the fetch (which addressed the primary topic)
+        java.util.function.BiFunction<String, String, RemoteProto.Run> run = (commitTopic, fetchTopic) -> {
+            String id = createBound("group-tool-" + java.util.UUID.randomUUID(), definition, declaration);
+            serve(attach(id, 1, "process-1"), new java.util.HashMap<>(), invoke -> {
+                if (invoke.getRequest().hasGroupExchange())
+                    return RemoteProto.ActorCompletionReport.newBuilder().addWireResponses(RemoteProto.ActorWireObservation.newBuilder().setAction(invoke.getAction())
+                            .setKind(RemoteProto.ActorWireKind.ACTOR_WIRE_KIND_GROUP).addErrorCodes(0)).build();
+                if (invoke.getRequest().hasPartitionedOffsetCommit()) {
+                    assertThat(invoke.getRequest().getPartitionedOffsetCommit().getTopic()).as("the commit is handed the topic it addresses").isEqualTo("audit");
+                    return RemoteProto.ActorCompletionReport.newBuilder().addActors(RemoteProto.ActorObservation.newBuilder().setActor("committer").addPartitionedOffsets(
+                            RemoteProto.ActorPartitionedOffsetObservation.newBuilder().setAction(invoke.getAction()).setTopic(commitTopic)
+                                    .addResults(RemoteProto.ActorPartitionOffset.newBuilder().setPartition(0).setOffset(5)))).build();
+                }
+                if (invoke.getRequest().hasPartitionedOffsetFetch()) {
+                    assertThat(invoke.getRequest().getPartitionedOffsetFetch().getTopic()).as("a fetch that names no topic addresses the primary topic").isEmpty();
+                    return RemoteProto.ActorCompletionReport.newBuilder().addActors(RemoteProto.ActorObservation.newBuilder().setActor("committer").addPartitionedOffsets(
+                            RemoteProto.ActorPartitionedOffsetObservation.newBuilder().setAction(invoke.getAction()).setTopic(fetchTopic)
+                                    .addResults(RemoteProto.ActorPartitionOffset.newBuilder().setPartition(0).setAbsent(true)))).build();
+                }
+                return null;
+            });
+            return awaitTerminal(id);
+        };
+        var honest = run.apply("audit", "t");
+        assertThat(RUNS.isRunPass(honest)).as("receipts that name the topic each request addressed pass: %s", honest.getOutcome()).isTrue();
+        var invalid = RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_INVALID;
+        assertThat(run.apply("t", "t").getOutcome().getKind()).as("the primary topic's answer for a request that named the second").isEqualTo(invalid);
+        assertThat(run.apply("other", "t").getOutcome().getKind()).as("an unrelated topic").isEqualTo(invalid);
+        assertThat(run.apply("", "t").getOutcome().getKind()).as("no topic").isEqualTo(invalid);
+        assertThat(run.apply("audit", "audit").getOutcome().getKind()).as("the second topic's answer for a request that named none").isEqualTo(invalid);
+    }
+
+    @Test
     void c262_aRemoteBindingIsHandedTheTopicEachSendAddressesAndAReceiptForAnotherTopicOrNoReceiptOfItsOwnIsInvalidNeverAPass() {
         var declaration = RemoteProto.BindingDeclaration.newBuilder().addOperations("open").addOperations("produce").addOperations("close")
                 .setImplementationName("order-publisher").setImplementationVersion("1.0.0");

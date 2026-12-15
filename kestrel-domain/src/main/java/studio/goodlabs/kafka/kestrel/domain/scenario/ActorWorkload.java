@@ -174,14 +174,16 @@ public record ActorWorkload(String topic, List<Actor> actors, List<PlannedAction
     public record CommitOffset(int partition,long offset) {
         public CommitOffset { if(partition<0 || offset<0) throw new IllegalArgumentException("invalid commit offset"); }
     }
-    /** One memberless OffsetCommit naming several partitions of the plan topic, on an already-bound classic group connection; each partition's answer is its own. */
-    public record PartitionedOffsetCommit(String actor,List<CommitOffset> offsets,int timeoutMillis) implements Action {
-        public PartitionedOffsetCommit { name(actor); timeout(timeoutMillis); offsets=List.copyOf(offsets); distinctPartitions(offsets.stream().map(CommitOffset::partition).toList()); }
+    /** One memberless OffsetCommit naming several partitions of the topic it addresses (the plan topic unless it names another), on an already-bound classic group connection; each partition's answer is its own. */
+    public record PartitionedOffsetCommit(String actor,List<CommitOffset> offsets,int timeoutMillis,TopicRef topic) implements Action {
+        public PartitionedOffsetCommit { name(actor); timeout(timeoutMillis); Objects.requireNonNull(topic); offsets=List.copyOf(offsets); distinctPartitions(offsets.stream().map(CommitOffset::partition).toList()); }
+        public PartitionedOffsetCommit(String actor,List<CommitOffset> offsets,int timeoutMillis) { this(actor,offsets,timeoutMillis,TopicRef.primary()); }
         public List<Integer> partitions() { return offsets.stream().map(CommitOffset::partition).toList(); }
     }
-    /** One OffsetFetch naming several partitions of the plan topic, on an already-bound classic group connection; a partition with no commit answers absent. */
-    public record PartitionedOffsetFetch(String actor,List<Integer> partitions,int timeoutMillis) implements Action {
-        public PartitionedOffsetFetch { name(actor); timeout(timeoutMillis); partitions=List.copyOf(partitions); distinctPartitions(partitions); }
+    /** One OffsetFetch naming several partitions of the topic it addresses (the plan topic unless it names another), on an already-bound classic group connection; a partition with no commit answers absent. */
+    public record PartitionedOffsetFetch(String actor,List<Integer> partitions,int timeoutMillis,TopicRef topic) implements Action {
+        public PartitionedOffsetFetch { name(actor); timeout(timeoutMillis); Objects.requireNonNull(topic); partitions=List.copyOf(partitions); distinctPartitions(partitions); }
+        public PartitionedOffsetFetch(String actor,List<Integer> partitions,int timeoutMillis) { this(actor,partitions,timeoutMillis,TopicRef.primary()); }
     }
     /** Bind a classic group actor to a prior successful lookup for its own group. */
     /** Ordered result of an OffsetFetch v8 group; a successful group has one successful partition offset. */
@@ -1183,6 +1185,8 @@ public record ActorWorkload(String topic, List<Actor> actors, List<PlannedAction
             if(a instanceof WireAcksProduce w && !w.topic().isPrimary()) { named(counts,w.topic()); if(w.partition()>=counts.get(w.topic().name())) throw new IllegalArgumentException("acknowledgment partition outside declared topic "+w.topic().name()); }
             if(a instanceof WireListOffset w && !w.topic().isPrimary()) { named(counts,w.topic()); if(w.partition()>=counts.get(w.topic().name())) throw new IllegalArgumentException("ListOffsets partition outside declared topic "+w.topic().name()); }
             if(a instanceof WirePartitionRead w && !w.topic().isPrimary()) { named(counts,w.topic()); if(w.partition()>=counts.get(w.topic().name())) throw new IllegalArgumentException("wire read partition outside declared topic "+w.topic().name()); }
+            if(a instanceof PartitionedOffsetCommit c && !c.topic().isPrimary()) { named(counts,c.topic()); if(c.partitions().stream().anyMatch(p->p>=counts.get(c.topic().name()))) throw new IllegalArgumentException("committed partition outside declared topic "+c.topic().name()); }
+            if(a instanceof PartitionedOffsetFetch f && !f.topic().isPrimary()) { named(counts,f.topic()); if(f.partitions().stream().anyMatch(p->p>=counts.get(f.topic().name()))) throw new IllegalArgumentException("fetched partition outside declared topic "+f.topic().name()); }
             if(a instanceof NoCommittedRecords n && !n.topic().isPrimary()) { named(counts,n.topic()); if(n.partition()>=counts.get(n.topic().name())) throw new IllegalArgumentException("negative read partition outside declared topic "+n.topic().name()); }
             if(a instanceof ReadTopics r) for(var t:r.topics()) if(t.extent().stream().anyMatch(rec->rec.partition()>=counts.getOrDefault(t.topic(),0)))throw new IllegalArgumentException("readback partition outside declared topic");
         }
@@ -1196,7 +1200,8 @@ public record ActorWorkload(String topic, List<Actor> actors, List<PlannedAction
     /** Whether any action addresses a topic other than the primary one (derives {@code scenario.topic-addressing.v1}). */
     public boolean addressesNamedTopics() {
         return operations().stream().anyMatch(a->a instanceof Produce p1 && !p1.topic().isPrimary() || a instanceof QueueProduce p0 && !p0.topic().isPrimary() || a instanceof WireProduce p2 && !p2.topic().isPrimary() || a instanceof WireAcksProduce p3 && !p3.topic().isPrimary()
-                || a instanceof WireListOffset p4 && !p4.topic().isPrimary() || a instanceof WirePartitionRead p5 && !p5.topic().isPrimary() || a instanceof NoCommittedRecords p6 && !p6.topic().isPrimary());
+                || a instanceof WireListOffset p4 && !p4.topic().isPrimary() || a instanceof WirePartitionRead p5 && !p5.topic().isPrimary() || a instanceof NoCommittedRecords p6 && !p6.topic().isPrimary()
+                || a instanceof PartitionedOffsetCommit p7 && !p7.topic().isPrimary() || a instanceof PartitionedOffsetFetch p8 && !p8.topic().isPrimary());
     }
     public boolean requiresProduceRecoveryProfile() {return actors.stream().anyMatch(a->a.metadataMinAgeMillis()!=0) || operations().stream().anyMatch(a->a instanceof WireProduce w && w.version()==10);}
     public boolean requiresTopicIdFetch() {return operations().stream().anyMatch(a->a instanceof WirePartitionRead r && r.operation()==PartitionReadOperation.FETCH && (r.version()==16 || r.version()==13));}
