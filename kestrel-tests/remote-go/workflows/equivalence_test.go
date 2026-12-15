@@ -213,6 +213,14 @@ func shapeOf(experiment reference, run *remotev1.Run, events []*remotev1.RunEven
 		for _, receipt := range actor.GetNativeListOffsets() {
 			answers = append(answers, fmt.Sprintf("listed %s p%d=%d", refText(receipt.GetAction()), receipt.GetPartition(), receipt.GetOffset()))
 		}
+		// the keyed Produce (S24g), record by record in the order it was sent: the partition the key reached, the offset the broker named and the value
+		for _, receipt := range actor.GetKeyedBatches() {
+			var sent []string
+			for _, r := range receipt.GetRecords() {
+				sent = append(sent, fmt.Sprintf("%d@%d=%s", r.GetPartition(), r.GetOffset(), r.GetValue()))
+			}
+			answers = append(answers, fmt.Sprintf("keyed %s [%s]", refText(receipt.GetAction()), strings.Join(sent, " ")))
+		}
 		// the initializations joined and the probes of the identity an older one was issued (S24c): the identity is the cluster's, the answer is the experiment's
 		for _, receipt := range actor.GetTransactionInitReceipts() {
 			answers = append(answers, fmt.Sprintf("init %s %s start=%s error=%d issued=%t", refText(receipt.GetAction()), actor.GetActor(), refText(receipt.GetStart()), receipt.GetErrorCode(), receipt.ProducerId != nil))

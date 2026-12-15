@@ -1,0 +1,8 @@
+experiment keyed.produce authored
+derived hand-authored experiment held in tests
+digest sha-256:015eecafd9934e3b3711421fdaaabd8c316a9e3a52fcd149dd8d0ba34391e094
+outcome FAILED
+assertion exact key-routed durable records for orders false
+assertion required action answers true
+keyed send-first [0@0=first-value-0 1@0=first-value-1 1@1=first-value-2 3@0=first-value-3 0@1=first-value-4 1@2=first-value-5 3@1=first-value-6 3@2=first-value-7 2@0=first-value-8 0@2=first-value-9 3@3=first-value-10 1@3=first-value-11]
+keyed send-until [2@1=second-value-0 1@4=second-value-1 1@5=second-value-2 3@4=second-value-3 1@6=second-value-4 3@5=second-value-5 0@3=second-value-6 3@6=second-value-7]

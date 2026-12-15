@@ -292,6 +292,11 @@ class RemoteBindingEquivalenceTest {
                 for (var receipt : lookups.receipts())
                     if (receipt instanceof studio.goodlabs.kafka.kestrel.domain.assertion.NativeConsumerReport.ListOffset listed) answers.add("listed " + listed.action().value() + " p" + listed.partition() + "=" + listed.offset());
         }
+        // The keyed Produce (S24g), record by record in the order it was sent: the partition the key reached, the offset the broker named and the value. The key hash is the same on both clients.
+        for (var report : reports)
+            if (report instanceof studio.goodlabs.kafka.kestrel.domain.assertion.KeyedBatchReport keyed)
+                for (var receipt : keyed.receipts())
+                    answers.add("keyed " + receipt.action().value() + " [" + String.join(" ", receipt.records().stream().map(r -> r.partition() + "@" + r.offset() + "=" + r.value()).toList()) + "]");
         // The initializations joined and the probes of the identity an older one was issued (S24c): the identity is the cluster's, the answer is the experiment's.
         for (var report : reports) {
             if (report instanceof studio.goodlabs.kafka.kestrel.domain.assertion.OverlappingInitReport overlapping) {
