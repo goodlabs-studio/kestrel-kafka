@@ -631,8 +631,9 @@ val hostDistribution by tasks.registering(Zip::class) {
     dirPermissions { unix("rwxr-xr-x") }
     into("lib") {
         from(project(":kestrel-host").layout.buildDirectory.file("libs/kestrel-host-$releaseVersion-all.jar"))
-        for (id in listOf(core, backend)) from(provider { primaryJar(id) }) { rename { "$id-$releaseVersion.jar" } }
-        for (p in platforms) from(provider { primaryJar(sidecar, p) }) { rename { "$sidecar-$releaseVersion-$p.jar" } }
+        // Resolved when the task runs: while the task graph is built the staging repository may not exist yet, and a missing jar is then no element, not an error.
+        for (id in listOf(core, backend)) from(java.util.concurrent.Callable { listOfNotNull(staged(id).singleOrNull { it.type == "jar" && it.suffix == "" && it.classifier == "" }?.file) }) { rename { "$id-$releaseVersion.jar" } }
+        for (p in platforms) from(java.util.concurrent.Callable { listOfNotNull(staged(sidecar).singleOrNull { it.type == "jar" && it.suffix == "" && it.classifier == p }?.file) }) { rename { "$sidecar-$releaseVersion-$p.jar" } }
     }
     into("bin") {
         from(layout.projectDirectory.file("host-launcher/kestrel-host"))
