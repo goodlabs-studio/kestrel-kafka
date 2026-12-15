@@ -102,6 +102,26 @@ java -cp kestrel-host-<v>-all.jar:kestrel-core-<v>.jar:kestrel-backend-kfake-<v>
 
 (on Windows, use Windows-form paths such as `D:/...` separated by `;`; Git Bash paths such as `/d/...` are not understood by the native `java`) writes `sha-256:<hexadecimal SHA-256 digest of its secret>` on the host's standard input, reads the `kestrel-host-ready` line from its standard output, and dials the printed address with generated gRPC bindings. When the host's standard input closes, it releases what it owns and exits. `:kestrel-dist:acceptPinnedRemote` (part of `verifyDistribution`) does exactly that with the Go suite of `kestrel-tests/remote-go`, from the verified pin only, with every directory holding `go` taken off the host's PATH and a temporary directory nobody used, so the packaged sidecar can only have been extracted from the pinned artifact.
 
+### The host distribution and its launcher
+
+The same directory holds `kestrel-host-<version>.zip`, the runnable form of the host: `lib/*.jar` (the self-contained host jar, `kestrel-core`, the kfake backend and the sidecar jar of every packaged platform), `bin/kestrel-host`, and the project's `LICENSE`, `NOTICE` and `THIRD_PARTY.md`. The manifest names it (`host.distribution=kestrel-host-<version>.zip`) and `PIN-FILES.sha256` carries its checksum like every other file of the pin. Like the host jar it is not a Maven artifact and is not published on its own.
+
+```text
+unzip kestrel-host-<version>.zip -d kestrel-host
+printf 'sha-256:<hex of sha-256 of your secret>\n' | KESTREL_JAVA=/path/to/java kestrel-host/bin/kestrel-host
+```
+
+`bin/kestrel-host` is a POSIX shell script (on Windows run it with Git Bash or WSL, or use the `java -cp` command above). It uses `KESTREL_JAVA`, else `$JAVA_HOME/bin/java`, else `java`, puts `lib/*` on the classpath and passes its arguments to `HostMain` unchanged (`--no-scenarios`, the limits, `--managed-executor CLASS`). It prints `kestrel-host-ready ...` once the credential line has been read and exits 0 when its standard input closes.
+
+To install the optional managed executor, put its jar from the pin's `repo/` (`kestrel-kafka-actors-<version>.jar`) and the Kafka client with its dependencies (which you resolve from your own repository) on `KESTREL_HOST_CLASSPATH`, in the form your platform's `java -cp` uses, and name the provider:
+
+```text
+KESTREL_HOST_CLASSPATH=/path/kestrel-kafka-actors-<version>.jar:/path/kafka-clients-<v>.jar:... \
+  kestrel-host/bin/kestrel-host --managed-executor studio.goodlabs.kafka.kestrel.adapters.kafkaactors.KafkaActorExecutorProvider
+```
+
+`:kestrel-dist:acceptPinnedHostLauncher` (part of `verifyDistribution`) extracts the zip from the verified pin, checks that the launcher is executable and the legal files are present, starts `bin/kestrel-host`, requires the `kestrel-host-ready` line and requires a clean exit when standard input closes.
+
 ## Updating a pin
 
 1. Obtain the new release (above), or produce a development pin from the commit the consumer should move to.
