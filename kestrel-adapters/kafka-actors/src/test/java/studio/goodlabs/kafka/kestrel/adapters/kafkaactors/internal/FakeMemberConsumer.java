@@ -52,6 +52,11 @@ final class FakeMemberConsumer implements MemberConsumer {
 
     @Override public ConsumerRecords<byte[], byte[]> poll(Duration timeout) {
         entered.countDown();
+        if (timeout.isZero()) {
+            // a poll that cannot block: it meets a pending wake-up, as a real consumer's does, and otherwise returns at once
+            synchronized (this) { if (wakeupPending) { wakeupPending = false; throw new WakeupException(); } }
+            return ConsumerRecords.empty();
+        }
         if (emptyPollsFirst > 0) { emptyPollsFirst--; polledEmpty.countDown(); return ConsumerRecords.empty(); }
         var failure = pollFailure;
         if (failure != null) throw failure.get();
@@ -86,6 +91,8 @@ final class FakeMemberConsumer implements MemberConsumer {
         }
         commitSettledAt = TICK.incrementAndGet();
         if (wakeupsPendingAtCommit > 0) { wakeupsPendingAtCommit--; throw new WakeupException(); }
+        // like the real consumer: a wake-up left pending is met by this blocking call, after its request has already been sent
+        synchronized (this) { if (wakeupPending) { wakeupPending = false; throw new WakeupException(); } }
     }
 
     @Override public void wakeup() {

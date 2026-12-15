@@ -174,6 +174,34 @@ class GroupMemberTest {
         }
     }
 
+    @Test void aCommitQueuedWhileTheThreadIsRunningAnotherLeavesNoWakeUpForTheRunningCommitSoNoRequestIsSentTwice() throws Exception {
+        var consumer = new FakeMemberConsumer("m", new ArrayList<>());
+        var gate = new java.util.concurrent.CountDownLatch(1);
+        consumer.commitGate = gate;
+        var member = startedMember("m", consumer);
+        var pool = java.util.concurrent.Executors.newFixedThreadPool(2);
+        try {
+            var first = pool.submit(() -> { member.commit(ControlledPeer.WATCHDOG_SECONDS * 1000); return null; });
+            assertTrue(consumer.commitEntered.await(ControlledPeer.WATCHDOG_SECONDS, TimeUnit.SECONDS), "the poll thread is inside the first commit");
+            var waiter = new java.util.concurrent.atomic.AtomicReference<Thread>();
+            var second = pool.submit(() -> { waiter.set(Thread.currentThread()); member.commit(ControlledPeer.WATCHDOG_SECONDS * 1000); return null; });
+            // the second commit has queued its task and decided about waking once its caller waits for the task to finish
+            long end = System.nanoTime() + FAR;
+            while (waiter.get() == null || waiter.get().getState() != Thread.State.TIMED_WAITING) {
+                assertTrue(System.nanoTime() < end, "the second commit never reached its wait");
+                Thread.onSpinWait();
+            }
+            gate.countDown();
+            first.get(ControlledPeer.WATCHDOG_SECONDS, TimeUnit.SECONDS);
+            second.get(ControlledPeer.WATCHDOG_SECONDS, TimeUnit.SECONDS);
+            assertEquals(2, consumer.commitAttempts, "each commit was sent once: a wake-up for the second was not left for the first to meet");
+        } finally {
+            gate.countDown();
+            pool.shutdownNow();
+            member.close(System.nanoTime() + FAR);
+        }
+    }
+
     @Test void everyCommitAttemptIsGivenOnlyTheTimeLeftOnOneDeadlineAndNeverARenewedBudget() throws Exception {
         var consumer = new FakeMemberConsumer("m", new ArrayList<>());
         consumer.wakeupsPendingAtCommit = 2;
