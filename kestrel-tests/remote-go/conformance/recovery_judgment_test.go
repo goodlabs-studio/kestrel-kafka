@@ -519,3 +519,94 @@ func TestC310_aKeyedProduceThatNamesATopicIsHandedItAndItsReceiptMustNameThatTop
 	hasOutcome(t, run("c310-no-topic", "", "t"), invalid)
 	hasOutcome(t, run("c310-named-for-primary", "audit", "audit"), invalid)
 }
+
+// #616: a Fetch addressed by an identity the application finds itself (ActorWirePartitionRead at version 16) is answered by its own receipt (ActorWireFetchObservation): the identity the
+// application found and the error the broker answered for the partition, and no extent. The error is judged like any partition read's (here by the exact-wire assertion); the receipt is
+// admitted only in that form, so one that carries an extent (which only the Fetch of an identity an exact Metadata reported answers), one that names no identity or the empty one, a second
+// Fetch of an actor that names another identity than its first and a Fetch that has no receipt are INVALID, never a pass, and an error other than the stated one is FAILED.
+func TestC311_aFetchAddressedByAnIdentityTheApplicationFoundItselfIsAnsweredByAReceiptThatNamesThatIdentityAndCarriesNoExtentOrTheRunIsInvalid(t *testing.T) {
+	f := newFixture(t)
+	d := scenarioDefinition("c311")
+	wire := &remotev1.ActorRef{Actor: "wire"}
+	fetch := &remotev1.ActorAction_WirePartitionRead{WirePartitionRead: &remotev1.ActorWirePartitionRead{Actor: "wire", Partition: 0, Operation: remotev1.PartitionReadOperation_PARTITION_READ_OPERATION_FETCH, Version: 16,
+		CurrentEpoch: proto.Int32(-1), TimeoutMillis: 5000}}
+	d.Workload = actorPlan(&remotev1.ActorWorkload{Topic: "t",
+		Actors: []*remotev1.WorkloadActor{{Id: "wire", Role: remotev1.WorkloadActorRole_WORKLOAD_ACTOR_ROLE_WIRE}},
+		Actions: []*remotev1.ActorAction{
+			{Kind: &remotev1.ActorAction_Open{Open: wire}},
+			{Kind: &remotev1.ActorAction_WireConnect{WireConnect: &remotev1.ActorWireConnect{Actor: "wire", Partition: 0, TimeoutMillis: 5000}}},
+			{Kind: &remotev1.ActorAction_WirePartitionRead{WirePartitionRead: fetch.WirePartitionRead}},
+			{Kind: &remotev1.ActorAction_WirePartitionRead{WirePartitionRead: fetch.WirePartitionRead}},
+			{Kind: &remotev1.ActorAction_Close{Close: wire}},
+		}})
+	expected := func(n uint32) *remotev1.ActorWireExpectation {
+		return &remotev1.ActorWireExpectation{Action: ord(n), Kind: remotev1.ActorWireKind_ACTOR_WIRE_KIND_PARTITION_READ, Match: remotev1.ActorWireMatch_ACTOR_WIRE_MATCH_EXACT, ErrorCodes: []int32{0}}
+	}
+	d.Assertions = []*remotev1.ScenarioAssertion{{Kind: &remotev1.ScenarioAssertion_ActorWire{ActorWire: &remotev1.ActorWireAssertion{Responses: []*remotev1.ActorWireExpectation{expected(3), expected(4)}}}}}
+	declaration := &remotev1.BindingDeclaration{Operations: []string{"open", "wire_connect", "wire_partition_read", "close"}, ImplementationName: "fetching-application", ImplementationVersion: "1.0.0"}
+	identity := func(b byte) []byte { return []byte{b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b} }
+	// receipt is what the application reports for its n-th Fetch (1 or 2); nil is no receipt
+	type receipt func(n int, action *remotev1.ActionRef) *remotev1.ActorWireFetchObservation
+	honest := func(n int, action *remotev1.ActionRef) *remotev1.ActorWireFetchObservation {
+		code := int32(0)
+		return &remotev1.ActorWireFetchObservation{Action: action, Partition: 0, TopicId: identity(0x11), ErrorCode: &code}
+	}
+	altered := func(edit func(n int, o *remotev1.ActorWireFetchObservation) bool) receipt {
+		return func(n int, action *remotev1.ActionRef) *remotev1.ActorWireFetchObservation {
+			o := honest(n, action)
+			if !edit(n, o) {
+				return nil
+			}
+			return o
+		}
+	}
+	run := func(key string, report receipt) *remotev1.Run {
+		id := f.createBound(t, key, d, declaration)
+		consumer := f.attachBound(t, id, 1, "process-1")
+		consumer.openAndServe(t, false)
+		n := 0
+		consumer.serve(t, map[string]int{}, func(i *remotev1.BindingInvoke) *remotev1.ActorCompletionReport {
+			p := i.GetRequest().GetWirePartitionRead()
+			if p == nil {
+				return nil
+			}
+			if p.GetTopic() != "" || p.GetVersion() != 16 || p.GetFetchOffset() != 0 || p.GetMetadata() != nil {
+				t.Errorf("a Fetch v16 names no topic of its own, no explicit Metadata and no offset: %v", p)
+			}
+			n++
+			o := report(n, i.GetAction())
+			if o == nil {
+				return nil
+			}
+			return &remotev1.ActorCompletionReport{Actors: []*remotev1.ActorObservation{{Actor: "wire", WireFetches: []*remotev1.ActorWireFetchObservation{o}}}}
+		})
+		return f.awaitTerminal(t, id)
+	}
+	if passed := run("c311-honest", honest); !isRunPass(passed) {
+		t.Fatalf("receipts that name the identity the application found and carry no extent pass: %v", passed.GetOutcome())
+	}
+	invalid := remotev1.RunOutcomeKind_RUN_OUTCOME_KIND_INVALID
+	hasOutcome(t, run("c311-extent", altered(func(n int, o *remotev1.ActorWireFetchObservation) bool {
+		if n == 1 {
+			hwm, size := int64(3), uint32(60)
+			o.HighWatermark, o.RecordBytes = &hwm, &size
+		}
+		return true
+	})), invalid)
+	hasOutcome(t, run("c311-changed-identity", altered(func(n int, o *remotev1.ActorWireFetchObservation) bool {
+		if n == 2 {
+			o.TopicId = identity(0x22)
+		}
+		return true
+	})), invalid)
+	hasOutcome(t, run("c311-no-identity", altered(func(n int, o *remotev1.ActorWireFetchObservation) bool { o.TopicId = nil; return true })), invalid)
+	hasOutcome(t, run("c311-empty-identity", altered(func(n int, o *remotev1.ActorWireFetchObservation) bool { o.TopicId = identity(0); return true })), invalid)
+	hasOutcome(t, run("c311-no-receipt", altered(func(n int, o *remotev1.ActorWireFetchObservation) bool { return n == 1 })), invalid)
+	hasOutcome(t, run("c311-other-error", altered(func(n int, o *remotev1.ActorWireFetchObservation) bool {
+		if n == 2 {
+			code := int32(6)
+			o.ErrorCode = &code
+		}
+		return true
+	})), remotev1.RunOutcomeKind_RUN_OUTCOME_KIND_FAILED)
+}

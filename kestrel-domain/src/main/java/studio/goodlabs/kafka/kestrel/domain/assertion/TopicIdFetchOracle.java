@@ -12,7 +12,12 @@ import studio.goodlabs.kafka.kestrel.domain.event.*;
 import studio.goodlabs.kafka.kestrel.domain.kafka.*;
 import studio.goodlabs.kafka.kestrel.domain.state.*;
 
-/** One isolated exact Fetch v13: compare the client ID with independent topology and the correlated broker answer. */
+/**
+ * One isolated exact topic-ID Fetch: compare the client ID with independent topology and the correlated broker answer. Fetch v13 is addressed by the identity an exact Metadata the
+ * definition names reported, and its receipt carries the extent; Fetch v16 is addressed by the identity the application found itself, its receipt carries no extent, and the identity it
+ * names must be the one the cluster holds at {@code current}. Which of the two a receipt answers is the receipt's own shape, which admission ({@code TopicIdFetchAdmission}) holds to the
+ * version of the action it answers.
+ */
 public record TopicIdFetchOracle(String actor,ActionRef action,TopicPartition partition,String source,String current,String before,String after,int error,OptionalLong watermark,boolean requireRecords,String token) implements EvidenceAssertion, ActionReferences {
     @Override public List<ActionRef> references(){return List.of(action);}
     public TopicIdFetchOracle {
@@ -31,12 +36,14 @@ public record TopicIdFetchOracle(String actor,ActionRef action,TopicPartition pa
         var a=topology(e,source);var b=topology(e,current);long lo=offsetFrontier(e,before),hi=offsetFrontier(e,after);
         if(frontier(e,source)>frontier(e,current) || frontier(e,current)>lo || lo>=hi || hi>e.trace().size())throw new AssertionEvidenceException("invalid Fetch frontiers");
         var receipt=e.workload(TopicIdFetchReport.class).receipt(actor,action);
-        boolean retired=!a.topicId().equals(b.topicId());
-        if(!receipt.topicId().equals(a.topicId()) || receipt.partition()!=partition.partition() || receipt.error()!=error || retired!=(error==100) || watermark.isPresent() && watermark.getAsLong()!=receipt.highWatermark() || requireRecords && receipt.recordBytes()==0 || !token.isEmpty() && !receipt.values().contains(token))return fail("identity or client error differs");
+        boolean explicit=receipt.extent().isPresent();int version=explicit?13:16;
+        if(!explicit && (watermark.isPresent() || requireRecords || !token.isEmpty()))return fail("a Fetch v16 receipt reports no extent, which the assertion states");
+        boolean retired=explicit && !a.topicId().equals(b.topicId());
+        if(!receipt.topicId().equals(explicit?a.topicId():b.topicId()) || receipt.partition()!=partition.partition() || receipt.error()!=error || explicit && retired!=(error==100) || !explicit && error==100 || explicit && (watermark.isPresent() && watermark.getAsLong()!=receipt.highWatermark() || requireRecords && receipt.recordBytes()==0 || !token.isEmpty() && !receipt.values().contains(token)))return fail("identity or client error differs");
         var target=new PartitionReference(retired?new TopicReference.Unresolved(a.topicId()):new TopicReference.Resolved(partition.topic()),partition.partition());
         var requests=e.trace().stream().filter(x->x instanceof ScenarioEvent.RequestObserved r && r.api().value()==1 && r.sequence()>lo && r.sequence()<=hi).map(x->(ScenarioEvent.RequestObserved)x).toList();
         if(requests.size()!=1)return fail("expected exactly one Fetch in measured window");
-        var req=requests.get(0);int leader=b.partitions().stream().filter(x->x.partition()==partition.partition()).findFirst().orElseThrow().leader();if(req.broker()!=leader || req.version()!=13 || req.responseAttributionUnknown() || req.partitionsTruncated() || !req.partitions().equals(List.of(target)))return fail("wrong or ambiguous Fetch request");
+        var req=requests.get(0);int leader=b.partitions().stream().filter(x->x.partition()==partition.partition()).findFirst().orElseThrow().leader();if(req.broker()!=leader || req.version()!=version || req.responseAttributionUnknown() || req.partitionsTruncated() || !req.partitions().equals(List.of(target)))return fail("wrong or ambiguous Fetch request");
         var replies=e.trace().stream().filter(x->x instanceof ScenarioEvent.ResponseWritten r && r.requestId().equals(req.requestId())).map(x->(ScenarioEvent.ResponseWritten)x).toList();
         if(replies.size()!=1 || replies.get(0).sequence()<=req.sequence() || replies.get(0).sequence()>hi || !replies.get(0).connection().equals(req.connection()))return fail("missing or ambiguous Fetch response");
         var errors=replies.get(0).errors().orElseThrow(()->new AssertionEvidenceException("missing response errors"));var entities=errors.completeEntities().orElseThrow(()->new AssertionEvidenceException("truncated response errors"));

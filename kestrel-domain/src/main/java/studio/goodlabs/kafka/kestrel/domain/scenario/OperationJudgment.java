@@ -53,6 +53,9 @@ public final class OperationJudgment {
         /** Whether the operation is a verdict-bearing operation of this family. */
         boolean declares(ActorWorkload.Action action);
 
+        /** Whether a statement of this family may also judge the operation, which another family requires the judgment of: the statement is checked like any, and none is required. */
+        default boolean mayJudge(ActorWorkload.Action action) { return false; }
+
         /** The statements the definition makes in this family's own vocabulary, one per judged operation. */
         List<Statement> statements(List<? extends Assertion> assertions);
 
@@ -112,7 +115,14 @@ public final class OperationJudgment {
             for (var statement : family.statements(assertions)) stated.computeIfAbsent(statement.action().id(), k -> new ArrayList<>()).add(statement);
             for (var planned : plan.actions()) {
                 var action = planned.action();
-                if (!family.declares(action)) continue;
+                if (!family.declares(action)) {
+                    var also = family.mayJudge(action) ? stated.remove(planned.id()) : null;
+                    if (also != null) {
+                        require(also.size() == 1, "two assertions state what the " + family.label() + " '" + planned.id() + "' must show");
+                        family.shape(plan, planned, also.get(0), assertions);
+                    }
+                    continue;
+                }
                 var statements = stated.remove(planned.id());
                 var viaObserved = observed.get(planned.id());
                 int count = (statements == null ? 0 : statements.size()) + (viaObserved == null ? 0 : 1);

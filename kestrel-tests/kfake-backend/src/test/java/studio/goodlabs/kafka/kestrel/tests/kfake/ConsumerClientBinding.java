@@ -97,6 +97,8 @@ final class ConsumerClientBinding implements OperationBinding {
         REPORTS_THE_CURRENT_TOPIC_ID,
         /** The Fetch addressed by topic id is never sent: it reports an answer that looks plausible (no error, nothing read). */
         FETCHES_NOTHING,
+        /** The Fetch addressed by an identity the application found itself (v16) reports an identity that is not the one it found nor the one it sent. */
+        REPORTS_A_FOREIGN_TOPIC_ID,
         /** The stable offset fetch reports the offset the transaction will commit as stable, whatever the coordinator answered while it was still pending. */
         REPORTS_A_PENDING_OFFSET_AS_STABLE,
         /** The transactional offset is never sent: the staging reports the two answers a successful one would have had. */
@@ -251,9 +253,6 @@ final class ConsumerClientBinding implements OperationBinding {
         for (var operation : request.plan().operations())
             if (operation instanceof ActorWorkload.ProtocolProbePair pair && probeCellProblem(pair).isPresent()) return probeCellProblem(pair);
         for (var operation : request.plan().operations()) {
-            // the Fetch addressed by the identity an exact Metadata reported (v13) is performed; the one that leaves the application to find the identity itself (v16) is not an operation of it
-            if (operation instanceof ActorWorkload.WirePartitionRead read && read.version() == 16)
-                return java.util.Optional.of("the consumer client performs the Fetch addressed by the topic id of an exact Metadata (v13) and no other addressing by topic id: the Fetch v16, where the application finds the identity itself, is not performed by this application");
             // the group member performs the exchanges that discover, join and sync; the others (commit, fetch, heartbeat, leave and the bounded recoveries) are not operations of it
             if (operation instanceof ActorWorkload.GroupExchange exchange && !java.util.Set.of(ActorWorkload.GroupOperation.DISCOVER, ActorWorkload.GroupOperation.JOIN_PHASE_ONE,
                     ActorWorkload.GroupOperation.JOIN, ActorWorkload.GroupOperation.SYNC).contains(exchange.operation()))
@@ -375,6 +374,7 @@ final class ConsumerClientBinding implements OperationBinding {
             else if (inputs instanceof ActorWorkload.AwaitTransactionInit await) awaitTransactionInit(id, await);
             else if (inputs instanceof ActorWorkload.ProbeSupersededTransaction probe) probeSuperseded(id, probe);
             else if (inputs instanceof ActorWorkload.WirePartitionRead read && read.version() == 13) topicIdFetch(id, read);
+            else if (inputs instanceof ActorWorkload.WirePartitionRead read && read.version() == 16) resolvedTopicIdFetch(id, read);
             else if (inputs instanceof ActorWorkload.WirePartitionRead read) partitionRead(id, read);
             else if (inputs instanceof ActorWorkload.CreateTopics create) createTopics(id, create);
             else if (inputs instanceof ActorWorkload.TopicAdmin admin) topicAdmin(id, admin);
@@ -980,6 +980,35 @@ final class ConsumerClientBinding implements OperationBinding {
             }
             int error = defect == Defect.ACCEPTS_EVERY_READ ? 0 : partition.errorCode();
             topicIdFetches.add(new TopicIdFetchReport.Receipt(request.actor(), id, request.partition(), hex(reported), error, partition.highWatermark(), bytes, values));
+        }
+
+        /**
+         * One Fetch addressed by an identity the application found itself (v16): its own Metadata (v12) for the topic on the actor's connection, then one Fetch by the identity that answered,
+         * from the start of the partition with no wait, at the leader epoch it was handed. The receipt names the identity the application found and the error the broker answered for
+         * the partition; it carries no extent, the records are not this operation's observation.
+         */
+        private void resolvedTopicIdFetch(ActionId id, ActorWorkload.WirePartitionRead request) throws IOException {
+            if (request.operation() != ActorWorkload.PartitionReadOperation.FETCH) throw new IOException("only a Fetch is addressed by a topic id");
+            var topicName = plan.topicOf(request.topic());
+            var wire = wires.get(request.actor());
+            var metadata = wire.call(MetadataResponse.class, ApiKeys.METADATA, (short) 12, new MetadataRequest.Builder(List.of(topicName), false, (short) 12, (short) 12), request.timeoutMillis());
+            var named = metadata.data().topics().stream().filter(t -> topicName.equals(t.name())).findFirst()
+                    .orElseThrow(() -> new IOException("the Metadata response does not name " + topicName));
+            if (named.errorCode() != 0 || org.apache.kafka.common.Uuid.ZERO_UUID.equals(named.topicId())) throw new IOException("the cluster names no identity for " + topicName + " (error " + named.errorCode() + ")");
+            var found = named.topicId();
+            var reported = defect == Defect.REPORTS_A_FOREIGN_TOPIC_ID ? new org.apache.kafka.common.Uuid(~found.getMostSignificantBits(), ~found.getLeastSignificantBits()) : found;
+            if (defect == Defect.FETCHES_NOTHING) {
+                topicIdFetches.add(new TopicIdFetchReport.Receipt(request.actor(), id, request.partition(), hex(reported), 0, java.util.Optional.empty()));
+                return;
+            }
+            var part = new org.apache.kafka.common.requests.FetchRequest.PartitionData(found, 0L, -1L, 1024 * 1024,
+                    request.currentEpoch() < 0 ? java.util.Optional.empty() : java.util.Optional.of(request.currentEpoch()));
+            var builder = org.apache.kafka.common.requests.FetchRequest.Builder.forConsumer((short) 16, 0, 0, Map.of(new TopicPartition(topicName, request.partition()), part));
+            var response = wire.call(org.apache.kafka.common.requests.FetchResponse.class, ApiKeys.FETCH, (short) 16, builder, request.timeoutMillis());
+            var answered = response.data().responses().stream().filter(t -> found.equals(t.topicId())).flatMap(t -> t.partitions().stream()).filter(p -> p.partitionIndex() == request.partition()).toList();
+            if (answered.size() != 1) throw new IOException("the Fetch response does not name partition " + request.partition() + " of the topic id exactly once");
+            int error = defect == Defect.ACCEPTS_EVERY_READ ? 0 : answered.get(0).errorCode();
+            topicIdFetches.add(new TopicIdFetchReport.Receipt(request.actor(), id, request.partition(), hex(reported), error, java.util.Optional.empty()));
         }
 
         /** One exact group exchange on the member's own connection: the error the coordinator answered, exactly as received. */
