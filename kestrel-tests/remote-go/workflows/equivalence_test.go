@@ -188,6 +188,10 @@ func shapeOf(experiment reference, run *remotev1.Run, events []*remotev1.RunEven
 			extent := ""
 			if receipt.HighWatermark != nil {
 				extent = fmt.Sprintf(" hwm=%d records=%t values=[%s]", receipt.GetHighWatermark(), receipt.GetRecordBytes() > 0, strings.Join(receipt.GetRecordValues(), ", "))
+				if experiment == topicIncarnation {
+					// which records the recreated topic holds is the backend's (kfake keeps the first incarnation's log on one platform and not on another) and the recipe makes no claim about it: the count is the shape
+					extent = fmt.Sprintf(" hwm=%d records=%t values=%d", receipt.GetHighWatermark(), receipt.GetRecordBytes() > 0, len(receipt.GetRecordValues()))
+				}
 			}
 			answers = append(answers, fmt.Sprintf("topicfetch %s p%d error=%d%s", refText(receipt.GetAction()), receipt.GetPartition(), receipt.GetErrorCode(), extent))
 		}
@@ -323,6 +327,10 @@ func shapeOf(experiment reference, run *remotev1.Run, events []*remotev1.RunEven
 		for _, poll := range actor.GetNativePolls() {
 			var records []string
 			for _, r := range poll.GetRecords() {
+				if experiment == topicIncarnation {
+					records = append(records, fmt.Sprintf("%d@%d", r.GetPartition(), r.GetOffset())) // the value is the backend's, as above
+					continue
+				}
 				records = append(records, fmt.Sprintf("%d@%d=%s", r.GetPartition(), r.GetOffset(), r.GetValue()))
 			}
 			sort.Strings(records)
