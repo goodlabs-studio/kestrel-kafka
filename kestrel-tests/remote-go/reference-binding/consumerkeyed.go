@@ -63,7 +63,13 @@ func (c *ConsumerClient) produceKeyed(ctx context.Context, call *bs.Call) (*remo
 	batch := int(action.GetBatchSize())
 	until := action.GetUntilPartitions()
 	records := action.GetRecords()
-	observed := &remotev1.ActorKeyedBatchObservation{Action: call.Ref}
+	// the topic the batch addresses (the primary topic unless it names another), which the receipt names
+	topic := topicOf(call, action.GetTopic())
+	sentTo := topic
+	if c.defect == ProducesToThePrimaryTopic {
+		sentTo = call.Opened.Topic
+	}
+	observed := &remotev1.ActorKeyedBatchObservation{Action: call.Ref, Topic: topic}
 	visited := map[uint32]bool{}
 	if c.defect == SendsNoKeyedRecords {
 		// a plausible account of a send that never happened: the records spread over the partitions in turn, batch by batch, until the destinations it sends until are covered
@@ -84,7 +90,7 @@ func (c *ConsumerClient) produceKeyed(ctx context.Context, call *bs.Call) (*remo
 			bound, cancel := context.WithTimeout(ctx, limit)
 			sent := make([]*kgo.Record, 0, batch)
 			for _, r := range records[start : start+batch] {
-				sent = append(sent, &kgo.Record{Topic: call.Opened.Topic, Key: []byte(r.GetKey()), Value: []byte(r.GetValue())})
+				sent = append(sent, &kgo.Record{Topic: sentTo, Key: []byte(r.GetKey()), Value: []byte(r.GetValue())})
 			}
 			results := client.ProduceSync(bound, sent...)
 			cancel()

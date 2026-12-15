@@ -114,7 +114,7 @@ public final class ActorReportContract {
         ActorReceiptFamilies.partitionedOffsets(plan.topic(),actions,values(reports,PartitionedOffsetReport.class,PartitionedOffsetReport::receipts));
         ActorReceiptFamilies.offsetDeparture(actions,values(reports,OffsetDepartureReport.class,OffsetDepartureReport::receipts));
         ActorReceiptFamilies.overlappingInit(actions,values(reports,OverlappingInitReport.class,OverlappingInitReport::inits),values(reports,OverlappingInitReport.class,OverlappingInitReport::probes));
-        ActorReceiptFamilies.keyed(actions,values(reports,KeyedBatchReport.class,KeyedBatchReport::receipts));
+        ActorReceiptFamilies.keyed(plan.topic(),actions,values(reports,KeyedBatchReport.class,KeyedBatchReport::receipts));
         var lookups=values(reports,CoordinatorDiscoveryReport.class,CoordinatorDiscoveryReport::lookups);
         ActorReceiptFamilies.coordinator(actions,lookups,values(reports,CoordinatorDiscoveryReport.class,CoordinatorDiscoveryReport::inits));
         var groups=new HashMap<String,String>();for(var actor:plan.actors())groups.put(actor.id(),actor.group());

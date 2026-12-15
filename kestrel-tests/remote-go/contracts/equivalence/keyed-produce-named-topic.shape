@@ -1,0 +1,9 @@
+experiment keyed.produce-named-topic authored
+derived hand-authored experiment held in tests
+digest sha-256:835629f53629f3af9aa568c52e42fe408efe1b3b22338961b5c5b85290efb4b9
+outcome PASSED
+assertion exact key-routed durable records for audit true
+assertion exact key-routed durable records for orders true
+assertion required action answers true
+keyed send-audit [2@0=audit-value-0 2@1=audit-value-1 3@0=audit-value-2 3@1=audit-value-3 1@0=audit-value-4 2@2=audit-value-5 1@1=audit-value-6 1@2=audit-value-7 1@3=audit-value-8 1@4=audit-value-9 3@2=audit-value-10 1@5=audit-value-11 1@6=audit-value-12 3@3=audit-value-13 3@4=audit-value-14 3@5=audit-value-15 0@0=audit-value-16 1@7=audit-value-17 0@1=audit-value-18 3@6=audit-value-19]
+keyed send-orders [0@0=orders-value-0 0@1=orders-value-1 1@0=orders-value-2 0@2=orders-value-3 1@1=orders-value-4 0@3=orders-value-5 0@4=orders-value-6 0@5=orders-value-7]

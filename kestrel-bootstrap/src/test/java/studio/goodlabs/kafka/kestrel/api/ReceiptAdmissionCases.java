@@ -52,12 +52,21 @@ final class ReceiptAdmissionCases {
     static void keyed(){
         var plan=actions(new ProduceKeyed("writer",List.of(new KeyedRecord("a","a"),new KeyedRecord("b","b"),new KeyedRecord("c","c")),1,4,List.of(2,3),BOUND),new PollProduced("reader","writer",ActionRef.generated(1),BOUND));
         var a=new KeyedBatchReport.Record(2,0,"a","a");var b=new KeyedBatchReport.Record(3,0,"b","b");var c=new KeyedBatchReport.Record(3,1,"c","c");
-        var p=new KeyedBatchReport.Receipt("writer",ActionId.generated(1),List.of(a,b));var r=new KeyedBatchReport.Receipt("reader",ActionId.generated(2),List.of(b,a));
-        pass(()->ActorReceiptFamilies.keyed(plan,List.of(p,r)));
-        reject(()->ActorReceiptFamilies.keyed(plan,List.of(p)));
-        reject(()->ActorReceiptFamilies.keyed(plan,List.of(new KeyedBatchReport.Receipt("writer",ActionId.generated(1),List.of(a)),r)));
-        reject(()->ActorReceiptFamilies.keyed(plan,List.of(new KeyedBatchReport.Receipt("writer",ActionId.generated(1),List.of(a,b,c)),new KeyedBatchReport.Receipt("reader",ActionId.generated(2),List.of(a,b,c)))));
-        reject(()->ActorReceiptFamilies.keyed(plan,List.of(p,new KeyedBatchReport.Receipt("reader",ActionId.generated(2),List.of(a,new KeyedBatchReport.Record(3,0,"wrong","b"))))));
+        var p=new KeyedBatchReport.Receipt("writer",ActionId.generated(1),"t",List.of(a,b));var r=new KeyedBatchReport.Receipt("reader",ActionId.generated(2),"t",List.of(b,a));
+        pass(()->ActorReceiptFamilies.keyed("t",plan,List.of(p,r)));
+        reject(()->ActorReceiptFamilies.keyed("t",plan,List.of(p)));
+        reject(()->ActorReceiptFamilies.keyed("t",plan,List.of(new KeyedBatchReport.Receipt("writer",ActionId.generated(1),"t",List.of(a)),r)));
+        reject(()->ActorReceiptFamilies.keyed("t",plan,List.of(new KeyedBatchReport.Receipt("writer",ActionId.generated(1),"t",List.of(a,b,c)),new KeyedBatchReport.Receipt("reader",ActionId.generated(2),"t",List.of(a,b,c)))));
+        reject(()->ActorReceiptFamilies.keyed("t",plan,List.of(p,new KeyedBatchReport.Receipt("reader",ActionId.generated(2),"t",List.of(a,new KeyedBatchReport.Record(3,0,"wrong","b"))))));
+        // a batch that names a topic of the cluster: the receipts of the producer and of its reader name that topic, and no other
+        var named=actions(new ProduceKeyed("writer",List.of(new KeyedRecord("a","a"),new KeyedRecord("b","b")),2,4,List.of(),BOUND,studio.goodlabs.kafka.kestrel.domain.identity.TopicRef.named("audit")),new PollProduced("reader","writer",ActionRef.generated(1),BOUND));
+        var np=new KeyedBatchReport.Receipt("writer",ActionId.generated(1),"audit",List.of(a,b));var nr=new KeyedBatchReport.Receipt("reader",ActionId.generated(2),"audit",List.of(b,a));
+        pass(()->ActorReceiptFamilies.keyed("t",named,List.of(np,nr)));
+        reject(()->ActorReceiptFamilies.keyed("t",named,List.of(new KeyedBatchReport.Receipt("writer",ActionId.generated(1),"t",List.of(a,b)),new KeyedBatchReport.Receipt("reader",ActionId.generated(2),"t",List.of(b,a)))));
+        reject(()->ActorReceiptFamilies.keyed("t",named,List.of(new KeyedBatchReport.Receipt("writer",ActionId.generated(1),"other",List.of(a,b)),new KeyedBatchReport.Receipt("reader",ActionId.generated(2),"other",List.of(b,a)))));
+        reject(()->ActorReceiptFamilies.keyed("t",named,List.of(np,new KeyedBatchReport.Receipt("reader",ActionId.generated(2),"t",List.of(b,a)))));
+        // a batch that names no topic is answered by a receipt that names the primary topic, not the second
+        reject(()->ActorReceiptFamilies.keyed("t",plan,List.of(new KeyedBatchReport.Receipt("writer",ActionId.generated(1),"audit",List.of(a,b)),new KeyedBatchReport.Receipt("reader",ActionId.generated(2),"audit",List.of(b,a)))));
     }
     static void coordinator(){
         var plan=actions(new LookupCoordinator("probe",CoordinatorKind.GROUP,4,List.of("g"),false,BOUND),new BindGroupCoordinator("member","probe",ActionRef.generated(1),BOUND),new LookupCoordinator("probe",CoordinatorKind.TRANSACTION,3,List.of("txn"),false,BOUND),new InitAtCoordinator("probe",ActionRef.generated(3),"txn",CoordinatorRoute.OTHER,BOUND));

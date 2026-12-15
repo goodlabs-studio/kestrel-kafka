@@ -40,27 +40,34 @@ class KeyedProduceEquivalenceTest {
     private static final Duration BOUND = Duration.ofMinutes(3);
     private static final RunPolicy JUDGED = RunPolicy.defaults().withEvidence(RunPolicy.EvidenceRetention.RETAIN_JUDGED_EVIDENCE);
     static final Catalogue.Reference KEYED_PRODUCE = new Catalogue.Reference("keyed.produce", "authored");
+    static final Catalogue.Reference KEYED_PRODUCE_NAMED_TOPIC = new Catalogue.Reference("keyed.produce-named-topic", "authored");
 
     private record Run(String file, Catalogue.Reference experiment, PortableScenario definition, Supplier<OperationBinding> binding) {}
 
     private static Supplier<OperationBinding> honest() { return () -> new ConsumerClientBinding(ConsumerClientBinding.Defect.NONE); }
     private static Supplier<OperationBinding> unreported() { return () -> new UnreportingBinding(new ConsumerClientBinding(ConsumerClientBinding.Defect.NONE)); }
     private static Supplier<OperationBinding> misplaced() { return () -> new ConsumerClientBinding(ConsumerClientBinding.Defect.REPORTS_A_WRONG_KEYED_PARTITION); }
+    private static Supplier<OperationBinding> wrongTopic() { return () -> new ConsumerClientBinding(ConsumerClientBinding.Defect.PRODUCES_TO_THE_PRIMARY_TOPIC); }
     private static Supplier<OperationBinding> sendsNothing() { return () -> new ConsumerClientBinding(ConsumerClientBinding.Defect.SENDS_NO_KEYED_RECORDS); }
 
     private static Map<String, PortableScenario> definitions() {
         var all = new LinkedHashMap<String, PortableScenario>();
         all.put("keyed-produce", KeyedExperiments.keyedProduce());
+        all.put("keyed-produce-named-topic", KeyedExperiments.keyedProduceNamedTopic());
         return all;
     }
 
     private static List<Run> runs() {
         var produce = KeyedExperiments.keyedProduce();
+        var named = KeyedExperiments.keyedProduceNamedTopic();
         return List.of(
                 new Run("keyed-produce", KEYED_PRODUCE, produce, honest()),
                 new Run("keyed-produce-unreported", KEYED_PRODUCE, produce, unreported()),
                 new Run("keyed-produce-wrong-partition", KEYED_PRODUCE, produce, misplaced()),
-                new Run("keyed-produce-sends-nothing", KEYED_PRODUCE, produce, sendsNothing()));
+                new Run("keyed-produce-sends-nothing", KEYED_PRODUCE, produce, sendsNothing()),
+                new Run("keyed-produce-named-topic", KEYED_PRODUCE_NAMED_TOPIC, named, honest()),
+                new Run("keyed-produce-named-topic-unreported", KEYED_PRODUCE_NAMED_TOPIC, named, unreported()),
+                new Run("keyed-produce-named-topic-wrong-topic", KEYED_PRODUCE_NAMED_TOPIC, named, wrongTopic()));
     }
 
     @Test void theDefinitionsTheGoSubmissionLoadsAreTheOnesTheJavaBuildersProduce() throws IOException {

@@ -253,6 +253,7 @@ ProduceKeyed.batchSize	INPUT
 ProduceKeyed.partitionLimit	INPUT	
 ProduceKeyed.records	INPUT	
 ProduceKeyed.timeoutMillis	BOUND	
+ProduceKeyed.topic	INPUT	
 ProduceKeyed.untilPartitions	COORDINATION	the stop condition: batches are sent until the records have reached these partitions
 ProducerProfile.deliveryMillis	ACTOR_CONFIG	
 ProducerProfile.overheadMillis	ACTOR_CONFIG	

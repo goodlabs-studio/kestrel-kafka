@@ -82,6 +82,8 @@ const (
 	ReportsAWrongKeyedPartition
 	// SendsNoKeyedRecords makes the keyed producer send nothing and report a plausible acknowledgement for every record it was asked to send.
 	SendsNoKeyedRecords
+	// ProducesToThePrimaryTopic makes the keyed producer send every batch to the primary topic whatever topic it was told to send to, and report the topic it was asked.
+	ProducesToThePrimaryTopic
 )
 
 // ConsumerClient is a team's consumer application: the order publisher (a publisher on franz-go), a directly assigned consumer that resets by a policy, a

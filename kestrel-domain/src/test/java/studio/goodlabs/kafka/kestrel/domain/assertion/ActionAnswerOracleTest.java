@@ -114,7 +114,7 @@ class ActionAnswerOracleTest {
     }
 
     @Test void keyedRecordsMustHaveReachedTheStatedPartitions() {
-        var report = new KeyedBatchReport(List.of(new KeyedBatchReport.Receipt("w", ID, List.of(new KeyedBatchReport.Record(2, 0, "a", "a"), new KeyedBatchReport.Record(3, 0, "b", "b")))));
+        var report = new KeyedBatchReport(List.of(new KeyedBatchReport.Receipt("w", ID, "t", List.of(new KeyedBatchReport.Record(2, 0, "a", "a"), new KeyedBatchReport.Record(3, 0, "b", "b")))));
         assertTrue(passes(new ActionAnswerOracle.KeyedDestinations(A, List.of(2, 3)), report));
         assertTrue(passes(new ActionAnswerOracle.KeyedDestinations(A, List.of()), report));
         assertFalse(passes(new ActionAnswerOracle.KeyedDestinations(A, List.of(1, 2)), report), "partition 1 was never reached");

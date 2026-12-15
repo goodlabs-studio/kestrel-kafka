@@ -106,7 +106,9 @@ final class ConsumerClientBinding implements OperationBinding {
         /** The keyed Produce reports each acknowledgement at another partition than the one the broker wrote it to. */
         REPORTS_A_WRONG_KEYED_PARTITION,
         /** The keyed Produce sends nothing and reports an acknowledgement for every record it was asked to send. */
-        SENDS_NO_KEYED_RECORDS }
+        SENDS_NO_KEYED_RECORDS,
+        /** The keyed Produce sends every batch to the primary topic whatever topic it was told to send to, and reports the topic it was asked. */
+        PRODUCES_TO_THE_PRIMARY_TOPIC }
 
     private final Defect defect;
 
@@ -650,7 +652,9 @@ final class ConsumerClientBinding implements OperationBinding {
          */
         private void produceKeyed(ActionId id, ActorWorkload.ProduceKeyed request) throws Exception {
             var producer = producers.get(request.actor());
-            var topic = plan.topic();
+            // the topic the batch addresses (the primary topic unless it names another), which the receipt names
+            var reported = plan.topicOf(request.topic());
+            var topic = defect == Defect.PRODUCES_TO_THE_PRIMARY_TOPIC ? plan.topic() : reported;
             var acknowledged = new ArrayList<KeyedBatchReport.Record>();
             var visited = new java.util.HashSet<Integer>();
             for (int start = 0; start < request.records().size() && defect != Defect.SENDS_NO_KEYED_RECORDS; start += request.batchSize()) {
@@ -685,7 +689,7 @@ final class ConsumerClientBinding implements OperationBinding {
             }
             if (defect == Defect.REPORTS_A_WRONG_KEYED_PARTITION)
                 acknowledged.replaceAll(r -> new KeyedBatchReport.Record((r.partition() + 1) % request.partitionLimit(), r.offset(), r.key(), r.value()));
-            keyedBatches.add(new KeyedBatchReport.Receipt(request.actor(), id, acknowledged));
+            keyedBatches.add(new KeyedBatchReport.Receipt(request.actor(), id, reported, acknowledged));
         }
 
         private void produce(ActionId id, ActorWorkload.Produce produce) throws Exception {

@@ -18,6 +18,7 @@ public record KeyedLogOracle(String actor,List<ActionRef> produces,String topic,
     @Override public List<WitnessRequirement> witnesses(){return logWitnesses.stream().map(n->WitnessRequirement.unordered(n,"log")).toList();}
     @Override public AssertionResult evaluate(Evidence evidence){
         var report=evidence.workload(KeyedBatchReport.class);var byPartition=new HashMap<Integer,List<StateValue.LogRecord>>();
+        for(ActionRef action:produces){var receipt=report.receipt(actor,action);if(!receipt.topic().equals(topic))return AssertionResult.fail(name(),"the keyed batch reports topic "+receipt.topic()+", not the topic this assertion judges ("+topic+")");}
         for(ActionRef action:produces)for(var r:report.receipt(actor,action).records()){
             if(r.partition()>=logWitnesses.size())return AssertionResult.fail(name(),"acknowledged record outside witnessed partitions");
             var list=byPartition.computeIfAbsent(r.partition(),k->new ArrayList<>());if(r.offset()!=list.size())return AssertionResult.fail(name(),"non-contiguous or duplicate acknowledgement");

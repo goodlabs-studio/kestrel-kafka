@@ -85,4 +85,15 @@ class KeyedProduceClientTest {
             assertThat(refusal.get()).isInstanceOf(ScenarioOutcome.Unsupported.class);
         }
     }
+
+    @Test void keyedRecordsSentToASecondTopicAreJudgedOnThatTopicsOwnLogsAndAClientThatSendsToAnotherTopicThanItReportsIsFailed() throws Exception {
+        try (var sidecar = new SidecarProcess(0);
+                var registry = BackendRegistry.of(List.of(new KfakeBackendProvider()));
+                var kestrel = Kestrel.builder().sharedRegistry(registry).build()) {
+            var honest = bound(kestrel, sidecar, KeyedExperiments.keyedProduceNamedTopic(), new ConsumerClientBinding(ConsumerClientBinding.Defect.NONE));
+            assertThat(honest).as("the consumer client: %s", described(honest)).isInstanceOf(ScenarioOutcome.Passed.class);
+            var wrongTopic = bound(kestrel, sidecar, KeyedExperiments.keyedProduceNamedTopic(), new ConsumerClientBinding(ConsumerClientBinding.Defect.PRODUCES_TO_THE_PRIMARY_TOPIC));
+            assertThat(wrongTopic).as("records sent to the primary topic and reported for the second: %s", described(wrongTopic)).isInstanceOf(ScenarioOutcome.Failed.class);
+        }
+    }
 }

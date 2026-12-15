@@ -92,12 +92,12 @@ public final class ActorReceiptFamilies {
         }
         require(init.isEmpty() && probe.isEmpty(),"unexpected overlapping init receipt");
     }
-    public static void keyed(Map<ActionId,Action> actions,List<KeyedBatchReport.Receipt> values) {
+    public static void keyed(String primaryTopic,Map<ActionId,Action> actions,List<KeyedBatchReport.Receipt> values) {
         var remaining=receipts(values,KeyedBatchReport.Receipt::action);var produced=new HashMap<ActionId,KeyedBatchReport.Receipt>();
         for(var entry:new LinkedHashMap<>(actions).entrySet()) {
             var ordinal=entry.getKey();var action=entry.getValue();
             if(action instanceof ProduceKeyed a) {
-                var actual=remaining.remove(ordinal);require(actual!=null && actual.actor().equals(a.actor()),"missing keyed Produce receipt");
+                var actual=remaining.remove(ordinal);require(actual!=null && actual.actor().equals(a.actor()),"missing keyed Produce receipt");require(actual.topic().equals(a.topic().resolve(primaryTopic)),"keyed Produce receipt names another topic than the request");
                 var records=actual.records();int n=records.size(),batch=a.batchSize();
                 require(n%batch==0 && n<=a.records().size() && (!a.untilPartitions().isEmpty() || n==a.records().size()),"keyed batch length differs");
                 var visited=new HashSet<Integer>();
@@ -107,7 +107,7 @@ public final class ActorReceiptFamilies {
                 produced.put(ordinal,actual);
             } else if(action instanceof PollProduced a) {
                 var actual=remaining.remove(ordinal);var prior=produced.get(a.produce().id());
-                require(actual!=null && prior!=null && actual.actor().equals(a.actor()) && prior.actor().equals(a.producer()) && new HashSet<>(actual.records()).equals(new HashSet<>(prior.records())),"consumer keyed delivery differs from prior actual acknowledgements");
+                require(actual!=null && prior!=null && actual.actor().equals(a.actor()) && prior.actor().equals(a.producer()) && actual.topic().equals(prior.topic()) && new HashSet<>(actual.records()).equals(new HashSet<>(prior.records())),"consumer keyed delivery differs from prior actual acknowledgements");
                 var positions=new HashMap<Integer,Long>();for(var r:actual.records()){var previous=positions.put(r.partition(),r.offset());require(previous==null || previous<r.offset(),"out-of-order keyed delivery");}
             }
         }

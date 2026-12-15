@@ -20,34 +20,42 @@ import (
 // Each run is held to the fixture the Java local binding produced: the same definition digest, verdict, assertions judged and receipts, with the partition and offset of every record
 // in the order it was sent (so the two clients hash a key to the same partition, or the fixture would differ).
 
-var keyedProduce = reference{"keyed.produce", "authored"}
+var (
+	keyedProduce           = reference{"keyed.produce", "authored"}
+	keyedProduceNamedTopic = reference{"keyed.produce-named-topic", "authored"}
+)
 
 func TestEquivalence_theKeyedProduceIsJudgedLikeTheJavaLocalBindingJudgesIt(t *testing.T) {
 	s := connect(t)
 	update := os.Getenv("KESTREL_UPDATE_EQUIVALENCE") != ""
 	cases := []struct {
 		file       string
+		experiment reference
+		definition string
 		defect     rb.ConsumerDefect
 		unreported bool
 	}{
-		{"keyed-produce", rb.ConsumerHonest, false},
-		{"keyed-produce-unreported", rb.ConsumerHonest, true},
-		{"keyed-produce-wrong-partition", rb.ReportsAWrongKeyedPartition, false},
-		{"keyed-produce-sends-nothing", rb.SendsNoKeyedRecords, false},
+		{"keyed-produce", keyedProduce, "keyed-produce", rb.ConsumerHonest, false},
+		{"keyed-produce-unreported", keyedProduce, "keyed-produce", rb.ConsumerHonest, true},
+		{"keyed-produce-wrong-partition", keyedProduce, "keyed-produce", rb.ReportsAWrongKeyedPartition, false},
+		{"keyed-produce-sends-nothing", keyedProduce, "keyed-produce", rb.SendsNoKeyedRecords, false},
+		{"keyed-produce-named-topic", keyedProduceNamedTopic, "keyed-produce-named-topic", rb.ConsumerHonest, false},
+		{"keyed-produce-named-topic-unreported", keyedProduceNamedTopic, "keyed-produce-named-topic", rb.ConsumerHonest, true},
+		{"keyed-produce-named-topic-wrong-topic", keyedProduceNamedTopic, "keyed-produce-named-topic", rb.ProducesToThePrimaryTopic, false},
 	}
 	for i, c := range cases {
 		binding := rb.NewConsumerClient(c.defect).Binding()
 		if c.unreported {
 			binding = rb.Unreported(binding)
 		}
-		d := loadDefinition(t, "keyed-produce")
+		d := loadDefinition(t, c.definition)
 		run := s.createBound(t, fmt.Sprintf("keyed-produce-%d", i), d, binding.Declaration("consumer-client", "1.0.0"))
 		ended := s.serve(s.scenarios, run, binding, bs.NewJournal())
 		result, events := s.finish(t, run.ID)
 		if err := <-ended; err != nil {
 			t.Fatalf("%s: %v", c.file, err)
 		}
-		got := shapeOf(keyedProduce, result, events, true, handAuthored)
+		got := shapeOf(c.experiment, result, events, true, handAuthored)
 		path := filepath.Join("..", "contracts", "equivalence", c.file+".shape")
 		if update {
 			if err := os.WriteFile(path, []byte(got), 0o644); err != nil {

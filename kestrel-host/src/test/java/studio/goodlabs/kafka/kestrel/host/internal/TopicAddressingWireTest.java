@@ -51,7 +51,8 @@ class TopicAddressingWireTest {
                 new ActorWorkload.WirePartitionRead("w", 1, ActorWorkload.PartitionReadOperation.LIST_OFFSETS, 7, -1, 20_000, Optional.empty(), 0, topic),
                 new ActorWorkload.NoCommittedRecords(1, 1_000, topic),
                 new ActorWorkload.NativeListOffset("r", 1, -1, 20_000, topic),
-                new ActorWorkload.CaptureLeaderEpoch("w", 1, Optional.empty(), 0, 20_000, topic));
+                new ActorWorkload.CaptureLeaderEpoch("w", 1, Optional.empty(), 0, 20_000, topic),
+                new ActorWorkload.ProduceKeyed("p", List.of(new ActorWorkload.KeyedRecord("k", "v")), 1, 2, List.of(), 30_000, topic));
     }
 
     /** A plan whose only addressing action is the one given, performed by a direct consumer. */
@@ -71,6 +72,24 @@ class TopicAddressingWireTest {
         named.validateTopics(cluster);
         assertThatThrownBy(() -> planWith(new ActorWorkload.NativeListOffset("r", 1, -1, 20_000, AUDIT)).validateTopics(cluster)).as("a partition the second topic does not have").isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> planWith(new ActorWorkload.NativeListOffset("r", 0, -1, 20_000, TopicRef.named("missing"))).validateTopics(cluster)).as("a topic the cluster does not declare").isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test void aKeyedProduceThatNamesATopicIsCheckedAgainstTheClusterAndDerivesTheFeature() {
+        java.util.function.Function<ActorWorkload.ProduceKeyed, ActorWorkload> plan = keyed -> {
+            var builder = new PlanBuilder();
+            builder.operation("open", new ActorWorkload.OpenKeyedProducer("p", 0, 0));
+            builder.operation("send", keyed);
+            builder.operation("close", new ActorWorkload.Close("p"));
+            return builder.build("orders", List.of(ActorWorkload.Actor.producer("p", 1)));
+        };
+        var records = List.of(new ActorWorkload.KeyedRecord("k", "v"));
+        var cluster = List.of(new TopicSpec("orders", 2), new TopicSpec("audit", 3));
+        var named = plan.apply(new ActorWorkload.ProduceKeyed("p", records, 1, 3, List.of(), 30_000, AUDIT));
+        assertThat(named.addressesNamedTopics()).isTrue();
+        assertThat(plan.apply(new ActorWorkload.ProduceKeyed("p", records, 1, 2, List.of(), 30_000)).addressesNamedTopics()).isFalse();
+        named.validateTopics(cluster);
+        assertThatThrownBy(() -> plan.apply(new ActorWorkload.ProduceKeyed("p", records, 1, 2, List.of(), 30_000, AUDIT)).validateTopics(cluster)).as("a partition limit that is not the second topic's layout").isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> plan.apply(new ActorWorkload.ProduceKeyed("p", records, 1, 3, List.of(), 30_000, TopicRef.named("missing"))).validateTopics(cluster)).as("a topic the cluster does not declare").isInstanceOf(IllegalArgumentException.class);
     }
 
     @Test void aLeaderEpochCaptureThatNamesATopicIsCheckedAgainstTheClusterAndDerivesTheFeature() {

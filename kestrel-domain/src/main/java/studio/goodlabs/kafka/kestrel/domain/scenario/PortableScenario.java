@@ -201,7 +201,7 @@ public record PortableScenario(Scenario scenario, WorkloadContract workload, Lis
                 throw new IllegalArgumentException("departed commit assertion requires matching outstanding commit");
         }
         for(var assertion:assertions) if(assertion instanceof KeyedLogOracle k){
-            if(!k.topic().equals(actorWorkload.topic()) || k.produces().stream().anyMatch(i->!(actorWorkload.find(i).orElse(null) instanceof ActorWorkload.ProduceKeyed a) || !a.actor().equals(k.actor())))throw new IllegalArgumentException("keyed log assertion requires matching Produce actions");
+            if(k.produces().stream().anyMatch(i->!(actorWorkload.find(i).orElse(null) instanceof ActorWorkload.ProduceKeyed a) || !a.actor().equals(k.actor()) || !a.topic().resolve(actorWorkload.topic()).equals(k.topic())))throw new IllegalArgumentException("keyed log assertion requires matching Produce actions");
         }
         for(var assertion:assertions) if(assertion instanceof MetadataTopologyOracle m) {
             if(!(actorWorkload.find(m.action()).orElse(null) instanceof ActorWorkload.WireMetadata observation) || !observation.actor().equals(m.actor()) || !observation.topic().equals(m.topic()) || observation.version()<10 || !(statedAnswer(assertions,m.action()) instanceof ActionAnswerOracle.Metadata answered) || answered.topicError()!=0 || answered.partitions().isEmpty())throw new IllegalArgumentException("Metadata topology assertion has no matching successful identity-bearing action");

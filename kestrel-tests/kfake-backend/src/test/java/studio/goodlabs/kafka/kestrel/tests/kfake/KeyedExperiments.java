@@ -15,6 +15,7 @@ import studio.goodlabs.kafka.kestrel.domain.assertion.KeyedLogOracle;
 import studio.goodlabs.kafka.kestrel.domain.cluster.ClusterSpecification;
 import studio.goodlabs.kafka.kestrel.domain.cluster.TopicSpec;
 import studio.goodlabs.kafka.kestrel.domain.compatibility.KafkaTarget;
+import studio.goodlabs.kafka.kestrel.domain.identity.TopicRef;
 import studio.goodlabs.kafka.kestrel.domain.kafka.TopicPartition;
 import studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload;
 import studio.goodlabs.kafka.kestrel.domain.scenario.Expect;
@@ -45,7 +46,8 @@ final class KeyedExperiments {
         return new Step.Witness("log-" + topic + "-" + partition, StateRequest.unordered(new StateQuery.LogRead(new TopicPartition(topic, partition), 256, ReadIsolation.READ_UNCOMMITTED)), Step.WitnessTiming.AFTER_WORKLOAD);
     }
 
-    private static List<String> names(String topic) { return IntStream.range(0, PARTITIONS).mapToObj(p -> "log-" + topic + "-" + p).toList(); }
+    private static List<String> names(String topic, int partitions) { return IntStream.range(0, partitions).mapToObj(p -> "log-" + topic + "-" + p).toList(); }
+    private static List<String> names(String topic) { return names(topic, PARTITIONS); }
 
     /**
      * A native producer under the default key partitioner sends twelve keyed records in one batch, and then keyed batches of four until every one of the four partitions has acknowledged
@@ -65,6 +67,29 @@ final class KeyedExperiments {
         plan.assertions(TOPIC).answers().ifPresent(assertions::add);
         return ScenarioBuilder.named("authored.keyed-produce")
                 .cluster(new ClusterSpecification(1, List.of(new TopicSpec(TOPIC, PARTITIONS)), KafkaTarget.of(3, 7)))
+                .steps(steps.toArray(Step[]::new)).assertions(assertions.toArray(Assertion[]::new)).deadline(Duration.ofMinutes(3)).buildPortable(workload);
+    }
+
+    /**
+     * The same producer sends keyed records to two topics of the cluster, the primary topic (two partitions) and a second (four): each batch names the topic it was sent to, and each is
+     * held to the complete logs of the partitions of its own topic. A client that sends to the primary topic and reports the second is failed on both topics' logs.
+     */
+    static PortableScenario keyedProduceNamedTopic() {
+        var plan = new PlanBuilder();
+        plan.operation("open-writer", new ActorWorkload.OpenKeyedProducer("writer", 0, 0));
+        var primary = plan.operation("send-orders", new ActorWorkload.ProduceKeyed("writer", records("orders", 8), 8, 2, List.of(), 60_000)).expecting(Expect.keyedDestinations(List.of()));
+        var second = plan.operation("send-audit", new ActorWorkload.ProduceKeyed("writer", records("audit", 32), 4, PARTITIONS, List.of(0, 1, 2, 3), 60_000, TopicRef.named(SECOND))).expecting(Expect.keyedDestinations(List.of(0, 1, 2, 3)));
+        plan.operation("close-writer", new ActorWorkload.Close("writer"));
+        var workload = plan.build(TOPIC, List.of(ActorWorkload.Actor.producer("writer", 1)));
+        var steps = new ArrayList<Step>(List.of(new Step.StartWorkload(), new Step.AwaitWorkload()));
+        for (int p = 0; p < 2; p++) steps.add(log(TOPIC, p));
+        for (int p = 0; p < PARTITIONS; p++) steps.add(log(SECOND, p));
+        var assertions = new ArrayList<Assertion>();
+        assertions.add(new KeyedLogOracle("writer", List.of(primary.ref()), TOPIC, names(TOPIC, 2)));
+        assertions.add(new KeyedLogOracle("writer", List.of(second.ref()), SECOND, names(SECOND, PARTITIONS)));
+        plan.assertions(TOPIC).answers().ifPresent(assertions::add);
+        return ScenarioBuilder.named("authored.keyed-produce-named-topic")
+                .cluster(new ClusterSpecification(1, List.of(new TopicSpec(TOPIC, 2), new TopicSpec(SECOND, PARTITIONS)), KafkaTarget.of(3, 7)))
                 .steps(steps.toArray(Step[]::new)).assertions(assertions.toArray(Assertion[]::new)).deadline(Duration.ofMinutes(3)).buildPortable(workload);
     }
 
