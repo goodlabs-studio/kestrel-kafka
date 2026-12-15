@@ -62,10 +62,10 @@ class ElapsedIntervalsTest {
     }
 
     @Test void theFloorOfACompletionIsTheSumOfTheIntervalsOfThePlanWhichRunOneAfterAnother() {
-        var plan = PlanBuilder.generated("t", List.of(ActorWorkload.Actor.producer("writer", 1)), List.of(
+        var plan = new PlanBuilder().operations(List.of(
                 new ActorWorkload.Open("writer"), new ActorWorkload.WaitInterval(1500), new ActorWorkload.NoCommittedRecords(0, 500),
                 new ActorWorkload.QueueProduce("writer", List.of(new ActorWorkload.Record(new ActorWorkload.Fixed(0), "v"))),
-                new ActorWorkload.NoAcks("writer", 250), new ActorWorkload.AwaitAcks("writer", 1000), new ActorWorkload.Close("writer")), List.of());
+                new ActorWorkload.NoAcks("writer", 250), new ActorWorkload.AwaitAcks("writer", 1000), new ActorWorkload.Close("writer"))).build("t",List.of(ActorWorkload.Actor.producer("writer", 1)), List.of());
         assertEquals(2250, ElapsedIntervals.totalMillis(Optional.of(plan)));
         assertEquals(0, ElapsedIntervals.totalMillis(Optional.empty()));
     }
@@ -80,8 +80,8 @@ class ElapsedIntervalsTest {
 
     /** The consumer-supplied completion is the external lane's; it cannot carry the engine's measurement, so it cannot report that time passed. */
     @Test void aConsumerCannotSupplyTheEnginesMeasurementInACompletion() {
-        var plan = PlanBuilder.generated("t", List.of(ActorWorkload.Actor.producer("writer", 1)), List.of(
-                new ActorWorkload.Open("writer"), new ActorWorkload.WaitInterval(60_000), new ActorWorkload.Close("writer")), List.of());
+        var plan = new PlanBuilder().operations(List.of(
+                new ActorWorkload.Open("writer"), new ActorWorkload.WaitInterval(60_000), new ActorWorkload.Close("writer"))).build("t",List.of(ActorWorkload.Actor.producer("writer", 1)), List.of());
         var ids = plan.ids();
         var honest = new ActorReportContract.Completion(ids, List.of("writer"), List.of());
         ActorReportContract.validateJava(plan, honest);

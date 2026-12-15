@@ -33,6 +33,7 @@ import studio.goodlabs.kafka.kestrel.domain.fault.RuleId;
 import studio.goodlabs.kafka.kestrel.domain.kafka.KafkaApiKey;
 import studio.goodlabs.kafka.kestrel.domain.kafka.TopicPartition;
 import studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload;
+import studio.goodlabs.kafka.kestrel.domain.scenario.Expect;
 import studio.goodlabs.kafka.kestrel.domain.scenario.PlanBuilder;
 import studio.goodlabs.kafka.kestrel.domain.scenario.PortableScenario;
 import studio.goodlabs.kafka.kestrel.domain.scenario.Step;
@@ -62,15 +63,15 @@ final class ProbeExperiments {
     /** A connection asks the broker which versions of ApiVersions it advertises, and the broker's own record of the requests says which version the connection actually sent. */
     static PortableScenario apiVersions() {
         var plan = new PlanBuilder();
-        plan.add("open-probe", new ActorWorkload.Open("probe"));
-        var probe = plan.add("probe-versions", new ActorWorkload.ProbeApiVersions("probe", List.of(18), 20_000));
-        plan.add("done", new ActorWorkload.Checkpoint("done"));
-        plan.add("close-probe", new ActorWorkload.Close("probe"));
+        plan.operation("open-probe", new ActorWorkload.Open("probe"));
+        var probe = plan.operation("probe-versions", new ActorWorkload.ProbeApiVersions("probe", List.of(18), 20_000));
+        plan.operation("done", new ActorWorkload.Checkpoint("done"));
+        plan.operation("close-probe", new ActorWorkload.Close("probe"));
         var workload = plan.build(TOPIC, List.of(ActorWorkload.Actor.wire("probe")));
         return ScenarioBuilder.named("probe.api-versions").cluster(cluster())
                 .steps(offsets("start", Step.WitnessTiming.WHEN_REACHED), new Step.StartWorkload(), new Step.AwaitWorkloadCheckpoint("done"), offsets("end", Step.WitnessTiming.WHEN_REACHED),
                         new Step.ResumeWorkload("done"), new Step.AwaitWorkload())
-                .assertions(new NegotiatedVersionsOracle("probe", probe, "start", "end", 18, 0))
+                .assertions(new NegotiatedVersionsOracle("probe", probe.ref(), "start", "end", 18, 0))
                 .deadline(Duration.ofMinutes(2)).buildPortable(workload);
     }
 
@@ -82,12 +83,12 @@ final class ProbeExperiments {
     static PortableScenario protocolProbe() {
         var tag = new UnknownBodyTag(65_000, "unknown-extension".getBytes(java.nio.charset.StandardCharsets.UTF_8));
         var plan = new PlanBuilder();
-        plan.add("open-probe", new ActorWorkload.Open("probe"));
+        plan.operation("open-probe", new ActorWorkload.Open("probe"));
         var produce = new ActorWorkload.ProtocolProbePair("probe", 0, 9, ActorWorkload.ProbeRoute.LEADER, "plain-produce", "tagged-produce", tag, 20_000);
         var versions = new ActorWorkload.ProtocolProbePair("probe", 18, 3, ActorWorkload.ProbeRoute.CONNECTION_LOCAL, "plain-versions", "tagged-versions", tag, 20_000);
-        var produceRef = plan.add("probe-produce", produce);
-        var versionsRef = plan.add("probe-versions", versions);
-        plan.add("close-probe", new ActorWorkload.Close("probe"));
+        var produceRef = plan.operation("probe-produce", produce);
+        var versionsRef = plan.operation("probe-versions", versions);
+        plan.operation("close-probe", new ActorWorkload.Close("probe"));
         var topics = List.of(new TopicSpec("plain-produce", 1), new TopicSpec("tagged-produce", 1), new TopicSpec("plain-versions", 1), new TopicSpec("tagged-versions", 1));
         var workload = plan.build("plain-produce", List.of(ActorWorkload.Actor.wire("probe")));
         workload.validateTopics(topics);
@@ -98,8 +99,8 @@ final class ProbeExperiments {
         steps.add(new Step.AwaitWorkload());
         steps.add(new Step.Witness("after", new StateRequest(new StateQuery.PartitionOffsets(Set.of(anchor)), ConsistencyGuarantee.AT_LEAST_FRONTIER), Step.WitnessTiming.AFTER_WORKLOAD));
         var assertions = new java.util.ArrayList<studio.goodlabs.kafka.kestrel.domain.assertion.Assertion>();
-        assertions.add(new ProtocolProbeOracle(produce.expectation(), produceRef));
-        assertions.add(new ProtocolProbeOracle(versions.expectation(), versionsRef));
+        assertions.add(new ProtocolProbeOracle(produce.expectation(), produceRef.ref()));
+        assertions.add(new ProtocolProbeOracle(versions.expectation(), versionsRef.ref()));
         for (var topic : List.of("plain-produce", "tagged-produce", "plain-versions", "tagged-versions")) {
             var partition = new TopicPartition(topic, 0);
             steps.add(new Step.Witness("log-" + topic, StateRequest.unordered(new StateQuery.LogRead(partition, 8, ReadIsolation.READ_COMMITTED)), Step.WitnessTiming.AFTER_WORKLOAD));
@@ -116,14 +117,14 @@ final class ProbeExperiments {
         var tag = new UnknownBodyTag(tagId, "unknown-extension".getBytes(java.nio.charset.StandardCharsets.UTF_8));
         var pair = new ActorWorkload.ProtocolProbePair("probe", api, version, route, "plain-cell", "tagged-cell", tag, 20_000);
         var plan = new PlanBuilder();
-        plan.add("open-probe", new ActorWorkload.Open("probe"));
-        var ref = plan.add("probe-cell", pair);
-        plan.add("close-probe", new ActorWorkload.Close("probe"));
+        plan.operation("open-probe", new ActorWorkload.Open("probe"));
+        var ref = plan.operation("probe-cell", pair);
+        plan.operation("close-probe", new ActorWorkload.Close("probe"));
         var topics = List.of(new TopicSpec("plain-cell", 1), new TopicSpec("tagged-cell", 1));
         var workload = plan.build("plain-cell", List.of(ActorWorkload.Actor.wire("probe")));
         workload.validateTopics(topics);
         return ScenarioBuilder.named("probe.protocol-probe-cell").cluster(new ClusterSpecification(1, topics, KafkaTarget.of(3, 7)))
-                .steps(new Step.StartWorkload(), new Step.AwaitWorkload()).assertions(new ProtocolProbeOracle(pair.expectation(), ref)).deadline(Duration.ofMinutes(3)).buildPortable(workload);
+                .steps(new Step.StartWorkload(), new Step.AwaitWorkload()).assertions(new ProtocolProbeOracle(pair.expectation(), ref.ref())).deadline(Duration.ofMinutes(3)).buildPortable(workload);
     }
 
     /** A connection to the leader sends one exact Produce v7 while a fault gives its response a throttle, and reports the throttle the response carried. */
@@ -140,12 +141,12 @@ final class ProbeExperiments {
         String name = api.name().toLowerCase(java.util.Locale.ROOT);
         var rule = new RuleId("throttle-" + name);
         var plan = new PlanBuilder();
-        plan.add("open-probe", new ActorWorkload.Open("probe"));
-        plan.add("connect-probe", new ActorWorkload.WireConnect("probe", 0, 20_000));
-        plan.add("armed", new ActorWorkload.Checkpoint("armed"));
-        var probe = plan.add("probe-throttle", new ActorWorkload.WireThrottleProbe("probe", api, 0, version, api == ActorWorkload.ThrottleApi.PRODUCE ? "t" + THROTTLE_MILLIS : "", 20_000));
-        plan.add("applied", new ActorWorkload.Checkpoint("applied"));
-        plan.add("close-probe", new ActorWorkload.Close("probe"));
+        plan.operation("open-probe", new ActorWorkload.Open("probe"));
+        plan.operation("connect-probe", new ActorWorkload.WireConnect("probe", 0, 20_000));
+        plan.operation("armed", new ActorWorkload.Checkpoint("armed"));
+        plan.operation("probe-throttle", new ActorWorkload.WireThrottleProbe("probe", api, 0, version, api == ActorWorkload.ThrottleApi.PRODUCE ? "t" + THROTTLE_MILLIS : "", 20_000)).expecting(Expect.throttle(THROTTLE_MILLIS));
+        plan.operation("applied", new ActorWorkload.Checkpoint("applied"));
+        plan.operation("close-probe", new ActorWorkload.Close("probe"));
         var workload = plan.build(TOPIC, List.of(ActorWorkload.Actor.wire("probe")));
         // a Metadata request is selected by the topic it names; a partition request by the partition it addresses
         var selector = new RequestSelector(KafkaApiKey.of(key), Optional.of(TOPIC), api == ActorWorkload.ThrottleApi.METADATA ? Optional.empty() : Optional.of(0), new Occurrence(1, OccurrenceScope.CLUSTER));
@@ -158,7 +159,7 @@ final class ProbeExperiments {
             steps.add(new Step.Witness("log", StateRequest.unordered(new StateQuery.LogRead(P, 3, ReadIsolation.READ_UNCOMMITTED)), Step.WitnessTiming.AFTER_WORKLOAD));
             assertions.add(new LogValuesOracle("log", P, List.of("t" + THROTTLE_MILLIS), Set.of()));
         }
-        assertions.add(new ActionAnswerOracle(List.of(new ActionAnswerOracle.Throttle(probe, OptionalInt.of(THROTTLE_MILLIS)))));
+        assertions.add(plan.assertions(TOPIC).answers().orElseThrow());
         return ScenarioBuilder.named("probe.throttle-" + name).cluster(cluster())
                 .steps(steps.toArray(Step[]::new)).assertions(assertions.toArray(studio.goodlabs.kafka.kestrel.domain.assertion.Assertion[]::new))
                 .deadline(Duration.ofMinutes(2)).buildPortable(workload);

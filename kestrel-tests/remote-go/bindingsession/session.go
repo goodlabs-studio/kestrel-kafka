@@ -41,8 +41,10 @@ type Operation func(ctx context.Context, call *Call) (*remotev1.ActorCompletionR
 
 // InterventionCall is what a product action is given: the run's stable identity (so it can be idempotent) and where the cluster is.
 type InterventionCall struct {
-	RunID  string
-	Opened Opened
+	RunID string
+	// Checkpoint is the pause of the plan the product action is performed at (the consumer's explicit choice for it).
+	Checkpoint string
+	Opened     Opened
 }
 
 // Intervention is a product action performed at a checkpoint the consumer chose it for, at most once per run.
@@ -556,7 +558,7 @@ func (s *session) intervene(in *remotev1.BindingIntervene) {
 	s.work.Add(1)
 	go func() {
 		defer s.work.Done()
-		if err := action(s.operations, &InterventionCall{RunID: in.GetRunId(), Opened: s.opened}); err != nil {
+		if err := action(s.operations, &InterventionCall{RunID: in.GetRunId(), Checkpoint: in.GetChoice().GetCheckpoint(), Opened: s.opened}); err != nil {
 			s.report(id, nil, nil, failure(id, remotev1.BindingFailureKind_BINDING_FAILURE_KIND_INTERNAL, err.Error()).Failure)
 			return
 		}

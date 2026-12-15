@@ -28,7 +28,7 @@ public final class TopicIncarnationChecks {
     private static StateSnapshot extent(long seq){return new StateSnapshot(new StateQuery.PartitionOffsets(Set.of(P)),new StateAnswer.Present(new StateValue.PartitionOffsetsValue(Map.of(P,new StateValue.PartitionOffset(0,2,OptionalLong.of(2))))),OptionalLong.of(seq),ConsistencyGuarantee.AT_LEAST_FRONTIER,"test");}
     private static ScenarioEvent.RequestObserved request(PartitionReference ref,int version,int broker){return new ScenarioEvent.RequestObserved(new EventId("e1"),1,Instant.EPOCH,R,KafkaApiKey.of(1),(short)version,broker,List.of(ref),false,Optional.empty(),Optional.empty(),Optional.empty(),OptionalInt.empty(),false,CONN,OptionalInt.empty(),Optional.empty());}
     private static ScenarioEvent.ResponseWritten reply(PartitionReference ref,int code,boolean truncated,Optional<ConnectionId> conn){return new ScenarioEvent.ResponseWritten(new EventId("e2"),2,Instant.EPOCH,R,Optional.empty(),Optional.of(new ResponseErrors(Optional.of(KafkaErrorCode.of(0)),List.of(new ResponseErrors.EntityError(new ResponseErrors.Entity.Partition(ref),KafkaErrorCode.of(code))),truncated)),OptionalInt.empty(),conn,Optional.of(new EventId("e1")));}
-    private static TopicIdFetchReport receipt(String id,int code,long hwm,int bytes,String token){return new TopicIdFetchReport(List.of(new TopicIdFetchReport.Receipt("wire",ActionId.generated(4),0,id,code,hwm,bytes,token)));}
+    private static TopicIdFetchReport receipt(String id,int code,long hwm,int bytes,String token){return new TopicIdFetchReport(List.of(new TopicIdFetchReport.Receipt("wire",ActionId.generated(4),0,id,code,hwm,bytes,token.isEmpty()?List.<String>of():List.of(token))));}
     private static Evidence evidence(List<ScenarioEvent> trace,Map<String,StateSnapshot> state,TopicIdFetchReport receipts){return new Evidence(trace,state,Optional.of(receipts));}
     private static void verdict(boolean retired){
         int code=retired?100:0;String id=retired?OLD:NEW;
@@ -54,15 +54,15 @@ public final class TopicIncarnationChecks {
     private static void lifecycle(){
         var wire=Actor.wire("wire");var metadata=new WireMetadata("wire","t",12,10000);
         var fetch=new WirePartitionRead("wire",0,PartitionReadOperation.FETCH,13,-1,1000,Optional.of(ActionRef.generated(2)),0);
-        check(PlanBuilder.generated("t",List.of(wire),List.of(new Open("wire"),metadata,new WireConnect("wire",0,1000),fetch,new Close("wire"))).requiresTopicIncarnation());
-        reject(()->PlanBuilder.generated("t",List.of(wire),List.of(new Open("wire"),new WireConnect("wire",0,1000),fetch,new Close("wire"))));
+        check(new PlanBuilder().operations(List.of(new Open("wire"),metadata,new WireConnect("wire",0,1000),fetch,new Close("wire"))).build("t",List.of(wire)).requiresTopicIncarnation());
+        reject(()->new PlanBuilder().operations(List.of(new Open("wire"),new WireConnect("wire",0,1000),fetch,new Close("wire"))).build("t",List.of(wire)));
         reject(()->new WirePartitionRead("wire",0,PartitionReadOperation.FETCH,13,-1,1000,Optional.empty(),0));
         reject(()->new WirePartitionRead("wire",0,PartitionReadOperation.FETCH,16,-1,1000,Optional.of(ActionRef.generated(2)),0));
         // an extent claimed beside a refusal is the assertion's to refuse, not the request's (#525, S21)
         reject(()->new TopicIdFetchOracle("wire",ActionRef.generated(4),P,"source","current","before","after",100,OptionalLong.of(2),false,""));
         // positions are stated without values (the statement, not the request)
         reject(()->new ActionAnswerOracle.Positions(List.of(new ActionAnswerOracle.DeliveredRecord(0,0,"value"))));
-        reject(()->new TopicIdFetchReport.Receipt("wire",ActionId.generated(1),0,"00000000000000000000000000000000",0,2,10,"x"));
+        reject(()->new TopicIdFetchReport.Receipt("wire",ActionId.generated(1),0,"00000000000000000000000000000000",0,2,10,List.of("x")));
     }
     public static void main(String[] args){checks=0;verdict(false);verdict(true);lifecycle();System.out.println(checks+" topic incarnation contract checks passed");}
 }

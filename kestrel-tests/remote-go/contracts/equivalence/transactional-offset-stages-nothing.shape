@@ -1,0 +1,26 @@
+experiment consumer.transactional-offset-stability 4
+digest sha-256:0da80c770bf1c1f7beacba47615c53c5c60c437be5bc76605fdc1b72f5b2792c
+outcome FAILED
+assertion group group-orders traffic pending..unstable [Expected[api=9, minimum=1, maximum=1, coordinatorWitness=initial, errors=[88], selectCoordinator=false], Expected[api=10, minimum=0, maximum=0, coordinatorWitness=, errors=[], selectCoordinator=false]] false
+assertion group group-orders traffic unstable..stable [Expected[api=9, minimum=1, maximum=2147483647, coordinatorWitness=initial, errors=[0, 88], selectCoordinator=false], Expected[api=10, minimum=0, maximum=0, coordinatorWitness=, errors=[], selectCoordinator=false]] true
+assertion required action answers false
+assertion required wire responses false
+assertion transactionally committed offset false
+lane arrived:initial
+lane resumed:initial
+lane arrived:pending
+lane resumed:pending
+lane arrived:unstable
+lane resumed:unstable
+lane arrived:stable
+lane resumed:stable
+stable #12 top=0 partition=0 offset=-1
+stable #15 top=0 partition=0 offset=-1
+staged #10 txn group=group add=0 commit=0
+wire #14 TRANSACTION errors=[48] offset=none
+wire #4 GROUP errors=[0] offset=none
+wire #5 GROUP errors=[79] offset=none
+wire #6 GROUP errors=[0] offset=none
+wire #7 GROUP errors=[0] offset=none
+wire #8 TRANSACTION errors=[0] offset=none
+wire #9 TRANSACTION errors=[0] offset=none

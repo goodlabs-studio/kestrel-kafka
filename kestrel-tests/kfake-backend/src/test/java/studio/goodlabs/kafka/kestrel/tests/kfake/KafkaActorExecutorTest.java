@@ -86,26 +86,25 @@ class KafkaActorExecutorTest {
         var partition = new studio.goodlabs.kafka.kestrel.domain.kafka.TopicPartition(workload.topic(), 0);
         var queued = values.stream().map(v -> new studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload.Record(
                 new studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload.Fixed(0), v)).toList();
-        var actions = new java.util.ArrayList<studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload.Action>();
-        var reads = new studio.goodlabs.kafka.kestrel.domain.scenario.ReadExpectations();
+        var authoredPlanBuilder = new studio.goodlabs.kafka.kestrel.domain.scenario.PlanBuilder();
         for (var action : workload.operations()) {
             if (action instanceof studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload.QueueProduce q) {
-                actions.add(new studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload.QueueProduce(q.actor(), queued));
+                authoredPlanBuilder.operation(new studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload.QueueProduce(q.actor(), queued));
             } else if (action instanceof studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload.Readback r) {
                 var expectedRecords = java.util.stream.IntStream.range(0, values.size())
                         .mapToObj(i -> new studio.goodlabs.kafka.kestrel.domain.scenario.Catalogue.ExpectedRecord(0, i, null, values.get(i))).toList();
-                actions.add(new studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload.Readback(r.isolation(), studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload.ReadExtent.of(expectedRecords)));
-                reads.readback(studio.goodlabs.kafka.kestrel.domain.identity.ActionRef.generated(actions.size()), r.isolation(), expectedRecords);
-            } else actions.add(action);
+                authoredPlanBuilder.operation(new studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload.Readback(r.isolation(), studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload.ReadExtent.of(expectedRecords)))
+                        .expecting(studio.goodlabs.kafka.kestrel.domain.scenario.Expect.readback(r.isolation(), expectedRecords));
+            } else authoredPlanBuilder.operation(action);
         }
         var expectedLog = java.util.stream.IntStream.range(0, values.size()).mapToObj(i -> new studio.goodlabs.kafka.kestrel.domain.state.StateValue.LogRecord(
                 i, null, values.get(i).getBytes(java.nio.charset.StandardCharsets.UTF_8))).toList();
-        var authoredPlan = studio.goodlabs.kafka.kestrel.domain.scenario.PlanBuilder.generated(workload.topic(), workload.actors(), actions);
+        var authoredPlan = authoredPlanBuilder.build(workload.topic(), workload.actors());
         var assertions = new java.util.ArrayList<studio.goodlabs.kafka.kestrel.domain.assertion.Assertion>();
         for (var assertion : base.scenario().assertions()) {
-            // the reads the authored plan declares are its own, not those of the plan it was derived from
+            // the reads the authoredPlanBuilder plan declares are its own, not those of the plan it was derived from
             if (assertion instanceof studio.goodlabs.kafka.kestrel.domain.assertion.ActorReadOracle) {
-                assertions.add(reads.oracle(workload.topic()).orElseThrow());
+                assertions.add(authoredPlanBuilder.assertions(workload.topic()).reads().orElseThrow());
             } else if (assertion instanceof studio.goodlabs.kafka.kestrel.domain.assertion.ExactLogOracle log) {
                 // the three records, then the commit marker
                 assertions.add(new studio.goodlabs.kafka.kestrel.domain.assertion.ExactLogOracle(log.witness(), partition, 0, values.size() + 1, expectedLog));

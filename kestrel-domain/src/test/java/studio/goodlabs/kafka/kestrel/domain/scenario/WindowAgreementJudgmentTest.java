@@ -43,7 +43,7 @@ class WindowAgreementJudgmentTest {
     private static final ActionRef WINDOW = ActionRef.generated(2);
 
     private static ActorWorkload plan(ActorWorkload.Action window) {
-        return PlanBuilder.generated("t", List.of(ActorWorkload.Actor.producer("w", 1)), List.of(new ActorWorkload.Open("w"), window, new ActorWorkload.Close("w")));
+        return new PlanBuilder().operations(List.of(new ActorWorkload.Open("w"), window, new ActorWorkload.Close("w"))).build("t",List.of(ActorWorkload.Actor.producer("w", 1)));
     }
     private static ActorWorkload named() { return plan(new ActorWorkload.ReadValuesWindow(0, U, 1000, "log")); }
 
@@ -70,8 +70,8 @@ class WindowAgreementJudgmentTest {
     }
 
     @Test void twoWindowsCannotNameTheSameWitness() {
-        var twice = PlanBuilder.generated("t", List.of(ActorWorkload.Actor.producer("w", 1)), List.of(new ActorWorkload.Open("w"),
-                new ActorWorkload.ReadValuesWindow(0, U, 1000, "log"), new ActorWorkload.ReadValuesWindow(0, U, 1000, "log"), new ActorWorkload.Close("w")));
+        var twice = new PlanBuilder().operations(List.of(new ActorWorkload.Open("w"),
+                new ActorWorkload.ReadValuesWindow(0, U, 1000, "log"), new ActorWorkload.ReadValuesWindow(0, U, 1000, "log"), new ActorWorkload.Close("w"))).build("t",List.of(ActorWorkload.Actor.producer("w", 1)));
         var both = stating(agreement("log"), new ActorReadOracle.Log(ActionRef.generated(3), U, "t", 0, "log"));
         assertThrows(IllegalArgumentException.class, () -> OperationJudgment.require(twice, both));
     }

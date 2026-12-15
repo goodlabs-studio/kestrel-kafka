@@ -68,7 +68,24 @@ class ConsumerBindingWorkflowTest {
      * A transactional group client: it consumes a seeded record of its input as a member of a group and writes what it made of it, the move of the group's coordinator on its offset commit
      * decides whether that transaction commits, and a fresh session under the same transactional identity reprocesses the input if it did not (S24b).
      */
-    static final Catalogue.Reference GROUP_TRANSACTION = new Catalogue.Reference("transaction.group-coordinator-move-atomicity", "8");
+    static final Catalogue.Reference GROUP_TRANSACTION = new Catalogue.Reference("transaction.group-coordinator-move-atomicity", "9");
+    /**
+     * A topic deleted and recreated under one name: the application asks the exact Metadata for its identity, addresses a Fetch by the retired and by the current identity, looks
+     * up native offsets and keeps an identity pointer at each of the plan's two checkpoints (S24c). The managed executor performs no Fetch addressed by topic id, so this recipe is
+     * qualified by {@link TopicIncarnationClientTest} and the equivalence fixtures and is not in {@link #RECIPES}, which are held against the managed executor's verdicts.
+     */
+    static final Catalogue.Reference TOPIC_INCARNATION = new Catalogue.Reference("metadata.topic-incarnation", "5");
+    /**
+     * A transactional id taken over while an older InitProducerId is held: the application starts the older initialization and leaves it outstanding, a second connection acquires the
+     * same id and commits, the older answer is released and joined, and the identity it was issued is probed for the writes it must not authorize (S24c). Qualified by
+     * {@link OverlappingInitClientTest} and the equivalence fixtures; the managed executor is not asked to agree (the recipe holds a response of the broker).
+     */
+    static final Catalogue.Reference OVERLAPPING_INIT = new Catalogue.Reference("transaction.overlapping-init-fencing", "6");
+    /**
+     * A transactional offset that stays pending: a classic group member joins and syncs, a transaction stages an offset for the group, the stable offset fetch is answered
+     * UNSTABLE_OFFSET_COMMIT until the transaction ends and answers the committed offset after (S24c). Qualified by {@link TransactionalOffsetClientTest} and the equivalence fixtures.
+     */
+    static final Catalogue.Reference TRANSACTIONAL_OFFSET = new Catalogue.Reference("consumer.transactional-offset-stability", "4");
     /** Exactly the recipes the Java consumer application performs in this suite, and so the ones whose qualification {@link SuccessorQualificationTest} holds to recorded runs. */
     static final List<Catalogue.Reference> RECIPES = java.util.stream.Stream.concat(
             List.of(RETENTION, LIFECYCLE, SHORTFALL, DUPLICATE, FENCED_EPOCH, FUTURE_EPOCH, DELETE_TOPICS, EXPAND_TOPIC, COOPERATIVE_CHURN, MEMBER_LEAVE, GROUP_TRANSACTION).stream(), TRANSACTION_RECIPES.stream()).toList();
@@ -247,16 +264,13 @@ class ConsumerBindingWorkflowTest {
             Map.entry("client.librdkafka-broker-roll", "librdkafka-kcat:1.7.1"),
             Map.entry("client.sarama-broker-roll", "sarama:3.6-profile"),
             // the recipes this application does not perform, refused with the operation it lacks (the exact reason is the operation's: nothing here is worked around)
-            Map.entry("authorization.scoped-topic-batch", "intervention checkpoints"),
-            Map.entry("metadata.topic-incarnation", "intervention checkpoints"),
+            Map.entry("authorization.scoped-topic-batch", "limited-principal"),
             Map.entry("fetch.triggered-leader-move", "ungrouped subscription"),
             // the transactional operations are performed for a transactional group client only (S24b): a transactional producer's begin, resolution and recovery are another client
             Map.entry("transaction.leader-crash-atomicity", "performs no SettleTransaction"),
             Map.entry("transaction.coordinator-restart-atomicity", "performs no SettleTransaction"),
             Map.entry("transaction.coordinator-restart-abort", "transactional group client only"),
-            Map.entry("transaction.unknown-producer-recovery", "performs no SettleTransaction"),
-            Map.entry("transaction.overlapping-init-fencing", "StartTransactionInit"),
-            Map.entry("consumer.transactional-offset-stability", "StageTransactionalOffset"));
+            Map.entry("transaction.unknown-producer-recovery", "performs no SettleTransaction"));
 
     @Test void aRecipeThatTheJavaClientCannotPerformFaithfullyIsRefusedAtPreflightWithTheBlockerNamed() throws Exception {
         try (var sidecar = new SidecarProcess(0);
@@ -265,7 +279,12 @@ class ConsumerBindingWorkflowTest {
             for (var id : REFUSED.keySet()) {
                 var listed = Catalogue.list().stream().filter(e -> e.id().equals(id)).reduce((first, second) -> second).orElseThrow();
                 var entry = kestrel.catalogue().instantiate(new Catalogue.Reference(listed.id(), listed.revision()), Arguments.of());
-                var refusal = kestrel.scenarios().preflight(ExecutionRequest.of(entry).on(target(sidecar)).policy(JUDGED).operations(new ConsumerClientBinding(ConsumerClientBinding.Defect.NONE))).refusal();
+                // a plan that declares intervention checkpoints needs an explicit choice of a product action at each: the application declares one of its own (the identity pointer of an
+                // incarnation recipe) and none that serves the plan, so the choice that the plan's recipe needs is one the application does not declare
+                var checkpoints = entry.definition().actorPlan().map(studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload::interventionCheckpoints).orElse(List.of());
+                var needed = checkpoints.stream().map(c -> new studio.goodlabs.kafka.kestrel.domain.scenario.ActorBinding.Intervention(c, studio.goodlabs.kafka.kestrel.domain.scenario.ActorBinding.Mode.EXTERNAL,
+                        "the-product-action-the-recipe-needs")).toArray(studio.goodlabs.kafka.kestrel.domain.scenario.ActorBinding.Intervention[]::new);
+                var refusal = kestrel.scenarios().preflight(ExecutionRequest.of(entry).on(target(sidecar)).policy(JUDGED).operations(new ConsumerClientBinding(ConsumerClientBinding.Defect.NONE), needed)).refusal();
                 assertThat(refusal).as("%s is refused before anything is provisioned", id).isPresent();
                 assertThat(refusal.get()).isInstanceOf(ScenarioOutcome.Unsupported.class);
                 var unsupported = (ScenarioOutcome.Unsupported) refusal.get();

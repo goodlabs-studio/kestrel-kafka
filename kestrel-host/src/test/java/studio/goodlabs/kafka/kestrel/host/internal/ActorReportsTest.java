@@ -135,6 +135,23 @@ class ActorReportsTest {
         assertEquals(10L,domain.receipt("reader",studio.goodlabs.kafka.kestrel.domain.identity.ActionRef.generated(1)).groups().get(0).offset().orElseThrow());
     }
 
+    @Test void aGroupWithNoCommitIsAdmittedAsACleanAnswerWithNoOffsetAndStaysDistinctFromARefusal(){
+        var none=GroupOffsetResult.newBuilder().setGroup("a").setErrorCode(0).build();
+        var refused=GroupOffsetResult.newBuilder().setGroup("b").setErrorCode(14).build();
+        var action=ActorBatchOffsetFetch.newBuilder().setActor("reader").setPartition(0).setTimeoutMillis(1000).addGroupNames("a").addGroupNames("b");
+        var w=ActorWorkload.newBuilder().setTopic("orders").addActions(ActorAction.newBuilder().setId("#1").setBatchOffsetFetch(action)).build();
+        var result=ActorBatchOffsetObservation.newBuilder().setAction(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.ActionRef.newBuilder().setId("#1")).addGroups(none).addGroups(refused).build();
+        var obs=ActorObservation.newBuilder().setActor("reader").addBatchOffsets(result).build();
+        assertDoesNotThrow(()->BatchOffsetReports.validate(w,obs));
+        var groups=BatchOffsetReports.domain(ActorCompletionReport.newBuilder().addActors(obs).build()).orElseThrow()
+            .receipt("reader",studio.goodlabs.kafka.kestrel.domain.identity.ActionRef.generated(1)).groups();
+        assertTrue(groups.get(0).uncommitted());
+        assertFalse(groups.get(1).uncommitted());
+        assertEquals(14,groups.get(1).error());
+        // a refusal that also carries an offset is still no answer a coordinator gives
+        assertThrows(RuntimeException.class,()->BatchOffsetReports.validate(w,obs.toBuilder().setBatchOffsets(0,result.toBuilder().setGroups(1,refused.toBuilder().setOffset(0))).build()));
+    }
+
     @Test void coordinatorReceiptsRequireExplicitKeysAndActualBoundRoute() {
         var w=ActorWorkload.newBuilder().setTopic("orders").addActors(WorkloadActor.newBuilder().setId("wire"))
             .addActions(ActorAction.newBuilder().setId("#1").setLookupCoordinator(ActorLookupCoordinator.newBuilder().setActor("wire").setKind(CoordinatorKind.COORDINATOR_KIND_TRANSACTION).setVersion(3).addKeyNames("txn").setTimeoutMillis(1000)))

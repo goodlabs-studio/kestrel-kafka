@@ -29,11 +29,11 @@ class ClientOperationReceiptTest {
     private static final List<String> ACTORS = List.of("w");
 
     private static ActorWorkload plan() {
-        return PlanBuilder.generated("t", List.of(ActorWorkload.Actor.idempotentProducer("w")), List.of(
+        return new PlanBuilder().operations(List.of(
                 new ActorWorkload.Open("w"),
                 new ActorWorkload.Produce("w", List.of(new ActorWorkload.Record(new ActorWorkload.Fixed(0), "a", "k"), new ActorWorkload.Record(new ActorWorkload.Fixed(1), "b"))),
                 new ActorWorkload.SeedRecord("t", 1, "seed", 5000),
-                new ActorWorkload.Close("w")));
+                new ActorWorkload.Close("w"))).build("t",List.of(ActorWorkload.Actor.idempotentProducer("w")));
     }
 
     private static ClientOperationReport.Produced produced(Ack... acks) { return new ClientOperationReport.Produced(PRODUCE, "w", List.of(acks)); }

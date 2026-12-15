@@ -10193,9 +10193,12 @@ class HostContractTest {
 
         var read = RemoteProto.ActorAction.newBuilder().setId("diagnostic-read").setReadback(RemoteProto.CatalogueReadback.newBuilder()
                 .setIsolation(RemoteProto.ReadIsolation.READ_ISOLATION_READ_UNCOMMITTED).addExtent(RemoteProto.ReadExtent.newBuilder().setPartition(0).setRecords(2)));
-        var statement = new studio.goodlabs.kafka.kestrel.domain.scenario.ReadExpectations().readback(studio.goodlabs.kafka.kestrel.domain.identity.ActionRef.of("diagnostic-read"),
-                studio.goodlabs.kafka.kestrel.domain.state.ReadIsolation.READ_UNCOMMITTED, List.of(new studio.goodlabs.kafka.kestrel.domain.scenario.Catalogue.ExpectedRecord(0, 0, null, "before"),
-                        new studio.goodlabs.kafka.kestrel.domain.scenario.Catalogue.ExpectedRecord(0, 1, null, "retried"))).oracle("orders").orElseThrow();
+        var expectedRecords = List.of(new studio.goodlabs.kafka.kestrel.domain.scenario.Catalogue.ExpectedRecord(0, 0, null, "before"),
+                new studio.goodlabs.kafka.kestrel.domain.scenario.Catalogue.ExpectedRecord(0, 1, null, "retried"));
+        var statementPlan = new studio.goodlabs.kafka.kestrel.domain.scenario.PlanBuilder();
+        statementPlan.operation("diagnostic-read", new studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload.Readback(studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload.ReadExtent.of(expectedRecords)))
+                .expecting(studio.goodlabs.kafka.kestrel.domain.scenario.Expect.readback(studio.goodlabs.kafka.kestrel.domain.state.ReadIsolation.READ_UNCOMMITTED, expectedRecords));
+        var statement = statementPlan.assertions("orders").reads().orElseThrow();
         var composed = principal.scenarios.composeScenario(RemoteProto.ComposeScenarioRequest.newBuilder().setBase(base.getDefinition()).addAllRequiredFeatures(composeFeatures())
                 .setExtension(RemoteProto.ScenarioExtension.newBuilder().setName("with-diagnostic-read").addSlotInsertions(slotInsert("after-retry", read))
                         .addAssertions(RemoteProto.ScenarioAssertion.newBuilder().setActorRead(studio.goodlabs.kafka.kestrel.definition.internal.AssertionWireCodec.actorReadAssertion(statement))))
@@ -11376,6 +11379,9 @@ class HostContractTest {
         refused.accept(new RemoteProto.ActorClientOperationReceipt.Builder[] {producedReceipt(4, "writer", audit, orders)});
         refused.accept(new RemoteProto.ActorClientOperationReceipt.Builder[] {producedReceipt(4, "other", orders, audit)});
         refused.accept(new RemoteProto.ActorClientOperationReceipt.Builder[] {producedReceipt(4, "writer", orders, audit), producedReceipt(4, "writer", orders, audit)});
+        // a record that was never attempted cannot claim the offset it was acknowledged at, and cannot have failed with no error
+        refused.accept(new RemoteProto.ActorClientOperationReceipt.Builder[] {producedReceipt(4, "writer", orders, audit.clone().setNotAttempted(true))});
+        refused.accept(new RemoteProto.ActorClientOperationReceipt.Builder[] {producedReceipt(4, "writer", orders, sent("audit", 1, 0, null, "b").clearOffset().setNotAttempted(true))});
         assertThat(getRun(run).getState()).as("a refused report changes nothing").isNotEqualTo(RemoteProto.RunState.RUN_STATE_TERMINAL);
         // the drain of both topics, each record on its own topic, is admitted and the run passes
         reportActorCompletion(run, complete.apply(new RemoteProto.ActorClientOperationReceipt.Builder[] {producedReceipt(4, "writer", orders, audit)}));
@@ -11383,7 +11389,7 @@ class HostContractTest {
         // a record the client saw refused is an honest observation: admitted, and judged by the statement the definition made (it required the acknowledgement), so the run FAILS
         String failing = start.apply("c293-failed");
         var refusedSend = RemoteProto.ActorSentRecord.newBuilder().setTopic("t").setPartition(0).setValue("a").setError("org.apache.kafka.common.errors.TimeoutException");
-        var skipped = RemoteProto.ActorSentRecord.newBuilder().setTopic("audit").setPartition(1).setValue("b").setError("not-attempted: org.apache.kafka.common.errors.TimeoutException");
+        var skipped = RemoteProto.ActorSentRecord.newBuilder().setTopic("audit").setPartition(1).setValue("b").setError("org.apache.kafka.common.errors.TimeoutException").setNotAttempted(true);
         reportActorCompletion(failing, complete.apply(new RemoteProto.ActorClientOperationReceipt.Builder[] {producedReceipt(4, "writer", refusedSend, skipped)}));
         assertThat(awaitTerminal(failing).getOutcome().getKind()).isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_FAILED);
     }
@@ -11587,6 +11593,29 @@ class HostContractTest {
             assertThat(run.apply(receipt.apply(1234, 2)).getOutcome().getKind()).as(api.toString()).isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_INVALID);
             assertThat(run.apply(invoke -> null).getOutcome().getKind()).as(api.toString()).isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_INVALID);
         }
+    }
+
+    /**
+     * #525, S23g: the duplicate and loss obligations read the typed receipts of the operations that sent the records and a complete log witness, so a typed catalogue entry can
+     * state them by composition. The composed definition holds each with the witnesses it names and the entry's own obligations unchanged; an empty witness list is refused.
+     */
+    @Test
+    void c305_theDuplicateAndLossObligationsAreStatedOverTheTypedReceiptsOfTheSendsAndALogWitnessAndComposeLosslessly() {
+        var base = lostResponse().getDefinition();
+        var witness = base.getAssertionsList().stream().filter(RemoteProto.ScenarioAssertion::hasExactLog).map(a -> a.getExactLog().getWitness()).findFirst().orElseThrow();
+        var duplicates = RemoteProto.ScenarioAssertion.newBuilder().setNoUnjustifiedDuplicates(RemoteProto.NoUnjustifiedDuplicatesAssertion.newBuilder().addLogWitnesses(witness)).build();
+        var loss = RemoteProto.ScenarioAssertion.newBuilder().setNoLoss(RemoteProto.NoLossAssertion.newBuilder().addLogWitnesses(witness)).build();
+        var composed = principal.scenarios.composeScenario(RemoteProto.ComposeScenarioRequest.newBuilder().setBase(base).addAllRequiredFeatures(composeFeatures())
+                .setExtension(RemoteProto.ScenarioExtension.newBuilder().setName("duplicates-and-loss").addAssertions(duplicates).addAssertions(loss)).build()).getDefinition();
+        assertThat(composed.getAssertionsList()).as("the entry's own obligations are kept, in order, and the two are added").startsWith(base.getAssertionsList().toArray(RemoteProto.ScenarioAssertion[]::new))
+                .endsWith(duplicates, loss);
+        for (var empty : List.of(RemoteProto.ScenarioAssertion.newBuilder().setNoUnjustifiedDuplicates(RemoteProto.NoUnjustifiedDuplicatesAssertion.getDefaultInstance()).build(),
+                RemoteProto.ScenarioAssertion.newBuilder().setNoLoss(RemoteProto.NoLossAssertion.getDefaultInstance()).build())) {
+            assertThat(refusedWith(() -> principal.scenarios.composeScenario(RemoteProto.ComposeScenarioRequest.newBuilder().setBase(base).addAllRequiredFeatures(composeFeatures())
+                    .setExtension(RemoteProto.ScenarioExtension.newBuilder().setName("empty").addAssertions(empty)).build())))
+                    .as("an oracle that reads no log witness reads nothing").isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        }
+        assertThat(backend.sessions).isEmpty();
     }
 
     @Test

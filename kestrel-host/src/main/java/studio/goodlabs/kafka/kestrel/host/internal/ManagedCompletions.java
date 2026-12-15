@@ -291,7 +291,7 @@ final class ManagedCompletions {
                 for (var r : fetches.receipts()) {
                     var wire = ActorWireFetchObservation.newBuilder().setAction(ActionRefs.encode(r.action())).setPartition(r.partition())
                             .setTopicId(com.google.protobuf.ByteString.copyFrom(java.util.HexFormat.of().parseHex(r.topicId()))).setErrorCode(r.error());
-                    r.extent().ifPresent(e -> wire.setHighWatermark(e.highWatermark()).setRecordBytes(e.recordBytes()).setMatchedToken(e.matchedToken()));
+                    r.extent().ifPresent(e -> wire.setHighWatermark(e.highWatermark()).setRecordBytes(e.recordBytes()).addAllRecordValues(e.values()));
                     actor(actors, r.actor()).addWireFetches(wire);
                 }
             } else if (claim instanceof studio.goodlabs.kafka.kestrel.domain.assertion.IntervalReport) {

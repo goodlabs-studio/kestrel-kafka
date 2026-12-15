@@ -35,13 +35,15 @@ const (
 	obligationTraffic       = "request count of API 0 on orders-0 is exactly 2 after before through retry"
 	obligationOneIdentity   = "request count of API 22 is exactly 1"
 	obligationNoDuplicate   = "response count of API 0 reporting error 46 is exactly 0"
+	// no record is in the final log more often than the operations sent it, judged from the typed receipts of the sends and the entry's own log witness
+	obligationNoUnjustified = "no record is duplicated beyond what its retries justify"
 )
 
 var (
 	obligationRecords = []string{"exact-log:records", "exact-log:retry-records"}
 	// every obligation the combined experiment declares, by the name its result carries
 	declaredObligations = []string{obligationPremise, obligationRetryIdentity, obligationRecords[0], obligationRecords[1], obligationReadback, obligationEndOffsets,
-		obligationTraffic, obligationOneIdentity, obligationNoDuplicate}
+		obligationTraffic, obligationOneIdentity, obligationNoDuplicate, obligationNoUnjustified}
 )
 
 func count22(expected uint64) *remotev1.ScenarioAssertion {
@@ -62,11 +64,12 @@ func (s *session) combined(t *testing.T, leavingOut ...string) *remotev1.Scenari
 			Comparison: remotev1.CountComparison_COUNT_COMPARISON_EXACTLY, Expected: &two, AfterWitness: "before", ThroughWitness: "retry",
 			Partition: &remotev1.TopicPartitionRef{Topic: "orders", Partition: 0}}}},
 		obligationOneIdentity: count22(1),
+		obligationNoUnjustified: {Kind: &remotev1.ScenarioAssertion_NoUnjustifiedDuplicates{NoUnjustifiedDuplicates: &remotev1.NoUnjustifiedDuplicatesAssertion{LogWitnesses: []string{"records"}}}},
 		obligationNoDuplicate: {Kind: &remotev1.ScenarioAssertion_Count{Count: &remotev1.CountAssertion{ApiKey: &produce, Target: remotev1.CountTarget_COUNT_TARGET_RESPONSES,
 			Comparison: remotev1.CountComparison_COUNT_COMPARISON_EXACTLY, Expected: &zero, ErrorCode: &duplicate}}},
 	}
 	var assertions []*remotev1.ScenarioAssertion
-	for _, name := range []string{obligationTraffic, obligationOneIdentity, obligationNoDuplicate} {
+	for _, name := range []string{obligationTraffic, obligationOneIdentity, obligationNoDuplicate, obligationNoUnjustified} {
 		if !slices.Contains(leavingOut, name) {
 			assertions = append(assertions, added[name])
 		}
@@ -155,8 +158,8 @@ func TestWorkflowCombinedObligations_APublisherThatResendsFromANewClientFailsEac
 		t.Fatalf("every declared obligation was judged, the failing ones too, but %v were not: %v", missing, result.GetOutcome())
 	}
 	// the resend duplicates the applied write under a new identity: the retry identity, the exact logs (and the application's own readback of them), the end
-	// offsets and the single identity all break, and nothing else does
-	want := []string{obligationRetryIdentity, obligationRecords[0], obligationRecords[1], obligationReadback, obligationEndOffsets, obligationOneIdentity}
+	// offsets, the single identity and the duplicate (two copies of a record the operation sent once) all break, and nothing else does
+	want := []string{obligationRetryIdentity, obligationRecords[0], obligationRecords[1], obligationReadback, obligationEndOffsets, obligationOneIdentity, obligationNoUnjustified}
 	slices.Sort(want)
 	if got := failedOf(result); !slices.Equal(got, want) {
 		t.Fatalf("the obligations that failed are %v, want exactly %v: %v", got, want, result.GetOutcome())

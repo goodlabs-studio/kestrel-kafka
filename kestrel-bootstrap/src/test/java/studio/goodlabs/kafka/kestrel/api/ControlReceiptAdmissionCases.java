@@ -53,15 +53,15 @@ final class ControlReceiptAdmissionCases {
         var a=actions(new WireMetadata("r","topic",12,1000),new WirePartitionRead("r",0,PartitionReadOperation.FETCH,13,-1,1000,Optional.of(ActionRef.generated(1)),0),new WirePartitionRead("r",0,PartitionReadOperation.FETCH,16,-1,1000),new WirePartitionRead("r",0,PartitionReadOperation.FETCH,16,-1,1000));
         String id="1".repeat(32),other="2".repeat(32);
         var meta=new ProtocolExchangeReport.Metadata("r",ActionId.generated(1),"topic",0,List.of(),List.of(),id,OptionalInt.empty());
-        var retired=new TopicIdFetchReport.Receipt("r",ActionId.generated(2),0,id,100,-1,0,"");
+        var retired=new TopicIdFetchReport.Receipt("r",ActionId.generated(2),0,id,100,-1,0,List.of());
         var fresh=new TopicIdFetchReport.Receipt("r",ActionId.generated(3),0,other,0,Optional.empty());
         var next=new TopicIdFetchReport.Receipt("r",ActionId.generated(4),0,other,0,Optional.empty());
         pass(()->TopicIdFetchAdmission.validate("topic",a,List.of(retired,fresh,next),List.of(meta)));
         reject(()->TopicIdFetchAdmission.validate("topic",a,List.of(retired,fresh),List.of(meta)));
         reject(()->TopicIdFetchAdmission.validate("topic",a,List.of(retired,fresh,next),List.of()));
-        reject(()->TopicIdFetchAdmission.validate("topic",a,List.of(new TopicIdFetchReport.Receipt("r",ActionId.generated(2),0,other,100,-1,0,""),fresh,next),List.of(meta)));
+        reject(()->TopicIdFetchAdmission.validate("topic",a,List.of(new TopicIdFetchReport.Receipt("r",ActionId.generated(2),0,other,100,-1,0,List.of()),fresh,next),List.of(meta)));
         reject(()->TopicIdFetchAdmission.validate("topic",a,List.of(retired,fresh,new TopicIdFetchReport.Receipt("r",ActionId.generated(4),0,id,0,Optional.empty())),List.of(meta)));
-        reject(()->TopicIdFetchAdmission.validate("topic",a,List.of(retired,new TopicIdFetchReport.Receipt("r",ActionId.generated(3),0,other,0,0,0,""),next),List.of(meta)));
+        reject(()->TopicIdFetchAdmission.validate("topic",a,List.of(retired,new TopicIdFetchReport.Receipt("r",ActionId.generated(3),0,other,0,0,0,List.of()),next),List.of(meta)));
     }
     static void namedReads(){
         var iso=ReadIsolation.READ_COMMITTED;

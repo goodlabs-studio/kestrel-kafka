@@ -32,7 +32,7 @@ public record TopicIdFetchOracle(String actor,ActionRef action,TopicPartition pa
         if(frontier(e,source)>frontier(e,current) || frontier(e,current)>lo || lo>=hi || hi>e.trace().size())throw new AssertionEvidenceException("invalid Fetch frontiers");
         var receipt=e.workload(TopicIdFetchReport.class).receipt(actor,action);
         boolean retired=!a.topicId().equals(b.topicId());
-        if(!receipt.topicId().equals(a.topicId()) || receipt.partition()!=partition.partition() || receipt.error()!=error || retired!=(error==100) || watermark.isPresent() && watermark.getAsLong()!=receipt.highWatermark() || requireRecords && receipt.recordBytes()==0 || !token.equals(receipt.matchedToken()))return fail("identity or client error differs");
+        if(!receipt.topicId().equals(a.topicId()) || receipt.partition()!=partition.partition() || receipt.error()!=error || retired!=(error==100) || watermark.isPresent() && watermark.getAsLong()!=receipt.highWatermark() || requireRecords && receipt.recordBytes()==0 || !token.isEmpty() && !receipt.values().contains(token))return fail("identity or client error differs");
         var target=new PartitionReference(retired?new TopicReference.Unresolved(a.topicId()):new TopicReference.Resolved(partition.topic()),partition.partition());
         var requests=e.trace().stream().filter(x->x instanceof ScenarioEvent.RequestObserved r && r.api().value()==1 && r.sequence()>lo && r.sequence()<=hi).map(x->(ScenarioEvent.RequestObserved)x).toList();
         if(requests.size()!=1)return fail("expected exactly one Fetch in measured window");

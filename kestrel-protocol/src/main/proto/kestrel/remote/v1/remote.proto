@@ -3070,7 +3070,8 @@ message ActorInitAtCoordinator {
   uint32 timeout_millis = 6;
   reserved 2; reserved "lookup_ordinal";
 }
-// One exact OffsetFetch v8 on an existing group connection. Success carries one offset; group errors carry none.
+// One exact OffsetFetch v8 on an existing group connection. A clean answer (error_code 0) carries the committed offset, or none when the group holds no
+// commit for the partition (the coordinator's offset -1: error_code 0 with offset unset, an uncommitted group); a group error carries none.
 message GroupOffsetResult { string group = 1; optional int32 error_code = 2; optional int64 offset = 3; }
 message ActorBatchOffsetFetch { string actor = 1; uint32 partition = 2; reserved 3; reserved "groups"; uint32 timeout_millis = 4; repeated string group_names = 5; }
 message ActorBatchOffsetObservation { ActionRef action = 101; repeated GroupOffsetResult groups = 2;  reserved 1; reserved "action_ordinal"; }
@@ -4271,12 +4272,18 @@ message OffsetsNeverRegressedInvariant {
   TopicPartitionRef partition = 3;
 }
 
-// Reads the workload's report (WorkloadReport, a client claim) and complete log witnesses taken by witness steps. Needs an
-// external workload and a backend that serves the log witness; on one that does not a run that needs it is UNSUPPORTED.
+// Reads what the workload says it sent and saw acknowledged (a client claim) and complete log witnesses taken by witness steps:
+// the receipts of the operations that sent the records (ActorClientOperationReceipt, where each acknowledgement is one send of the
+// record it carries, identified by key and value on its topic partition) or, for a workload with no typed plan, its WorkloadReport.
+// Needs an external workload and a backend that serves the log witness; on one that does not a run that needs it is UNSUPPORTED.
 message NoLossAssertion {
   repeated string log_witnesses = 1;
 }
 
+// No record is in the log of its partition more often than the sends justify: each send an operation reports (successful or not as
+// the client saw it) is one copy, a retry inside the client is not reported and justifies none, and a record the application sends
+// again as an operation of its own is one more send. The receipts that carry it are the sends of the plan, so a run whose
+// operations reported no send, or reported both a receipt set and a WorkloadReport, ends INVALID.
 message NoUnjustifiedDuplicatesAssertion {
   repeated string log_witnesses = 1;
 }
@@ -4851,7 +4858,7 @@ message ActorProducerIdentity { int64 producer_id = 1; int32 producer_epoch = 2;
 message ActorTopicVerdict { string topic = 1; optional int32 error_code = 2; optional string config_value = 3; }
 message ActorTopicAdminObservation { ActionRef action = 101; repeated ActorTopicVerdict verdicts = 2; optional uint32 wire_version = 3; AdminRoute route = 4;  reserved 1; reserved "action_ordinal"; }
 message ActorNativePollObservation { ActionRef action = 101; repeated ActorRecordObservation records = 2; repeated string errors = 3; repeated int32 kafka_error_codes = 4;  reserved 1; reserved "action_ordinal"; }
-message ActorWireFetchObservation { ActionRef action = 101; uint32 partition = 2; bytes topic_id = 3; optional int32 error_code = 4; optional int64 high_watermark = 5; optional uint32 record_bytes = 6; string matched_token = 7;  reserved 1; reserved "action_ordinal"; }
+message ActorWireFetchObservation { ActionRef action = 101; uint32 partition = 2; bytes topic_id = 3; optional int32 error_code = 4; optional int64 high_watermark = 5; optional uint32 record_bytes = 6; repeated string record_values = 8; /* the value of every record the answer carried, exactly as received: the definition's TopicIdFetchAssertion states what it must show (#525, S24c) */  reserved 1; reserved "action_ordinal"; reserved 7; reserved "matched_token"; }
 message ActorListOffsetObservation { ActionRef action = 101; uint32 partition = 2; optional int64 offset = 3;  reserved 1; reserved "action_ordinal"; }
 message ActorCommittedRecordObservation { ActionRef action = 101; uint32 partition = 2; optional int64 offset = 3;  reserved 1; reserved "action_ordinal"; }
 message ActorPollWindowObservation { reserved 1, 2; reserved "start_action", "join_action"; ActionRef start = 101; ActionRef join = 102; uint64 elapsed_millis = 3; uint32 polls = 4; }
@@ -5106,7 +5113,10 @@ message ActorAbandonReceipt {
 }
 
 // One record as the client sent it and what became of it: `offset` is set exactly when it was acknowledged, and `error` is empty exactly then. An unset
-// key is a null key, which is distinct from an empty key.
+// key is a null key, which is distinct from an empty key. `not_attempted` is set when the client was definitively never asked to send the record (an
+// earlier queued record failed first, or the transactional identity was never established): it needs a non-empty `error`, never an `offset`, and the
+// record is then no send of its identity, whereas an attempted send that failed or timed out is one, because it may have reached the log. Unset means
+// attempted. The distinction is this field, never the text of `error`.
 message ActorSentRecord {
   string topic = 1;
   uint32 partition = 2;
@@ -5114,6 +5124,7 @@ message ActorSentRecord {
   optional string key = 4;
   string value = 5;
   string error = 6;
+  bool not_attempted = 7;
 }
 
 enum ActorWireKind {

@@ -91,8 +91,10 @@ class ScenarioCompositionTest {
 
     /** What an inserted read must return is stated by the extension's assertions, like any read: the request holds none of it (#525, S21). */
     private static studio.goodlabs.kafka.kestrel.domain.assertion.Assertion stating(String prefix, List<Catalogue.ExpectedRecord> expected) {
-        return new studio.goodlabs.kafka.kestrel.domain.scenario.ReadExpectations()
-                .readback(ActionRef.of(prefix + "-read"), studio.goodlabs.kafka.kestrel.domain.state.ReadIsolation.READ_UNCOMMITTED, expected).oracle("orders").orElseThrow();
+        var plan = new studio.goodlabs.kafka.kestrel.domain.scenario.PlanBuilder();
+        plan.operation(prefix + "-read", new ActorWorkload.Readback(ActorWorkload.ReadExtent.of(expected)))
+                .expecting(studio.goodlabs.kafka.kestrel.domain.scenario.Expect.readback(studio.goodlabs.kafka.kestrel.domain.state.ReadIsolation.READ_UNCOMMITTED, expected));
+        return plan.assertions("orders").reads().orElseThrow();
     }
 
 

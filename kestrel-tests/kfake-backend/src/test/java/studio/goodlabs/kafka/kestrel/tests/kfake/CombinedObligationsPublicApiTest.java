@@ -23,6 +23,7 @@ import studio.goodlabs.kafka.kestrel.domain.assertion.Assertion;
 import studio.goodlabs.kafka.kestrel.domain.assertion.AssertionResult;
 import studio.goodlabs.kafka.kestrel.domain.assertion.Comparison;
 import studio.goodlabs.kafka.kestrel.domain.assertion.CountOracle;
+import studio.goodlabs.kafka.kestrel.domain.assertion.NoUnjustifiedDuplicatesOracle;
 import studio.goodlabs.kafka.kestrel.domain.kafka.KafkaErrorCode;
 import studio.goodlabs.kafka.kestrel.domain.kafka.KnownKafkaIds;
 import studio.goodlabs.kafka.kestrel.domain.kafka.TopicPartition;
@@ -65,10 +66,12 @@ class CombinedObligationsPublicApiTest {
             .onPartition(PARTITION);
     private static final Assertion NO_SECOND_IDENTITY = new CountOracle(KnownKafkaIds.INIT_PRODUCER_ID, CountOracle.Target.REQUESTS, Comparison.EXACTLY, 1);
     private static final Assertion NO_DUPLICATE_SEQUENCE = CountOracle.neverReporting(KnownKafkaIds.PRODUCE, KafkaErrorCode.of(46));
+    /** No record is in the final log more often than the operations sent it: judged from the typed receipts of the sends and the entry's own log witness, never from a report. */
+    private static final Assertion NO_UNJUSTIFIED_DUPLICATE = new NoUnjustifiedDuplicatesOracle(List.of("records"));
 
     /** Every obligation the combined experiment declares, by the name its result carries. */
     private static final List<String> DECLARED = List.of(PREMISE, RETRY_IDENTITY, RECORD_EQUALITY.get(0), RECORD_EQUALITY.get(1), READBACK, CARDINALITY_OF_STATE,
-            CARDINALITY_OF_TRAFFIC.name(), NO_SECOND_IDENTITY.name(), NO_DUPLICATE_SEQUENCE.name());
+            CARDINALITY_OF_TRAFFIC.name(), NO_SECOND_IDENTITY.name(), NO_DUPLICATE_SEQUENCE.name(), NO_UNJUSTIFIED_DUPLICATE.name());
 
     private static ExecutionTarget target(SidecarProcess sidecar) { return new ExecutionTarget("kfake", Map.of("address", sidecar.address())); }
 
@@ -108,7 +111,7 @@ class CombinedObligationsPublicApiTest {
     @Test
     void aPublisherThatRecoversByRetryingSatisfiesRetryIdentityRecordEqualityCardinalityAndAbsenceTogether() throws Exception {
         try (var sidecar = new SidecarProcess(0)) {
-            var outcome = run(sidecar, List.of(CARDINALITY_OF_TRAFFIC, NO_SECOND_IDENTITY, NO_DUPLICATE_SEQUENCE), OrderPublisher.Recovery.RETRIES);
+            var outcome = run(sidecar, List.of(CARDINALITY_OF_TRAFFIC, NO_SECOND_IDENTITY, NO_DUPLICATE_SEQUENCE, NO_UNJUSTIFIED_DUPLICATE), OrderPublisher.Recovery.RETRIES);
 
             assertThat(outcome).as("%s", outcome).isInstanceOf(ScenarioOutcome.Passed.class);
             assertThat(unjudged(outcome, DECLARED)).as("every declared obligation was actually judged").isEmpty();
@@ -121,14 +124,14 @@ class CombinedObligationsPublicApiTest {
     @Test
     void aPublisherThatResendsFromANewProducerFailsEachObligationItBreaksByNameWhileThePremiseAndTheObligationsItLeavesIntactStillPass() throws Exception {
         try (var sidecar = new SidecarProcess(0)) {
-            var outcome = run(sidecar, List.of(CARDINALITY_OF_TRAFFIC, NO_SECOND_IDENTITY, NO_DUPLICATE_SEQUENCE), OrderPublisher.Recovery.RESENDS_FROM_A_NEW_PRODUCER);
+            var outcome = run(sidecar, List.of(CARDINALITY_OF_TRAFFIC, NO_SECOND_IDENTITY, NO_DUPLICATE_SEQUENCE, NO_UNJUSTIFIED_DUPLICATE), OrderPublisher.Recovery.RESENDS_FROM_A_NEW_PRODUCER);
 
             assertThat(outcome).as("%s", outcome).isInstanceOf(ScenarioOutcome.Failed.class);
             assertThat(unjudged(outcome, DECLARED)).as("every declared obligation was judged, the failing ones too").isEmpty();
             // the resend duplicates the applied write under a new identity: the retry identity, the exact logs (and the application's own readback of them), the
             // end offsets and the single identity all break, and nothing else does
             assertThat(failedNames(outcome)).containsExactlyInAnyOrder(RETRY_IDENTITY, RECORD_EQUALITY.get(0), RECORD_EQUALITY.get(1), READBACK, CARDINALITY_OF_STATE,
-                    NO_SECOND_IDENTITY.name());
+                    NO_SECOND_IDENTITY.name(), NO_UNJUSTIFIED_DUPLICATE.name());
             // the fault was applied (the premise), the broker still saw one original and one resend naming the partition, and it reported no duplicate sequence
             assertThat(passedNames(outcome)).contains(PREMISE, CARDINALITY_OF_TRAFFIC.name(), NO_DUPLICATE_SEQUENCE.name());
         }
@@ -138,7 +141,7 @@ class CombinedObligationsPublicApiTest {
     @Test
     void anExperimentThatOmitsAnObligationIsFlaggedByTheAssertionInventoryAndTheOmittedDefectIsInvisibleToTheRest() throws Exception {
         try (var sidecar = new SidecarProcess(0)) {
-            var omitted = List.of(CARDINALITY_OF_TRAFFIC, NO_DUPLICATE_SEQUENCE);
+            var omitted = List.of(CARDINALITY_OF_TRAFFIC, NO_DUPLICATE_SEQUENCE, NO_UNJUSTIFIED_DUPLICATE);
             var outcome = run(sidecar, omitted, OrderPublisher.Recovery.RESENDS_FROM_A_NEW_PRODUCER);
 
             assertThat(unjudged(outcome, DECLARED)).as("the obligation the consumer left out is named").containsExactly(NO_SECOND_IDENTITY.name());

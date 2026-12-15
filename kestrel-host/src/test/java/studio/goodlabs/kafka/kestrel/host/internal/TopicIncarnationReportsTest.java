@@ -30,6 +30,15 @@ class TopicIncarnationReportsTest {
         assertThrows(RuntimeException.class,()->TopicIncarnationReports.validate(plan,report.toBuilder().setActors(1,owner.toBuilder().setWireFetches(0,receipt.toBuilder().clearHighWatermark())).build()));
         assertThrows(RuntimeException.class,()->TopicIncarnationReports.validate(plan,report.toBuilder().setActors(1,owner.toBuilder().setWireFetches(0,receipt.toBuilder().clearRecordBytes())).build()));
         assertThrows(RuntimeException.class,()->TopicIncarnationReports.validate(plan,report.toBuilder().removeActors(0).build()));
+        // the value of every record the answer held (S24c): they are reported with the watermark and the size, never alone, never for records of no size, never truncated
+        java.util.function.Function<RemoteProto.ActorWireFetchObservation.Builder,RemoteProto.ActorCompletionReport> with=r->report.toBuilder().setActors(1,owner.toBuilder().setWireFetches(0,r)).build();
+        assertDoesNotThrow(()->TopicIncarnationReports.validate(plan,with.apply(receipt.toBuilder().setErrorCode(0).setHighWatermark(2).setRecordBytes(80).addRecordValues("old0").addRecordValues("old1"))));
+        assertThrows(RuntimeException.class,()->TopicIncarnationReports.validate(plan,with.apply(receipt.toBuilder().clearHighWatermark().clearRecordBytes().addRecordValues("old0"))));
+        assertThrows(RuntimeException.class,()->TopicIncarnationReports.validate(plan,with.apply(receipt.toBuilder().setErrorCode(0).setHighWatermark(2).setRecordBytes(0).addRecordValues("old0"))));
+        assertThrows(RuntimeException.class,()->TopicIncarnationReports.validate(plan,with.apply(receipt.toBuilder().setErrorCode(0).setHighWatermark(1).setRecordBytes(400).addRecordValues("x".repeat(257)))));
+        var many=receipt.toBuilder().setErrorCode(0).setHighWatermark(257).setRecordBytes(4000);
+        for(int i=0;i<257;i++)many.addRecordValues("v");
+        assertThrows(RuntimeException.class,()->TopicIncarnationReports.validate(plan,with.apply(many)));
     }
     @Test void definitionRoundTripsAndFingerprintBindsExtentAndIdentity(){
         var entry=Catalogue.instantiate("metadata.topic-incarnation","5",Map.of());var d=DefinitionEncoder.definition(entry);

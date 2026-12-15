@@ -44,7 +44,7 @@ class ObservationJudgmentTest {
     private static final ActionAnswerOracle.PollErrors STRICT = ActionAnswerOracle.PollErrors.STRICT;
 
     @Test void aPollIsJudgedByAStatementThatAgreesWithItsStopCondition() {
-        var plan = PlanBuilder.generated("t", List.of(Actor.subscribedConsumer("reader")), List.of(new Open("reader"), new PollRecords("reader", 2, 5000), new Close("reader")));
+        var plan = new PlanBuilder().operations(List.of(new Open("reader"), new PollRecords("reader", 2, 5000), new Close("reader"))).build("t",List.of(Actor.subscribedConsumer("reader")));
         assertDoesNotThrow(() -> OperationJudgment.require(plan, states(polled(2, exact(rec(0, 0, "a"), rec(0, 1, "b")), STRICT))));
         assertDoesNotThrow(() -> OperationJudgment.require(plan, states(new ActionAnswerOracle.Observed(at(2)))), "observed only is explicit and waives nothing but the verdict");
         refused("no statement", plan, List.of(new ActionAnswerOracle(List.of(new ActionAnswerOracle.Observed(at(1))))));
@@ -58,27 +58,27 @@ class ObservationJudgmentTest {
     }
 
     @Test void aPollThatStopsAtAnErrorIsJudgedByTheErrorItMustHaveEndedIn() {
-        var plan = PlanBuilder.generated("t", List.of(Actor.directConsumer("reader")), List.of(new OpenDirectConsumer("reader", List.of(new DirectPartition(0, 0)), ResetPolicy.NONE, 1),
-                new PollRecords("reader", 0, true, true, 5000), new Close("reader")));
+        var plan = new PlanBuilder().operations(List.of(new OpenDirectConsumer("reader", List.of(new DirectPartition(0, 0)), ResetPolicy.NONE, 1),
+                new PollRecords("reader", 0, true, true, 5000), new Close("reader"))).build("t",List.of(Actor.directConsumer("reader")));
         assertDoesNotThrow(() -> OperationJudgment.require(plan, states(polled(2, new ActionAnswerOracle.ErrorOnly(1), STRICT))));
         refused("records where the poll stops at an error", plan, states(polled(2, exact(rec(0, 0, "a")), STRICT)));
     }
 
     @Test void aDirectConsumerIsOnlyStatedToHaveReadPartitionsItIsAssigned() {
-        var plan = PlanBuilder.generated("t", List.of(Actor.directConsumer("reader")), List.of(new OpenDirectConsumer("reader", List.of(new DirectPartition(0, 0)), ResetPolicy.NONE, 1),
-                new PollRecords("reader", 1, 5000), new Close("reader")));
+        var plan = new PlanBuilder().operations(List.of(new OpenDirectConsumer("reader", List.of(new DirectPartition(0, 0)), ResetPolicy.NONE, 1),
+                new PollRecords("reader", 1, 5000), new Close("reader"))).build("t",List.of(Actor.directConsumer("reader")));
         assertDoesNotThrow(() -> OperationJudgment.require(plan, states(polled(2, exact(rec(0, 0, "a")), STRICT))));
         refused("a record of a partition the consumer is not assigned", plan, states(polled(2, exact(rec(1, 0, "a")), STRICT)));
     }
 
     @Test void aManualGroupConsumerMayBeStatedToHaveReadAPrefix() {
-        var plan = PlanBuilder.generated("t", List.of(Actor.manualGroupConsumer("g", "group")), List.of(new OpenGroupConsumer("g", ResetPolicy.EARLIEST), new PollRecords("g", 1, 5000), new Close("g")));
+        var plan = new PlanBuilder().operations(List.of(new OpenGroupConsumer("g", ResetPolicy.EARLIEST), new PollRecords("g", 1, 5000), new Close("g"))).build("t",List.of(Actor.manualGroupConsumer("g", "group")));
         assertDoesNotThrow(() -> OperationJudgment.require(plan, states(polled(2, new ActionAnswerOracle.Prefix(List.of(rec(0, 3, "r3"))), STRICT))));
     }
 
     @Test void aNativePollStatementAgreesWithTheValueOrConditionItWaitsFor() {
         java.util.function.BiFunction<PollNative, ActionAnswerOracle.Polled, Runnable> check = (poll, statement) ->
-                () -> OperationJudgment.require(PlanBuilder.generated("t", List.of(Actor.subscribedConsumer("reader")), List.of(new Open("reader"), poll, new Close("reader"))), states(statement));
+                () -> OperationJudgment.require(new PlanBuilder().operations(List.of(new Open("reader"), poll, new Close("reader"))).build("t",List.of(Actor.subscribedConsumer("reader"))), states(statement));
         var nonEmpty = new PollNative("reader", PollMode.NONEMPTY, "", false, 5000);
         assertDoesNotThrow(() -> check.apply(nonEmpty, polled(2, new ActionAnswerOracle.NonEmpty(), STRICT)).run());
         assertThrows(IllegalArgumentException.class, () -> check.apply(nonEmpty, polled(2, new ActionAnswerOracle.Contains("a"), STRICT)).run());
@@ -93,7 +93,7 @@ class ObservationJudgmentTest {
     }
 
     @Test void aMemberWaitsForTheValuesItsStatementRequires() {
-        var plan = PlanBuilder.generated("t", List.of(Actor.consumer("member", "g", false)), List.of(new Open("member"), new AwaitValues("member", List.of("a", "b"), 5000), new Close("member")));
+        var plan = new PlanBuilder().operations(List.of(new Open("member"), new AwaitValues("member", List.of("a", "b"), 5000), new Close("member"))).build("t",List.of(Actor.consumer("member", "g", false)));
         assertDoesNotThrow(() -> OperationJudgment.require(plan, states(new ActionAnswerOracle.ValuesReceived(at(2), List.of("a", "b"), true))));
         assertDoesNotThrow(() -> OperationJudgment.require(plan, states(new ActionAnswerOracle.ValuesReceived(at(2), List.of("a", "b"), false))));
         refused("other values than the wait is for", plan, states(new ActionAnswerOracle.ValuesReceived(at(2), List.of("a"), true)));
@@ -101,7 +101,7 @@ class ObservationJudgmentTest {
 
     @Test void anAssignmentWaitNamesTheMembersAndThePartitionCountItsOwnershipStates() {
         var members = List.of(Actor.consumer("a", "g", false), Actor.consumer("b", "g", false));
-        var plan = PlanBuilder.generated("t", members, List.of(new Open("a"), new Open("b"), new AwaitAssignment(List.of("a", "b"), 3, 5000), new Close("a"), new Close("b")));
+        var plan = new PlanBuilder().operations(List.of(new Open("a"), new Open("b"), new AwaitAssignment(List.of("a", "b"), 3, 5000), new Close("a"), new Close("b"))).build("t",members);
         var ownership = new ActionAnswerOracle.AssignmentShares(at(3), List.of(new ActionAnswerOracle.Share("a", 2), new ActionAnswerOracle.Share("b", 1)), List.of(0, 1, 2));
         assertDoesNotThrow(() -> OperationJudgment.require(plan, states(ownership)));
         refused("another member", plan, states(new ActionAnswerOracle.AssignmentShares(at(3), List.of(new ActionAnswerOracle.Share("a", 3)), List.of(0, 1, 2))));
@@ -110,14 +110,14 @@ class ObservationJudgmentTest {
 
     @Test void theStatementsOfSubscriptionPollsOwnershipAndRevocationsAreCheckedAgainstTheTopologyOfThePlan() {
         var reader = Actor.subscribedConsumer("reader");
-        var subscription = PlanBuilder.generated("a", List.of(reader), List.of(new OpenSubscription("reader", List.of("a", "b"), 200, 2000, 500), new PollTopicRecords("reader", 1, true, 5000), new Close("reader")));
+        var subscription = new PlanBuilder().operations(List.of(new OpenSubscription("reader", List.of("a", "b"), 200, 2000, 500), new PollTopicRecords("reader", 1, true, 5000), new Close("reader"))).build("a",List.of(reader));
         var counts = Map.of("a", 1, "b", 1);
         java.util.function.Function<ActionAnswerOracle.TopicDelivered, List<Assertion>> topicPoll = r -> states(new ActionAnswerOracle.TopicDelivery(at(2), List.of(r), true));
         assertDoesNotThrow(() -> ActionAnswerAdmission.topology(subscription, counts, 1, topicPoll.apply(new ActionAnswerOracle.TopicDelivered("b", 0, 0, "v"))));
         assertThrows(IllegalArgumentException.class, () -> ActionAnswerAdmission.topology(subscription, counts, 1, topicPoll.apply(new ActionAnswerOracle.TopicDelivered("c", 0, 0, "v"))), "a topic the subscription does not name");
         assertThrows(IllegalArgumentException.class, () -> ActionAnswerAdmission.topology(subscription, counts, 1, topicPoll.apply(new ActionAnswerOracle.TopicDelivered("b", 1, 0, "v"))), "a partition the topic does not have");
 
-        var group = PlanBuilder.generated("t", List.of(Actor.consumer("m", "g", false)), List.of(new Open("m"), new BindPartition("m", "mine"), new CheckRevocations("m"), new Close("m")));
+        var group = new PlanBuilder().operations(List.of(new Open("m"), new BindPartition("m", "mine"), new CheckRevocations("m"), new Close("m"))).build("t",List.of(Actor.consumer("m", "g", false)));
         var bound = states(new ActionAnswerOracle.Revocations(at(3), List.of(List.of(new ActionAnswerOracle.BoundPartition("mine")))));
         assertDoesNotThrow(() -> ActionAnswerAdmission.topology(group, Map.of("t", 2), 2, bound));
         assertThrows(IllegalArgumentException.class, () -> ActionAnswerAdmission.topology(group, Map.of("t", 2), 2,

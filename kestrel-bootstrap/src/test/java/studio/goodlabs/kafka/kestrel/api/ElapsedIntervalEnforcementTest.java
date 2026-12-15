@@ -100,7 +100,7 @@ class ElapsedIntervalEnforcementTest {
         actions.add(new ActorWorkload.Open("writer"));
         actions.addAll(List.of(middle));
         actions.add(new ActorWorkload.Close("writer"));
-        return PlanBuilder.generated("t", List.of(ActorWorkload.Actor.producer("writer", 1)), actions, List.of());
+        return new PlanBuilder().operations(actions).build("t",List.of(ActorWorkload.Actor.producer("writer", 1)), List.of());
     }
 
     private static final ActorWorkload.Action QUEUE = new ActorWorkload.QueueProduce("writer", List.of(new ActorWorkload.Record(new ActorWorkload.Fixed(0), "v")));

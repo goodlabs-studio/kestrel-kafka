@@ -268,12 +268,12 @@ public final class KafkaActorSession implements OperationBinding.Session {
         }
         /**
          * A queued record the client never accepted: its acknowledgement is the refusal, so the settlement of the queue does not wait for a callback that cannot come.
-         * {@code notAttempted} marks a record whose dispatch was never tried (an earlier one failed first, or the identity was never established) as against the one
+         * {@code attempted} is false for a record whose dispatch was never tried (an earlier one failed first, or the identity was never established) as against the one
          * whose dispatch threw.
          */
-        synchronized void refuse(Queued queued, String error) {
+        synchronized void refuse(Queued queued, String error, boolean attempted) {
             var record = queued.record();
-            settlement.complete(queued.index(), new ClientOperationReport.Ack(queued.topic(), fixed(record), -1, record.key(), record.value(), error));
+            settlement.complete(queued.index(), new ClientOperationReport.Ack(queued.topic(), fixed(record), -1, record.key(), record.value(), error, attempted));
             notifyAll();
         }
         synchronized int submittedCount() { return settlement.size(); }
@@ -1331,13 +1331,17 @@ public final class KafkaActorSession implements OperationBinding.Session {
     }
     /**
      * The failed acknowledgement of each record the deferred work left unsent, in order. When the identity was established the first record is the one whose dispatch
-     * threw (its error is the exception) and every later one was never attempted; when initTransactions or beginTransaction failed none was ever attempted. A record
-     * that was never attempted says so, so that it is not mistaken for one the client tried and refused.
+     * threw (its error is the exception) and every later one was never attempted; when initTransactions or beginTransaction failed none was ever attempted. Whether a
+     * record was attempted is stated by {@link #unsentAttempted}, never by the text of its error.
      */
     static List<String> unsentErrors(boolean identityEstablished, int unsent, Throwable cause) {
         var errors = new ArrayList<String>();
-        for (int i = 0; i < unsent; i++) errors.add((identityEstablished && i == 0 ? "" : "not-attempted: ") + cause.getClass().getName());
+        for (int i = 0; i < unsent; i++) errors.add(cause.getClass().getName());
         return errors;
+    }
+    /** Whether the unsent record at {@code index} was attempted: only the one whose dispatch threw (the first, when the identity was established) was. */
+    static boolean unsentAttempted(boolean identityEstablished, int index) {
+        return identityEstablished && index == 0;
     }
     /** The two client calls that establish a native transactional identity. */
     interface IdentitySteps {
@@ -1385,11 +1389,11 @@ public final class KafkaActorSession implements OperationBinding.Session {
                     sends.add(new ClientOperationReport.Began(w.initOrdinal, id, heldIdentity(w), ""));
                     w.awaitCallbacks(w.submittedCount() - unsent.size(), 30_000);
                     var errors = unsentErrors(true, unsent.size(), refusal);
-                    for (int i = 0; i < unsent.size(); i++) w.refuse(unsent.get(i), errors.get(i));
+                    for (int i = 0; i < unsent.size(); i++) w.refuse(unsent.get(i), errors.get(i), unsentAttempted(true, i));
                 } else {
                     w.failed = true;
                     var errors = unsentErrors(false, unsent.size(), refusal);
-                    for (int i = 0; i < unsent.size(); i++) w.refuse(unsent.get(i), errors.get(i));
+                    for (int i = 0; i < unsent.size(); i++) w.refuse(unsent.get(i), errors.get(i), unsentAttempted(false, i));
                     sends.add(new ClientOperationReport.Began(w.initOrdinal, id, Optional.empty(), String.valueOf(refusal)));
                 }
                 return w;

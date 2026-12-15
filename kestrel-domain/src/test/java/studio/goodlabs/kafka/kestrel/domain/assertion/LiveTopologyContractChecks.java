@@ -50,9 +50,9 @@ public final class LiveTopologyContractChecks {
         logs.put("p1",log(1,List.of(new StateValue.LogRecord(0,"wrong".getBytes(),"b".getBytes())),true));check(!oracle.evaluate(new Evidence(List.of(),logs,Optional.of(report))).passed());logs.put("p1",log(1,List.of(new StateValue.LogRecord(0,"key-b".getBytes(),"b".getBytes())),false));invalid(()->oracle.evaluate(new Evidence(List.of(),logs,Optional.of(report))));
         var batch=new ProduceKeyed("writer",List.of(new KeyedRecord("k","v")),1,2,List.of(1),1000);
         invalid(()->new ProduceKeyed("writer",batch.records(),1,2,List.of(2),1000));invalid(()->new ProduceKeyed("writer",batch.records(),2,2,List.of(1),1000));invalid(()->new OpenKeyedProducer("writer",2000,1000));
-        invalid(()->PlanBuilder.generated("t",List.of(Actor.producer("writer",1)),List.of(new Open("writer"),batch,new Close("writer"))));
-        invalid(()->PlanBuilder.generated("t",List.of(Actor.producer("writer",1),Actor.manualGroupConsumer("reader","g")),List.of(new OpenKeyedProducer("writer",200,2000),new OpenGroupConsumer("reader",ResetPolicy.EARLIEST),new PollProduced("reader","writer",ActionRef.generated(4),1000),batch,new Close("reader"),new Close("writer"))));
-        var keyed=PlanBuilder.generated("t",List.of(Actor.producer("writer",1)),List.of(new OpenKeyedProducer("writer",200,2000),batch,new Close("writer")));invalid(()->keyed.validateAgainst(List.of(),1));
+        invalid(()->new PlanBuilder().operations(List.of(new Open("writer"),batch,new Close("writer"))).build("t",List.of(Actor.producer("writer",1))));
+        invalid(()->new PlanBuilder().operations(List.of(new OpenKeyedProducer("writer",200,2000),new OpenGroupConsumer("reader",ResetPolicy.EARLIEST),new PollProduced("reader","writer",ActionRef.generated(4),1000),batch,new Close("reader"),new Close("writer"))).build("t",List.of(Actor.producer("writer",1),Actor.manualGroupConsumer("reader","g"))));
+        var keyed=new PlanBuilder().operations(List.of(new OpenKeyedProducer("writer",200,2000),batch,new Close("writer"))).build("t",List.of(Actor.producer("writer",1)));invalid(()->keyed.validateAgainst(List.of(),1));
         System.out.println(count+" live topology contract checks passed");
     }
     public static void main(String[] args){run();}

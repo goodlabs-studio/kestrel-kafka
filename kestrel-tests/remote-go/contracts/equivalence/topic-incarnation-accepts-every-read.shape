@@ -1,0 +1,42 @@
+experiment metadata.topic-incarnation 5
+digest sha-256:9a501f99527d4c6a964735fa9a4b59bd62500f8caebe96245e03a79a3afc3282
+outcome FAILED
+assertion Metadata topology new/#16 at new-topology true
+assertion Metadata topology old/#6 at old-topology true
+assertion complete log values at old-log true
+assertion required action answers true
+assertion required client operation outcomes true
+assertion topic lifecycle and extents true
+assertion topic-ID Fetch new/#19 old-topology -> new-topology error=100 false
+assertion topic-ID Fetch new/#21 new-topology -> new-topology error=0 true
+assertion topic-ID Fetch new/#23 new-topology -> new-topology error=1 false
+assertion topic-ID Fetch old/#8 old-topology -> old-topology error=0 true
+lane arrived:old-ready
+lane resumed:old-ready
+lane arrived:old-end
+lane resumed:old-end
+lane intervention:old-pointer
+lane arrived:old-pointer
+lane resumed:old-pointer
+lane arrived:new-ready
+lane resumed:new-ready
+lane arrived:retired-end
+lane resumed:retired-end
+lane arrived:current-end
+lane resumed:current-end
+lane arrived:range-end
+lane resumed:range-end
+lane intervention:new-pointer
+lane arrived:new-pointer
+lane resumed:new-pointer
+metadata #6 orders error=0 partitions=[0:0] brokers=2
+metadata #16 orders error=0 partitions=[0:0] brokers=2
+listed #28 p0=0
+listed #29 p0=2
+topicfetch #19 p0 error=0 hwm=0 records=false values=0
+topicfetch #21 p0 error=0 hwm=2 records=true values=2
+topicfetch #23 p0 error=0 hwm=2 records=false values=0
+topicfetch #8 p0 error=0 hwm=3 records=true values=3
+sent #2 [0@0=old0 0@1=old1 0@2=old2]
+sent #13 [0@0=new0 0@1=new1]
+poll #27 [0@0 0@1] errors=[]

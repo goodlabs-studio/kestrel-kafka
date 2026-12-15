@@ -14,6 +14,7 @@ import studio.goodlabs.kafka.kestrel.domain.assertion.Assertion;
 import studio.goodlabs.kafka.kestrel.domain.capability.CapabilityRequirement;
 import studio.goodlabs.kafka.kestrel.domain.cluster.ClusterSpecification;
 import studio.goodlabs.kafka.kestrel.domain.compatibility.ScenarioCompatibility;
+import studio.goodlabs.kafka.kestrel.domain.scenario.PlanBuilder;
 import studio.goodlabs.kafka.kestrel.domain.scenario.Scenario;
 import studio.goodlabs.kafka.kestrel.domain.scenario.Step;
 import studio.goodlabs.kafka.kestrel.domain.scenario.Fragment;
@@ -63,6 +64,11 @@ public final class ScenarioBuilder {
     }
     /** Appends the assertions the verdict is decided on. A scenario needs at least one to be runnable. */
     public ScenarioBuilder assertions(Assertion... value) { assertions.addAll(List.of(value)); return this; }
+    /**
+     * Appends what the statements attached to a plan's operations state ({@link PlanBuilder#operation}, {@link PlanBuilder#assertions}). The statements were
+     * compiled beside the plan the scenario declares, so each judges the operation it was written for.
+     */
+    public ScenarioBuilder assertions(PlanBuilder.Compiled stated) { assertions.addAll(stated.all()); return this; }
     /** The scenario's own deadline: positive, and required to build. Exceeding it is {@code Failed(DEADLINE_EXCEEDED)}, not
      * an infrastructure error. */
     public ScenarioBuilder deadline(Duration value) { deadline = value; return this; }

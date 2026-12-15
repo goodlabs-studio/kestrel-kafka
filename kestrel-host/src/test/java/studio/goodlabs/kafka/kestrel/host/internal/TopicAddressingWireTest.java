@@ -86,10 +86,10 @@ class TopicAddressingWireTest {
 
     private static PortableScenario definition(TopicRef second) {
         var plan = new PlanBuilder();
-        plan.add("open-p", new ActorWorkload.Open("p"));
-        plan.add("send-orders", new ActorWorkload.Produce("p", List.of(new ActorWorkload.Record(new ActorWorkload.Fixed(0), "o-1")), 30_000, TopicRef.primary()));
-        plan.add("send-second", new ActorWorkload.Produce("p", List.of(new ActorWorkload.Record(new ActorWorkload.Fixed(0), "a-1")), 30_000, second));
-        plan.add("close-p", new ActorWorkload.Close("p"));
+        plan.operation("open-p", new ActorWorkload.Open("p"));
+        plan.operation("send-orders", new ActorWorkload.Produce("p", List.of(new ActorWorkload.Record(new ActorWorkload.Fixed(0), "o-1")), 30_000, TopicRef.primary()));
+        plan.operation("send-second", new ActorWorkload.Produce("p", List.of(new ActorWorkload.Record(new ActorWorkload.Fixed(0), "a-1")), 30_000, second));
+        plan.operation("close-p", new ActorWorkload.Close("p"));
         var workload = plan.build("orders", List.of(ActorWorkload.Actor.producer("p", 1)));
         var scenario = new Scenario("authored.features", new ClusterSpecification(1, List.of(new TopicSpec("orders", 1), new TopicSpec("audit", 1)), KafkaTarget.of(3, 7)),
                 java.util.Set.of(), List.<studio.goodlabs.kafka.kestrel.domain.scenario.Step>of(new studio.goodlabs.kafka.kestrel.domain.scenario.Step.StartWorkload(), new studio.goodlabs.kafka.kestrel.domain.scenario.Step.AwaitWorkload()),

@@ -31,6 +31,7 @@ import studio.goodlabs.kafka.kestrel.domain.kafka.TopicPartition;
 import studio.goodlabs.kafka.kestrel.domain.outcome.ScenarioOutcome;
 import studio.goodlabs.kafka.kestrel.domain.scenario.ActorWireAdmission;
 import studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload;
+import studio.goodlabs.kafka.kestrel.domain.scenario.Expect;
 import studio.goodlabs.kafka.kestrel.domain.scenario.ExactWireVersions;
 import studio.goodlabs.kafka.kestrel.domain.scenario.PlanBuilder;
 import studio.goodlabs.kafka.kestrel.domain.scenario.PortableScenario;
@@ -56,16 +57,16 @@ class ManagedExactWireVersionTest {
     /** One exact Produce of {@code v} at {@code version} to the leader of partition 0, on a target of the given Kafka release. */
     private static PortableScenario experiment(int version, int major, int minor) {
         var plan = new PlanBuilder();
-        plan.add("open-raw", new ActorWorkload.Open("raw"));
-        plan.add("connect-raw", new ActorWorkload.WireConnect("raw", 0, 20_000));
-        var produce = plan.add("wire-produce", new ActorWorkload.WireProduce("raw", 0, version, "v", 20_000));
-        plan.add("close-raw", new ActorWorkload.Close("raw"));
+        plan.operation("open-raw", new ActorWorkload.Open("raw"));
+        plan.operation("connect-raw", new ActorWorkload.WireConnect("raw", 0, 20_000));
+        plan.operation("wire-produce", new ActorWorkload.WireProduce("raw", 0, version, "v", 20_000)).expecting(Expect.wireError(studio.goodlabs.kafka.kestrel.domain.assertion.ActorWireReport.Kind.PRODUCE, 0));
+        plan.operation("close-raw", new ActorWorkload.Close("raw"));
         var workload = plan.build("orders", List.of(ActorWorkload.Actor.wire("raw")));
         return ScenarioBuilder.named("authored.exact-wire-version")
                 .cluster(new ClusterSpecification(1, List.of(new TopicSpec("orders", 1)), KafkaTarget.of(major, minor)))
                 .steps(new Step.StartWorkload(), new Step.AwaitWorkload(),
                         Step.Witness.of("orders-log", new StateQuery.LogRead(ORDERS, 16, ReadIsolation.READ_UNCOMMITTED), Step.WitnessTiming.AFTER_WORKLOAD).step())
-                .assertions(new studio.goodlabs.kafka.kestrel.domain.scenario.WireExpectations().produce(produce, 0).oracle().orElseThrow(), new LogValuesOracle("orders-log", ORDERS, List.of("v"), Set.of()))
+                .assertions(plan.assertions("orders").wire().orElseThrow(), new LogValuesOracle("orders-log", ORDERS, List.of("v"), Set.of()))
                 .deadline(Duration.ofMinutes(5))
                 .buildPortable(workload);
     }

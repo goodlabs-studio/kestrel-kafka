@@ -183,6 +183,43 @@ func shapeOf(experiment reference, run *remotev1.Run, events []*remotev1.RunEven
 			}
 			answers = append(answers, fmt.Sprintf("apiversions %s [%s]", refText(receipt.GetAction()), strings.Join(ranges, ", ")))
 		}
+		// the Fetch addressed by topic id and the native offset lookup (S24c), by what is the same on every run: the identity is the cluster's, the extent is the experiment's
+		for _, receipt := range actor.GetWireFetches() {
+			extent := ""
+			if receipt.HighWatermark != nil {
+				extent = fmt.Sprintf(" hwm=%d records=%t values=[%s]", receipt.GetHighWatermark(), receipt.GetRecordBytes() > 0, strings.Join(receipt.GetRecordValues(), ", "))
+				if experiment == topicIncarnation {
+					// which records the recreated topic holds is the backend's (kfake keeps the first incarnation's log on one platform and not on another) and the recipe makes no claim about it: the count is the shape
+					extent = fmt.Sprintf(" hwm=%d records=%t values=%d", receipt.GetHighWatermark(), receipt.GetRecordBytes() > 0, len(receipt.GetRecordValues()))
+				}
+			}
+			answers = append(answers, fmt.Sprintf("topicfetch %s p%d error=%d%s", refText(receipt.GetAction()), receipt.GetPartition(), receipt.GetErrorCode(), extent))
+		}
+		for _, receipt := range actor.GetNativeListOffsets() {
+			answers = append(answers, fmt.Sprintf("listed %s p%d=%d", refText(receipt.GetAction()), receipt.GetPartition(), receipt.GetOffset()))
+		}
+		// the initializations joined and the probes of the identity an older one was issued (S24c): the identity is the cluster's, the answer is the experiment's
+		for _, receipt := range actor.GetTransactionInitReceipts() {
+			answers = append(answers, fmt.Sprintf("init %s %s start=%s error=%d issued=%t", refText(receipt.GetAction()), actor.GetActor(), refText(receipt.GetStart()), receipt.GetErrorCode(), receipt.ProducerId != nil))
+		}
+		for _, receipt := range actor.GetSupersededTransactionReceipts() {
+			codes := []string{}
+			for _, c := range receipt.GetCodes() {
+				codes = append(codes, fmt.Sprintf("%d", c))
+			}
+			answers = append(answers, fmt.Sprintf("superseded %s %s codes=[%s]", refText(receipt.GetAction()), actor.GetActor(), strings.Join(codes, ", ")))
+		}
+		// the staged transactional offset and the stable offset fetches (S24c): the producer identity is the cluster's, the answers are the experiment's
+		for _, receipt := range actor.GetStagedOffsets() {
+			answers = append(answers, fmt.Sprintf("staged %s %s group=%s add=%d commit=%d", refText(receipt.GetAction()), actor.GetActor(), receipt.GetGroupActor(), receipt.GetAddOffsetsError(), receipt.GetTxnOffsetCommitError()))
+		}
+		for _, receipt := range actor.GetStableOffsets() {
+			offset := "none"
+			if receipt.Offset != nil {
+				offset = fmt.Sprintf("%d", receipt.GetOffset())
+			}
+			answers = append(answers, fmt.Sprintf("stable %s top=%d partition=%d offset=%s", refText(receipt.GetAction()), receipt.GetTopError(), receipt.GetPartitionError(), offset))
+		}
 		for _, receipt := range actor.GetTopicAdminObservations() {
 			var verdicts []string
 			for _, v := range receipt.GetVerdicts() {
@@ -290,6 +327,10 @@ func shapeOf(experiment reference, run *remotev1.Run, events []*remotev1.RunEven
 		for _, poll := range actor.GetNativePolls() {
 			var records []string
 			for _, r := range poll.GetRecords() {
+				if experiment == topicIncarnation {
+					records = append(records, fmt.Sprintf("%d@%d", r.GetPartition(), r.GetOffset())) // the value is the backend's, as above
+					continue
+				}
 				records = append(records, fmt.Sprintf("%d@%d=%s", r.GetPartition(), r.GetOffset(), r.GetValue()))
 			}
 			sort.Strings(records)
@@ -561,6 +602,27 @@ func TestEquivalence_TheGoRemoteBindingIsJudgedLikeTheJavaLocalBinding(t *testin
 		}
 		cases = append(cases, bound{experiment.file, experiment.ref, binding, "consumer-client", "", 0, false, false})
 	}
+	for _, experiment := range topicIncarnationEquivalents {
+		binding := rb.NewConsumerClient(experiment.defect).Binding()
+		if experiment.unreported {
+			binding = rb.Unreported(binding)
+		}
+		cases = append(cases, bound{experiment.file, experiment.ref, binding, "consumer-client", "", 0, false, false})
+	}
+	for _, experiment := range overlappingInitEquivalents {
+		binding := rb.NewConsumerClient(experiment.defect).Binding()
+		if experiment.unreported {
+			binding = rb.Unreported(binding)
+		}
+		cases = append(cases, bound{experiment.file, experiment.ref, binding, "consumer-client", "", 0, false, false})
+	}
+	for _, experiment := range transactionalOffsetEquivalents {
+		binding := rb.NewConsumerClient(experiment.defect).Binding()
+		if experiment.unreported {
+			binding = rb.Unreported(binding)
+		}
+		cases = append(cases, bound{experiment.file, experiment.ref, binding, "consumer-client", "", 0, false, false})
+	}
 	for _, experiment := range producedAtEquivalents {
 		binding := rb.NewConsumerClient(experiment.defect).Binding()
 		if experiment.unreported {
@@ -602,7 +664,7 @@ func TestEquivalence_TheGoRemoteBindingIsJudgedLikeTheJavaLocalBinding(t *testin
 		if experiment.observedOnly {
 			observedOnly(t, d)
 		}
-		run := s.createBound(t, fmt.Sprintf("equivalence-%d", i), d, binding.Declaration(experiment.declaration, "1.0.0"))
+		run := s.createBound(t, fmt.Sprintf("equivalence-%d", i), d, binding.Declaration(experiment.declaration, "1.0.0", interventionsOf(experiment.ref)...))
 		ended := s.serve(s.scenarios, run, binding, bs.NewJournal())
 		result, events := s.finish(t, run.ID)
 		if err := <-ended; err != nil {
@@ -659,4 +721,37 @@ func expectFailure(t *testing.T, d *remotev1.ScenarioDefinition, send string) {
 		}
 	}
 	t.Fatalf("the definition has no client operation expectation for %s", send)
+}
+
+// topicIncarnationEquivalents is the topic incarnation client (S24c): the honest application passes, and the ones that misreport, never send the Fetch or report nothing do not.
+var topicIncarnationEquivalents = []consumerEquivalent{
+	{"topic-incarnation", topicIncarnation, rb.ConsumerHonest, false},
+	{"topic-incarnation-unreported", topicIncarnation, rb.ConsumerHonest, true},
+	{"topic-incarnation-accepts-every-read", topicIncarnation, rb.AcceptsEveryRead, false},
+	{"topic-incarnation-fetches-nothing", topicIncarnation, rb.FetchesNothing, false},
+	{"topic-incarnation-reports-the-current-topic-id", topicIncarnation, rb.ReportsTheCurrentTopicID, false},
+}
+
+// interventionsOf is the explicit choice of a product action at each checkpoint a plan declares as an intervention: only the incarnation recipe declares any.
+func interventionsOf(ref reference) []*remotev1.InterventionBinding {
+	if ref == topicIncarnation {
+		return pointerChoices()
+	}
+	return nil
+}
+
+// overlappingInitEquivalents is the overlapping initialization client (S24c): the honest application passes, and the ones that report nothing or send nothing do not.
+var overlappingInitEquivalents = []consumerEquivalent{
+	{"overlapping-init", overlappingInit, rb.ConsumerHonest, false},
+	{"overlapping-init-unreported", overlappingInit, rb.ConsumerHonest, true},
+	{"overlapping-init-transaction-sends-nothing", overlappingInit, rb.SkipsTheTransactionRequest, false},
+}
+
+// transactionalOffsetEquivalents is the transactional offset client (S24c): the honest application passes, and the ones that report nothing, report a pending offset as stable or never
+// stage the offset do not.
+var transactionalOffsetEquivalents = []consumerEquivalent{
+	{"transactional-offset", transactionalOffset, rb.ConsumerHonest, false},
+	{"transactional-offset-unreported", transactionalOffset, rb.ConsumerHonest, true},
+	{"transactional-offset-reports-a-pending-offset-as-stable", transactionalOffset, rb.ReportsAPendingOffsetAsStable, false},
+	{"transactional-offset-stages-nothing", transactionalOffset, rb.StagesNothing, false},
 }

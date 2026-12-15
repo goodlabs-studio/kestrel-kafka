@@ -110,6 +110,22 @@ final class TransactionWireClient implements AutoCloseable {
                 new org.apache.kafka.common.requests.AddOffsetsToTxnRequest.Builder(data), timeoutMillis).data().errorCode();
     }
 
+    /**
+     * TxnOffsetCommit (v3) of {@code offset} for partition zero of the topic, sent over the group coordinator's connection with this identity and no member: the offset stays pending until
+     * the transaction ends. Returns the error the broker answered for the partition.
+     */
+    int commitOffset(ProtocolWire groupCoordinator, String group, long offset, int timeoutMillis) throws IOException {
+        var partition = new org.apache.kafka.common.message.TxnOffsetCommitRequestData.TxnOffsetCommitRequestPartition().setPartitionIndex(0).setCommittedOffset(offset)
+                .setCommittedLeaderEpoch(-1).setCommittedMetadata("");
+        var data = new org.apache.kafka.common.message.TxnOffsetCommitRequestData().setTransactionalId(transactionalId).setGroupId(group).setProducerId(producerId).setProducerEpoch(epoch)
+                .setGenerationId(-1).setMemberId("").setTopics(List.of(new org.apache.kafka.common.message.TxnOffsetCommitRequestData.TxnOffsetCommitRequestTopic().setName(topic).setPartitions(List.of(partition))));
+        var response = groupCoordinator.call(org.apache.kafka.common.requests.TxnOffsetCommitResponse.class, ApiKeys.TXN_OFFSET_COMMIT, (short) 3,
+                new org.apache.kafka.common.requests.TxnOffsetCommitRequest.Builder(data), timeoutMillis);
+        var answered = response.data().topics().stream().filter(t -> topic.equals(t.name())).flatMap(t -> t.partitions().stream()).filter(p -> p.partitionIndex() == 0).toList();
+        if (answered.size() != 1) throw new IOException("the TxnOffsetCommit response does not name partition 0 exactly once");
+        return answered.get(0).errorCode();
+    }
+
     /** Where partition zero of {@code topic} is led and the id the cluster gave the topic, asked of the connection this writer holds (Metadata v12). */
     Route route(int timeoutMillis) throws IOException {
         var metadata = coordinator.call(MetadataResponse.class, ApiKeys.METADATA, (short) 12, new MetadataRequest.Builder(List.of(topic), false), timeoutMillis);
