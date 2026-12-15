@@ -1,4 +1,5 @@
 experiment transaction.leader-crash-atomicity 9
+derived the branch after the fault is the client's and the timing's own, and the definition passes either (the commit, or the abort and the replacement; after an injected UNKNOWN_PRODUCER_ID the Java client retries the Produce and commits while franz-go reports the error): the acknowledgements, reads, resolution and recovery are not compared, the outcome and the judged assertions are
 digest sha-256:05bdf4159803a469119e107b91f673968e563f1385d54033aebda19949e1776f
 outcome FAILED
 assertion only data leader changes true
@@ -15,11 +16,4 @@ lane arrived:restore
 lane resumed:restore
 lane arrived:final
 lane resumed:final
-read #14 READ_WINDOW READ_COMMITTED []
-read #15 READ_WINDOW READ_COMMITTED []
 began #2 completed=true
-sent #3 [0@0=p0a]
-sent #4 [1@0=p1a]
-sent #7 [0@1=p0b]
-sent #9 [1@1=p1b]
-resolution #10 writer produced=false commitAttempted=true committed=true commitRefused=false abortAttempted=false
