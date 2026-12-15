@@ -33,12 +33,12 @@ import studio.goodlabs.kafka.kestrel.domain.assertion.ClientOperationReport;
  */
 final class TransactionalProducerClient implements AutoCloseable {
     /** What one commit of a resolution did, as the client saw it: the final record it sent first (if any) and the commit it attempted. */
-    record Resolution(boolean produced, String produceError, boolean commitAttempted, boolean committed, String commitError) {}
+    record Resolution(boolean produced, String produceError, boolean commitAttempted, boolean committed, String commitError, long abortMillis) {}
 
     /** One record handed to the producer without waiting for its acknowledgement. */
     private record Queued(String topic, int partition, String key, String value, CompletableFuture<ClientOperationReport.Ack> answer) {}
 
-    private final KafkaProducer<byte[], byte[]> producer;
+    private final org.apache.kafka.clients.producer.Producer<byte[], byte[]> producer;
     private final List<Queued> queued = new ArrayList<>();
     private boolean identified;
     private boolean inTransaction;
@@ -57,6 +57,9 @@ final class TransactionalProducerClient implements AutoCloseable {
         config.put(ProducerConfig.MAX_BLOCK_MS_CONFIG, blockMillis);
         this.producer = new KafkaProducer<>(config, new ByteArraySerializer(), new ByteArraySerializer());
     }
+
+    /** A client over the producer it is given (the tests give one that fails to commit or does not complete an abort). */
+    TransactionalProducerClient(org.apache.kafka.clients.producer.Producer<byte[], byte[]> producer) { this.producer = producer; }
 
     /** Establishes the transactional identity (once) and begins a transaction; the client's refusal is the exception. */
     void begin() {
@@ -133,7 +136,7 @@ final class TransactionalProducerClient implements AutoCloseable {
      * Resolves the open transaction within the budgets: an optional final record (waited for within its produce and retry budgets), then a commit that is retried, when the policy says so,
      * until its budget ends. A final record that failed prevents the commit attempt; a failed commit leaves the abort to the settlement.
      */
-    Resolution resolve(String finalTopic, int finalPartition, String finalValue, long produceMillis, long retryMillis, long commitMillis, boolean retryCommit) {
+    Resolution resolve(String finalTopic, int finalPartition, String finalValue, long produceMillis, long retryMillis, long commitMillis, boolean retryCommit, long abortMillis) {
         boolean produced = finalValue != null;
         String produceError = "";
         if (produced) {
@@ -169,18 +172,33 @@ final class TransactionalProducerClient implements AutoCloseable {
             }
         }
         if (committed) inTransaction = false;
-        return new Resolution(produced, produceError, attempted, committed, commitError);
+        return new Resolution(produced, produceError, attempted, committed, commitError, abortMillis);
     }
 
-    /** Aborts the transaction a resolution did not commit; the error the client saw is the observation, empty when the abort completed. */
-    String settle() {
+    /**
+     * Aborts the transaction a resolution did not commit within the abort budget the resolution was given; the error the client saw is the observation, empty when the abort completed.
+     * The producer's own abort takes no deadline (it is bounded only by the producer-wide blocking limit, which is the plan's longest operation), so the abort runs on a thread of its own and
+     * the settlement ends with the budget: an abort still running then is reported as one that did not complete in time (a {@code TimeoutException}), and the producer is not used again.
+     */
+    String settle(long budgetMillis) {
+        var done = new java.util.concurrent.CompletableFuture<String>();
+        var worker = new Thread(() -> {
+            try { producer.abortTransaction(); done.complete(""); }
+            catch (RuntimeException failure) { done.complete(failure.getClass().getName()); }
+        }, "transactional-producer-abort");
+        worker.setDaemon(true);
+        worker.start();
         try {
-            producer.abortTransaction();
-            inTransaction = false;
-            return "";
-        } catch (KafkaException failure) {
-            if (failure instanceof InterruptException) throw failure;
-            return failure.getClass().getName();
+            String error = done.get(budgetMillis, TimeUnit.MILLISECONDS);
+            if (error.isEmpty()) inTransaction = false;
+            return error;
+        } catch (TimeoutException expired) {
+            return org.apache.kafka.common.errors.TimeoutException.class.getName();
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            throw new InterruptException(interrupted);
+        } catch (ExecutionException impossible) {
+            throw new IllegalStateException(impossible);
         }
     }
 

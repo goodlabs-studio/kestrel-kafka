@@ -579,12 +579,12 @@ final class ConsumerClientBinding implements OperationBinding {
         private void resolveProducerTransaction(ActionId id, ActorWorkload.ResolveTransaction request) {
             var client = producerTransactions.get(request.actor());
             if (!client.drained()) throw new IllegalStateException("ResolveTransaction needs an open transaction with no outstanding callbacks");
-            if (defect == Defect.ABORTS_WHAT_IT_REPORTS_COMMITTED) client.settle();
+            if (defect == Defect.ABORTS_WHAT_IT_REPORTS_COMMITTED) client.settle(request.abortMillis());
             var observed = defect == Defect.ABORTS_WHAT_IT_REPORTS_COMMITTED
                     // the defect claims a commit it never made: it aborted the transaction instead, and nothing the broker shows is the commit that is reported
-                    ? new TransactionalProducerClient.Resolution(request.lastRecord().isPresent(), "", true, true, "")
+                    ? new TransactionalProducerClient.Resolution(request.lastRecord().isPresent(), "", true, true, "", request.abortMillis())
                     : client.resolve(plan.topic(), request.lastRecord().map(this::partitionOf).orElse(0), request.lastRecord().map(ActorWorkload.Record::value).orElse(null),
-                            request.produceMillis(), request.produceRetryMillis(), request.commitMillis(), request.retryCommit());
+                            request.produceMillis(), request.produceRetryMillis(), request.commitMillis(), request.retryCommit(), request.abortMillis());
             resolved.put(id, observed.committed());
             producerResolutions.put(id, observed);
         }
@@ -594,7 +594,7 @@ final class ConsumerClientBinding implements OperationBinding {
             var observed = producerResolutions.get(request.prior().id());
             if (observed == null) throw new IllegalStateException("no resolution at " + request.prior().id());
             boolean abort = !observed.committed();
-            String abortError = abort ? producerTransactions.get(request.actor()).settle() : "";
+            String abortError = abort ? producerTransactions.get(request.actor()).settle(observed.abortMillis()) : "";
             resolutions.add(new TransactionResolutionReport.Resolution(request.actor(), request.prior().id(), observed.produced(), observed.produceError(), observed.commitAttempted(), observed.committed(),
                     observed.commitError(), abort, abortError));
         }

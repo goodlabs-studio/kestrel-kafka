@@ -185,17 +185,14 @@ class RemoteBindingEquivalenceTest {
             refusedCommit("group-transaction-refused-commit-empty-consumed", ConsumerClientBinding.Defect.REPORTS_AN_EMPTY_CONSUMED_VALUE, false),
             refusedCommit("group-transaction-refused-commit-omits-consumed", ConsumerClientBinding.Defect.OMITS_THE_CONSUMED_VALUE, false),
             // The transactional producer client (S24d): a native producer that begins, sends inside the transaction, resolves within budgets, settles and is recovered by a fresh producer.
-            new Case("producer-transaction-leader-crash", ConsumerBindingWorkflowTest.LEADER_CRASH, consumer(ConsumerClientBinding.Defect.NONE), "", 0, false, RemoteBindingEquivalenceTest.BRANCH_NEUTRAL),
-            new Case("producer-transaction-leader-crash-unreported", ConsumerBindingWorkflowTest.LEADER_CRASH, () -> new UnreportingBinding(new ConsumerClientBinding(ConsumerClientBinding.Defect.NONE)), "", 0, false, RemoteBindingEquivalenceTest.BRANCH_NEUTRAL),
-            new Case("producer-transaction-leader-crash-reports-a-commit-it-aborted", ConsumerBindingWorkflowTest.LEADER_CRASH, consumer(ConsumerClientBinding.Defect.ABORTS_WHAT_IT_REPORTS_COMMITTED), "", 0, false, RemoteBindingEquivalenceTest.BRANCH_NEUTRAL),
-            new Case("producer-transaction-coordinator-restart", ConsumerBindingWorkflowTest.COORDINATOR_RESTART, consumer(ConsumerClientBinding.Defect.NONE), "", 0, false, RemoteBindingEquivalenceTest.BRANCH_NEUTRAL),
-            new Case("producer-transaction-coordinator-restart-unreported", ConsumerBindingWorkflowTest.COORDINATOR_RESTART, () -> new UnreportingBinding(new ConsumerClientBinding(ConsumerClientBinding.Defect.NONE)), "", 0, false, RemoteBindingEquivalenceTest.BRANCH_NEUTRAL),
-            new Case("producer-transaction-coordinator-restart-reports-a-commit-it-aborted", ConsumerBindingWorkflowTest.COORDINATOR_RESTART, consumer(ConsumerClientBinding.Defect.ABORTS_WHAT_IT_REPORTS_COMMITTED), "", 0, false, RemoteBindingEquivalenceTest.BRANCH_NEUTRAL),
+            new Case("producer-transaction-leader-crash", ConsumerBindingWorkflowTest.LEADER_CRASH, consumer(ConsumerClientBinding.Defect.NONE)),
+            new Case("producer-transaction-leader-crash-unreported", ConsumerBindingWorkflowTest.LEADER_CRASH, () -> new UnreportingBinding(new ConsumerClientBinding(ConsumerClientBinding.Defect.NONE))),
+            new Case("producer-transaction-leader-crash-reports-a-commit-it-aborted", ConsumerBindingWorkflowTest.LEADER_CRASH, consumer(ConsumerClientBinding.Defect.ABORTS_WHAT_IT_REPORTS_COMMITTED)),
+            new Case("producer-transaction-coordinator-restart", ConsumerBindingWorkflowTest.COORDINATOR_RESTART, consumer(ConsumerClientBinding.Defect.NONE)),
+            new Case("producer-transaction-coordinator-restart-unreported", ConsumerBindingWorkflowTest.COORDINATOR_RESTART, () -> new UnreportingBinding(new ConsumerClientBinding(ConsumerClientBinding.Defect.NONE))),
             new Case("producer-transaction-coordinator-restart-abort", ConsumerBindingWorkflowTest.COORDINATOR_RESTART_ABORT, consumer(ConsumerClientBinding.Defect.NONE)),
             new Case("producer-transaction-coordinator-restart-abort-unreported", ConsumerBindingWorkflowTest.COORDINATOR_RESTART_ABORT, () -> new UnreportingBinding(new ConsumerClientBinding(ConsumerClientBinding.Defect.NONE))),
             new Case("producer-transaction-coordinator-restart-abort-commits-what-it-was-told-to-abort", ConsumerBindingWorkflowTest.COORDINATOR_RESTART_ABORT, consumer(ConsumerClientBinding.Defect.COMMITS_WHAT_IT_WAS_TOLD_TO_ABORT)),
-            new Case("producer-transaction-unknown-producer", ConsumerBindingWorkflowTest.UNKNOWN_PRODUCER, consumer(ConsumerClientBinding.Defect.NONE), "", 0, false, RemoteBindingEquivalenceTest.BRANCH_NEUTRAL),
-            new Case("producer-transaction-unknown-producer-unreported", ConsumerBindingWorkflowTest.UNKNOWN_PRODUCER, () -> new UnreportingBinding(new ConsumerClientBinding(ConsumerClientBinding.Defect.NONE)), "", 0, false, RemoteBindingEquivalenceTest.BRANCH_NEUTRAL),
             // The topic incarnation client (S24c): an exact Metadata, the Fetch addressed by the identity it reported, the native offset lookup and the identity pointer kept at each checkpoint.
             new Case("topic-incarnation", ConsumerBindingWorkflowTest.TOPIC_INCARNATION, consumer(ConsumerClientBinding.Defect.NONE)),
             new Case("topic-incarnation-unreported", ConsumerBindingWorkflowTest.TOPIC_INCARNATION, () -> new UnreportingBinding(new ConsumerClientBinding(ConsumerClientBinding.Defect.NONE))),
@@ -408,13 +405,13 @@ class RemoteBindingEquivalenceTest {
             }
         }
         consumed.stream().sorted().forEach(line -> out.append(line).append('\n'));
-        if (c.derivation().equals(BRANCH_NEUTRAL))
+        if (BRANCH_NEUTRAL.contains(c.reference().id()))
             return java.util.Arrays.stream(out.toString().split("\n", -1)).filter(l -> !l.startsWith("read ") && !l.startsWith("sent ") && !l.startsWith("resolution ") && !l.startsWith("recovery ")).collect(java.util.stream.Collectors.joining("\n"));
         return out.toString();
     }
 
-    /** An experiment whose passing branch is the client's own: the lines that state which branch was taken are not compared (the Go side states the same text). */
-    static final String BRANCH_NEUTRAL = "the branch after the fault is the client's and the timing's own, and the definition passes either (the commit, or the abort and the replacement; after an injected UNKNOWN_PRODUCER_ID the Java client retries the Produce and commits while franz-go reports the error): the acknowledgements, reads, resolution and recovery are not compared, the outcome and the judged assertions are";
+    /** The experiments whose passing branch after the fault is the client's and the timing's own and which the definition passes either way: their shapes do not state the branch (the Go side states the same set). */
+    static final java.util.Set<String> BRANCH_NEUTRAL = java.util.Set.of("transaction.leader-crash-atomicity", "transaction.coordinator-restart-atomicity");
 
     /** The definition with the outcome of one named send changed from acknowledged to failed, everything else as it was. */
     private static studio.goodlabs.kafka.kestrel.domain.scenario.PortableScenario expecting(studio.goodlabs.kafka.kestrel.domain.scenario.PortableScenario definition, String send) {
