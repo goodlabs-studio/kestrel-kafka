@@ -51,6 +51,29 @@ public final class TopicIncarnationChecks {
         if(!retired){fails(oracle,evidence(trace,state,receipt(id,0,3,20,"new1")));fails(oracle,evidence(trace,state,receipt(id,0,2,0,"")));fails(oracle,evidence(trace,state,receipt(id,0,2,20,"wrong")));}
         else {var reused=new HashMap<>(state);reused.put("current",layout(OLD,0));fails(oracle,evidence(trace,reused,good));}
     }
+    private static TopicIdFetchReport application(String id,int code){return new TopicIdFetchReport(List.of(new TopicIdFetchReport.Receipt("wire",ActionId.generated(4),0,id,code,Optional.empty())));}
+    /** The Fetch v16 (#616): the application found the identity itself, so the receipt carries no extent and the identity it names must be the one the cluster holds now. */
+    private static void applicationResolved(int code){
+        var ref=new PartitionReference(new TopicReference.Resolved("t"),0);
+        var oracle=new TopicIdFetchOracle("wire",ActionRef.generated(4),P,"current","current","before","after",code,OptionalLong.empty(),false,"");
+        var state=Map.of("current",layout(NEW,0),"before",extent(0),"after",extent(2));
+        var trace=List.<ScenarioEvent>of(request(ref,16,1),reply(ref,code,false,CONN));
+        check(oracle.evaluate(evidence(trace,state,application(NEW,code))).passed());
+        // a Fetch that was sent at another version, to another broker or for another partition is not the one the receipt answers
+        fails(oracle,evidence(List.of(request(ref,13,1),trace.get(1)),state,application(NEW,code)));
+        fails(oracle,evidence(List.of(request(ref,16,0),trace.get(1)),state,application(NEW,code)));
+        fails(oracle,evidence(List.of(request(new PartitionReference(new TopicReference.Resolved("other"),0),16,1),trace.get(1)),state,application(NEW,code)));
+        // an identity that is not the cluster's, and an answer that is not the stated error, are failures
+        fails(oracle,evidence(trace,state,application(OLD,code)));
+        fails(oracle,evidence(trace,state,application(NEW,code==0?75:0)));
+        // no Fetch in the window the evidence is read over is never a pass
+        fails(oracle,evidence(List.of(),state,application(NEW,code)));
+        // an extent claimed of a Fetch whose receipt reports none is a failure of the statement, not a pass
+        var claimed=new TopicIdFetchOracle("wire",ActionRef.generated(4),P,"current","current","before","after",0,OptionalLong.of(2),true,"");
+        fails(claimed,evidence(List.of(request(ref,16,1),reply(ref,0,false,CONN)),state,application(NEW,0)));
+        // a Fetch v13 receipt for a request that went out as v16 is refused the same way
+        fails(oracle,evidence(trace,state,receipt(NEW,code,2,20,"")));
+    }
     private static void lifecycle(){
         var wire=Actor.wire("wire");var metadata=new WireMetadata("wire","t",12,10000);
         var fetch=new WirePartitionRead("wire",0,PartitionReadOperation.FETCH,13,-1,1000,Optional.of(ActionRef.generated(2)),0);
@@ -64,5 +87,5 @@ public final class TopicIncarnationChecks {
         reject(()->new ActionAnswerOracle.Positions(List.of(new ActionAnswerOracle.DeliveredRecord(0,0,"value"))));
         reject(()->new TopicIdFetchReport.Receipt("wire",ActionId.generated(1),0,"00000000000000000000000000000000",0,2,10,List.of("x")));
     }
-    public static void main(String[] args){checks=0;verdict(false);verdict(true);lifecycle();System.out.println(checks+" topic incarnation contract checks passed");}
+    public static void main(String[] args){checks=0;verdict(false);verdict(true);applicationResolved(0);applicationResolved(75);lifecycle();System.out.println(checks+" topic incarnation contract checks passed");}
 }

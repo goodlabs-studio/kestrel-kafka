@@ -166,6 +166,91 @@ func (c *ConsumerClient) topicIDFetch(_ context.Context, call *bs.Call) (*remote
 	return c.fetchReport(action.GetActor(), observation), nil
 }
 
+// resolvedTopicIDFetch is the Fetch addressed by an identity the application finds itself (v16): its own Metadata (v12) for the topic on the actor's connection, then one Fetch by the
+// identity that answered, from the start of the partition with no wait, at the leader epoch it was handed. The receipt names the identity the application found and the error the
+// broker answered for the partition; it carries no extent, the records are not this operation's observation.
+func (c *ConsumerClient) resolvedTopicIDFetch(_ context.Context, call *bs.Call, topic string) (*remotev1.ActorCompletionReport, error) {
+	action := call.Action.GetWirePartitionRead()
+	if action.GetOperation() != remotev1.PartitionReadOperation_PARTITION_READ_OPERATION_FETCH {
+		return nil, errors.New("only a Fetch is addressed by a topic id")
+	}
+	w, err := c.wireOfActor(action.GetActor())
+	if err != nil {
+		return nil, err
+	}
+	asked := kmsg.NewPtrMetadataRequest()
+	asked.SetVersion(12)
+	name := topic
+	entry := kmsg.NewMetadataRequestTopic()
+	entry.Topic = &name
+	asked.Topics = []kmsg.MetadataRequestTopic{entry}
+	answer, err := w.call(asked, millis(action.GetTimeoutMillis()))
+	if err != nil {
+		return nil, err
+	}
+	var found [16]byte
+	named := false
+	for _, t := range answer.(*kmsg.MetadataResponse).Topics {
+		if t.Topic != nil && *t.Topic == name && t.ErrorCode == 0 && t.TopicID != [16]byte{} {
+			found, named = t.TopicID, true
+		}
+	}
+	if !named {
+		return nil, fmt.Errorf("the cluster names no identity for %q", name)
+	}
+	reported := found
+	if c.defect == ReportsAForeignTopicID {
+		for i := range reported {
+			reported[i] = ^found[i]
+		}
+	}
+	observation := &remotev1.ActorWireFetchObservation{Action: call.Ref, Partition: action.GetPartition(), TopicId: reported[:]}
+	if c.defect == FetchesNothing {
+		zero := int32(0)
+		observation.ErrorCode = &zero
+		return c.fetchReport(action.GetActor(), observation), nil
+	}
+	epoch := int32(-1)
+	if action.CurrentEpoch != nil {
+		epoch = action.GetCurrentEpoch()
+	}
+	request := kmsg.NewPtrFetchRequest()
+	request.SetVersion(16)
+	request.ReplicaID = -1
+	request.MaxWaitMillis, request.MinBytes, request.MaxBytes = 0, 0, 52428800
+	request.SessionID, request.SessionEpoch = 0, -1
+	t := kmsg.NewFetchRequestTopic()
+	t.TopicID = found
+	p := kmsg.NewFetchRequestTopicPartition()
+	p.Partition, p.CurrentLeaderEpoch, p.FetchOffset, p.LastFetchedEpoch, p.LogStartOffset, p.PartitionMaxBytes = int32(action.GetPartition()), epoch, 0, -1, -1, 1024*1024
+	t.Partitions = []kmsg.FetchRequestTopicPartition{p}
+	request.Topics = []kmsg.FetchRequestTopic{t}
+	response, err := w.call(request, millis(action.GetTimeoutMillis()))
+	if err != nil {
+		return nil, err
+	}
+	var answered []kmsg.FetchResponseTopicPartition
+	for _, rt := range response.(*kmsg.FetchResponse).Topics {
+		if rt.TopicID != found {
+			continue
+		}
+		for _, rp := range rt.Partitions {
+			if rp.Partition == int32(action.GetPartition()) {
+				answered = append(answered, rp)
+			}
+		}
+	}
+	if len(answered) != 1 {
+		return nil, fmt.Errorf("the Fetch response does not name partition %d of the topic id exactly once", action.GetPartition())
+	}
+	code := int32(answered[0].ErrorCode)
+	if c.defect == AcceptsEveryRead {
+		code = 0
+	}
+	observation.ErrorCode = &code
+	return c.fetchReport(action.GetActor(), observation), nil
+}
+
 func (c *ConsumerClient) fetchReport(actor string, observation *remotev1.ActorWireFetchObservation) *remotev1.ActorCompletionReport {
 	return &remotev1.ActorCompletionReport{Actors: []*remotev1.ActorObservation{{Actor: actor, WireFetches: []*remotev1.ActorWireFetchObservation{observation}}}}
 }

@@ -78,6 +78,8 @@ const (
 	CommitsWhatItWasToldToAbort
 	// FetchesNothing never sends the Fetch addressed by topic id and reports an answer that looks plausible (no error, nothing read).
 	FetchesNothing
+	// ReportsAForeignTopicID makes the Fetch addressed by an identity the application found itself report an identity that is not the one it found nor the one it sent.
+	ReportsAForeignTopicID
 	// ReportsAWrongKeyedPartition makes the keyed producer report each acknowledgement at another partition than the one the broker wrote it to.
 	ReportsAWrongKeyedPartition
 	// SendsNoKeyedRecords makes the keyed producer send nothing and report a plausible acknowledgement for every record it was asked to send.
@@ -646,8 +648,11 @@ func (c *ConsumerClient) wirePartitionRead(ctx context.Context, call *bs.Call) (
 	if action.GetVersion() == 13 {
 		return c.topicIDFetch(ctx, call)
 	}
+	if action.GetVersion() == 16 {
+		return c.resolvedTopicIDFetch(ctx, call, topic)
+	}
 	if action.GetVersion() >= 13 {
-		return nil, fmt.Errorf("%w: the consumer application performs the Fetch addressed by the topic id of an exact Metadata (v13) and no other addressing by topic id: the Fetch v%d, where the application finds the identity itself, is not performed", bs.ErrUnsupported, action.GetVersion())
+		return nil, fmt.Errorf("%w: the consumer application performs the Fetch addressed by a topic id at v13 (the identity an exact Metadata reported) and v16 (the identity it finds itself): the Fetch v%d is not performed", bs.ErrUnsupported, action.GetVersion())
 	}
 	epoch := int32(-1)
 	if action.CurrentEpoch != nil {

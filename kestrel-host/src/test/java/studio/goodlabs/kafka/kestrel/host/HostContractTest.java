@@ -12250,6 +12250,49 @@ class HostContractTest {
     }
 
     @Test
+    void c311_aFetchAddressedByAnIdentityTheApplicationFoundItselfIsAnsweredByAReceiptThatNamesThatIdentityAndCarriesNoExtentOrTheRunIsInvalid() {
+        var declaration = RemoteProto.BindingDeclaration.newBuilder().addOperations("open").addOperations("wire_connect").addOperations("wire_partition_read").addOperations("close")
+                .setImplementationName("fetching-application").setImplementationVersion("1.0.0");
+        var fetch = RemoteProto.ActorWirePartitionRead.newBuilder().setActor("wire").setPartition(0).setOperation(RemoteProto.PartitionReadOperation.PARTITION_READ_OPERATION_FETCH).setVersion(16).setCurrentEpoch(-1).setTimeoutMillis(5000);
+        var plan = RemoteProto.ActorWorkload.newBuilder().setTopic("t")
+                .addActors(RemoteProto.WorkloadActor.newBuilder().setId("wire").setRole(RemoteProto.WorkloadActorRole.WORKLOAD_ACTOR_ROLE_WIRE))
+                .addActions(RemoteProto.ActorAction.newBuilder().setId("#1").setOpen(RemoteProto.ActorRef.newBuilder().setActor("wire")))
+                .addActions(RemoteProto.ActorAction.newBuilder().setId("#2").setWireConnect(RemoteProto.ActorWireConnect.newBuilder().setActor("wire").setPartition(0).setTimeoutMillis(5000)))
+                .addActions(RemoteProto.ActorAction.newBuilder().setId("#3").setWirePartitionRead(fetch))
+                .addActions(RemoteProto.ActorAction.newBuilder().setId("#4").setWirePartitionRead(fetch))
+                .addActions(RemoteProto.ActorAction.newBuilder().setId("#5").setClose(RemoteProto.ActorRef.newBuilder().setActor("wire")));
+        java.util.function.IntFunction<RemoteProto.ActorWireExpectation.Builder> expected = n -> RemoteProto.ActorWireExpectation.newBuilder().setAction(ordinalRef(n))
+                .setKind(RemoteProto.ActorWireKind.ACTOR_WIRE_KIND_PARTITION_READ).setMatch(RemoteProto.ActorWireMatch.ACTOR_WIRE_MATCH_EXACT).addErrorCodes(0);
+        var definition = definition("c311").clearAssertions().addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep()).setWorkload(RemoteProto.WorkloadContract.newBuilder().setActorPlan(plan))
+                .addAssertions(RemoteProto.ScenarioAssertion.newBuilder().setActorWire(RemoteProto.ActorWireAssertion.newBuilder().addResponses(expected.apply(3)).addResponses(expected.apply(4)))).build();
+        java.util.function.IntFunction<com.google.protobuf.ByteString> identity = b -> com.google.protobuf.ByteString.copyFrom(new byte[] {(byte) b, (byte) b, (byte) b, (byte) b, (byte) b, (byte) b, (byte) b, (byte) b,
+                (byte) b, (byte) b, (byte) b, (byte) b, (byte) b, (byte) b, (byte) b, (byte) b});
+        // the receipt the application reports for its n-th Fetch (1 or 2) is the honest one, edited; an edit that returns false reports none
+        java.util.function.BiFunction<String, java.util.function.BiPredicate<Integer, RemoteProto.ActorWireFetchObservation.Builder>, RemoteProto.Run> run = (key, edit) -> {
+            String id = createBound(key + "-" + java.util.UUID.randomUUID(), definition, declaration);
+            int[] n = {0};
+            serve(attach(id, 1, "process-1"), new java.util.HashMap<>(), invoke -> {
+                var asked = invoke.getRequest().getWirePartitionRead();
+                if (!invoke.getRequest().hasWirePartitionRead()) return null;
+                if (!asked.getTopic().isEmpty() || asked.getVersion() != 16 || asked.getFetchOffset() != 0 || asked.hasMetadata()) throw new AssertionError("a Fetch v16 names no topic of its own, no explicit Metadata and no offset: " + asked);
+                var receipt = RemoteProto.ActorWireFetchObservation.newBuilder().setAction(invoke.getAction()).setPartition(0).setTopicId(identity.apply(0x11)).setErrorCode(0);
+                if (!edit.test(++n[0], receipt)) return null;
+                return RemoteProto.ActorCompletionReport.newBuilder().addActors(RemoteProto.ActorObservation.newBuilder().setActor("wire").addWireFetches(receipt)).build();
+            });
+            return awaitTerminal(id);
+        };
+        var honest = run.apply("c311-honest", (n, receipt) -> true);
+        assertThat(RUNS.isRunPass(honest)).as("receipts that name the identity the application found and carry no extent pass: %s", honest.getOutcome()).isTrue();
+        var invalid = RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_INVALID;
+        assertThat(run.apply("c311-extent", (n, receipt) -> { if (n == 1) receipt.setHighWatermark(3).setRecordBytes(60); return true; }).getOutcome().getKind()).as("an extent a Fetch v16 does not answer").isEqualTo(invalid);
+        assertThat(run.apply("c311-changed", (n, receipt) -> { if (n == 2) receipt.setTopicId(identity.apply(0x22)); return true; }).getOutcome().getKind()).as("another identity for the actor's second Fetch").isEqualTo(invalid);
+        assertThat(run.apply("c311-none", (n, receipt) -> { receipt.clearTopicId(); return true; }).getOutcome().getKind()).as("no identity").isEqualTo(invalid);
+        assertThat(run.apply("c311-empty", (n, receipt) -> { receipt.setTopicId(identity.apply(0)); return true; }).getOutcome().getKind()).as("the empty identity").isEqualTo(invalid);
+        assertThat(run.apply("c311-missing", (n, receipt) -> n == 1).getOutcome().getKind()).as("a Fetch with no receipt").isEqualTo(invalid);
+        assertThat(run.apply("c311-error", (n, receipt) -> { if (n == 2) receipt.setErrorCode(6); return true; }).getOutcome().getKind()).as("an error other than the stated one").isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_FAILED);
+    }
+
+    @Test
     void c262_aRemoteBindingIsHandedTheTopicEachSendAddressesAndAReceiptForAnotherTopicOrNoReceiptOfItsOwnIsInvalidNeverAPass() {
         var declaration = RemoteProto.BindingDeclaration.newBuilder().addOperations("open").addOperations("produce").addOperations("close")
                 .setImplementationName("order-publisher").setImplementationVersion("1.0.0");

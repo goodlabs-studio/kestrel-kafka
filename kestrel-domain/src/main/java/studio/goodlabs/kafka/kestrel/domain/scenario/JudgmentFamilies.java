@@ -51,17 +51,22 @@ final class JudgmentFamilies {
     private static void require(boolean ok, String why) { if (!ok) throw new IllegalArgumentException(why); }
 
     /** A family whose statements are the {@code action()} of one kind of assertion. */
-    private record Single<A extends Assertion>(String label, Predicate<Action> declares, Class<A> kind, Function<A, List<ActionRef>> judged, ShapeCheck<A> check, boolean observedAllowed) implements Family {
+    private record Single<A extends Assertion>(String label, Predicate<Action> declares, Class<A> kind, Function<A, List<ActionRef>> judged, ShapeCheck<A> check, boolean observedAllowed, Predicate<Action> optional) implements Family {
         /** A family whose receipt the completion's admission requires for every operation, so that observing only waives nothing but the verdict. */
         static <A extends Assertion> Single<A> observable(String label, Predicate<Action> declares, Class<A> kind, Function<A, List<ActionRef>> judged, ShapeCheck<A> check) {
-            return new Single<>(label, declares, kind, judged, check, true);
+            return new Single<>(label, declares, kind, judged, check, true, a -> false);
         }
         /** A family whose bespoke oracle is the operation's own independent-evidence contract: it cannot be waived. */
         static <A extends Assertion> Single<A> independent(String label, Predicate<Action> declares, Class<A> kind, Function<A, List<ActionRef>> judged, ShapeCheck<A> check) {
-            return new Single<>(label, declares, kind, judged, check, false);
+            return new Single<>(label, declares, kind, judged, check, false, a -> false);
+        }
+        /** As {@link #independent}, and the statement may also judge an operation that another family already requires a judgment of (it is never required of it). */
+        static <A extends Assertion> Single<A> independentOrAlso(String label, Predicate<Action> declares, Predicate<Action> also, Class<A> kind, Function<A, List<ActionRef>> judged, ShapeCheck<A> check) {
+            return new Single<>(label, declares, kind, judged, check, false, also);
         }
         interface ShapeCheck<A> { void check(Context plan, PlannedAction operation, A oracle, List<? extends Assertion> all); }
         @Override public boolean declares(Action action) { return declares.test(action); }
+        @Override public boolean mayJudge(Action action) { return optional.test(action); }
         @Override public List<Statement> statements(List<? extends Assertion> assertions) {
             var out = new ArrayList<Statement>();
             for (var assertion : assertions) if (kind.isInstance(assertion)) { var a = kind.cast(assertion); for (var action : judged.apply(a)) out.add(new Statement(action, a, a)); }
@@ -209,7 +214,9 @@ final class JudgmentFamilies {
     private static final Family PROTOCOL_PROBE = bespoke("paired protocol probe", a -> a instanceof ProtocolProbePair, ProtocolProbeOracle.class, a -> List.of(a.action()));
     private static final Family SCOPED_TOPIC = bespoke("scoped multi-topic exchange", a -> a instanceof ScopedTopicExchange, ScopedTopicOracle.class, a -> List.of(a.action()));
     private static final Family SHARE_COORDINATOR = bespoke("share coordinator lookup", a -> a instanceof ShareCoordinatorLookup, ShareCoordinatorOracle.class, a -> List.of(a.action()));
-    private static final Family TOPIC_ID_FETCH = bespoke("topic-ID Fetch", a -> a instanceof WirePartitionRead r && r.version() == 13, TopicIdFetchOracle.class, a -> List.of(a.action()));
+    /** A Fetch v13 is judged by this oracle alone; a Fetch v16 is judged by its error in the exact-wire family and may also be held to the identity the application found (the receipt names it). */
+    private static final Family TOPIC_ID_FETCH = Single.independentOrAlso("topic-ID Fetch", a -> a instanceof WirePartitionRead r && r.version() == 13, a -> a instanceof WirePartitionRead r && r.version() == 16,
+            TopicIdFetchOracle.class, a -> List.of(a.action()), (plan, planned, oracle, all) -> {});
     private static final Family PRODUCER_IDENTITY = bespoke("native producer identity observation", a -> a instanceof ObserveProducerIdentity, NativeProducerIdentityOracle.class, a -> List.of(a.action()));
     private static final Family ACKS_PRODUCE = bespoke("exact acknowledgment Produce", a -> a instanceof WireAcksProduce, WireAcksOracle.class, a -> List.of(a.action()));
     private static final Family CONTROLLER_CREATE = bespoke("controller-routed creation", a -> a instanceof ControllerExchange c && c.create(), ControllerCreateOracle.class, a -> List.of(a.action()));
