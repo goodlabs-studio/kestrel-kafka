@@ -2,9 +2,9 @@
 
 **Status:** Ready for owner review. Stopped without merge to `main`, tag or publish.
 
-**Product tip for Gate 3 correction (#615 Go qualification + handler contracts):** the feature-branch tip after this correction (see verification section). Earlier S22 product tip `4d64f345` remains the baseline for the historical qualification comparison and slice-gate work; this correction adds real Go remote execution of the transaction variants and tightens CommitAttempt / AbandonTransaction / ProduceAttempt contracts on both surfaces.
+**Product tip for Gate 3 correction (#615 Go qualification + handler contracts):** `ae34bc01`. Earlier S22 product tip `4d64f345` remains the baseline for the historical qualification comparison and slice-gate work; this correction adds real Go remote execution of the transaction variants and tightens CommitAttempt / AbandonTransaction / ProduceAttempt contracts on both surfaces.
 
-**This report** is updated with the correction. Re-run the verification named below on the tip that contains this document; do not treat an earlier S22 product run as covering untested later product changes.
+**This report** is updated with the correction. Distribution and qualification results below are for `ae34bc01`; a later documentation-only commit that only refreshes this file does not require repeating those product runs.
 
 ## Integrated tip
 
@@ -13,7 +13,7 @@
 | Integration base | `88edd33f` — merge of PR #617 (Topic-ID Fetch v16) into the feature branch; CI run [49611215126](https://github.com/goodlabs-studio/kestrel-kafka/actions/runs/49611215126) succeeded (`jvm`, `dist`, `go`, `qualification-gate`, `docs`) |
 | Residual Gate 3 commit | `53c01bf2` — historical qualification baseline conversion; Java authored experiments; ObserveProducerIdentity refused on apps |
 | Slice-gate hygiene + ergonomics | `4d64f345` — exclude nested `.claude`/`.cursor` worktree results from `SliceGate`; remasured consumer-workflow ergonomics |
-| #615 Go qualification + handler contracts | tip after owner P1 correction — real remote Go equivalence experiments; CommitAttempt local-deadline honesty; AbandonTransaction timeout budget; ProduceAttempt key/partition fidelity |
+| #615 Go qualification + handler contracts | `ae34bc01` — real remote Go equivalence experiments; CommitAttempt local-deadline honesty; AbandonTransaction timeout budget; ProduceAttempt key/partition fidelity |
 | Gate 3 report | this file |
 
 S1–S21 and S23/S24a–g were already on `88edd33f`. No stacked PR merges remained.
@@ -61,9 +61,17 @@ S1–S21 and S23/S24a–g were already on `88edd33f`. No stacked PR merges remai
   transaction-variant experiments with positive and unreported negative controls)
 
 ./gradlew :kestrel-dist:verifyDistribution docs \
-  :kestrel-tests:simulator-conformance:compareQualification \
   -Pkestrel.pin.bash=C:/Progra~1/Git/usr/bin/bash.exe
-→ results recorded on the product tip after that command completes (filled below)
+→ BUILD SUCCESSFUL in 39m 16s (on ae34bc01)
+→ pin 0.1.0-alpha.6-SNAPSHOT @ ae34bc01 (sha256=0fa386158cdabd8090a05467e1d644ad9cf2381ab54810a9036082313e54b2af)
+→ slice gate: passed (S12 named as documentation-only)
+→ acceptPinnedConsumption / HostLauncher / Remote / RemoteConsumer / RemoteManaged green
+
+./gradlew :kestrel-tests:simulator-conformance:compareQualification \
+  -Pkestrel.qualification.source=…/kfake-backend/build/qualification/source.tsv \
+  -Pkestrel.qualification.pinned=…/kestrel-consumer-acceptance/build/qualification/pinned.tsv
+→ qualification gate: passed
+→ 174 source rows + 174 pinned rows vs converted historical baseline + justifications
 ```
 
 Local note: the first `verifyDistribution` attempt on `4d64f345` failed only because `SliceGate.results` merged stale nested-worktree JUnit XMLs under `.claude/worktrees`. The prune in `4d64f345` makes the gate read this checkout only. CI on `88edd33f` never saw that pollution. Pinning requires a clean tree (`-Pkestrel.pin.allowDirty` is local experiment only).
@@ -92,4 +100,4 @@ Getting-started guides ([java](../guide/getting-started/java.md), [remote](../gu
 
 ## Recommendation
 
-Accept the feature-branch tip that contains this report (S22 product tip `4d64f345` plus the #615 Go qualification and handler-contract correction) as Gate 3 complete for the consumer API consolidation programme on the feature branch. Stop for owner approval. This report does not authorize merge to `main`, tagging or publication.
+Accept product tip `ae34bc01` (S22 tip `4d64f345` plus the #615 Go qualification and handler-contract correction) as Gate 3 complete for the consumer API consolidation programme on the feature branch. Stop for owner approval. This report does not authorize merge to `main`, tagging or publication.
