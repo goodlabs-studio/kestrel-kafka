@@ -1,0 +1,5 @@
+experiment transaction.produce-attempt authored
+derived hand-authored experiment held in tests
+digest sha-256:d145c1717ea43a3ce53c7dd632eb3c17980f663cd9d593c61de84469eb795552
+outcome PASSED
+assertion required action answers true

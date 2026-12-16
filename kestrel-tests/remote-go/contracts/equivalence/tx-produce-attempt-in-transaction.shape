@@ -1,0 +1,8 @@
+experiment transaction.produce-attempt-in-transaction authored
+derived hand-authored experiment held in tests
+digest sha-256:3904f18e56824a672a6bad92dbc55ee84072f2d7c7996d13e1fac4096e842d3b
+outcome PASSED
+assertion required action answers true
+assertion required client operation outcomes true
+began begin completed=true
+ended commit commit=true completed=true

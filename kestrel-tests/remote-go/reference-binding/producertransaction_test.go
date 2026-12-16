@@ -131,6 +131,46 @@ func settlementCall(abortMillis uint32) (*bs.Call, *remotev1.ActorAction) {
 	return producerTxnCall(resolve), settle
 }
 
+// A CommitAttempt whose own context expires is a local deadline, not a broker refusal: the invocation fails and never claims ReturnedBeforeDeadline with an error that is only the timeout.
+func TestACommitAttemptThatDoesNotReturnBeforeItsDeadlineFailsTheInvocation(t *testing.T) {
+	fake := func(ctx context.Context, try kgo.TransactionEndTry) error {
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	client := NewConsumerClient(ConsumerHonest)
+	client.producerTxns["writer"] = &producerTxn{end: fake}
+	call := producerTxnCall(&remotev1.ActorAction{Kind: &remotev1.ActorAction_CommitAttempt{CommitAttempt: &remotev1.ActorCommitAttempt{Actor: "writer", TimeoutMillis: 200}}})
+	started := time.Now()
+	report, err := client.commitAttempt(context.Background(), call)
+	took := time.Since(started)
+	if report != nil || err == nil || !strings.Contains(err.Error(), "did not return before its deadline") {
+		t.Fatalf("a local deadline fails the invocation: report=%v err=%v", report, err)
+	}
+	if took < 150*time.Millisecond || took > 3*time.Second {
+		t.Fatalf("the operation timeout (200ms) bounds the attempt, which took %s", took)
+	}
+	client.releaseClients()
+}
+
+// A broker refusal of CommitAttempt is reported with ReturnedBeforeDeadline and is not classified as a local timeout.
+func TestACommitAttemptTheBrokerRefusesIsReportedAsARefusalThatReturnedBeforeItsDeadline(t *testing.T) {
+	fake := func(context.Context, kgo.TransactionEndTry) error {
+		return errors.New("PRODUCER_FENCED")
+	}
+	client := NewConsumerClient(ConsumerHonest)
+	client.producerTxns["writer"] = &producerTxn{end: fake}
+	call := producerTxnCall(&remotev1.ActorAction{Kind: &remotev1.ActorAction_CommitAttempt{CommitAttempt: &remotev1.ActorCommitAttempt{Actor: "writer", TimeoutMillis: 5000}}})
+	report, err := client.commitAttempt(context.Background(), call)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := report.GetActors()[0].GetCommitAttempts()[0]
+	if !got.GetReturnedBeforeDeadline() || got.GetError() == "" {
+		t.Fatalf("a broker refusal is reported with ReturnedBeforeDeadline: %v", got)
+	}
+	client.releaseClients()
+}
+
 // A resolution that cannot commit leaves the abort to its settlement, and the settlement is bounded by the abort budget the resolution was given, not by a budget of the application's own:
 // the commit fails at once, the abort does not complete, and the settlement returns, reporting the abort as attempted and not completed, when the budget ends.
 func TestTheSettlementOfAResolutionThatCouldNotCommitIsBoundedByTheAbortBudgetTheResolutionWasGiven(t *testing.T) {

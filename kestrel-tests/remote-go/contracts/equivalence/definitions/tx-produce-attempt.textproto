@@ -1,0 +1,70 @@
+schema_version: 1
+name: "authored.produce-attempt"
+cluster {
+  brokers: 1
+  topics {
+    name: "orders"
+    partitions: 1
+  }
+  kafka_release {
+    major: 3
+    minor: 7
+  }
+}
+steps {
+  start_workload {
+  }
+}
+steps {
+  await_workload {
+  }
+}
+assertions {
+  action_answer {
+    answers {
+      produce_attempt {
+        outcome: PRODUCER_ATTEMPT_OUTCOME_SUCCESS
+      }
+      action {
+        id: "attempt"
+      }
+    }
+  }
+}
+deadline_millis: 180000
+workload {
+  actor_plan {
+    topic: "orders"
+    actors {
+      id: "writer"
+      role: WORKLOAD_ACTOR_ROLE_PRODUCER
+      max_inflight: 1
+    }
+    actions {
+      open {
+        actor: "writer"
+      }
+      id: "open-writer"
+    }
+    actions {
+      produce_attempt {
+        actor: "writer"
+        record {
+          partition {
+            fixed: 0
+          }
+          value: "a"
+          key: "k"
+        }
+        timeout_millis: 30000
+      }
+      id: "attempt"
+    }
+    actions {
+      close {
+        actor: "writer"
+      }
+      id: "close-writer"
+    }
+  }
+}

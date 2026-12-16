@@ -1,0 +1,87 @@
+schema_version: 1
+name: "authored.abandon-with-abort"
+cluster {
+  brokers: 1
+  topics {
+    name: "orders"
+    partitions: 1
+  }
+  kafka_release {
+    major: 3
+    minor: 7
+  }
+}
+steps {
+  start_workload {
+  }
+}
+steps {
+  await_workload {
+  }
+}
+assertions {
+  client_operation {
+    operations {
+      action {
+        id: "begin"
+      }
+      outcome: CLIENT_OPERATION_OUTCOME_ACKNOWLEDGED
+    }
+    operations {
+      action {
+        id: "send"
+      }
+      outcome: CLIENT_OPERATION_OUTCOME_ACKNOWLEDGED
+    }
+    operations {
+      action {
+        id: "abandon"
+      }
+      outcome: CLIENT_OPERATION_OUTCOME_ACKNOWLEDGED
+    }
+  }
+}
+deadline_millis: 300000
+workload {
+  actor_plan {
+    topic: "orders"
+    actors {
+      id: "writer"
+      role: WORKLOAD_ACTOR_ROLE_TRANSACTIONAL_PRODUCER
+      transactional_id: "tx-variants"
+    }
+    actions {
+      open {
+        actor: "writer"
+      }
+      id: "open-writer"
+    }
+    actions {
+      begin_transaction {
+        actor: "writer"
+      }
+      id: "begin"
+    }
+    actions {
+      produce {
+        actor: "writer"
+        records {
+          partition {
+            fixed: 0
+          }
+          value: "a"
+        }
+        timeout_millis: 30000
+      }
+      id: "send"
+    }
+    actions {
+      abandon_transaction {
+        actor: "writer"
+        attempt_abort: true
+        timeout_millis: 30000
+      }
+      id: "abandon"
+    }
+  }
+}

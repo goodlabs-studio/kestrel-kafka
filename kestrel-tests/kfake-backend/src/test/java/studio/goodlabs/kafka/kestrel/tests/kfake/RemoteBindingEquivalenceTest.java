@@ -355,6 +355,12 @@ class RemoteBindingEquivalenceTest {
                         out.append("ended ").append(ended.action().value()).append(" commit=").append(ended.commit()).append(" completed=").append(ended.completed()).append('\n');
                         continue;
                     }
+                    if (receipt instanceof ClientOperationReport.Abandoned abandoned) {
+                        // the abort is an attempt: whether it was tried is the same on every run; the text of an abort error is the client's own
+                        out.append("abandoned ").append(abandoned.action().value()).append(" abortAttempted=").append(abandoned.abortAttempted())
+                                .append(" abortRefused=").append(!abandoned.abortError().isEmpty()).append('\n');
+                        continue;
+                    }
                     var acks = receipt instanceof ClientOperationReport.Produced produced ? produced.acks() : List.of(((ClientOperationReport.Seeded) receipt).ack());
                     out.append("sent ").append(receipt.action().value()).append(" [")
                             .append(String.join(" ", acks.stream().map(a -> a.acknowledged() ? partitionOffsetValue(a.partition(), a.offset(), a.value()) : a.partition() + "@failed=" + a.value()).toList()))

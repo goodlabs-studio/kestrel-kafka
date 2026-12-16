@@ -7,6 +7,7 @@ package referencebinding
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync"
 	"time"
@@ -269,12 +270,15 @@ func (c *ConsumerClient) awaitInTransaction(ctx context.Context, call *bs.Call) 
 }
 
 // produceAttempt sends one record as a ProduceAttempt: on a transactional producer inside the open transaction, otherwise through the ordinary publisher. The receipt is the attempt's
-// outcome, never an expectation of the experiment.
+// outcome, never an expectation of the experiment. The key and partition (Fixed, or a BindPartition name resolved first) are preserved as supplied.
 func (c *ConsumerClient) produceAttempt(ctx context.Context, call *bs.Call) (*remotev1.ActorCompletionReport, error) {
 	action := call.Action.GetProduceAttempt()
 	actor := action.GetActor()
 	topic := topicOf(call, action.GetTopic())
-	input := action.GetRecord()
+	input, err := c.publisher.resolved(action.GetRecord())
+	if err != nil {
+		return nil, err
+	}
 	partition := uint32(input.GetPartition().GetFixed())
 	observation := &remotev1.ActorProduceAttemptObservation{Action: call.Ref, Topic: topic, Partition: partition}
 	limit := action.GetTimeoutMillis()
@@ -295,11 +299,7 @@ func (c *ConsumerClient) produceAttempt(ctx context.Context, call *bs.Call) (*re
 		if err != nil {
 			return nil, err
 		}
-		record := &kgo.Record{Topic: topic, Value: []byte(input.GetValue()), Partition: int32(input.GetPartition().GetFixed())}
-		if input.Key != nil {
-			record.Key = []byte(input.GetKey())
-		}
-		results = pub.client.ProduceSync(wait, record)
+		results = pub.client.ProduceSync(wait, transactionalRecord(topic, input))
 	}
 	if err := results.FirstErr(); err != nil {
 		observation.Succeeded = proto.Bool(false)
@@ -313,7 +313,8 @@ func (c *ConsumerClient) produceAttempt(ctx context.Context, call *bs.Call) (*re
 	return &remotev1.ActorCompletionReport{Actors: []*remotev1.ActorObservation{{Actor: actor, ProduceAttempts: []*remotev1.ActorProduceAttemptObservation{observation}}}}, nil
 }
 
-// commitAttempt attempts to commit the open transaction and reports what became of it. A refusal leaves the producer for an abandon.
+// commitAttempt attempts to commit the open transaction within the operation's own budget and reports what became of it. A broker refusal leaves the producer for an abandon.
+// A local deadline expiration is neither a refusal nor proof the commit returned in time: it fails the invocation (ReturnedBeforeDeadline is never claimed for it).
 func (c *ConsumerClient) commitAttempt(ctx context.Context, call *bs.Call) (*remotev1.ActorCompletionReport, error) {
 	action := call.Action.GetCommitAttempt()
 	p, err := c.producerTxnOf(action.GetActor())
@@ -330,12 +331,20 @@ func (c *ConsumerClient) commitAttempt(ctx context.Context, call *bs.Call) (*rem
 	defer cancel()
 	observation := &remotev1.ActorCommitAttemptObservation{Action: call.Ref, ReturnedBeforeDeadline: proto.Bool(true)}
 	if err := p.end(wait, kgo.TryCommit); err != nil {
+		if localCommitDeadline(wait, err) {
+			return nil, fmt.Errorf("commit did not return before its deadline: %w", err)
+		}
 		observation.Error = err.Error()
 		if code, ok := kafkaCode(err); ok {
 			observation.KafkaErrorCode = &code
 		}
 	}
 	return &remotev1.ActorCompletionReport{Actors: []*remotev1.ActorObservation{{Actor: action.GetActor(), CommitAttempts: []*remotev1.ActorCommitAttemptObservation{observation}}}}, nil
+}
+
+// localCommitDeadline is true when the commit attempt's own context expired (or the caller's), not when the broker refused.
+func localCommitDeadline(wait context.Context, err error) bool {
+	return errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) || errors.Is(wait.Err(), context.DeadlineExceeded) || errors.Is(wait.Err(), context.Canceled)
 }
 
 // abandonTransaction disposes of a failed or fenced producer; an optional abort is an attempt only.

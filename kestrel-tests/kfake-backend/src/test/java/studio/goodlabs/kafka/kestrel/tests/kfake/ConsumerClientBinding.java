@@ -1336,9 +1336,12 @@ final class ConsumerClientBinding implements OperationBinding {
          */
         private void attempt(ActionId id, ActorWorkload.ProduceAttempt request) throws Exception {
             var topic = request.topic().isEmpty() ? plan.topic() : request.topic();
-            int partition = ((ActorWorkload.Fixed) request.record().partition()).partition();
+            // Fixed or a BindPartition name: other partition forms are not declared on Record. The key is preserved exactly as supplied.
+            int partition = partitionOf(request.record());
+            var key = request.record().key();
+            var value = request.record().value();
             if (isTransactionalProducer(request.actor())) {
-                outcomes.add(producerTransactions.get(request.actor()).attempt(request.actor(), id, topic, partition, request.record().value(), request.timeoutMillis(), request.retryMillis()));
+                outcomes.add(producerTransactions.get(request.actor()).attempt(request.actor(), id, topic, partition, key, value, request.timeoutMillis(), request.retryMillis()));
                 return;
             }
             var producer = producers.get(request.actor());
@@ -1346,7 +1349,7 @@ final class ConsumerClientBinding implements OperationBinding {
                 long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(request.retryMillis());
                 while (true) {
                     try {
-                        producer.send(new ProducerRecord<>(topic, partition, null, request.record().value().getBytes(StandardCharsets.UTF_8)))
+                        producer.send(new ProducerRecord<>(topic, partition, key == null ? null : key.getBytes(StandardCharsets.UTF_8), value.getBytes(StandardCharsets.UTF_8)))
                                 .get(Math.max(1, request.timeoutMillis()), TimeUnit.MILLISECONDS);
                         outcomes.add(new ProducerOutcomeReport.Attempt(request.actor(), id, topic, partition, true, "", java.util.OptionalInt.empty(), false));
                         return;
@@ -1359,7 +1362,8 @@ final class ConsumerClientBinding implements OperationBinding {
                 }
             }
             try {
-                producer.send(new ProducerRecord<>(topic, partition, null, request.record().value().getBytes(StandardCharsets.UTF_8))).get(request.timeoutMillis(), TimeUnit.MILLISECONDS);
+                producer.send(new ProducerRecord<>(topic, partition, key == null ? null : key.getBytes(StandardCharsets.UTF_8), value.getBytes(StandardCharsets.UTF_8)))
+                        .get(request.timeoutMillis(), TimeUnit.MILLISECONDS);
                 outcomes.add(new ProducerOutcomeReport.Attempt(request.actor(), id, topic, partition, true, "", java.util.OptionalInt.empty(), false));
             } catch (java.util.concurrent.ExecutionException failed) {
                 var cause = failed.getCause();
@@ -1370,14 +1374,14 @@ final class ConsumerClientBinding implements OperationBinding {
             }
         }
 
-        /** Attempts the commit of the open transaction and reports what became of it; a refusal leaves the producer for an abandon. */
+        /** Attempts the commit of the open transaction within the operation's timeout and reports what became of it; a refusal leaves the producer for an abandon. */
         private void commitAttempt(ActionId id, ActorWorkload.CommitAttempt request) {
-            outcomes.add(producerTransactions.get(request.actor()).commitAttempt(request.actor(), id));
+            outcomes.add(producerTransactions.get(request.actor()).commitAttempt(request.actor(), id, request.timeoutMillis()));
         }
 
-        /** Disposes of a failed or fenced producer; an optional abort is an attempt only. */
+        /** Disposes of a failed or fenced producer; an optional abort is an attempt only, bounded by the operation's timeout. */
         private void abandonTransaction(ActionId id, ActorWorkload.AbandonTransaction request) {
-            String abortError = producerTransactions.remove(request.actor()).abandon(request.attemptAbort());
+            String abortError = producerTransactions.remove(request.actor()).abandon(request.attemptAbort(), request.timeoutMillis());
             sends.add(new ClientOperationReport.Abandoned(id, request.actor(), request.attemptAbort(), abortError));
         }
 

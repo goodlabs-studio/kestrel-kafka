@@ -298,6 +298,10 @@ func shapeOf(experiment reference, run *remotev1.Run, events []*remotev1.RunEven
 		} else if ended := receipt.GetEnd(); ended != nil {
 			fmt.Fprintf(&out, "ended %s commit=%t completed=%t\n", refText(receipt.GetAction()), ended.GetCommit(), ended.GetError() == "")
 			continue
+		} else if abandoned := receipt.GetAbandon(); abandoned != nil {
+			// the abort is an attempt: whether it was tried is the same on every run; the text of an abort error is the client's own
+			fmt.Fprintf(&out, "abandoned %s abortAttempted=%t abortRefused=%t\n", refText(receipt.GetAction()), abandoned.GetAbortAttempted(), abandoned.GetAbortError() != "")
+			continue
 		}
 		fmt.Fprintf(&out, "sent %s [%s]\n", refText(receipt.GetAction()), strings.Join(sent, " "))
 	}

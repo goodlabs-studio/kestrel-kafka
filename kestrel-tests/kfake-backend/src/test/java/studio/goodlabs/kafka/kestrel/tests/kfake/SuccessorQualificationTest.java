@@ -112,7 +112,12 @@ class SuccessorQualificationTest {
             Map.entry(new Recorded(ProbeFamilyEquivalenceTest.PROBE_PAIR, ProbeFamilyEquivalenceTest.HAND_AUTHORED), "the paired protocol probe (operation family)"),
             Map.entry(new Recorded(KeyedProduceEquivalenceTest.KEYED_PRODUCE, ProbeFamilyEquivalenceTest.HAND_AUTHORED), "the keyed Produce (operation family)"),
             Map.entry(new Recorded(KeyedProduceEquivalenceTest.KEYED_PRODUCE_NAMED_TOPIC, ProbeFamilyEquivalenceTest.HAND_AUTHORED), "the keyed Produce of a named topic (operation family)"),
-            Map.entry(new Recorded(TopicIdFetchEquivalenceTest.TOPIC_ID_FETCH, ProbeFamilyEquivalenceTest.HAND_AUTHORED), "the Fetch addressed by an identity the application finds itself, v16 (operation family)"));
+            Map.entry(new Recorded(TopicIdFetchEquivalenceTest.TOPIC_ID_FETCH, ProbeFamilyEquivalenceTest.HAND_AUTHORED), "the Fetch addressed by an identity the application finds itself, v16 (operation family)"),
+            Map.entry(new Recorded(TransactionVariantEquivalenceTest.PRODUCE_ATTEMPT, ProbeFamilyEquivalenceTest.HAND_AUTHORED), "ProduceAttempt (operation family)"),
+            Map.entry(new Recorded(TransactionVariantEquivalenceTest.PRODUCE_ATTEMPT_IN_TX, ProbeFamilyEquivalenceTest.HAND_AUTHORED), "ProduceAttempt inside a transaction (operation family)"),
+            Map.entry(new Recorded(TransactionVariantEquivalenceTest.COMMIT_SUCCEEDED, ProbeFamilyEquivalenceTest.HAND_AUTHORED), "CommitAttempt success (operation family)"),
+            Map.entry(new Recorded(TransactionVariantEquivalenceTest.COMMIT_REFUSED, ProbeFamilyEquivalenceTest.HAND_AUTHORED), "CommitAttempt refusal then abandon (operation family)"),
+            Map.entry(new Recorded(TransactionVariantEquivalenceTest.ABANDON_ABORT, ProbeFamilyEquivalenceTest.HAND_AUTHORED), "AbandonTransaction with abort (operation family)"));
 
     /** The experiments the team's order publisher performs beside the successors of the retired phase recipes (the first catalogue the equivalence fixtures were recorded for). */
     private static final List<Catalogue.Reference> PUBLISHER_BOUND = List.of(new Catalogue.Reference("produce.before-apply-disconnect-idempotent", "5"),

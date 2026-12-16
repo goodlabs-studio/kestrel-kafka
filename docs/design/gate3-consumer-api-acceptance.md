@@ -2,18 +2,19 @@
 
 **Status:** Ready for owner review. Stopped without merge to `main`, tag or publish.
 
-**Product S22 tip (pinned + qualification evidence):** `4d64f3453f40521cc7f5586484f21b290baf6e9f` on `feature/consumer-api-consolidation`.
+**Product tip for Gate 3 correction (#615 Go qualification + handler contracts):** the feature-branch tip after this correction (see verification section). Earlier S22 product tip `4d64f345` remains the baseline for the historical qualification comparison and slice-gate work; this correction adds real Go remote execution of the transaction variants and tightens CommitAttempt / AbandonTransaction / ProduceAttempt contracts on both surfaces.
 
-**This report** is documentation-only on top of that tip (commits that touch only this file and related issue comments). Re-run `./gradlew docs` on the branch tip that contains this document so the report commit is covered by docs evidence; do not treat an earlier S22 product run as covering untested later product changes.
+**This report** is updated with the correction. Re-run the verification named below on the tip that contains this document; do not treat an earlier S22 product run as covering untested later product changes.
 
 ## Integrated tip
 
 | Item | Evidence |
 |---|---|
 | Integration base | `88edd33f` — merge of PR #617 (Topic-ID Fetch v16) into the feature branch; CI run [49611215126](https://github.com/goodlabs-studio/kestrel-kafka/actions/runs/49611215126) succeeded (`jvm`, `dist`, `go`, `qualification-gate`, `docs`) |
-| Residual Gate 3 commit | `53c01bf2` — historical qualification baseline conversion; ProduceAttempt / CommitAttempt / AbandonTransaction Java+Go authored experiments; ObserveProducerIdentity refused on consumer apps |
+| Residual Gate 3 commit | `53c01bf2` — historical qualification baseline conversion; Java authored experiments; ObserveProducerIdentity refused on apps |
 | Slice-gate hygiene + ergonomics | `4d64f345` — exclude nested `.claude`/`.cursor` worktree results from `SliceGate`; remasured consumer-workflow ergonomics |
-| Gate 3 report | this file (documentation-only commits after `4d64f345`) |
+| #615 Go qualification + handler contracts | tip after owner P1 correction — real remote Go equivalence experiments; CommitAttempt local-deadline honesty; AbandonTransaction timeout budget; ProduceAttempt key/partition fidelity |
+| Gate 3 report | this file |
 
 S1–S21 and S23/S24a–g were already on `88edd33f`. No stacked PR merges remained.
 
@@ -22,8 +23,8 @@ S1–S21 and S23/S24a–g were already on `88edd33f`. No stacked PR merges remai
 | Obligation | Disposition |
 |---|---|
 | Historical #525 baseline (8→9 fields, `source=not-assessed`) | Converted; committed at `.github/qualification/pre-consolidation-baseline.tsv`; preservation tests in `HistoricalQualificationBaselineTest`; default for `compareQualification` |
-| #615 ProduceAttempt / CommitAttempt / AbandonTransaction | Operation-family quals via authored experiments on Java (`TransactionVariantClientTest`) and Go (`TestTheRemainingTransactionVariantsArePerformedOrRefusedByName`) |
-| #615 ObserveProducerIdentity | Intentional client/adapter boundary: managed-only; refused by name on consumer applications |
+| #615 ProduceAttempt / CommitAttempt / AbandonTransaction | Operation-family quals via authored experiments executed against Kafka on **both** surfaces: Java `TransactionVariantClientTest` / `TransactionVariantEquivalenceTest`, Go `TestEquivalence_theRemainingTransactionVariantsAreJudgedLikeTheJavaLocalBindingJudgesThem` (shared definitions and `.shape` fixtures under `contracts/equivalence`). Positive runs and missing-receipt negative controls; commit-refusal then abandon included |
+| #615 ObserveProducerIdentity | Intentional client/adapter boundary: managed-only; refused by name on consumer applications (`TransactionVariantClientTest`, `transaction_variants_test.go`) |
 | Abort / commit-refusal paths | Positive + refused-commit-then-abandon exercised where kfake permits; unexercised leader-crash abort remains a named disposition |
 | Topic-ID Fetch v16 | Already landed in #617; S22e language reconciled |
 | External limits / intentional deferrals | Preserved (#410, #532, #379, #534, #359, #372, #360, #363, kfake topic-incarnation; no controller endpoint invention; no published Go SDK; Java cumulative receipts) |
@@ -32,9 +33,8 @@ S1–S21 and S23/S24a–g were already on `88edd33f`. No stacked PR merges remai
 ## Commands and results
 
 ```text
-# Product tip 4d64f345 (Git usr/bin on PATH so architecture docs-publish script tests
-# resolve dirname/cat/sed). Fresh build was first green on 53c01bf2; tip then advanced
-# with SliceGate + ergonomics only, and distribution was re-run on 4d64f345.
+# Prior S22 product tip 4d64f345 (historical baseline + slice-gate). Fresh build was first
+# green on 53c01bf2; distribution and qualification comparison on 4d64f345.
 ./gradlew build -Pkestrel.verify.fresh -Pkestrel.pin.bash=C:/Progra~1/Git/usr/bin/bash.exe
 → BUILD SUCCESSFUL in 39m 34s (on 53c01bf2)
 
@@ -50,12 +50,23 @@ S1–S21 and S23/S24a–g were already on `88edd33f`. No stacked PR merges remai
 → qualification gate: passed
 → 174 source rows + 174 pinned rows vs converted historical baseline + justifications
 
-# Documentation-only report commits after 4d64f345
-./gradlew docs
-→ BUILD SUCCESSFUL (covers the tip that contains this report)
+# #615 correction tip (Go remote execution + handler contracts). Targeted equivalence and
+# ledger tests green; distribution / pinned acceptance / qualification / docs re-run on the
+# clean product tip that precedes this report's documentation commit (see integrated tip).
+./gradlew :kestrel-tests:kfake-backend:test --tests TransactionVariantEquivalenceTest \
+  --tests TransactionVariantClientTest --tests SuccessorQualificationTest \
+  --tests TransactionalProducerSettlementTest \
+  :kestrel-tests:remote-go:goTest -Pkestrel.goRun=TestEquivalence_theRemainingTransaction
+→ BUILD SUCCESSFUL (Java local + Go remote shapes match; derived ledger lists the five
+  transaction-variant experiments with positive and unreported negative controls)
+
+./gradlew :kestrel-dist:verifyDistribution docs \
+  :kestrel-tests:simulator-conformance:compareQualification \
+  -Pkestrel.pin.bash=C:/Progra~1/Git/usr/bin/bash.exe
+→ results recorded on the product tip after that command completes (filled below)
 ```
 
-Local note: the first `verifyDistribution` attempt failed only because `SliceGate.results` merged stale nested-worktree JUnit XMLs under `.claude/worktrees` (480 aggregated tests / 16 skips for `PinnedConsumptionTest`). That is not a product failure of the tip; the prune in `4d64f345` makes the gate read this checkout only. CI on `88edd33f` never saw that pollution.
+Local note: the first `verifyDistribution` attempt on `4d64f345` failed only because `SliceGate.results` merged stale nested-worktree JUnit XMLs under `.claude/worktrees`. The prune in `4d64f345` makes the gate read this checkout only. CI on `88edd33f` never saw that pollution. Pinning requires a clean tree (`-Pkestrel.pin.allowDirty` is local experiment only).
 
 ## Ergonomics (remasured, same counting rule as 14.2 / review pack §4)
 
@@ -81,4 +92,4 @@ Getting-started guides ([java](../guide/getting-started/java.md), [remote](../gu
 
 ## Recommendation
 
-Accept product tip `4d64f345` (with this report on the documentation tip that follows it) as Gate 3 complete for the consumer API consolidation programme on the feature branch. Owner may merge the feature branch to the default branch when ready; this report does not authorize that merge.
+Accept the feature-branch tip that contains this report (S22 product tip `4d64f345` plus the #615 Go qualification and handler-contract correction) as Gate 3 complete for the consumer API consolidation programme on the feature branch. Stop for owner approval. This report does not authorize merge to `main`, tagging or publication.

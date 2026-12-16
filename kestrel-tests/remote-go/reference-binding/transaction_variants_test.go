@@ -15,10 +15,10 @@ import (
 	"github.com/goodlabs-studio/kestrel-kafka/kestrel-tests/remote-go/remotev1"
 )
 
-// The remaining transaction variants (#615): CommitAttempt and AbandonTransaction are performed for a transactional producer;
-// ObserveProducerIdentity is refused by name before any effect (the public clients expose neither producer id nor epoch).
+// Registration and the managed-only identity refusal (#615). Actual operation-family qualification against Kafka is
+// workflows/transaction_variants_equivalence_test.go (shared definitions and fixtures with the Java local binding).
 
-func TestTheRemainingTransactionVariantsArePerformedOrRefusedByName(t *testing.T) {
+func TestTheRemainingTransactionVariantsAreRegisteredAndObserveProducerIdentityIsRefusedByName(t *testing.T) {
 	client := NewConsumerClient(ConsumerHonest)
 	binding := client.Binding()
 	for _, name := range []string{"produce_attempt", "commit_attempt", "abandon_transaction"} {

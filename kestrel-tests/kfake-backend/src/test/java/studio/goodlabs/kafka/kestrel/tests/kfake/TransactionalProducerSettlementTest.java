@@ -6,6 +6,7 @@
 package studio.goodlabs.kafka.kestrel.tests.kfake;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.time.Duration;
 import java.util.concurrent.CountDownLatch;
@@ -56,6 +57,48 @@ class TransactionalProducerSettlementTest {
         try (var client = new TransactionalProducerClient(new Stuck(true))) {
             var resolution = client.resolve("t", 0, null, 0, 0, 200, false, 5000);
             assertThat(client.settle(resolution.abortMillis())).isEmpty();
+        }
+    }
+
+    /** A producer whose commit never returns. */
+    private static final class NeverCommits extends MockProducer<byte[], byte[]> {
+        final CountDownLatch release = new CountDownLatch(1);
+
+        NeverCommits() { super(true, new ByteArraySerializer(), new ByteArraySerializer()); }
+
+        @Override public void commitTransaction() {
+            try { release.await(); } catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); }
+        }
+
+        @Override public void abortTransaction() {}
+    }
+
+    @Test void aCommitAttemptThatDoesNotReturnBeforeItsDeadlineFailsTheInvocation() {
+        var producer = new NeverCommits();
+        try (var client = new TransactionalProducerClient(producer)) {
+            client.begin();
+            long started = System.nanoTime();
+            assertThatThrownBy(() -> client.commitAttempt("writer", studio.goodlabs.kafka.kestrel.domain.identity.ActionId.parse("#1"), 300))
+                    .isInstanceOf(IllegalStateException.class).hasMessageContaining("did not return before its deadline");
+            assertThat(Duration.ofNanos(System.nanoTime() - started)).isBetween(Duration.ofMillis(250), Duration.ofSeconds(3));
+        } finally {
+            producer.release.countDown();
+        }
+    }
+
+    @Test void anAbandonWithAbortIsBoundedByTheOperationTimeout() {
+        var producer = new Stuck(false);
+        try (var client = new TransactionalProducerClient(producer)) {
+            client.begin();
+            // leave the transaction unresolved as a refused commit would
+            try { client.commitAttempt("writer", studio.goodlabs.kafka.kestrel.domain.identity.ActionId.parse("#1"), 200); }
+            catch (KafkaException ignored) { /* refused */ }
+            long started = System.nanoTime();
+            var abortError = client.abandon(true, 300);
+            assertThat(abortError).isEqualTo(org.apache.kafka.common.errors.TimeoutException.class.getName());
+            assertThat(Duration.ofNanos(System.nanoTime() - started)).isBetween(Duration.ofMillis(250), Duration.ofSeconds(3));
+        } finally {
+            producer.release.countDown();
         }
     }
 }

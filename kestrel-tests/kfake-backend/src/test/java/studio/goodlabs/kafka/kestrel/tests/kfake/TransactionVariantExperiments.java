@@ -47,7 +47,8 @@ final class TransactionVariantExperiments {
     static PortableScenario produceAttempt() {
         var plan = new PlanBuilder();
         plan.operation("open-writer", new ActorWorkload.Open("writer"));
-        plan.operation("attempt", new ActorWorkload.ProduceAttempt("writer", new ActorWorkload.Record(new ActorWorkload.Fixed(0), "a"), 30_000, 0))
+        // a keyed record exercises that ProduceAttempt preserves the supplied key (and Fixed partition) on both surfaces
+        plan.operation("attempt", new ActorWorkload.ProduceAttempt("writer", new ActorWorkload.Record(new ActorWorkload.Fixed(0), "a", "k"), 30_000, 0))
                 .expecting(Expect.outcome(ActionAnswerOracle.AttemptOutcome.SUCCESS, Set.of()));
         plan.operation("close-writer", new ActorWorkload.Close("writer"));
         var workload = plan.build(TOPIC, List.of(ActorWorkload.Actor.producer("writer", 1)));
@@ -65,7 +66,7 @@ final class TransactionVariantExperiments {
         var plan = new PlanBuilder();
         plan.operation("open-writer", new ActorWorkload.Open("writer"));
         plan.operation("begin", new ActorWorkload.BeginTransaction("writer")).expecting(Expect.acknowledged());
-        plan.operation("attempt", new ActorWorkload.ProduceAttempt("writer", new ActorWorkload.Record(new ActorWorkload.Fixed(0), "a"), 30_000, 0))
+        plan.operation("attempt", new ActorWorkload.ProduceAttempt("writer", new ActorWorkload.Record(new ActorWorkload.Fixed(0), "a", "k"), 30_000, 0))
                 .expecting(Expect.outcome(ActionAnswerOracle.AttemptOutcome.SUCCESS, Set.of()));
         plan.operation("commit", new ActorWorkload.EndTransaction("writer", true, 30_000, 0)).expecting(Expect.acknowledged());
         plan.operation("close-writer", new ActorWorkload.Close("writer"));
