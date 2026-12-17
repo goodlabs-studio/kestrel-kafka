@@ -80,7 +80,7 @@ class ManagedExactWireVersionTest {
                 var kestrel = Kestrel.builder().sharedRegistry(registry).actorExecutor(new KafkaActorExecutorProvider()).build()) {
             var request = ExecutionRequest.of(definition).on(new ExecutionTarget("kfake", Map.of("address", sidecar.address())))
                     .policy(RunPolicy.defaults().withEvidence(RunPolicy.EvidenceRetention.RETAIN_JUDGED_EVIDENCE)).managed(KafkaActorExecutorProvider.REFERENCE);
-            boolean refused = kestrel.scenarios().preflight(request, Preflight.Depth.TARGET).refusal().isPresent();
+            boolean refused = kestrel.scenarios().preflight(request, Preflight.Depth.TARGET).isRefused();
             return new Ended(kestrel.scenarios().run(request, Duration.ofMinutes(5)).scenario().outcome(), refused);
         }
     }

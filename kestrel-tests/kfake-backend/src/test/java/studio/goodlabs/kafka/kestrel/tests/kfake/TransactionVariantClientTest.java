@@ -96,7 +96,7 @@ class TransactionVariantClientTest {
             // any recipe that needs the observation is refused before execution (this catalogue revision also declares maxInflight)
             var entry = kestrel.catalogue().instantiate(new studio.goodlabs.kafka.kestrel.domain.scenario.Catalogue.Reference("transaction.native-produce-identity", "5"),
                     studio.goodlabs.kafka.kestrel.domain.scenario.Arguments.of());
-            assertThat(kestrel.scenarios().preflight(ExecutionRequest.of(entry).on(target(sidecar)).policy(JUDGED).operations(binding)).refusal())
+            assertThat(kestrel.scenarios().preflight(ExecutionRequest.of(entry).on(target(sidecar)).policy(JUDGED).operations(binding)).refusalOutcome())
                     .as("a plan that needs ObserveProducerIdentity is refused before execution").isPresent();
         }
     }

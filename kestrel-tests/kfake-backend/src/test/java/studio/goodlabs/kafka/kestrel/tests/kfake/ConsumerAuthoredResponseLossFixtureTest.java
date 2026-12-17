@@ -150,7 +150,7 @@ class ConsumerAuthoredResponseLossFixtureTest {
                 var kestrel = Kestrel.builder().sharedRegistry(registry).actorExecutor(new KafkaActorExecutorProvider()).build()) {
             var request = ExecutionRequest.of(definition).on(new ExecutionTarget("kfake", Map.of("address", sidecar.address())))
                     .policy(RunPolicy.defaults().withEvidence(RunPolicy.EvidenceRetention.RETAIN_JUDGED_EVIDENCE)).managed(KafkaActorExecutorProvider.REFERENCE);
-            assertThat(kestrel.scenarios().preflight(request).refusal()).as("preflight").isEmpty();
+            assertThat(kestrel.scenarios().preflight(request).canProceed()).as("preflight").isTrue();
             return kestrel.scenarios().run(request, Duration.ofMinutes(5)).scenario().outcome();
         }
     }

@@ -158,7 +158,7 @@ class ConsumerWorkflowsTest {
             var composed = kestrel.scenarios().compose(entry, consumerObligation(1));
             var requirements = kestrel.scenarios().inspect(composed);
             var request = ExecutionRequest.of(composed).on(target(sidecar)).policy(JUDGED).operations(new OrderPublisherBinding(true));
-            assertThat(kestrel.scenarios().preflight(request).refusal()).isEmpty();
+            assertThat(kestrel.scenarios().preflight(request).canProceed()).isTrue();
             var result = kestrel.scenarios().run(request, BOUND);
             Kestrel.assertPassed(result.scenario());
             // --8<-- [end:compose]
@@ -234,7 +234,7 @@ class ConsumerWorkflowsTest {
             var request = ExecutionRequest.of(experiment).on(target(sidecar)).policy(JUDGED).external(binding);
             var preflight = kestrel.scenarios().preflight(request);
             assertThat(preflight.definition().status()).isEqualTo(Preflight.Status.ESTABLISHED);
-            assertThat(preflight.refusal()).isEmpty();
+            assertThat(preflight.canProceed()).isTrue();
             assertThat(kestrel.scenarios().inspect(experiment).union()).isNotEmpty();
             var outcomes = new ArrayList<ScenarioOutcome>();
             for (int appended : new int[] {3, 2}) {
@@ -264,7 +264,7 @@ class ConsumerWorkflowsTest {
                     .steps(new Step.AwaitWorkload()).assertions(new studio.goodlabs.kafka.kestrel.domain.assertion.RequestObservedAssertion(Optional.empty(), 1))
                     .deadline(BOUND).buildExternalPortable();
             assertThat(kestrel.scenarios().preflight(ExecutionRequest.of(invalid).on(target(sidecar))
-                    .external(ExternalWorkloadBinding.untyped(ClientProfile.declared(CLIENT, Set.of())))).refusal()).containsInstanceOf(ScenarioOutcome.Invalid.class);
+                    .external(ExternalWorkloadBinding.untyped(ClientProfile.declared(CLIENT, Set.of())))).refusalOutcome()).containsInstanceOf(ScenarioOutcome.Invalid.class);
             assertThat(org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class, () -> kestrel.scenarios().inspect(invalid))).isNotNull();
 
             // Unsupported: a capability the backend does not advertise is named, and refused before any cluster exists.

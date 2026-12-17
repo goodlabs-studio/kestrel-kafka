@@ -79,24 +79,24 @@ class ManagedProviderTest {
                         })).build()) {
             var target = ExecutionTarget.of(provider.name());
             assertEquals(2, kestrel.scenarios().executors().size());
-            assertEquals(Optional.empty(), kestrel.scenarios().preflight(ExecutionRequest.of(ExternalRunCases.managedDefinition()).on(target).managed(REF)).refusal());
-            var refused = kestrel.scenarios().preflight(ExecutionRequest.of(ExternalRunCases.managedDefinition()).on(target).managed(unsupported)).refusal().orElseThrow();
+            assertTrue(kestrel.scenarios().preflight(ExecutionRequest.of(ExternalRunCases.managedDefinition()).on(target).managed(REF)).canProceed());
+            var refused = kestrel.scenarios().preflight(ExecutionRequest.of(ExternalRunCases.managedDefinition()).on(target).managed(unsupported)).refusalOutcome().orElseThrow();
             assertInstanceOf(ScenarioOutcome.Unsupported.class, refused);
             assertEquals(UnsupportedStage.PREFLIGHT, ((ScenarioOutcome.Unsupported) refused).stage());
             // An external intervention is the explicit consumer lane, never a managed run.
             assertInstanceOf(ScenarioOutcome.Unsupported.class,
-                    kestrel.scenarios().preflight(ExecutionRequest.of(ExternalRunCases.definition()).on(target).managed(REF)).refusal().orElseThrow());
+                    kestrel.scenarios().preflight(ExecutionRequest.of(ExternalRunCases.definition()).on(target).managed(REF)).refusalOutcome().orElseThrow());
             // A definition with no typed actor plan is not a managed plan.
             var noPlan = ScenarioBuilder.named("no-plan").cluster(ExternalRunCases.definition().scenario().cluster())
                     .steps(new studio.goodlabs.kafka.kestrel.domain.scenario.Step.StartWorkload(), new studio.goodlabs.kafka.kestrel.domain.scenario.Step.AwaitWorkload())
                     .assertions(new studio.goodlabs.kafka.kestrel.domain.assertion.RequestObservedAssertion(Optional.empty(), 1))
                     .deadline(ExternalRunCases.BOUND).buildExternalPortable();
-            assertInstanceOf(ScenarioOutcome.Invalid.class, kestrel.scenarios().preflight(ExecutionRequest.of(noPlan).on(target).managed(REF)).refusal().orElseThrow());
+            assertInstanceOf(ScenarioOutcome.Invalid.class, kestrel.scenarios().preflight(ExecutionRequest.of(noPlan).on(target).managed(REF)).refusalOutcome().orElseThrow());
             var missing = ExecutionRequest.of(ExternalRunCases.managedDefinition()).on(target).managed(new ActorExecutorProvider.Reference("missing", "1"));
             var unknown = kestrel.scenarios().preflight(missing);
             assertEquals(Preflight.Status.REFUSED, unknown.status());
             assertEquals("executor.unknown", unknown.binding().diagnostics().get(0).code());
-            assertEquals(Optional.empty(), unknown.refusal(), "no run can come from it: a start throws");
+            assertEquals(Optional.empty(), unknown.refusalOutcome(), "no run can come from it: a start throws");
             assertThrows(NoSuchElementException.class, () -> kestrel.scenarios().start(missing));
             assertEquals(0, provider.created.get(), "no backend was created");
             assertTrue(executors.stream().allMatch(e -> e.opened.get() == 0), "no client session was opened");
@@ -134,12 +134,19 @@ class ManagedProviderTest {
                 var kestrel = Kestrel.builder().sharedRegistry(backends).actorExecutor(good()).build()) {
             var target = ExecutionTarget.of(provider.name());
             var definition = ExternalRunCases.managedDefinition();
-            try (var run = kestrel.scenarios().start(ExecutionRequest.of(definition).on(target).managed(REF))) {
-                run.await(ExternalRunCases.BOUND);
-                var provenance = run.provenance();
+            var managed = kestrel.scenarios().start(ExecutionRequest.of(definition).on(target).managed(REF));
+            try {
+                var result = managed.await(ExternalRunCases.BOUND);
+                assertEquals(result.provenance(), managed.provenance(), "frozen result and handle agree");
+                var provenance = result.provenance();
                 assertTrue(provenance.definitionDigest().orElseThrow().matches("sha-256:[0-9a-f]{64}"));
                 assertEquals(DefinitionDigest.of(definition), provenance.definitionDigest());
                 assertEquals(Optional.of("7.1.0"), provenance.implementationVersion(), "the version the backend reports");
+                managed.close();
+                assertEquals(Optional.of("7.1.0"), result.provenance().implementationVersion(), "frozen on the result after close");
+                assertEquals(result.provenance(), managed.provenance(), "handle still exposes the frozen value after close");
+            } finally {
+                managed.close();
             }
             var entry = kestrel.catalogue().instantiate(new Catalogue.Reference("produce.before-apply-disconnect-idempotent", "5"), Arguments.of("topic", "orders"));
             try (var run = kestrel.scenarios().startExternal(ExecutionRequest.of(entry).on(target).external(ExternalWorkloadBinding.untyped(ExternalRunCases.CLIENT)))) {

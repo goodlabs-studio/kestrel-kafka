@@ -65,7 +65,7 @@ class PackagedManagedCatalogueTest {
                     .policy(RunPolicy.defaults().withEvidence(RunPolicy.EvidenceRetention.RETAIN_JUDGED_EVIDENCE))
                     .managed(KafkaActorExecutorProvider.REFERENCE);
             assertThat(kestrel.scenarios().executors()).hasSize(1);
-            assertThat(kestrel.scenarios().preflight(request).refusal()).isEmpty();
+            assertThat(kestrel.scenarios().preflight(request).canProceed()).isTrue();
 
             // Run it and read the verdict. Only Passed is success.
             try (var run = kestrel.scenarios().start(request)) {
@@ -92,7 +92,7 @@ class PackagedManagedCatalogueTest {
 
             ScenarioOutcome refusal = kestrel.scenarios()
                     .preflight(ExecutionRequest.of(unsupported).on(target).managed(KafkaActorExecutorProvider.REFERENCE))
-                    .refusal()
+                    .refusalOutcome()
                     .orElseThrow();
             assertThat(refusal).isInstanceOfSatisfying(ScenarioOutcome.Unsupported.class, unsupportedOutcome ->
                     assertThat(unsupportedOutcome.stage()).isEqualTo(UnsupportedStage.PREFLIGHT));

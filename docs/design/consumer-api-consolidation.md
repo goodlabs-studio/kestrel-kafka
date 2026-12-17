@@ -270,7 +270,9 @@ public record Preflight(Status status, Check definition, Check binding, Check ex
             Optional<ActionRef> action, Set<CapabilityId> missing) {}
 
     /** The outcome a start would end with, if any: Invalid or Unsupported(PREFLIGHT). Empty for ESTABLISHED and UNDETERMINABLE. */
-    public Optional<ScenarioOutcome> refusal() { }
+    public Optional<ScenarioOutcome> refusalOutcome() { }
+    public boolean isRefused() { }
+    public boolean canProceed() { }
 }
 ```
 

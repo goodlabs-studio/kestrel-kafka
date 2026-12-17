@@ -91,8 +91,12 @@ class PackagedManagedQualificationTest {
     private static Established establish(Kestrel kestrel, Catalogue.Reference reference, ExecutionTarget target, RunPolicy policy) throws Exception {
         var entry = kestrel.catalogue().instantiate(reference, Arguments.none());
         var request = ExecutionRequest.of(entry).on(target).policy(policy).managed(KafkaActorExecutorProvider.REFERENCE);
-        var refusal = kestrel.scenarios().preflight(request).refusal();
-        if (refusal.isPresent()) {
+        var preflight = kestrel.scenarios().preflight(request);
+        if (preflight.isRefused()) {
+            var refusal = preflight.refusalOutcome();
+            if (refusal.isEmpty()) {
+                throw new AssertionError(label(reference) + " is refused without a terminal outcome (for example an unknown executor)");
+            }
             if (!(refusal.get() instanceof ScenarioOutcome.Unsupported unsupported)
                     || unsupported.stage() != UnsupportedStage.PREFLIGHT
                     || unsupported.detail().isBlank()) {
@@ -106,8 +110,9 @@ class PackagedManagedQualificationTest {
                 throw new AssertionError(label(reference) + " was admitted by the provider but did not pass: " + result.scenario().outcome());
             }
             assertThat(result.judgedEvidence()).as(label(reference)).isPresent();
-            assertThat(run.provenance().definitionName()).isEqualTo(reference.id());
-            assertThat(run.provenance().revision()).contains(reference.revision());
+            assertThat(result.provenance()).isEqualTo(run.provenance());
+            assertThat(result.provenance().definitionName()).isEqualTo(reference.id());
+            assertThat(result.provenance().revision()).contains(reference.revision());
         }
         return new Established(reference, Optional.empty());
     }

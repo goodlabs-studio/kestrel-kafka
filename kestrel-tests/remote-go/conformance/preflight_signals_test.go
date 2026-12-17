@@ -30,6 +30,34 @@ func externalPreflight(d *remotev1.ScenarioDefinition, features []string) *remot
 		Binding: &remotev1.PreflightRunRequest_External{External: &remotev1.ActorBinding{}}}
 }
 
+// canProceed is the fail-closed remote admit check: only ESTABLISHED or UNDETERMINABLE may proceed.
+func canProceed(status remotev1.PreflightStatus) bool {
+	switch status {
+	case remotev1.PreflightStatus_PREFLIGHT_STATUS_ESTABLISHED, remotev1.PreflightStatus_PREFLIGHT_STATUS_UNDETERMINABLE:
+		return true
+	default:
+		return false
+	}
+}
+
+func TestCanProceedAcceptsOnlyEstablishedAndUndeterminable(t *testing.T) {
+	if !canProceed(remotev1.PreflightStatus_PREFLIGHT_STATUS_ESTABLISHED) {
+		t.Fatal("ESTABLISHED may proceed")
+	}
+	if !canProceed(remotev1.PreflightStatus_PREFLIGHT_STATUS_UNDETERMINABLE) {
+		t.Fatal("UNDETERMINABLE may proceed")
+	}
+	if canProceed(remotev1.PreflightStatus_PREFLIGHT_STATUS_REFUSED) {
+		t.Fatal("REFUSED must not proceed")
+	}
+	if canProceed(remotev1.PreflightStatus_PREFLIGHT_STATUS_UNSPECIFIED) {
+		t.Fatal("UNSPECIFIED must not proceed (fail closed)")
+	}
+	if canProceed(remotev1.PreflightStatus(99)) {
+		t.Fatal("an unrecognized status must not proceed (fail closed)")
+	}
+}
+
 func checkOf(t *testing.T, r *remotev1.PreflightRunResponse, part remotev1.PreflightPart) *remotev1.PreflightCheck {
 	t.Helper()
 	for _, c := range r.GetChecks() {
@@ -53,34 +81,40 @@ func TestC227_aRunIsJudgedBeforeItExistsPartByPartWithStatusDiagnosticsAndTheFea
 	f := newFixture(t)
 	features := f.hostFeatures(t)
 	d := scenarioDefinition("c227")
-	established, err := f.scenarios().PreflightRun(f.h.principal(), externalPreflight(d, features))
+	structural, err := f.scenarios().PreflightRun(f.h.principal(), externalPreflight(d, features))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if established.GetStatus() != remotev1.PreflightStatus_PREFLIGHT_STATUS_ESTABLISHED || established.GetDepth() != remotev1.PreflightDepth_PREFLIGHT_DEPTH_STRUCTURAL {
-		t.Fatalf("no known refusal at the structural depth, which is all that was asked (no target): %v", established)
+	if structural.GetStatus() != remotev1.PreflightStatus_PREFLIGHT_STATUS_UNDETERMINABLE || structural.GetDepth() != remotev1.PreflightDepth_PREFLIGHT_DEPTH_STRUCTURAL {
+		t.Fatalf("structural depth never establishes the target (no target was sent): %v", structural)
 	}
 	var parts []remotev1.PreflightPart
-	for _, c := range established.GetChecks() {
+	for _, c := range structural.GetChecks() {
 		parts = append(parts, c.GetPart())
-		if c.GetStatus() != remotev1.PreflightStatus_PREFLIGHT_STATUS_ESTABLISHED || len(c.GetDiagnostics()) != 0 {
-			t.Fatalf("every part is established with nothing to say: %v", c)
-		}
 	}
 	if !slices.Equal(parts, []remotev1.PreflightPart{remotev1.PreflightPart_PREFLIGHT_PART_DEFINITION, remotev1.PreflightPart_PREFLIGHT_PART_BINDING,
 		remotev1.PreflightPart_PREFLIGHT_PART_EXECUTOR, remotev1.PreflightPart_PREFLIGHT_PART_TARGET}) {
 		t.Fatalf("one check per part, in judging order: %v", parts)
 	}
-	if established.GetRefusal() != nil {
-		t.Fatalf("an established request has no refusal: %v", established)
+	for _, part := range []remotev1.PreflightPart{remotev1.PreflightPart_PREFLIGHT_PART_DEFINITION, remotev1.PreflightPart_PREFLIGHT_PART_BINDING, remotev1.PreflightPart_PREFLIGHT_PART_EXECUTOR} {
+		if c := checkOf(t, structural, part); c.GetStatus() != remotev1.PreflightStatus_PREFLIGHT_STATUS_ESTABLISHED || len(c.GetDiagnostics()) != 0 {
+			t.Fatalf("definition, binding and executor are established with nothing to say: %v", c)
+		}
+	}
+	target := checkOf(t, structural, remotev1.PreflightPart_PREFLIGHT_PART_TARGET)
+	if target.GetStatus() != remotev1.PreflightStatus_PREFLIGHT_STATUS_UNDETERMINABLE || len(target.GetDiagnostics()) != 1 || target.GetDiagnostics()[0].GetCode() != "target.not-asked" {
+		t.Fatalf("the target was not asked: %v", target)
+	}
+	if structural.GetRefusal() != nil {
+		t.Fatalf("an undeterminable structural request has no refusal outcome: %v", structural)
 	}
 	validated, err := f.scenarios().ValidateScenario(f.h.principal(), &remotev1.ValidateScenarioRequest{Definition: d, RequiredFeatures: withContract(features)})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if established.GetInspection().GetDefinitionDigest() == "" || established.GetInspection().GetDefinitionDigest() != validated.GetDefinitionDigest() ||
-		!slices.Equal(established.GetRequiredFeatureIds(), validated.GetRequiredFeatureIds()) {
-		t.Fatalf("the digest a run of it would report and the features it needs: %v %v", established, validated)
+	if structural.GetInspection().GetDefinitionDigest() == "" || structural.GetInspection().GetDefinitionDigest() != validated.GetDefinitionDigest() ||
+		!slices.Equal(structural.GetRequiredFeatureIds(), validated.GetRequiredFeatureIds()) {
+		t.Fatalf("the digest a run of it would report and the features it needs: %v %v", structural, validated)
 	}
 
 	// A well-formed request that does not fit is a normal answer naming the part: a declared workload with nothing to perform it.
@@ -105,7 +139,7 @@ func TestC227_aRunIsJudgedBeforeItExistsPartByPartWithStatusDiagnosticsAndTheFea
 	}
 	// A read: the same question answers the same, and it left no run behind to find.
 	again, err := f.scenarios().PreflightRun(f.h.principal(), externalPreflight(d, features))
-	if err != nil || !proto.Equal(again, established) {
+	if err != nil || !proto.Equal(again, structural) {
 		t.Fatalf("a preflight changes nothing: %v %v", again, err)
 	}
 }

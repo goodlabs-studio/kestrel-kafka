@@ -310,7 +310,7 @@ public final class Kestrel implements AutoCloseable {
         /**
          * What can be said about the request without provisioning anything: no backend is launched, no cluster opened and no
          * client created. The report is per part (definition, binding, executor, target); {@link Preflight.Status#ESTABLISHED}
-         * means no known refusal, never that the run will pass. A present {@link Preflight#refusal()} is the terminal outcome
+         * means no known refusal, never that the run will pass. A present {@link Preflight#refusalOutcome()} is the terminal outcome
          * a start would end with. A start repeats every check and trusts nothing a preflight said.
          */
         public Preflight preflight(ExecutionRequest request) { return preflight(request, Preflight.Depth.STRUCTURAL); }

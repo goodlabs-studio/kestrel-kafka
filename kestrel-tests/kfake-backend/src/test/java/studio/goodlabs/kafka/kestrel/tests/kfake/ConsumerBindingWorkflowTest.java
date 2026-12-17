@@ -123,7 +123,7 @@ class ConsumerBindingWorkflowTest {
             for (var recipe : RECIPES) {
                 var entry = kestrel.catalogue().instantiate(recipe, Arguments.of());
                 var binding = ExecutionRequest.of(entry).on(target(sidecar)).policy(JUDGED).operations(new ConsumerClientBinding(ConsumerClientBinding.Defect.NONE));
-                assertThat(kestrel.scenarios().preflight(binding).refusal()).as("the consumer declares every operation of %s", recipe).isEmpty();
+                assertThat(kestrel.scenarios().preflight(binding).canProceed()).as("the consumer declares every operation of %s", recipe).isTrue();
                 var managed = kestrel.scenarios().run(ExecutionRequest.of(entry).on(target(sidecar)).policy(JUDGED).managed(KafkaActorExecutorProvider.REFERENCE), BOUND);
                 assertThat(managed.scenario().outcome()).as("managed %s: %s", recipe, managed.scenario().outcome()).isInstanceOf(ScenarioOutcome.Passed.class);
                 var performed = kestrel.scenarios().run(binding, BOUND);
@@ -142,7 +142,7 @@ class ConsumerBindingWorkflowTest {
                 var kestrel = Kestrel.builder().sharedRegistry(registry).actorExecutor(new KafkaActorExecutorProvider()).build()) {
             var entry = kestrel.catalogue().instantiate(UNKNOWN_PRODUCER, Arguments.of());
             var binding = ExecutionRequest.of(entry).on(target(sidecar)).policy(JUDGED).operations(new ConsumerClientBinding(ConsumerClientBinding.Defect.NONE));
-            assertThat(kestrel.scenarios().preflight(binding).refusal()).isEmpty();
+            assertThat(kestrel.scenarios().preflight(binding).canProceed()).isTrue();
             var managed = kestrel.scenarios().run(ExecutionRequest.of(entry).on(target(sidecar)).policy(JUDGED).managed(KafkaActorExecutorProvider.REFERENCE), BOUND);
             assertThat(managed.scenario().outcome()).as("managed: %s", managed.scenario().outcome()).isInstanceOf(ScenarioOutcome.Passed.class);
             var performed = kestrel.scenarios().run(binding, BOUND);
@@ -311,7 +311,7 @@ class ConsumerBindingWorkflowTest {
                 var checkpoints = entry.definition().actorPlan().map(studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload::interventionCheckpoints).orElse(List.of());
                 var needed = checkpoints.stream().map(c -> new studio.goodlabs.kafka.kestrel.domain.scenario.ActorBinding.Intervention(c, studio.goodlabs.kafka.kestrel.domain.scenario.ActorBinding.Mode.EXTERNAL,
                         "the-product-action-the-recipe-needs")).toArray(studio.goodlabs.kafka.kestrel.domain.scenario.ActorBinding.Intervention[]::new);
-                var refusal = kestrel.scenarios().preflight(ExecutionRequest.of(entry).on(target(sidecar)).policy(JUDGED).operations(new ConsumerClientBinding(ConsumerClientBinding.Defect.NONE), needed)).refusal();
+                var refusal = kestrel.scenarios().preflight(ExecutionRequest.of(entry).on(target(sidecar)).policy(JUDGED).operations(new ConsumerClientBinding(ConsumerClientBinding.Defect.NONE), needed)).refusalOutcome();
                 assertThat(refusal).as("%s is refused before anything is provisioned", id).isPresent();
                 assertThat(refusal.get()).isInstanceOf(ScenarioOutcome.Unsupported.class);
                 var unsupported = (ScenarioOutcome.Unsupported) refusal.get();

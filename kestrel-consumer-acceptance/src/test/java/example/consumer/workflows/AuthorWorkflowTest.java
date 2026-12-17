@@ -97,7 +97,7 @@ class AuthorWorkflowTest {
             var request = ExecutionRequest.of(experiment).on(target(cache)).policy(JUDGED).external(binding);
             var preflight = kestrel.scenarios().preflight(request);
             assertThat(preflight.definition().status()).isEqualTo(Preflight.Status.ESTABLISHED);
-            assertThat(preflight.refusal()).isEmpty();
+            assertThat(preflight.canProceed()).isTrue();
             assertThat(kestrel.scenarios().inspect(experiment).union()).isNotEmpty();
             var outcomes = new ArrayList<ScenarioOutcome>();
             for (int appended : new int[] {3, 2}) {
@@ -107,7 +107,10 @@ class AuthorWorkflowTest {
                         for (int i = 0; i < appended; i++) app.publish("ledger", 0, null, "entry-" + i);
                     }
                     run.complete(new ExternalRun.Bare());
-                    outcomes.add(run.await(BOUND).scenario().outcome());
+                    var result = run.await(BOUND);
+                    assertThat(result.provenance()).isEqualTo(run.provenance());
+                    assertThat(result.provenance().definitionName()).isEqualTo("ledger-appends-are-durable");
+                    outcomes.add(result.scenario().outcome());
                 }
             }
             assertThat(outcomes.get(0)).isInstanceOf(ScenarioOutcome.Passed.class);
@@ -125,7 +128,7 @@ class AuthorWorkflowTest {
                     .steps(new Step.AwaitWorkload()).assertions(new RequestObservedAssertion(Optional.empty(), 1))
                     .deadline(BOUND).buildExternalPortable();
             assertThat(kestrel.scenarios().preflight(ExecutionRequest.of(invalid).on(target(cache))
-                    .external(ExternalWorkloadBinding.untyped(ClientProfile.declared(CLIENT, Set.of())))).refusal()).containsInstanceOf(ScenarioOutcome.Invalid.class);
+                    .external(ExternalWorkloadBinding.untyped(ClientProfile.declared(CLIENT, Set.of())))).refusalOutcome()).containsInstanceOf(ScenarioOutcome.Invalid.class);
             assertThatThrownBy(() -> kestrel.scenarios().inspect(invalid)).isInstanceOf(IllegalArgumentException.class);
 
             // Unsupported: a capability the backend does not advertise is named, and refused before any cluster exists.

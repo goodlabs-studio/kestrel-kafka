@@ -51,8 +51,12 @@ final class ManagedQualification {
             Duration timeout) throws Exception {
         var entry = kestrel.catalogue().instantiate(reference, Arguments.none());
         var request = ExecutionRequest.of(entry).on(target).policy(policy).managed(provider);
-        var refusal = kestrel.scenarios().preflight(request).refusal();
-        if (refusal.isPresent()) {
+        var preflight = kestrel.scenarios().preflight(request);
+        if (preflight.isRefused()) {
+            var refusal = preflight.refusalOutcome();
+            if (refusal.isEmpty()) {
+                throw new AssertionError(label(reference) + " is refused without a terminal outcome (for example an unknown executor)");
+            }
             if (!(refusal.get() instanceof ScenarioOutcome.Unsupported unsupported) || unsupported.stage() != UnsupportedStage.PREFLIGHT
                     || unsupported.detail().isBlank()) {
                 throw new AssertionError(label(reference) + " is refused, but not at PREFLIGHT as Unsupported with the blocker named: " + refusal.get());

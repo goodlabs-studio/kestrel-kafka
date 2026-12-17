@@ -75,9 +75,9 @@ class TopicIdFetchClientTest {
                 var registry = BackendRegistry.of(List.of(new KfakeBackendProvider()));
                 var kestrel = Kestrel.builder().sharedRegistry(registry).build()) {
             var request = ExecutionRequest.of(TopicIdFetchExperiments.applicationResolvedFetch()).on(target(sidecar)).policy(JUDGED).operations(new ConsumerClientBinding(ConsumerClientBinding.Defect.NONE));
-            assertThat(kestrel.scenarios().preflight(request).refusal()).as("the Fetch v16 is an operation of the application").isEmpty();
+            assertThat(kestrel.scenarios().preflight(request).canProceed()).as("the Fetch v16 is an operation of the application").isTrue();
             var entry = kestrel.catalogue().instantiate(new studio.goodlabs.kafka.kestrel.domain.scenario.Catalogue.Reference("fetch.triggered-leader-move", "4"), studio.goodlabs.kafka.kestrel.domain.scenario.Arguments.of());
-            var refusal = kestrel.scenarios().preflight(ExecutionRequest.of(entry).on(target(sidecar)).policy(JUDGED).operations(new ConsumerClientBinding(ConsumerClientBinding.Defect.NONE))).refusal();
+            var refusal = kestrel.scenarios().preflight(ExecutionRequest.of(entry).on(target(sidecar)).policy(JUDGED).operations(new ConsumerClientBinding(ConsumerClientBinding.Defect.NONE))).refusalOutcome();
             assertThat(refusal).as("the recipe also performs a native poll of an ungrouped subscription (#359)").isPresent();
             assertThat(((ScenarioOutcome.Unsupported) refusal.get()).detail()).contains("ungrouped subscription");
         }

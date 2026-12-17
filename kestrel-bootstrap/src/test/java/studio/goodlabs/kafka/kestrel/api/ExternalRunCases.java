@@ -196,7 +196,7 @@ final class ExternalRunCases {
         try(var registry=BackendRegistry.of(List.of(provider));var kestrel=Kestrel.builder().sharedRegistry(registry).actorExecutor(installed).build()){
             for(boolean equivalent:List.of(true,false)){
                 var executor=installed.install(new ManagedExecutor(equivalent,false,false,false,false));
-                check(kestrel.scenarios().preflight(ExecutionRequest.of(managedDefinition()).on(target).policy(policy).managed(Installed.REF)).refusal().isEmpty(),"managed preflight failed");
+                check(kestrel.scenarios().preflight(ExecutionRequest.of(managedDefinition()).on(target).policy(policy).managed(Installed.REF)).canProceed(),"managed preflight failed");
                 var result=kestrel.scenarios().run(ExecutionRequest.of(managedDefinition()).on(target).policy(policy).managed(Installed.REF),BOUND);
                 check(equivalent?result.scenario().outcome() instanceof ScenarioOutcome.Passed:result.scenario().outcome() instanceof ScenarioOutcome.Failed,"unexpected managed verdict "+result.scenario().outcome());
                 check(executor.calls.equals(List.of(ActionId.generated(1),ActionId.generated(3),ActionId.generated(4))),"engine did not own checkpoint and action order");

@@ -50,7 +50,7 @@ class ManagedReuseWorkflowTest {
             var entry = kestrel.catalogue().instantiate(descriptor.reference(), Arguments.of("topic", "orders"));
             var request = ExecutionRequest.of(entry).on(target)
                     .policy(RunPolicy.defaults().withEvidence(RunPolicy.EvidenceRetention.RETAIN_JUDGED_EVIDENCE)).managed(KafkaActorExecutorProvider.REFERENCE);
-            assertThat(kestrel.scenarios().preflight(request).refusal()).isEmpty();
+            assertThat(kestrel.scenarios().preflight(request).canProceed()).isTrue();
             try (var run = kestrel.scenarios().start(request)) {
                 var result = run.await(Duration.ofMinutes(5));
                 Kestrel.assertPassed(result.scenario());
@@ -76,7 +76,7 @@ class ManagedReuseWorkflowTest {
             var target = new ExecutionTarget("kfake", Map.of("address", "127.0.0.1:1"));
             var unsupported = kestrel.catalogue().instantiate(new Catalogue.Reference("consumer.concurrent-produce-poll", "2"), Arguments.none());
             var request = ExecutionRequest.of(unsupported).on(target).managed(KafkaActorExecutorProvider.REFERENCE);
-            var refusal = kestrel.scenarios().preflight(request).refusal().orElseThrow();
+            var refusal = kestrel.scenarios().preflight(request).refusalOutcome().orElseThrow();
             assertThat(refusal).isInstanceOf(ScenarioOutcome.Unsupported.class);
             assertThat(((ScenarioOutcome.Unsupported) refusal).stage()).isEqualTo(UnsupportedStage.PREFLIGHT);
             try (var run = kestrel.scenarios().start(request)) {

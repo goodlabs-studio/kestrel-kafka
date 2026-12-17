@@ -164,7 +164,7 @@ class ComposeWorkflowTest {
             assertThat(composed.lineage()).contains(Lineage.extending(DefinitionDigest.of(entry).orElseThrow()));
             assertThat(composed.slots()).as("the base's declared contract stays").isEqualTo(entry.slots());
             assertThat(DefinitionDigest.of(composed)).isNotEqualTo(DefinitionDigest.of(entry));
-            assertThat(kestrel.scenarios().preflight(managed(composed, target)).refusal()).isEmpty();
+            assertThat(kestrel.scenarios().preflight(managed(composed, target)).canProceed()).isTrue();
 
             // The neutrality fixture, positive case: the original runs and the composed one both pass every original obligation, so
             // the fault applied the same way and the retry identity did not change; and the composed run judged the inserted reads too.

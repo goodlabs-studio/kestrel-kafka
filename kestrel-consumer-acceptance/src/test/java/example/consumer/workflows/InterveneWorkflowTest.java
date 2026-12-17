@@ -131,11 +131,11 @@ class InterveneWorkflowTest {
             var derived = withTheFlushAtThePause(kestrel, kestrel.catalogue().instantiate(LOST_RESPONSE, Arguments.of("topic", "orders")));
             var request = ExecutionRequest.of(derived).on(target(cache)).operations(Sabotaged.withoutInterventions(new OrderPublisherBinding(true)), FLUSH);
             var preflight = kestrel.scenarios().preflight(request);
-            assertThat(preflight.refusal()).containsInstanceOf(ScenarioOutcome.Unsupported.class);
+            assertThat(preflight.refusalOutcome()).containsInstanceOf(ScenarioOutcome.Unsupported.class);
             assertThat(preflight.executor().diagnostics()).extracting(diagnostic -> diagnostic.code()).containsExactly("executor.interventions-unsupported");
             // No choice at all for a declared checkpoint is a mismatch with the definition, not a silent default.
             var unchosen = kestrel.scenarios().preflight(ExecutionRequest.of(derived).on(target(cache)).operations(new OrderPublisherBinding(true)));
-            assertThat(unchosen.refusal()).containsInstanceOf(ScenarioOutcome.Invalid.class);
+            assertThat(unchosen.refusalOutcome()).containsInstanceOf(ScenarioOutcome.Invalid.class);
             assertThat(unchosen.binding().diagnostics()).extracting(diagnostic -> diagnostic.code()).containsExactly("binding.interventions-mismatch");
         }
     }

@@ -103,7 +103,7 @@ class CombinedObligationsPublicApiTest {
             assertThat(entry.scenario().assertions()).extracting(Assertion::name).contains(PREMISE, RETRY_IDENTITY, CARDINALITY_OF_STATE).containsAll(RECORD_EQUALITY);
             var combined = kestrel.scenarios().compose(entry, new ScenarioExtension("combined-obligations", List.of(), List.of(), added));
             var request = ExecutionRequest.of(combined).on(target(sidecar)).policy(JUDGED).operations(new OrderPublisherBinding(recovery));
-            assertThat(kestrel.scenarios().preflight(request).refusal()).as("preflight").isEmpty();
+            assertThat(kestrel.scenarios().preflight(request).canProceed()).as("preflight").isTrue();
             return kestrel.scenarios().run(request, BOUND).scenario().outcome();
         }
     }

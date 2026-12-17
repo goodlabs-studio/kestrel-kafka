@@ -115,7 +115,7 @@ class PreflightEquivalenceTest {
                     + new TreeSet<>(d.missing().stream().map(c -> c.value()).toList())).toList();
             checks.add(check.part() + ":" + check.status() + ":" + diagnostics);
         }
-        return new Answer(p.depth().name(), p.status().name(), checks, p.refusal().map(PreflightEquivalenceTest::outcomeName).orElse("-"),
+        return new Answer(p.depth().name(), p.status().name(), checks, p.refusalOutcome().map(PreflightEquivalenceTest::outcomeName).orElse("-"),
                 new TreeSet<>(p.requiredRemoteFeatures()), p.definitionDigest().orElse("-"));
     }
 
@@ -195,7 +195,7 @@ class PreflightEquivalenceTest {
         }
         assertThat(compared).as("every catalogue revision was compared").isGreaterThan(Catalogue.list().size());
         assertThat(seen).as("the sweep covers established, refused and undeterminable answers, at both depths").contains(
-                "STRUCTURAL:ESTABLISHED:-", "TARGET:ESTABLISHED:-", "TARGET:REFUSED:UNSUPPORTED", "STRUCTURAL:REFUSED:INVALID", "TARGET:REFUSED:INVALID");
+                "STRUCTURAL:UNDETERMINABLE:-", "TARGET:ESTABLISHED:-", "TARGET:REFUSED:UNSUPPORTED", "STRUCTURAL:REFUSED:INVALID", "TARGET:REFUSED:INVALID");
     }
 
     @Test

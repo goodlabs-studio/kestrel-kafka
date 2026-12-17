@@ -56,12 +56,15 @@ class PreflightWorkflowTest {
             var target = ExecutionTarget.of(backend.name());
             var executor = KafkaActorExecutorProvider.REFERENCE;
 
-            // A request the executor admits is established, part by part: no known refusal, which is not a pass.
+            // A request the executor admits is undeterminable at structural depth: the target was not asked.
             var typed = kestrel.catalogue().instantiate(LOST_RESPONSE, Arguments.of("topic", "orders"));
-            var established = kestrel.scenarios().preflight(ExecutionRequest.of(typed).on(target).managed(executor));
-            assertThat(established.status()).isEqualTo(Preflight.Status.ESTABLISHED);
-            assertThat(established.refusal()).isEmpty();
-            assertThat(established.definitionDigest()).isPresent();
+            var structural = kestrel.scenarios().preflight(ExecutionRequest.of(typed).on(target).managed(executor));
+            assertThat(structural.status()).isEqualTo(Preflight.Status.UNDETERMINABLE);
+            assertThat(structural.target().diagnostics()).extracting(Preflight.Diagnostic::code).containsExactly("target.not-asked");
+            assertThat(structural.canProceed()).isTrue();
+            assertThat(structural.isRefused()).isFalse();
+            assertThat(structural.canProceed()).isTrue();
+            assertThat(structural.definitionDigest()).isPresent();
 
             // A plan the executor cannot honour is Unsupported at PREFLIGHT, in the executor part.
             var unsupported = kestrel.catalogue().instantiate(UNSUPPORTED_PLAN, Arguments.none());
@@ -69,7 +72,7 @@ class PreflightWorkflowTest {
             assertThat(capability.status()).isEqualTo(Preflight.Status.REFUSED);
             assertThat(capability.definition().status()).isEqualTo(Preflight.Status.ESTABLISHED);
             assertThat(capability.executor().status()).isEqualTo(Preflight.Status.REFUSED);
-            assertThat(capability.refusal().orElseThrow()).isInstanceOfSatisfying(ScenarioOutcome.Unsupported.class,
+            assertThat(capability.refusalOutcome().orElseThrow()).isInstanceOfSatisfying(ScenarioOutcome.Unsupported.class,
                     outcome -> assertThat(outcome.stage()).isEqualTo(UnsupportedStage.PREFLIGHT));
 
             // A combination that cannot be executed is Invalid in the binding part, not an exception: a definition with no typed plan has no managed executor.
@@ -81,22 +84,24 @@ class PreflightWorkflowTest {
                     .deadline(Duration.ofMinutes(1)).buildExternalPortable();
             var incompatible = kestrel.scenarios().preflight(ExecutionRequest.of(untyped).on(target).managed(executor));
             assertThat(incompatible.binding().status()).isEqualTo(Preflight.Status.REFUSED);
-            assertThat(incompatible.refusal().orElseThrow()).isInstanceOf(ScenarioOutcome.Invalid.class);
+            assertThat(incompatible.refusalOutcome().orElseThrow()).isInstanceOf(ScenarioOutcome.Invalid.class);
             var unbound = kestrel.scenarios().preflight(ExecutionRequest.of(untyped).on(target).unbound());
             assertThat(unbound.binding().status()).isEqualTo(Preflight.Status.REFUSED);
-            assertThat(unbound.refusal().orElseThrow()).isInstanceOf(ScenarioOutcome.Invalid.class);
+            assertThat(unbound.refusalOutcome().orElseThrow()).isInstanceOf(ScenarioOutcome.Invalid.class);
 
             // An executor nothing registered is a binding diagnostic; starting it throws before any run exists.
             var missing = ExecutionRequest.of(typed).on(target).managed(new ActorExecutorProvider.Reference("not-installed", "1"));
             var unknown = kestrel.scenarios().preflight(missing);
             assertThat(unknown.status()).isEqualTo(Preflight.Status.REFUSED);
             assertThat(unknown.binding().diagnostics()).extracting(Preflight.Diagnostic::code).containsExactly("executor.unknown");
-            assertThat(unknown.refusal()).isEqualTo(Optional.empty());
+            assertThat(unknown.isRefused()).isTrue();
+            assertThat(unknown.canProceed()).isFalse();
+            assertThat(unknown.refusalOutcome()).isEqualTo(Optional.empty());
             assertThatThrownBy(() -> kestrel.scenarios().start(missing)).isInstanceOf(NoSuchElementException.class);
 
             // A start repeats the check and ends with the very refusal that was reported, still without provisioning.
             try (var run = kestrel.scenarios().start(ExecutionRequest.of(unsupported).on(target).managed(executor))) {
-                assertThat(run.await(Duration.ofSeconds(30)).scenario().outcome()).isEqualTo(capability.refusal().orElseThrow());
+                assertThat(run.await(Duration.ofSeconds(30)).scenario().outcome()).isEqualTo(capability.refusalOutcome().orElseThrow());
             }
 
             assertThat(backend.asked).as("the backend was never asked to create anything").hasValue(0);

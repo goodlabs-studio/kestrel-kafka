@@ -72,13 +72,19 @@ class ExecutionRequestPreflightTest {
         return preflight.checks().stream().filter(check -> check.part() == part).findFirst().orElseThrow();
     }
 
-    @Test void aWellFormedRequestIsEstablishedPartByPartAndReportsWhatItWouldRun() {
+    @Test void aWellFormedStructuralRequestIsUndeterminableAtTheTargetAndReportsWhatItWouldRun() {
         try (var f = Fixture.open()) {
             var request = ExecutionRequest.of(ExternalRunCases.managedDefinition()).on(f.target()).managed(REF);
             var preflight = f.kestrel.scenarios().preflight(request);
-            assertEquals(Preflight.Status.ESTABLISHED, preflight.status());
-            assertTrue(preflight.checks().stream().allMatch(c -> c.status() == Preflight.Status.ESTABLISHED && c.diagnostics().isEmpty()));
-            assertEquals(Optional.empty(), preflight.refusal());
+            assertEquals(Preflight.Status.UNDETERMINABLE, preflight.status());
+            assertEquals(Preflight.Status.ESTABLISHED, preflight.definition().status());
+            assertEquals(Preflight.Status.ESTABLISHED, preflight.binding().status());
+            assertEquals(Preflight.Status.ESTABLISHED, preflight.executor().status());
+            assertEquals(Preflight.Status.UNDETERMINABLE, preflight.target().status());
+            assertEquals("target.not-asked", preflight.target().diagnostics().get(0).code());
+            assertTrue(preflight.canProceed());
+            assertFalse(preflight.isRefused());
+            assertTrue(preflight.canProceed());
             assertEquals(DefinitionDigest.of(ExternalRunCases.managedDefinition()), preflight.definitionDigest(), "the digest its run would report");
             assertEquals(f.kestrel.scenarios().inspect(ExternalRunCases.managedDefinition()), preflight.requirements().orElseThrow());
             f.assertNothingProvisioned();
@@ -94,7 +100,7 @@ class ExecutionRequestPreflightTest {
             assertEquals(Preflight.Status.REFUSED, preflight.status());
             assertEquals(Preflight.Status.REFUSED, preflight.definition().status());
             assertEquals("definition.invalid", preflight.definition().diagnostics().get(0).code());
-            assertInstanceOf(ScenarioOutcome.Invalid.class, preflight.refusal().orElseThrow());
+            assertInstanceOf(ScenarioOutcome.Invalid.class, preflight.refusalOutcome().orElseThrow());
             assertEquals(Optional.empty(), preflight.requirements(), "a refused definition has no requirements to report");
             for (var later : List.of(Preflight.Part.BINDING, Preflight.Part.EXECUTOR, Preflight.Part.TARGET))
                 assertEquals(Preflight.Status.UNDETERMINABLE, part(preflight, later).status(), later + " is not evaluated after a refused definition");
@@ -110,7 +116,7 @@ class ExecutionRequestPreflightTest {
             assertEquals(Preflight.Status.ESTABLISHED, preflight.binding().status());
             assertEquals(Preflight.Status.REFUSED, preflight.executor().status());
             assertEquals("executor.unsupported", preflight.executor().diagnostics().get(0).code());
-            var refusal = assertInstanceOf(ScenarioOutcome.Unsupported.class, preflight.refusal().orElseThrow());
+            var refusal = assertInstanceOf(ScenarioOutcome.Unsupported.class, preflight.refusalOutcome().orElseThrow());
             assertEquals(UnsupportedStage.PREFLIGHT, refusal.stage());
             f.assertNothingProvisioned();
         }
@@ -123,7 +129,9 @@ class ExecutionRequestPreflightTest {
             assertEquals(Preflight.Status.REFUSED, preflight.status());
             assertEquals(Preflight.Status.REFUSED, preflight.binding().status());
             assertEquals("executor.unknown", preflight.binding().diagnostics().get(0).code());
-            assertEquals(Optional.empty(), preflight.refusal(), "starting it throws; it has no outcome");
+            assertTrue(preflight.isRefused());
+            assertFalse(preflight.canProceed());
+            assertEquals(Optional.empty(), preflight.refusalOutcome(), "starting it throws; it has no terminal scenario outcome");
             assertThrows(NoSuchElementException.class, () -> f.kestrel.scenarios().start(request));
             f.assertNothingProvisioned();
         }
@@ -146,7 +154,7 @@ class ExecutionRequestPreflightTest {
                 var preflight = f.kestrel.scenarios().preflight(request);
                 assertEquals(Preflight.Status.REFUSED, preflight.status(), request.toString());
                 assertEquals(Preflight.Status.REFUSED, preflight.binding().status(), request.toString());
-                var refusal = assertInstanceOf(ScenarioOutcome.Invalid.class, preflight.refusal().orElseThrow());
+                var refusal = assertInstanceOf(ScenarioOutcome.Invalid.class, preflight.refusalOutcome().orElseThrow());
                 assertEquals(Preflight.Status.ESTABLISHED, preflight.definition().status(), "the definition itself is fine");
                 if (request instanceof ExecutionRequest.Hosted<?> hosted) {
                     try (var run = f.kestrel.scenarios().start(hosted)) {
@@ -175,7 +183,7 @@ class ExecutionRequestPreflightTest {
             assertEquals(Preflight.Status.UNDETERMINABLE, preflight.status());
             assertEquals(Preflight.Status.UNDETERMINABLE, preflight.target().status());
             assertEquals("target.negotiated", preflight.target().diagnostics().get(0).code());
-            assertEquals(Optional.empty(), preflight.refusal(), "not a refusal: a start proceeds");
+            assertEquals(Optional.empty(), preflight.refusalOutcome(), "not a refusal: a start proceeds");
             f.assertNothingProvisioned();
         }
     }
@@ -186,7 +194,7 @@ class ExecutionRequestPreflightTest {
             // Whatever an earlier look said, the run's own admission decides: the plan is refused again, terminally, before provisioning.
             try (var run = f.kestrel.scenarios().start(request)) {
                 var outcome = run.await(ExternalRunCases.BOUND).scenario().outcome();
-                assertEquals(f.kestrel.scenarios().preflight(request).refusal().orElseThrow(), outcome);
+                assertEquals(f.kestrel.scenarios().preflight(request).refusalOutcome().orElseThrow(), outcome);
                 assertInstanceOf(ScenarioOutcome.Unsupported.class, outcome);
             }
             f.assertNothingProvisioned();

@@ -98,16 +98,16 @@ class TopicIncarnationClientTest {
         try (var sidecar = new SidecarProcess(0);
                 var registry = BackendRegistry.of(List.of(new KfakeBackendProvider()));
                 var kestrel = Kestrel.builder().sharedRegistry(registry).build()) {
-            var refusal = kestrel.scenarios().preflight(request(kestrel, sidecar, new ConsumerClientBinding(ConsumerClientBinding.Defect.NONE), false)).refusal();
+            var refusal = kestrel.scenarios().preflight(request(kestrel, sidecar, new ConsumerClientBinding(ConsumerClientBinding.Defect.NONE), false)).refusalOutcome();
             assertThat(refusal).as("the plan's checkpoints have no explicit choice").isPresent();
             assertThat(refusal.get()).isNotInstanceOf(ScenarioOutcome.Passed.class);
-            var accepted = kestrel.scenarios().preflight(request(kestrel, sidecar, new ConsumerClientBinding(ConsumerClientBinding.Defect.NONE), true)).refusal();
-            assertThat(accepted).as("%s", accepted).isEmpty();
+            var accepted = kestrel.scenarios().preflight(request(kestrel, sidecar, new ConsumerClientBinding(ConsumerClientBinding.Defect.NONE), true));
+            assertThat(accepted.canProceed()).as("%s", accepted).isTrue();
             // an intervention the application does not perform is refused by name
             var foreign = ExecutionRequest.of(kestrel.catalogue().instantiate(ConsumerBindingWorkflowTest.TOPIC_INCARNATION, Arguments.of())).on(target(sidecar)).policy(JUDGED)
                     .operations(new ConsumerClientBinding(ConsumerClientBinding.Defect.NONE),
                             new ActorBinding.Intervention("old-pointer", ActorBinding.Mode.EXTERNAL, "restart-the-application"), new ActorBinding.Intervention("new-pointer", ActorBinding.Mode.EXTERNAL, "restart-the-application"));
-            var unsupported = kestrel.scenarios().preflight(foreign).refusal();
+            var unsupported = kestrel.scenarios().preflight(foreign).refusalOutcome();
             assertThat(unsupported).isPresent();
             assertThat(unsupported.get()).isInstanceOf(ScenarioOutcome.Unsupported.class);
             assertThat(((ScenarioOutcome.Unsupported) unsupported.get()).stage()).isEqualTo(UnsupportedStage.PREFLIGHT);

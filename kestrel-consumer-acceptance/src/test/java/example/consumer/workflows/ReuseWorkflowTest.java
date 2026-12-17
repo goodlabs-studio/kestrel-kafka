@@ -47,13 +47,14 @@ class ReuseWorkflowTest {
             var entry = kestrel.catalogue().instantiate(descriptor.reference(), Arguments.of("topic", "orders"));
             var request = ExecutionRequest.of(entry).on(target(cache))
                     .policy(RunPolicy.defaults().withEvidence(RunPolicy.EvidenceRetention.RETAIN_JUDGED_EVIDENCE)).managed(KafkaActorExecutorProvider.REFERENCE);
-            assertThat(kestrel.scenarios().preflight(request).refusal()).isEmpty();
+            assertThat(kestrel.scenarios().preflight(request).canProceed()).isTrue();
             try (var run = kestrel.scenarios().start(request)) {
                 var result = run.await(Duration.ofMinutes(5));
                 Kestrel.assertPassed(result.scenario());
                 assertThat(result.judgedEvidence()).isPresent();
                 assertThat(result.report()).isPresent();
-                var provenance = run.provenance();
+                assertThat(result.provenance()).isEqualTo(run.provenance());
+                var provenance = result.provenance();
                 assertThat(provenance.definitionName()).isEqualTo(LOST_RESPONSE.id());
                 assertThat(provenance.revision()).contains(LOST_RESPONSE.revision());
                 assertThat(provenance.definitionDigest()).isPresent();
@@ -61,6 +62,11 @@ class ReuseWorkflowTest {
                 assertThat(provenance.backend()).isEqualTo("kfake");
                 assertThat(provenance.managedExecutor().orElseThrow().reference()).isEqualTo(KafkaActorExecutorProvider.REFERENCE);
             }
+            var sync = kestrel.scenarios().run(request, Duration.ofMinutes(5));
+            Kestrel.assertPassed(sync.scenario());
+            assertThat(sync.provenance().definitionName()).isEqualTo(LOST_RESPONSE.id());
+            assertThat(sync.provenance().revision()).contains(LOST_RESPONSE.revision());
+            assertThat(sync.provenance().definitionDigest()).isPresent();
         }
     }
 
@@ -72,11 +78,15 @@ class ReuseWorkflowTest {
             var target = new ExecutionTarget("kfake", Map.of("address", "127.0.0.1:1", "cache-dir", cache.toString()));
             var entry = kestrel.catalogue().instantiate(UNSUPPORTED, Arguments.none());
             var request = ExecutionRequest.of(entry).on(target).managed(KafkaActorExecutorProvider.REFERENCE);
-            var refusal = kestrel.scenarios().preflight(request).refusal().orElseThrow();
+            var refusal = kestrel.scenarios().preflight(request).refusalOutcome().orElseThrow();
             assertThat(refusal).isInstanceOfSatisfying(ScenarioOutcome.Unsupported.class,
                     unsupported -> assertThat(unsupported.stage()).isEqualTo(UnsupportedStage.PREFLIGHT));
             try (var run = kestrel.scenarios().start(request)) {
-                assertThat(run.await(Duration.ofSeconds(30)).scenario().outcome()).isInstanceOf(ScenarioOutcome.Unsupported.class);
+                var result = run.await(Duration.ofSeconds(30));
+                assertThat(result.scenario().outcome()).isInstanceOf(ScenarioOutcome.Unsupported.class);
+                assertThat(result.provenance()).isEqualTo(run.provenance());
+                assertThat(result.provenance().definitionName()).isEqualTo(UNSUPPORTED.id());
+                assertThat(result.provenance().implementationVersion()).isEmpty();
             }
         }
     }

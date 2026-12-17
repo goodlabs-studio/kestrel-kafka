@@ -91,7 +91,7 @@ class RealKafkaActorExecutorTest {
             for (var id : ids) {
                 var definition = Catalogue.list().stream().filter(e -> e.id().equals(id.trim())).findFirst().orElseThrow().definition();
                 var request = ExecutionRequest.of(definition).on(TARGET).policy(RunPolicy.defaults().withEvidence(RunPolicy.EvidenceRetention.RETAIN_JUDGED_EVIDENCE)).managed(studio.goodlabs.kafka.kestrel.adapters.kafkaactors.KafkaActorExecutorProvider.REFERENCE);
-                assertThat(kestrel.scenarios().preflight(request).refusal()).as("validation of %s", id).isEmpty();
+                assertThat(kestrel.scenarios().preflight(request).canProceed()).as("validation of %s", id).isTrue();
                 var result = kestrel.scenarios().run(request, Duration.ofMinutes(8));
                 assertThat(result.scenario().outcome()).as("real Kafka: %s", id).isInstanceOf(ScenarioOutcome.Passed.class);
                 assertThat(result.judgedEvidence()).isPresent();

@@ -136,10 +136,12 @@ final class RequestAdmission {
                 check = new Preflight.Check(part, Preflight.Status.REFUSED, List.of(diagnostic(found.get())));
             else if (found.isPresent() && !found.get().passed().contains(part))
                 check = new Preflight.Check(part, Preflight.Status.UNDETERMINABLE, List.of(notEvaluated()));
-            else if (negotiated && part == Preflight.Part.TARGET)
-                check = new Preflight.Check(part, Preflight.Status.UNDETERMINABLE, List.of(new Preflight.Diagnostic(
-                        Preflight.Severity.NOTICE, "target.negotiated",
-                        "the definition's compatibility requirements are decided on the negotiated target, which a structural preflight does not open", Set.of())));
+            else if (!asked && part == Preflight.Part.TARGET)
+                check = new Preflight.Check(part, Preflight.Status.UNDETERMINABLE, List.of(negotiated
+                        ? new Preflight.Diagnostic(Preflight.Severity.NOTICE, "target.negotiated",
+                                "the definition's compatibility requirements are decided on the negotiated target, which a structural preflight does not open", Set.of())
+                        : new Preflight.Diagnostic(Preflight.Severity.NOTICE, "target.not-asked",
+                                "a structural preflight does not ask the backend registry or the backend's static answer, so target support is not established", Set.of())));
             else if (asked && part == Preflight.Part.TARGET && unreachable.isPresent())
                 check = new Preflight.Check(part, Preflight.Status.UNDETERMINABLE, List.of(new Preflight.Diagnostic(
                         Preflight.Severity.NOTICE, "target.unanswered",

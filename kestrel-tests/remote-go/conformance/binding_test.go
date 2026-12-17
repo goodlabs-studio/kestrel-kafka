@@ -534,11 +534,15 @@ func TestC245_aDeclaredRemoteBindingIsJudgedBeforeARunExistsByTheAdmissionOfAnIn
 		return answer
 	}
 	d := boundDefinition("c245", false)
-	established := preflight(d, boundDeclaration(false))
-	if established.GetStatus() != remotev1.PreflightStatus_PREFLIGHT_STATUS_ESTABLISHED {
-		t.Fatalf("a plan the declaration performs is established: %v", established)
+	structural := preflight(d, boundDeclaration(false))
+	if !canProceed(structural.GetStatus()) || structural.GetStatus() != remotev1.PreflightStatus_PREFLIGHT_STATUS_UNDETERMINABLE {
+		t.Fatalf("structural depth does not ask the target; a plan the declaration performs is undeterminable and may proceed: %v", structural)
 	}
-	if got := established.GetRequiredFeatureIds(); !contains(got, bindingFeature) || !contains(got, "scenario.action-ids.v1") {
+	if target := checkOf(t, structural, remotev1.PreflightPart_PREFLIGHT_PART_TARGET); target.GetStatus() != remotev1.PreflightStatus_PREFLIGHT_STATUS_UNDETERMINABLE ||
+		len(target.GetDiagnostics()) != 1 || target.GetDiagnostics()[0].GetCode() != "target.not-asked" {
+		t.Fatalf("target.not-asked at structural depth: %v", structural)
+	}
+	if got := structural.GetRequiredFeatureIds(); !contains(got, bindingFeature) || !contains(got, "scenario.action-ids.v1") {
 		t.Fatalf("the features a host needs to run it name the lane's: %v", got)
 	}
 	// an operation the plan needs and the declaration does not name: Unsupported at PREFLIGHT, naming the actions
@@ -564,8 +568,8 @@ func TestC245_aDeclaredRemoteBindingIsJudgedBeforeARunExistsByTheAdmissionOfAnIn
 	if got := checkOf(t, preflight(paused, direct), remotev1.PreflightPart_PREFLIGHT_PART_EXECUTOR).GetDiagnostics(); len(got) != 1 || got[0].GetCode() != "executor.interventions-unsupported" {
 		t.Fatalf("a choice that names no product action is unsupported for a hosted run: %v", got)
 	}
-	if answer := preflight(paused, boundDeclaration(true)); answer.GetStatus() != remotev1.PreflightStatus_PREFLIGHT_STATUS_ESTABLISHED {
-		t.Fatalf("a declaration with the definition's intervention choice is established: %v", answer)
+	if answer := preflight(paused, boundDeclaration(true)); answer.GetStatus() != remotev1.PreflightStatus_PREFLIGHT_STATUS_UNDETERMINABLE {
+		t.Fatalf("a declaration with the definition's intervention choice is undeterminable at structural depth: %v", answer)
 	}
 	// a recipe with no typed actor plan has no remote binding: the executor part is refused whatever is declared, and the target is not asked
 	untyped := scenarioDefinition("c245-untyped")

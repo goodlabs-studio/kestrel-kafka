@@ -42,7 +42,7 @@ class KafkaActorExecutorTest {
                 var kestrel = Kestrel.builder().sharedRegistry(registry).actorExecutor(new studio.goodlabs.kafka.kestrel.adapters.kafkaactors.KafkaActorExecutorProvider()).build()) {
             var target = new ExecutionTarget("kfake",Map.of("address",sidecar.address()));
             var request = ExecutionRequest.of(definition).on(target).policy(RunPolicy.defaults().withEvidence(RunPolicy.EvidenceRetention.RETAIN_JUDGED_EVIDENCE)).managed(studio.goodlabs.kafka.kestrel.adapters.kafkaactors.KafkaActorExecutorProvider.REFERENCE);
-            assertThat(kestrel.scenarios().preflight(request).refusal()).isEmpty();
+            assertThat(kestrel.scenarios().preflight(request).canProceed()).isTrue();
             var result = kestrel.scenarios().run(request,Duration.ofMinutes(5));
             assertThat(result.scenario().outcome()).as("actual native workload: %s",id).isInstanceOf(ScenarioOutcome.Passed.class);
             assertThat(result.judgedEvidence()).isPresent();

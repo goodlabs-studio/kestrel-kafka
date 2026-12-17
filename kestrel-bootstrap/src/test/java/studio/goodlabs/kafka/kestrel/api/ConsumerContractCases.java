@@ -93,12 +93,12 @@ final class ConsumerContractCases {
             var d = new PortableScenario(scenario, new WorkloadContract.Untyped());
             var target = ExecutionTarget.of(provider.name());
             var result = k.scenarios().preflight(ExecutionRequest.of(d).on(target)
-                    .external(ExternalWorkloadBinding.untyped(ClientProfile.undeclared()))).refusal().orElseThrow();
+                    .external(ExternalWorkloadBinding.untyped(ClientProfile.undeclared()))).refusalOutcome().orElseThrow();
             check(result instanceof ScenarioOutcome.Invalid x && x.detail().contains("variant 'bad'"), "unselected invalid variant admitted");
             var nativeDef = new NativeDefinition<>(scenario, WorkloadObservations.class);
             Workload<WorkloadObservations> workload = context -> { throw new AssertionError("invalid workload ran"); };
             var nativeRequest = ExecutionRequest.of(nativeDef).on(target).workload(workload);
-            check(k.scenarios().preflight(nativeRequest).refusal().equals(Optional.of(result)), "native/portable validation differs");
+            check(k.scenarios().preflight(nativeRequest).refusalOutcome().equals(Optional.of(result)), "native/portable validation differs");
             try (var run = k.scenarios().start(nativeRequest)) {
                 check(run.await(BOUND).scenario().outcome().equals(result), "execution did not preserve admission result");
             }

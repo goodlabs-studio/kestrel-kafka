@@ -34,13 +34,15 @@ import studio.goodlabs.kafka.kestrel.domain.scenario.ScenarioRequirements;
  * @param requiredRemoteFeatures the features a remote host must offer to run this request (the definition's and the lane's), which
  *        the remote creating call must list; empty when the definition is refused or native
  * @param definitionDigest the canonical {@code definition/v1} digest of a portable definition, as its run reports it
- * @param refusal the outcome a start would end with: {@code Invalid}, {@code Unsupported} at {@code PREFLIGHT} or, at target
- *        depth, {@code Inapplicable} (the Kafka target cannot satisfy the definition). Empty for an established or
- *        undeterminable request, and for a refused one that no run can come from because starting it throws
- *        ({@code executor.unknown})
+ * @param refusalOutcome the terminal scenario outcome a start would end with when one exists: {@code Invalid},
+ *        {@code Unsupported} at {@code PREFLIGHT} or, at target depth, {@code Inapplicable}. Empty when there is no
+ *        known terminal outcome — including an established or undeterminable request, and a refused request that
+ *        cannot produce a run because starting it throws ({@code executor.unknown}). Prefer {@link #canProceed()} /
+ *        {@link #isRefused()} over treating an empty outcome as admission.
  */
 public record Preflight(Depth depth, Status status, Check definition, Check binding, Check executor, Check target,
-        Optional<ScenarioRequirements> requirements, Set<String> requiredRemoteFeatures, Optional<String> definitionDigest, Optional<ScenarioOutcome> refusal) {
+        Optional<ScenarioRequirements> requirements, Set<String> requiredRemoteFeatures, Optional<String> definitionDigest,
+        Optional<ScenarioOutcome> refusalOutcome) {
 
     public enum Status {
         /** No known refusal. It never means the run will pass, that an executor works or that the backend honours the plan. */
@@ -56,7 +58,11 @@ public record Preflight(Depth depth, Status status, Check definition, Check bind
 
     /** How much a preflight asked. */
     public enum Depth {
-        /** Definition, binding and executor only; no I/O, no backend. */
+        /**
+         * Definition, binding and executor only; no I/O, no backend. The target part is
+         * {@link Status#UNDETERMINABLE undeterminable} ({@code target.not-asked} or {@code target.negotiated}):
+         * structural depth never establishes target support.
+         */
         STRUCTURAL,
         /** Also the target: the actual backend registry and the backend's static answer. It may start the backend's sidecar and never opens a cluster. */
         TARGET
@@ -94,9 +100,19 @@ public record Preflight(Depth depth, Status status, Check definition, Check bind
         Objects.requireNonNull(requirements, "requirements");
         requiredRemoteFeatures = java.util.Collections.unmodifiableSortedSet(new java.util.TreeSet<>(requiredRemoteFeatures));
         Objects.requireNonNull(definitionDigest, "definitionDigest");
-        Objects.requireNonNull(refusal, "refusal");
+        Objects.requireNonNull(refusalOutcome, "refusalOutcome");
     }
 
     /** The four parts in judging order. */
     public List<Check> checks() { return List.of(definition, binding, executor, target); }
+
+    /** Whether the request has a definite refusal ({@link Status#REFUSED}), including configuration misses such as
+     * {@code executor.unknown} that never produce a run. */
+    public boolean isRefused() { return status == Status.REFUSED; }
+
+    /**
+     * Whether starting the request is not known to be refused. True for {@link Status#ESTABLISHED} and
+     * {@link Status#UNDETERMINABLE}; false for {@link Status#REFUSED}. It is never proof that the run will pass.
+     */
+    public boolean canProceed() { return status != Status.REFUSED; }
 }

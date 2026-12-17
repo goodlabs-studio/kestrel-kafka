@@ -68,7 +68,7 @@ class KeyedProduceClientTest {
                 var registry = BackendRegistry.of(List.of(new KfakeBackendProvider()));
                 var kestrel = Kestrel.builder().sharedRegistry(registry).build()) {
             var request = ExecutionRequest.of(KeyedExperiments.keyedProduceReadBack()).on(target(sidecar)).policy(JUDGED).operations(new ConsumerClientBinding(ConsumerClientBinding.Defect.NONE));
-            var refusal = kestrel.scenarios().preflight(request).refusal();
+            var refusal = kestrel.scenarios().preflight(request).refusalOutcome();
             assertThat(refusal).as("PollProduced is not an operation of this application").isPresent();
             assertThat(refusal.get()).isInstanceOf(ScenarioOutcome.Unsupported.class);
             assertThat(((ScenarioOutcome.Unsupported) refusal.get()).detail()).contains("PollProduced");
@@ -80,7 +80,7 @@ class KeyedProduceClientTest {
                 var registry = BackendRegistry.of(List.of(new KfakeBackendProvider()));
                 var kestrel = Kestrel.builder().sharedRegistry(registry).build()) {
             var entry = kestrel.catalogue().instantiate(new studio.goodlabs.kafka.kestrel.domain.scenario.Catalogue.Reference("metadata.partition-growth-live-clients", "3"), studio.goodlabs.kafka.kestrel.domain.scenario.Arguments.of());
-            var refusal = kestrel.scenarios().preflight(ExecutionRequest.of(entry).on(target(sidecar)).policy(JUDGED).operations(new ConsumerClientBinding(ConsumerClientBinding.Defect.NONE))).refusal();
+            var refusal = kestrel.scenarios().preflight(ExecutionRequest.of(entry).on(target(sidecar)).policy(JUDGED).operations(new ConsumerClientBinding(ConsumerClientBinding.Defect.NONE))).refusalOutcome();
             assertThat(refusal).as("the recipe needs a minimum metadata age, a manual group reader and the exact controller route").isPresent();
             assertThat(refusal.get()).isInstanceOf(ScenarioOutcome.Unsupported.class);
         }

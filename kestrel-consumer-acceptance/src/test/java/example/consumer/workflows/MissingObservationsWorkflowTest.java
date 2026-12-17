@@ -43,7 +43,7 @@ class MissingObservationsWorkflowTest {
             var entry = kestrel.catalogue().instantiate(LOST_RESPONSE, Arguments.of("topic", "orders"));
             var binding = Sabotaged.withoutOperation(new OrderPublisherBinding(true), ActorWorkload.Produce.class);
             var preflight = kestrel.scenarios().preflight(ExecutionRequest.of(entry).on(target(cache)).operations(binding));
-            assertThat(preflight.refusal()).containsInstanceOf(ScenarioOutcome.Unsupported.class);
+            assertThat(preflight.refusalOutcome()).containsInstanceOf(ScenarioOutcome.Unsupported.class);
             assertThat(preflight.executor().status()).isEqualTo(Preflight.Status.REFUSED);
             assertThat(preflight.executor().diagnostics()).singleElement().satisfies(diagnostic -> {
                 assertThat(diagnostic.code()).isEqualTo("executor.unsupported");
@@ -62,7 +62,7 @@ class MissingObservationsWorkflowTest {
         try (Kestrel kestrel = Kestrel.builder().defaultTarget(target(cache)).build()) {
             var entry = kestrel.catalogue().instantiate(TRANSACTION, Arguments.of("topic", "orders"));
             var preflight = kestrel.scenarios().preflight(ExecutionRequest.of(entry).on(target(cache)).operations(new OrderPublisherBinding(true)));
-            assertThat(preflight.refusal()).containsInstanceOf(ScenarioOutcome.Unsupported.class);
+            assertThat(preflight.refusalOutcome()).containsInstanceOf(ScenarioOutcome.Unsupported.class);
             assertThat(preflight.executor().diagnostics().get(0).message()).contains("BeginTransaction", "EndTransaction");
         }
     }

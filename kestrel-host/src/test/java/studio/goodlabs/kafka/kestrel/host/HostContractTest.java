@@ -9535,20 +9535,22 @@ class HostContractTest {
     @Test
     void c227_aRunIsJudgedBeforeItExistsPartByPartWithStatusDiagnosticsAndTheFeaturesItNeedsAndNothingIsStartedOrRecorded() {
         var d = definition("c227").addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep()).build();
-        var established = principal.scenarios.preflightRun(external(preflightOf(d)).build());
-        assertThat(established.getStatus()).as("no known refusal at this depth: never a verdict").isEqualTo(RemoteProto.PreflightStatus.PREFLIGHT_STATUS_ESTABLISHED);
-        assertThat(established.getDepth()).as("no target was sent, so no backend was asked").isEqualTo(RemoteProto.PreflightDepth.PREFLIGHT_DEPTH_STRUCTURAL);
-        assertThat(established.getChecksList()).extracting(RemoteProto.PreflightCheck::getPart).containsExactly(
+        var structural = principal.scenarios.preflightRun(external(preflightOf(d)).build());
+        assertThat(structural.getStatus()).as("structural depth never establishes the target").isEqualTo(RemoteProto.PreflightStatus.PREFLIGHT_STATUS_UNDETERMINABLE);
+        assertThat(structural.getDepth()).as("no target was sent, so no backend was asked").isEqualTo(RemoteProto.PreflightDepth.PREFLIGHT_DEPTH_STRUCTURAL);
+        assertThat(structural.getChecksList()).extracting(RemoteProto.PreflightCheck::getPart).containsExactly(
                 RemoteProto.PreflightPart.PREFLIGHT_PART_DEFINITION, RemoteProto.PreflightPart.PREFLIGHT_PART_BINDING,
                 RemoteProto.PreflightPart.PREFLIGHT_PART_EXECUTOR, RemoteProto.PreflightPart.PREFLIGHT_PART_TARGET);
-        assertThat(established.getChecksList()).allSatisfy(c -> {
-            assertThat(c.getStatus()).isEqualTo(RemoteProto.PreflightStatus.PREFLIGHT_STATUS_ESTABLISHED);
-            assertThat(c.getDiagnosticsList()).isEmpty();
-        });
-        assertThat(established.hasRefusal()).isFalse();
+        assertThat(check(structural, RemoteProto.PreflightPart.PREFLIGHT_PART_DEFINITION).getStatus()).isEqualTo(RemoteProto.PreflightStatus.PREFLIGHT_STATUS_ESTABLISHED);
+        assertThat(check(structural, RemoteProto.PreflightPart.PREFLIGHT_PART_BINDING).getStatus()).isEqualTo(RemoteProto.PreflightStatus.PREFLIGHT_STATUS_ESTABLISHED);
+        assertThat(check(structural, RemoteProto.PreflightPart.PREFLIGHT_PART_EXECUTOR).getStatus()).isEqualTo(RemoteProto.PreflightStatus.PREFLIGHT_STATUS_ESTABLISHED);
+        var targetCheck = check(structural, RemoteProto.PreflightPart.PREFLIGHT_PART_TARGET);
+        assertThat(targetCheck.getStatus()).isEqualTo(RemoteProto.PreflightStatus.PREFLIGHT_STATUS_UNDETERMINABLE);
+        assertThat(targetCheck.getDiagnosticsList()).extracting(RemoteProto.PreflightDiagnostic::getCode).containsExactly("target.not-asked");
+        assertThat(structural.hasRefusal()).isFalse();
         var validated = principal.scenarios.validateScenario(RemoteProto.ValidateScenarioRequest.newBuilder().setDefinition(d).addRequiredFeatures("scenario.workload-contract.v1").addAllRequiredFeatures(hostFeatures()).build());
-        assertThat(established.getInspection().getDefinitionDigest()).as("the digest a run of it would report").isNotBlank().isEqualTo(validated.getDefinitionDigest());
-        assertThat(established.getRequiredFeatureIdsList()).isEqualTo(validated.getRequiredFeatureIdsList());
+        assertThat(structural.getInspection().getDefinitionDigest()).as("the digest a run of it would report").isNotBlank().isEqualTo(validated.getDefinitionDigest());
+        assertThat(structural.getRequiredFeatureIdsList()).isEqualTo(validated.getRequiredFeatureIdsList());
         assertThat(backend.sessions).as("nothing was provisioned").isEmpty();
 
         // A well-formed request that does not fit is a normal answer naming the part: a declared workload with nothing to perform it.
@@ -9563,7 +9565,7 @@ class HostContractTest {
         for (var later : List.of(RemoteProto.PreflightPart.PREFLIGHT_PART_EXECUTOR, RemoteProto.PreflightPart.PREFLIGHT_PART_TARGET))
             assertThat(check(none, later).getStatus()).as("not evaluated after a refusal").isEqualTo(RemoteProto.PreflightStatus.PREFLIGHT_STATUS_UNDETERMINABLE);
         // It recorded nothing: the same read twice answers the same, and no run or operation came of it.
-        assertThat(principal.scenarios.preflightRun(external(preflightOf(d)).build())).isEqualTo(established);
+        assertThat(principal.scenarios.preflightRun(external(preflightOf(d)).build())).isEqualTo(structural);
         assertThat(backend.sessions).isEmpty();
     }
 
@@ -10462,9 +10464,11 @@ class HostContractTest {
     @Test
     void c245_aDeclaredRemoteBindingIsJudgedBeforeARunExistsByTheAdmissionOfAnInProcessBindingAndARecipeWithNoTypedPlanIsUnsupportedAtPreflightWhateverIsDeclared() {
         var d = boundDefinition("c245", false);
-        var established = principal.scenarios.preflightRun(preflightOf(d).setRemoteBinding(boundDeclaration(false)).build());
-        assertThat(established.getStatus()).isEqualTo(RemoteProto.PreflightStatus.PREFLIGHT_STATUS_ESTABLISHED);
-        assertThat(established.getRequiredFeatureIdsList()).as("the features a host needs to run it, the lane's among them").contains(BINDING_FEATURE, "scenario.action-ids.v1");
+        var structural = principal.scenarios.preflightRun(preflightOf(d).setRemoteBinding(boundDeclaration(false)).build());
+        assertThat(structural.getStatus()).as("structural depth does not ask the target").isEqualTo(RemoteProto.PreflightStatus.PREFLIGHT_STATUS_UNDETERMINABLE);
+        assertThat(check(structural, RemoteProto.PreflightPart.PREFLIGHT_PART_TARGET).getDiagnosticsList())
+                .extracting(RemoteProto.PreflightDiagnostic::getCode).containsExactly("target.not-asked");
+        assertThat(structural.getRequiredFeatureIdsList()).as("the features a host needs to run it, the lane's among them").contains(BINDING_FEATURE, "scenario.action-ids.v1");
         // an operation the plan needs and the declaration does not name: Unsupported at PREFLIGHT, naming the actions
         var lacking = principal.scenarios.preflightRun(preflightOf(d).setRemoteBinding(boundDeclaration(false).clearOperations().addOperations("open").addOperations("close")).build());
         assertThat(lacking.getStatus()).isEqualTo(RemoteProto.PreflightStatus.PREFLIGHT_STATUS_REFUSED);
@@ -10480,7 +10484,8 @@ class HostContractTest {
         var direct = boundDeclaration(false).addInterventions(flushChoice().toBuilder().setMode(RemoteProto.InterventionMode.INTERVENTION_MODE_DIRECT_CONTROL).clearActionId());
         var directControl = principal.scenarios.preflightRun(preflightOf(paused).setRemoteBinding(direct).build());
         assertThat(check(directControl, RemoteProto.PreflightPart.PREFLIGHT_PART_EXECUTOR).getDiagnosticsList()).extracting(RemoteProto.PreflightDiagnostic::getCode).containsExactly("executor.interventions-unsupported");
-        assertThat(principal.scenarios.preflightRun(preflightOf(paused).setRemoteBinding(boundDeclaration(true)).build()).getStatus()).isEqualTo(RemoteProto.PreflightStatus.PREFLIGHT_STATUS_ESTABLISHED);
+        assertThat(principal.scenarios.preflightRun(preflightOf(paused).setRemoteBinding(boundDeclaration(true)).build()).getStatus())
+                .as("structural depth: admitted binding, target not asked").isEqualTo(RemoteProto.PreflightStatus.PREFLIGHT_STATUS_UNDETERMINABLE);
         // a definition with no typed actor plan (an untyped external workload) has no remote binding: the executor part is refused whatever is declared
         var untyped = definition("c245-untyped").addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep()).build();
         var legacy = principal.scenarios.preflightRun(preflightOf(untyped).setRemoteBinding(boundDeclaration(false)).build());

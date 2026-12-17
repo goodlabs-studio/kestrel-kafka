@@ -90,7 +90,7 @@ class OperationBindingWorkflowTest {
                 var entry = kestrel.catalogue().instantiate(reference, Arguments.of());
                 var binding = new Observed(new OrderPublisherBinding(true));
                 var request = ExecutionRequest.of(entry).on(target(sidecar)).policy(JUDGED).operations(binding);
-                assertThat(kestrel.scenarios().preflight(request).refusal()).as("preflight of %s", reference.id()).isEmpty();
+                assertThat(kestrel.scenarios().preflight(request).canProceed()).as("preflight of %s", reference.id()).isTrue();
                 var result = kestrel.scenarios().run(request, BOUND);
                 assertThat(result.scenario().outcome()).as("%s", reference.id()).isInstanceOf(ScenarioOutcome.Passed.class);
                 assertThat(result.judgedEvidence()).as("%s rests on independently witnessed evidence", reference.id()).isPresent();
@@ -127,7 +127,7 @@ class OperationBindingWorkflowTest {
             var entry = kestrel.catalogue().instantiate(new Catalogue.Reference("transaction.end-commit-response-loss", "6"), Arguments.of());
             var request = ExecutionRequest.of(entry).on(target(sidecar)).operations(new OrderPublisherBinding(true));
             var preflight = kestrel.scenarios().preflight(request, Preflight.Depth.STRUCTURAL);
-            var refusal = (ScenarioOutcome.Unsupported) preflight.refusal().orElseThrow();
+            var refusal = (ScenarioOutcome.Unsupported) preflight.refusalOutcome().orElseThrow();
             assertThat(refusal.stage()).isEqualTo(UnsupportedStage.PREFLIGHT);
             assertThat(preflight.executor().status()).isEqualTo(Preflight.Status.REFUSED);
             assertThat(preflight.executor().diagnostics().get(0).message()).contains("BeginTransaction", "EndTransaction");

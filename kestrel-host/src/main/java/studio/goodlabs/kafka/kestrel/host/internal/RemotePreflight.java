@@ -42,7 +42,7 @@ final class RemotePreflight {
             }
             response.addChecks(wire);
         }
-        preflight.refusal().ifPresent(outcome -> {
+        preflight.refusalOutcome().ifPresent(outcome -> {
             if (outcome instanceof ScenarioOutcome.Unsupported unsupported) {
                 var refusal = RemoteProto.Unsupported.newBuilder().setDetail(unsupported.detail())
                         .setStage(RemoteProto.UnsupportedStage.valueOf("UNSUPPORTED_STAGE_" + unsupported.stage().name()));

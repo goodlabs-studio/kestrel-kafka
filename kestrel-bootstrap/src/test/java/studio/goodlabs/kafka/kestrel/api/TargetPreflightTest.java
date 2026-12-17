@@ -83,7 +83,7 @@ class TargetPreflightTest {
             var diagnostic = preflight.target().diagnostics().get(0);
             assertEquals("target.capability-missing", diagnostic.code());
             assertFalse(diagnostic.missing().isEmpty(), "it names what the backend lacks");
-            var refusal = assertInstanceOf(ScenarioOutcome.Unsupported.class, preflight.refusal().orElseThrow());
+            var refusal = assertInstanceOf(ScenarioOutcome.Unsupported.class, preflight.refusalOutcome().orElseThrow());
             assertEquals(UnsupportedStage.PREFLIGHT, refusal.stage());
             assertEquals(1, f.backend.created.get(), "the registry was asked for the backend");
             assertEquals(0, f.backend.started.get(), "no cluster was opened");
@@ -103,7 +103,7 @@ class TargetPreflightTest {
             assertEquals(List.of("target.static-only"), preflight.target().diagnostics().stream().map(Preflight.Diagnostic::code).toList(),
                     "it says that only the static answer was asked, never that the run will pass");
             assertEquals(Preflight.Severity.NOTICE, preflight.target().diagnostics().get(0).severity());
-            assertEquals(Optional.empty(), preflight.refusal());
+            assertTrue(preflight.canProceed());
             assertEquals(0, f.backend.started.get());
         }
     }
@@ -114,13 +114,16 @@ class TargetPreflightTest {
             var preflight = f.kestrel.scenarios().preflight(request, Preflight.Depth.TARGET);
             assertEquals(Preflight.Status.REFUSED, preflight.target().status());
             assertEquals("target.backend-unknown", preflight.target().diagnostics().get(0).code());
-            var refusal = assertInstanceOf(ScenarioOutcome.Invalid.class, preflight.refusal().orElseThrow());
+            var refusal = assertInstanceOf(ScenarioOutcome.Invalid.class, preflight.refusalOutcome().orElseThrow());
             assertTrue(refusal.detail().contains("no-such-backend"));
             try (var run = f.kestrel.scenarios().start(request)) {
                 assertEquals(refusal, run.await(ExternalRunCases.BOUND).scenario().outcome(), "a start ends with the refusal preflight reported");
             }
-            // At the structural depth the registry is not consulted: the same request is established there.
-            assertEquals(Preflight.Status.ESTABLISHED, f.kestrel.scenarios().preflight(request).status());
+            // At the structural depth the registry is not consulted: the target remains undeterminable.
+            var structural = f.kestrel.scenarios().preflight(request);
+            assertEquals(Preflight.Status.UNDETERMINABLE, structural.status());
+            assertEquals("target.not-asked", structural.target().diagnostics().get(0).code());
+            assertTrue(structural.canProceed());
         }
     }
 
@@ -133,7 +136,7 @@ class TargetPreflightTest {
             var request = ExecutionRequest.of(ExternalRunCases.managedDefinition()).on(new ExecutionTarget("refusing", Map.of("bogus", "1"))).managed(REF);
             var preflight = kestrel.scenarios().preflight(request, Preflight.Depth.TARGET);
             assertEquals("target.backend-refused", preflight.target().diagnostics().get(0).code());
-            var refusal = assertInstanceOf(ScenarioOutcome.Invalid.class, preflight.refusal().orElseThrow());
+            var refusal = assertInstanceOf(ScenarioOutcome.Invalid.class, preflight.refusalOutcome().orElseThrow());
             try (var run = kestrel.scenarios().start(request)) {
                 assertEquals(refusal, run.await(ExternalRunCases.BOUND).scenario().outcome());
             }

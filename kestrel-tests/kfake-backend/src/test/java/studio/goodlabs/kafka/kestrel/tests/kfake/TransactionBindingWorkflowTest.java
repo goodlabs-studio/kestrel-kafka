@@ -53,7 +53,7 @@ class TransactionBindingWorkflowTest {
             var managed = kestrel.scenarios().run(ExecutionRequest.of(entry).on(target(sidecar)).policy(JUDGED).managed(KafkaActorExecutorProvider.REFERENCE), BOUND);
             assertThat(managed.scenario().outcome()).as("managed: %s", managed.scenario().outcome()).isInstanceOf(ScenarioOutcome.Passed.class);
             var binding = ExecutionRequest.of(entry).on(target(sidecar)).policy(JUDGED).operations(new LedgerWriterBinding(LedgerWriterBinding.Defect.NONE));
-            assertThat(kestrel.scenarios().preflight(binding).refusal()).as("the ledger declares every operation of the recipe").isEmpty();
+            assertThat(kestrel.scenarios().preflight(binding).canProceed()).as("the ledger declares every operation of the recipe").isTrue();
             var bound = kestrel.scenarios().run(binding, BOUND);
             assertThat(bound.scenario().outcome()).as("bound: %s", bound.scenario().outcome()).isInstanceOf(ScenarioOutcome.Passed.class);
             assertThat(bound.judgedEvidence()).as("a pass rests on independently witnessed evidence").isPresent();

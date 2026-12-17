@@ -51,13 +51,15 @@ public final class RunHandle<R extends WorkloadObservations> implements Run<R> {
      * own claim, present only when a workload produced one, and is not evidence of client traffic: it can be present
      * on a run that did not pass. {@code judgedEvidence} is the evidence the verdict was judged on; it exists only if the
      * run was started with {@link RunPolicy.EvidenceRetention#RETAIN_JUDGED_EVIDENCE} and the trace was actually
-     * captured as complete.
+     * captured as complete. {@code provenance} is the frozen definition and execution identity at terminalization; after
+     * the run is terminal, {@link #provenance()} returns the same value.
      */
-    public record Result<R>(ScenarioResult scenario, Optional<R> report, Optional<Evidence> judgedEvidence) {
+    public record Result<R>(ScenarioResult scenario, Optional<R> report, Optional<Evidence> judgedEvidence, RunProvenance provenance) {
         public Result {
             Objects.requireNonNull(scenario);
             Objects.requireNonNull(report);
             Objects.requireNonNull(judgedEvidence);
+            Objects.requireNonNull(provenance);
         }
     }
     private final Duration cleanupBound;
@@ -121,7 +123,8 @@ public final class RunHandle<R extends WorkloadObservations> implements Run<R> {
                 if (cancelled && !(result.outcome() instanceof ScenarioOutcome.InfrastructureError)) {
                     result = new ScenarioResult(new ScenarioOutcome.Cancelled("run cancellation requested"), result.selection(), result.steps(), result.evidence());
                 }
-                terminal = new Result<>(result, observed, Optional.ofNullable(evidence.get()));
+                var frozen = provenance.withImplementationVersion(backendVersion.get());
+                terminal = new Result<>(result, observed, Optional.ofNullable(evidence.get()), frozen);
                 log.steps(progress);
                 log.terminal(terminal);
                 this.onTerminal.run();
@@ -133,9 +136,15 @@ public final class RunHandle<R extends WorkloadObservations> implements Run<R> {
     }
     void start() { worker.start(); }
     private synchronized boolean cancelled() { return cancelled; }
-    /** Definition and execution identity; remains readable after terminal cleanup and close. The backend's implementation version is
-     * part of it once the run has created its backend, and stays empty when the backend does not know its version. */
-    @Override public RunProvenance provenance() { return provenance.withImplementationVersion(backendVersion.get()); }
+    /**
+     * Definition and execution identity; remains readable after terminal cleanup and close. Once the run is terminal, this is the
+     * same frozen value carried by {@link Result#provenance()}. Before terminalization the backend's implementation version is
+     * included once the run has created its backend, and stays empty when the backend does not know its version.
+     */
+    @Override public synchronized RunProvenance provenance() {
+        if (terminal != null) return terminal.provenance();
+        return provenance.withImplementationVersion(backendVersion.get());
+    }
     /** The current state; non-blocking. */
     public synchronized State state() { return state; }
     /** The run's lifecycle, the same as {@link #state()}; see {@link Run#lifecycle()}. */

@@ -77,7 +77,7 @@ class GroupBindingWorkflowTest {
             for (var recipe : RECIPES) {
                 var entry = kestrel.catalogue().instantiate(recipe, Arguments.of());
                 var binding = ExecutionRequest.of(entry).on(target(sidecar)).policy(JUDGED).operations(new GroupClientBinding(GroupClientBinding.Defect.NONE));
-                assertThat(kestrel.scenarios().preflight(binding).refusal()).as("the tool declares every operation of %s", recipe).isEmpty();
+                assertThat(kestrel.scenarios().preflight(binding).canProceed()).as("the tool declares every operation of %s", recipe).isTrue();
                 var managed = kestrel.scenarios().run(ExecutionRequest.of(entry).on(target(sidecar)).policy(JUDGED).managed(KafkaActorExecutorProvider.REFERENCE), BOUND);
                 assertThat(managed.scenario().outcome()).as("managed %s: %s", recipe, managed.scenario().outcome()).isInstanceOf(ScenarioOutcome.Passed.class);
                 var performed = kestrel.scenarios().run(binding, BOUND);

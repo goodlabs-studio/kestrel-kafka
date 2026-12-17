@@ -142,7 +142,7 @@ class CatalogueAndAuthoringTest {
                     .deadline(BOUND).buildExternalPortable();
             var preflight = k.scenarios().preflight(ExecutionRequest.of(bad).on(ExecutionTarget.of("kfake"))
                     .external(ExternalWorkloadBinding.untyped(studio.goodlabs.kafka.kestrel.domain.compatibility.ClientProfile.undeclared())));
-            var outcome = preflight.refusal().orElseThrow();
+            var outcome = preflight.refusalOutcome().orElseThrow();
             assertEquals(Preflight.Status.REFUSED, preflight.definition().status());
             var thrown = assertThrows(IllegalArgumentException.class, () -> k.scenarios().inspect(bad));
             assertEquals(((ScenarioOutcome.Invalid) outcome).detail(), thrown.getMessage());
@@ -158,7 +158,7 @@ class CatalogueAndAuthoringTest {
             assertEquals(Preflight.Status.ESTABLISHED, definitionCheck(k, experiment).status());
             assertFalse(k.scenarios().inspect(experiment).union().isEmpty());
             assertTrue(k.scenarios().preflight(ExecutionRequest.of(experiment).on(ExecutionTarget.of("kfake")).external(ExternalWorkloadBinding.untyped(
-                    studio.goodlabs.kafka.kestrel.domain.compatibility.ClientProfile.undeclared()))).refusal().isEmpty());
+                    studio.goodlabs.kafka.kestrel.domain.compatibility.ClientProfile.undeclared()))).canProceed());
         }
     }
 

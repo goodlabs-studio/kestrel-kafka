@@ -60,6 +60,17 @@ func (s *session) preflightBound(t *testing.T, d *remotev1.ScenarioDefinition, d
 	return answer
 }
 
+// canProceed is the fail-closed remote admit check: only ESTABLISHED or UNDETERMINABLE may proceed.
+// Unspecified and unrecognized statuses must not be treated as proceedable.
+func canProceed(status remotev1.PreflightStatus) bool {
+	switch status {
+	case remotev1.PreflightStatus_PREFLIGHT_STATUS_ESTABLISHED, remotev1.PreflightStatus_PREFLIGHT_STATUS_UNDETERMINABLE:
+		return true
+	default:
+		return false
+	}
+}
+
 // createBound creates the run whose operations the consumer performs; the host provisions nothing until the consumer attaches.
 func (s *session) createBound(t *testing.T, key string, d *remotev1.ScenarioDefinition, declaration *remotev1.BindingDeclaration) bs.Run {
 	t.Helper()

@@ -28,11 +28,12 @@ all catalogue plans, and it does not replace external application lifecycle or p
    `PortableScenario`. Inspect its actor workload and independent evidence obligations.
 2. Choose an `ExecutionTarget` and a `RunPolicy`, including the evidence-retention policy. Choose an executor
    that supports the declared client profile, actions and target security configuration.
-3. Register a provider with `Kestrel.builder().actorExecutor(provider)`, build the request with its exact reference (`managed`) and call `scenarios().preflight(request)`. No refusal means preflight found none; it is not proof of
+3. Register a provider with `Kestrel.builder().actorExecutor(provider)`, build the request with its exact reference (`managed`) and call `scenarios().preflight(request)`. Use `preflight.canProceed()` (not an empty
+   `refusalOutcome()`) to decide whether start is known to be refused. Structural preflight does not ask the backend, so overall status is undeterminable until target depth; neither status is proof of
    backend support or native execution success. A managed run repeats admission before provisioning.
 4. Start the request with `start` (or `run`, which also awaits and closes); a request built from a catalogue entry retains its revision and parameters in provenance. Await the result within a bound. Close the handle and the owning `Kestrel` environment. An executor opens run-scoped clients,
    reports actual observations and performs bounded cleanup.
-5. Inspect `result.scenario().outcome()`, `result.report()` and, when requested, `result.judgedEvidence()`.
+5. Inspect `result.scenario().outcome()`, `result.report()`, `result.provenance()` and, when requested, `result.judgedEvidence()`.
    Only `Passed` is success. Keep separate assertions for any application-specific obligations.
 
 ## The optional Kafka Java client adapter

@@ -64,8 +64,13 @@ func TestC286_aPlanThatAddressesTheControllerDirectlyNeedsAConsumerThatDeclaresT
 		t.Fatalf("the executor part names the refusal: %v", executor)
 	}
 	// declared, but the target (kfake) presents no controller endpoint: refused by the target part, with the capability named
-	if structural := preflight(declares, nil); structural.GetStatus() == remotev1.PreflightStatus_PREFLIGHT_STATUS_REFUSED {
-		t.Fatalf("the binding declares the route: only the target can refuse: %v", structural)
+	structural := preflight(declares, nil)
+	if !canProceed(structural.GetStatus()) || structural.GetStatus() != remotev1.PreflightStatus_PREFLIGHT_STATUS_UNDETERMINABLE {
+		t.Fatalf("structural depth does not ask the target; overall status is undeterminable and may proceed: %v", structural)
+	}
+	if target := checkOf(t, structural, remotev1.PreflightPart_PREFLIGHT_PART_TARGET); target.GetStatus() != remotev1.PreflightStatus_PREFLIGHT_STATUS_UNDETERMINABLE ||
+		len(target.GetDiagnostics()) != 1 || (target.GetDiagnostics()[0].GetCode() != "target.not-asked" && target.GetDiagnostics()[0].GetCode() != "target.negotiated") {
+		t.Fatalf("the binding declares the route: only the target can refuse, and structural depth does not ask it: %v", structural)
 	}
 	absent := preflight(declares, kfakeTarget())
 	if absent.GetRefusalKind() != remotev1.RunOutcomeKind_RUN_OUTCOME_KIND_UNSUPPORTED || absent.GetRefusal().GetStage() != remotev1.UnsupportedStage_UNSUPPORTED_STAGE_PREFLIGHT ||

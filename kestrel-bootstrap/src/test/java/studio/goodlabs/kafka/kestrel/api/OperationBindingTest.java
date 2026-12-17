@@ -319,7 +319,7 @@ class OperationBindingTest {
             binding.capabilities = Capabilities.performing(ActorWorkload.Open.class, ActorWorkload.Close.class, ActorWorkload.Readback.class);
             var request = ExecutionRequest.of(definition()).on(target).operations(binding);
             var preflight = kestrel.scenarios().preflight(request, Preflight.Depth.STRUCTURAL);
-            var refusal = assertInstanceOf(ScenarioOutcome.Unsupported.class, preflight.refusal().orElseThrow());
+            var refusal = assertInstanceOf(ScenarioOutcome.Unsupported.class, preflight.refusalOutcome().orElseThrow());
             assertEquals(UnsupportedStage.PREFLIGHT, refusal.stage());
             assertEquals(Preflight.Status.REFUSED, preflight.executor().status());
             var diagnostic = preflight.executor().diagnostics().get(0);
@@ -354,7 +354,7 @@ class OperationBindingTest {
             var binding = new Script();
             binding.capabilities = ADMINISTERING;
             var preflight = kestrel.scenarios().preflight(ExecutionRequest.of(directController()).on(target).operations(binding), Preflight.Depth.STRUCTURAL);
-            var refusal = assertInstanceOf(ScenarioOutcome.Unsupported.class, preflight.refusal().orElseThrow());
+            var refusal = assertInstanceOf(ScenarioOutcome.Unsupported.class, preflight.refusalOutcome().orElseThrow());
             assertEquals(UnsupportedStage.PREFLIGHT, refusal.stage());
             var diagnostic = preflight.executor().diagnostics().get(0);
             assertEquals("executor.controller-endpoint-unsupported", diagnostic.code());
@@ -370,9 +370,9 @@ class OperationBindingTest {
             var binding = new Script();
             binding.capabilities = ADMINISTERING.withControllerEndpoint();
             var request = ExecutionRequest.of(directController()).on(target).operations(binding);
-            assertTrue(kestrel.scenarios().preflight(request, Preflight.Depth.STRUCTURAL).refusal().isEmpty(), "the binding declares the route: only the target can refuse");
+            assertTrue(kestrel.scenarios().preflight(request, Preflight.Depth.STRUCTURAL).canProceed(), "the binding declares the route: only the target can refuse");
             var preflight = kestrel.scenarios().preflight(request, Preflight.Depth.TARGET);
-            var refusal = assertInstanceOf(ScenarioOutcome.Unsupported.class, preflight.refusal().orElseThrow());
+            var refusal = assertInstanceOf(ScenarioOutcome.Unsupported.class, preflight.refusalOutcome().orElseThrow());
             assertEquals(UnsupportedStage.PREFLIGHT, refusal.stage());
             assertEquals(Set.of(studio.goodlabs.kafka.kestrel.domain.capability.CoreCapabilities.CONTROLLER_ENDPOINT), refusal.missing());
             assertEquals("target.controller-endpoint-unavailable", preflight.target().diagnostics().get(0).code());
@@ -388,7 +388,7 @@ class OperationBindingTest {
             var binding = new Script();
             binding.capabilities = ADMINISTERING.withControllerEndpoint();
             var request = ExecutionRequest.of(directController()).on(target).operations(binding);
-            assertTrue(kestrel.scenarios().preflight(request, Preflight.Depth.TARGET).refusal().isEmpty());
+            assertTrue(kestrel.scenarios().preflight(request, Preflight.Depth.TARGET).canProceed());
             run(kestrel, target, directController(), binding); // the script reports nothing, so the run ends Invalid: what matters here is what the open was handed
             assertEquals(List.of(Optional.of(new BootstrapEndpoints(List.of("controller:9093")))), binding.controllers);
             // a plan that does not need it is handed none, whatever the target presents
@@ -438,7 +438,7 @@ class OperationBindingTest {
             none.capabilities = Capabilities.performing(ActorWorkload.Open.class, ActorWorkload.Produce.class, ActorWorkload.Readback.class, ActorWorkload.Close.class);
             var noneRefusal = kestrel.scenarios().preflight(ExecutionRequest.of(intervening).on(target).operations(none, FLUSH));
             assertEquals("executor.interventions-unsupported", noneRefusal.executor().diagnostics().get(0).code());
-            assertInstanceOf(ScenarioOutcome.Unsupported.class, noneRefusal.refusal().orElseThrow());
+            assertInstanceOf(ScenarioOutcome.Unsupported.class, noneRefusal.refusalOutcome().orElseThrow());
 
             var other = new Script();
             var chosenOther = new ActorBinding.Intervention("cut", ActorBinding.Mode.EXTERNAL, "restart-service");
@@ -452,7 +452,7 @@ class OperationBindingTest {
 
             var unchosen = kestrel.scenarios().preflight(ExecutionRequest.of(intervening).on(target).operations(other));
             assertEquals("binding.interventions-mismatch", unchosen.binding().diagnostics().get(0).code());
-            assertInstanceOf(ScenarioOutcome.Invalid.class, unchosen.refusal().orElseThrow());
+            assertInstanceOf(ScenarioOutcome.Invalid.class, unchosen.refusalOutcome().orElseThrow());
 
             var undeclared = kestrel.scenarios().preflight(ExecutionRequest.of(definition()).on(target).operations(other, FLUSH));
             assertEquals("binding.interventions-mismatch", undeclared.binding().diagnostics().get(0).code());

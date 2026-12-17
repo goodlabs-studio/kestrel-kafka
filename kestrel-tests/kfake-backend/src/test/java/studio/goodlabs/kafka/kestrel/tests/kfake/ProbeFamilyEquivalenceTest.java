@@ -112,7 +112,7 @@ class ProbeFamilyEquivalenceTest {
                 var kestrel = Kestrel.builder().sharedRegistry(registry).build()) {
             var target = new ExecutionTarget("kfake", Map.of("address", sidecar.address()));
             for (var cell : unsupportedCells()) {
-                var refusal = kestrel.scenarios().preflight(ExecutionRequest.of(cell).on(target).policy(JUDGED).operations(new ConsumerClientBinding(ConsumerClientBinding.Defect.NONE))).refusal();
+                var refusal = kestrel.scenarios().preflight(ExecutionRequest.of(cell).on(target).policy(JUDGED).operations(new ConsumerClientBinding(ConsumerClientBinding.Defect.NONE))).refusalOutcome();
                 assertThat(refusal).as("an unsupported cell is refused before anything is provisioned").isPresent();
                 assertThat(refusal.get()).isInstanceOf(studio.goodlabs.kafka.kestrel.domain.outcome.ScenarioOutcome.Unsupported.class);
                 assertThat(((studio.goodlabs.kafka.kestrel.domain.outcome.ScenarioOutcome.Unsupported) refusal.get()).detail()).contains("ProtocolProbePair");
