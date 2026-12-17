@@ -2,9 +2,9 @@
 
 **Status:** Ready for owner review. Stopped without merge to `main`, tag or publish.
 
-**Product tip for Gate 3 correction (#615 Go qualification + handler contracts):** `ae34bc01`. Earlier S22 product tip `4d64f345` remains the baseline for the historical qualification comparison and slice-gate work; this correction adds real Go remote execution of the transaction variants and tightens CommitAttempt / AbandonTransaction / ProduceAttempt contracts on both surfaces.
+**Product tip for Gate 3 contract correction (preflight admission + terminal provenance):** `8aad2605`. Earlier tips remain: S22 `4d64f345`, #615 Go qualification `ae34bc01`. Historical qualification comparison still uses the converted pre-consolidation baseline.
 
-**This report** is updated with the correction. Distribution and qualification results below are for `ae34bc01`; a later documentation-only commit that only refreshes this file does not require repeating those product runs.
+**This report** records verification of `8aad2605`. Prior product runs for `ae34bc01` / `4d64f345` are retained below for lineage; they do not stand in for this tip.
 
 ## Integrated tip
 
@@ -14,6 +14,7 @@
 | Residual Gate 3 commit | `53c01bf2` — historical qualification baseline conversion; Java authored experiments; ObserveProducerIdentity refused on apps |
 | Slice-gate hygiene + ergonomics | `4d64f345` — exclude nested `.claude`/`.cursor` worktree results from `SliceGate`; remasured consumer-workflow ergonomics |
 | #615 Go qualification + handler contracts | `ae34bc01` — real remote Go equivalence experiments; CommitAttempt local-deadline honesty; AbandonTransaction timeout budget; ProduceAttempt key/partition fidelity |
+| Preflight / Result contract correction | `8aad2605` — `refusalOutcome` / `isRefused` / `canProceed`; STRUCTURAL `target.not-asked`; frozen `Result.provenance`; fail-closed remote admit |
 | Gate 3 report | this file |
 
 S1–S21 and S23/S24a–g were already on `88edd33f`. No stacked PR merges remained.
@@ -72,6 +73,22 @@ S1–S21 and S23/S24a–g were already on `88edd33f`. No stacked PR merges remai
   -Pkestrel.qualification.pinned=…/kestrel-consumer-acceptance/build/qualification/pinned.tsv
 → qualification gate: passed
 → 174 source rows + 174 pinned rows vs converted historical baseline + justifications
+
+# Contract correction tip (preflight admission + terminal provenance). Fresh build,
+# distribution / pinned acceptance / qualification / docs re-run on the clean tip.
+./gradlew build -Pkestrel.verify.fresh -Pkestrel.pin.bash=C:/Progra~1/Git/usr/bin/bash.exe
+→ BUILD SUCCESSFUL in 39m 29s (on 8aad2605)
+
+./gradlew :kestrel-dist:verifyDistribution docs \
+  -Pkestrel.pin.bash=C:/Progra~1/Git/usr/bin/bash.exe
+→ BUILD SUCCESSFUL in 34m 52s (on 8aad2605)
+→ pin 0.1.0-alpha.6-SNAPSHOT @ 8aad2605 (sha256=6006528a9bba09d512309f8f0279d95a0c814c73d911d408bffa7b3376289947)
+→ slice gate: passed (S12 named as documentation-only)
+→ acceptPinnedConsumption / HostLauncher / Remote / RemoteConsumer / RemoteManaged green
+
+./gradlew :kestrel-tests:simulator-conformance:compareQualification
+→ qualification gate: passed
+→ 174 source rows + 174 pinned rows vs converted historical baseline + justifications
 ```
 
 Local note: the first `verifyDistribution` attempt on `4d64f345` failed only because `SliceGate.results` merged stale nested-worktree JUnit XMLs under `.claude/worktrees`. The prune in `4d64f345` makes the gate read this checkout only. CI on `88edd33f` never saw that pollution. Pinning requires a clean tree (`-Pkestrel.pin.allowDirty` is local experiment only).
@@ -100,4 +117,4 @@ Getting-started guides ([java](../guide/getting-started/java.md), [remote](../gu
 
 ## Recommendation
 
-Accept product tip `ae34bc01` (S22 tip `4d64f345` plus the #615 Go qualification and handler-contract correction) as Gate 3 complete for the consumer API consolidation programme on the feature branch. Stop for owner approval. This report does not authorize merge to `main`, tagging or publication.
+Accept product tip `8aad2605` (S22 tip `4d64f345`, #615 tip `ae34bc01`, plus the preflight/result contract correction) as Gate 3 complete for the consumer API consolidation programme on the feature branch. Ergonomics follow-ups are filed as #621–#624 and are not part of this tip. Stop for owner approval. This report does not authorize merge to `main`, tagging or publication.
