@@ -12,9 +12,9 @@
 
 KESTREL runs repeatable Kafka failure-and-recovery experiments against your own Kafka client, proxy or application, and judges the result from recorded evidence rather than from what the client says about itself.
 
-Mocks replace the Kafka protocol, and integration tests against a real cluster cannot choose *when* a failure happens. KESTREL sits between them: your unmodified client talks native Kafka to a programmable test cluster, KESTREL injects a precise protocol fault at a defined phase, and independent witnesses establish what actually happened.
+Mocks replace the Kafka protocol, while conventional integration tests against a real cluster rarely provide deterministic control over the exact protocol phase of a failure. KESTREL sits between them: your unmodified client talks native Kafka to a programmable test cluster, KESTREL injects a precise protocol fault at a defined phase, and independent witnesses establish what actually happened.
 
-> **Experimental (pre-1.0).** KESTREL is distributed as checksummed, pinned releases; match the documentation to the version you pin. The [documentation](https://goodlabs-studio.github.io/kestrel-kafka/) states what each guide verifies and where the limits are.
+> **Experimental (pre-1.0).** This README describes the source revision. Obtain a checksummed released distribution or a development pin, and match the documentation to that exact version. A development pin is not a release. The [documentation](https://goodlabs-studio.github.io/kestrel-kafka/) states what each guide verifies and where the limits are.
 
 ## An experiment
 
@@ -25,42 +25,44 @@ Suppose your application publishes orders to Kafka using an idempotent producer.
 </p>
 
 ```java
-@Test
-void orderPublisherRecoversFromALostAcknowledgementWithoutDuplicatingTheOrder(Scenarios scenarios) {
-    Workload<Outcome> theOrderPublisher = context -> {
-        try (var publisher = new OrderPublisher(context.endpoints().asBootstrapServers(), TOPIC)) {
-            return new Outcome(Optional.of(publisher.publish(VALUE)), Optional.empty());
-        } catch (ExecutionException e) {
-            return new Outcome(Optional.empty(), Optional.of(e.getCause().getClass().getSimpleName()));
-        } catch (TimeoutException e) {
-            return new Outcome(Optional.empty(), Optional.of(e.getClass().getSimpleName()));
-        }
-    };
-
-    scenarios.run(ExecutionRequest.of(lostAcknowledgement()).on(scenarios.target()).workload(theOrderPublisher));
-}
+var entry = kestrel.catalogue().instantiate(LOST_ACKNOWLEDGEMENT, Arguments.of("topic", "orders", "prefix", "example-"));
+var result = kestrel.scenarios().run(ExecutionRequest.of(entry).on(target(cache)).operations(new OrderPublisherBinding(true)), BOUND);
+Kestrel.assertPassed(result.scenario());
 ```
 
-[`OrderPublisher`](kestrel-consumer-acceptance/src/main/java/example/consumer/OrderPublisher.java) is the example system under test: ordinary application code that accepts Kafka bootstrap servers and exposes a `publish` method. It has no KESTREL dependency. The test supplies the cluster address and reports the application's actual outcome; `lostAcknowledgement()` defines the behavioral contract: the fault must occur, the producer must retry the original batch successfully, the log must contain exactly the expected order at offset zero, and the application must report success with that offset. `Scenarios.run(request)` enforces these obligations automatically (only a run that `Passed` returns); the test does not need to inspect or count assertion results.
+This is the executable consumer-bound workflow in [`BindOwnImplementationWorkflowTest.java`](kestrel-consumer-acceptance/src/test/java/example/consumer/workflows/BindOwnImplementationWorkflowTest.java) (the test defines `LOST_ACKNOWLEDGEMENT` as catalogue revision `produce.after-apply-response-loss-retry@11`, supplies the kfake target, and owns the `Kestrel` environment). The [`OrderPublisher`](kestrel-consumer-acceptance/src/test/java/example/consumer/workflows/OrderPublisher.java) is ordinary application code; [`OrderPublisherBinding`](kestrel-consumer-acceptance/src/test/java/example/consumer/workflows/OrderPublisherBinding.java) implements the operations KESTREL asks it to perform and reports actual observations. It holds no recipe-specific sequence or expectations.
 
-The [complete executable test](kestrel-consumer-acceptance/src/test/java/example/consumer/PackagedLostAcknowledgementTest.java) consumes only published KESTREL artifacts. It also shows a defective application that resends from a new producer and reports success despite storing the order twice; KESTREL fails it. See the [recipe](docs/guide/recipes/lost-acknowledgement.md) for the scenario and its evidence, or the [catalogue guide](docs/guide/using/catalogue.md) to reuse predefined experiments with your own workload.
+KESTREL coordinates the workload and fault, judges retry identity, checks required client readback and independent cluster state, and returns the canonical verdict. Only `Passed` establishes the generic Kafka obligations. The same test exercises a defective publisher that does not retry and verifies that KESTREL reports `Failed`. See [bind your own implementation](docs/guide/using/consumer-workflows.md#test-your-own-implementation) for the complete binding and setup, or the [native lost-acknowledgement recipe](docs/guide/recipes/lost-acknowledgement.md) for a Java-authored workload.
 
 ## What KESTREL gives you
 
-- **Reusable experiments:** discover versioned catalogue scenarios and run them (with the published artifacts, through a workload you drive), or write and share your own from workloads, faults, cluster changes, witnesses and assertions.
-- **Evidence-based verdicts:** protocol events, workload reports and independent cluster-state witnesses are kept apart, so a client cannot vouch for itself. The lost-acknowledgement experiment above demonstrates this. It is not yet enforced for every catalogue definition: a definition's required record readback is currently the harness's duty ([#455](https://github.com/goodlabs-studio/kestrel-kafka/issues/455)).
+- **Reusable experiments:** discover exact catalogue revisions, bind their parameters and run them with a managed executor or your own implementation, subject to preflight admission.
+- **Composition and authoring:** extend experiments at declared insertion slots, derive new definitions when the execution contract changes, or author portable operations, expectations, faults and independent witnesses.
+- **Evidence-based verdicts:** protocol events, typed client observations and independent cluster-state witnesses remain distinct. Required readback is judged by KESTREL; missing or inadmissible evidence cannot pass, and honest observations that contradict declared expectations fail.
 - **Precise faults:** match protocol requests and act at defined phases, instead of relying on wall-clock timing.
 - **Honest outcomes:** a backend or executor that cannot honour a scenario says so. Only `Passed` is success; unsupported never passes.
-- **Replaceable backends:** the packaged backend is [franz-go kfake](https://github.com/twmb/franz-go/tree/master/pkg/kfake), a Kafka protocol simulator that needs no Docker or broker. A real Apache Kafka backend is available for narrower, separately recorded comparisons. A simulator shows how a client reacts to responses a cluster could give, not that a real broker would give them, and KESTREL does not replace real-Kafka integration, compatibility or performance testing.
+- **Replaceable backends:** the packaged backend is [franz-go kfake](https://github.com/twmb/franz-go/tree/master/pkg/kfake), a Kafka protocol simulator that needs no Docker or broker. A real Apache Kafka backend is available for narrower, separately recorded comparisons. KESTREL complements real-Kafka integration, compatibility and performance testing.
+
+## Choose a workflow
+
+| Goal | Workflow |
+| --- | --- |
+| Run a standard experiment without workload code | [Managed catalogue execution](docs/guide/using/managed-actors.md) with the optional `kestrel-kafka-actors` executor |
+| Exercise your own client, proxy or application | [Consumer-bound execution](docs/guide/using/consumer-workflows.md#test-your-own-implementation), driven by KESTREL on Java or remotely |
+| Adapt a standard experiment | [Compose or derive](docs/guide/using/consumer-workflows.md#compose-with-your-own-checks-and-change-an-experiment-deliberately) with explicit extension contracts |
+| Create a reusable experiment | [Author a portable definition](docs/guide/using/consumer-workflows.md#author-a-new-experiment) |
+| Own workload sequencing or the entire cluster lifecycle | Advanced [external workloads](docs/guide/using/external-harness.md), [native Java workloads](docs/guide/using/scenarios.md) and [imperative control](docs/guide/using/imperative.md) |
+
+The Java facade and versioned remote API use the same Java-owned engine. Your application always speaks native Kafka; the control interface never carries its Kafka traffic. You retain product-specific assertions.
 
 ## Get started
 
-Obtain a **pinned distribution** from [GitHub Releases](https://github.com/goodlabs-studio/kestrel-kafka/releases), verify its checksum, then choose how your tests control KESTREL:
+Follow [installation](docs/guide/getting-started/install.md) to verify a **pinned distribution** from [GitHub Releases](https://github.com/goodlabs-studio/kestrel-kafka/releases) or a maintainer-built development pin. Use matching artifacts; features described here may not be available in older releases. Then choose how your tests control KESTREL:
 
 | Interface | Use it to |
 | --- | --- |
 | [Java and JUnit 5](docs/guide/getting-started/java.md) | Run scenarios or control a cluster from a JVM test. |
-| [Remote control](docs/guide/getting-started/remote.md) | Control a KESTREL host over the versioned `kestrel.remote.v1` gRPC API. The worked example uses Go and franz-go. |
+| [Remote control](docs/guide/getting-started/remote.md) | Control a KESTREL host over the versioned `kestrel.remote.v1` gRPC API. The worked examples use Go and franz-go; the matching development pin includes generated Go bindings, reusable binding-session support and a runnable host archive. |
 
 Distributions package a sidecar for several platforms; only `linux-amd64` is exercised by CI (see [installation](docs/development/pinned-consumption.md)). The system under test always talks to the cluster over native Kafka; only the test harness uses Java or gRPC. See [what you can test](docs/guide/what-can-i-test.md), the [scenario catalogue](docs/guide/using/catalogue.md), the [recipes](docs/guide/recipes/index.md) and the [architecture](docs/ARCHITECTURE.md).
 

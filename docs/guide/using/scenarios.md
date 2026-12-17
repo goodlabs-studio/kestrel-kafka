@@ -8,6 +8,10 @@ Use scenario execution when KESTREL should own the cluster, coordinate declared 
 
 ## From a behavior to a definition
 
+For reusable portable experiments, author operations and their expectations together with `PlanBuilder.operation(...).expecting(Expect...)`. The authoring layer compiles input-only requests and canonical assertions; the performer never receives the expected answer. Stable action handles can be used by further assertions without positional reference arithmetic. See [portable authoring](consumer-workflows.md#author-an-experiment-with-stable-action-ids) for executable examples, and use declared insertion slots or explicit derivation when adapting an existing definition.
+
+The following native Java example illustrates the lower-level step model.
+
 Given a one-partition topic and a producer that can retry, when the first Produce fails before apply, then the selected fault must occur, traffic must continue and all expected sends must be acknowledged. Choose a cluster, a request rule, a separate observation, explicit workload activation and completion, and assertions that distinguish success from failure.
 
 ```java
@@ -18,7 +22,7 @@ Read this in order: select the request; define the phase/action; construct the s
 
 ## Compose and execute
 
-Use the [Java quickstart](../getting-started/java.md) for the complete test and JUnit mapping. For standalone Java orchestration, use `Kestrel.builder()` and `Kestrel.scenarios()` with a portable definition, execution target and the appropriate workload binding. Use `ScenarioBuilder` to author definitions, [managed actor execution](managed-actors.md) (a `managed` request) when a registered executor supports the declared actor plan, or `startExternal` when the caller must drive clients and interventions explicitly. For remote execution, validate the definition and create a run against a separate execution target; wait for workload publication/activation, drive the workload and send its completion report. The [portable recipe](../recipes/portable-scenarios.md) shows this entire flow with typed parameters, reusable fragments and explicit resume. Use [synchronization](../concepts/synchronization.md) before adding parallel branches or interventions between traffic phases.
+Use the [Java quickstart](../getting-started/java.md) for the complete test and JUnit mapping. For standalone Java orchestration, use `Kestrel.builder()` and `Kestrel.scenarios()` with a portable definition, execution target and the appropriate workload binding. Use `ScenarioBuilder` to author definitions, [managed actor execution](managed-actors.md) (a `managed` request) when a registered executor supports the declared actor plan, or `.operations(binding)` to bind your own implementation. Use `startExternal` when the caller must drive the workload sequence explicitly. For remote execution, preflight the definition and binding against a separate execution target, then use `CreateManagedRun`, `CreateBoundRun` or `CreateRun` for the selected lane. The [remote quickstart](../getting-started/remote.md) covers the first two; the [portable recipe](../recipes/portable-scenarios.md) shows the external flow with explicit resume. Use [synchronization](../concepts/synchronization.md) before adding parallel branches or interventions between traffic phases.
 
 For a Java-native experiment, use `ScenarioBuilder.buildNative(reportType)`, a typed `Workload<R>` and `NativeAssertion<R>` with the facade’s `scenarios().start(ExecutionRequest.of(definition).on(target).workload(workload))` or `run(...)`. In a JUnit test, `@KestrelTest` injects the facade and `Scenarios` (the outcome policy over it); the quickstart shows the native definition and `Workload` pair run that way.
 

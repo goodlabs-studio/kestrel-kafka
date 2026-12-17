@@ -8,8 +8,8 @@ The catalogue provides reusable, immutable revisions of Kafka behavioral and res
 
 In Java, use the public `Kestrel` facade: `kestrel.catalogue()` discovers descriptors and instantiates exact revisions.
 
-!!! note "What a packaged Java consumer can run"
-    With the published artifacts you can **discover and bind** every catalogue revision, and **run** one by binding your own implementation to it ([consumer workflows](consumer-workflows.md#test-your-own-implementation); the host-driven remote form is in the [remote quickstart](../getting-started/remote.md#bind-your-own-implementation)) or, as the advanced mode, by driving the workload yourself (an *external workload*, below). The optional `kestrel-kafka-actors` artifact adds a managed workload executor: register its provider and a `managed` request runs a definition with no workload code of yours (see [managed actors](managed-actors.md)). Without it `executors()` is empty. Remote consumers have the same two routes, the executor being installed on the host. The catalogue lists many definitions, but that is not the number the executor can run: preflight admission decides it, `preflight` refuses before provisioning what it cannot, and only a passing run qualifies anything. Which route a definition supports is declared by its workload form (actor plan or legacy phases) in the [generated catalogue](../../generated/inventory/catalogue.md). Managed reuse of catalogue definitions is tracked in [#344](https://github.com/goodlabs-studio/kestrel-kafka/issues/344).
+!!! note "Execution with a matching pin"
+    Discover and instantiate exact catalogue revisions on either surface. With the optional `kestrel-kafka-actors` artifact installed, KESTREL can perform supported operations in a **managed** run. To test your own implementation, use a **consumer-bound** run ([Java](consumer-workflows.md#test-your-own-implementation) or [remote](../getting-started/remote.md#bind-your-own-implementation)). The **external** lane remains available when you must own the workload sequence. Every registered recipe uses a typed actor plan; superseded phase revisions are retired, not translated. The [generated catalogue](../../generated/inventory/catalogue.md) lists available definitions and their requirements, not a support matrix. Preflight the complete execution request to determine eligibility; only actual passing execution qualifies the relevant configuration. Use a pin of this source revision, not an older release that lacks these capabilities.
 
 ## Select, bind, run, verify
 
@@ -19,16 +19,19 @@ In Java, use the public `Kestrel` facade: `kestrel.catalogue()` discovers descri
 | Inspect a revision descriptor | `kestrel.catalogue().describe(reference)` | `Catalogue.DescribeScenarioDescriptor` |
 | Bind inputs | `kestrel.catalogue().instantiate(reference, Arguments.of("topic", "orders"))` | `Catalogue.InstantiateScenario` (no arguments takes every default) |
 | Inspect | `PortableScenario` and its typed actor plan | Definition, digest, required feature IDs, backend capabilities and workload contract |
-| Execute | `scenarios().start(ExecutionRequest.of(entry).on(target).managed(executorRef))` or `startExternal(ExecutionRequest.of(entry).on(target).external(binding))` | `Scenarios.CreateManagedRun` or `CreateRun` |
+| Preflight | `kestrel.scenarios().preflight(request)` | `Scenarios.PreflightRun` |
+| Execute managed | `scenarios().start(ExecutionRequest.of(entry).on(target).managed(executorRef))` | `Scenarios.CreateManagedRun` |
+| Execute consumer-bound | `scenarios().start(ExecutionRequest.of(entry).on(target).operations(binding))` | `Scenarios.CreateBoundRun`, `OpenBindingSession` |
+| Execute external (advanced) | `scenarios().startExternal(ExecutionRequest.of(entry).on(target).external(binding))` | `Scenarios.CreateRun`, `SignalRun` |
 | Verify | Engine verdict and workload obligations | Terminal outcome, typed evidence, provenance and external checks |
 
-Instantiation is read-only and provisions nothing. Choose an exact revision rather than implicitly choosing the latest. Bind arguments through instantiation: editing only the arguments field of a materialized definition does not change the concrete topology, rules or assertions. Keep the revision, definition digest and inputs in test results. The definition digest identifies the materialized remote definition; retain the returned workload contract as well, because legacy workload instructions outside that definition are not covered by its digest.
+Instantiation is read-only and provisions nothing. Choose an exact revision rather than implicitly choosing the latest. Bind arguments through instantiation: editing only the arguments field of a materialized definition does not change the concrete topology, rules or assertions. Keep the revision, definition digest and inputs in test results. The canonical definition digest covers the materialized definition, including its workload contract and assertions. Keep the selected execution target, binding and applicable provider/backend versions with the run provenance.
 
 ## Find an experiment by what it establishes
 
 The [generated catalogue reference](../../generated/inventory/catalogue.md) groups every definition by the behavior it covers, such as producer delivery and idempotence, consumer groups and offsets, transaction visibility, fetch continuity, metadata and coordinator discovery, and client recovery across broker changes. Each group is a namespace of the scenario identifier, so the grouping is derived from the runtime catalogue and cannot drift from it. Within a group, read the one-line purpose, then open the entry for the exact revision: it shows the parameters, the workload contract and the capabilities it requires.
 
-Definitions do not yet carry structured preconditions, expected behavior or limitations; that is tracked in [#441](https://github.com/goodlabs-studio/kestrel-kafka/issues/441). Until then, read the bound definition for what it asserts.
+Read the bound definition for its actual premises, operation inputs and assertions; a human-readable purpose is not a complete behavioral specification. Descriptors also expose author-declared insertion slots, where present. See [composition](consumer-workflows.md#compose-with-your-own-checks-and-change-an-experiment-deliberately).
 
 ## Which experiment should I use?
 
@@ -45,17 +48,18 @@ Browse the [generated catalogue reference](../../generated/inventory/catalogue.m
 
 ## What discovery does and does not tell you
 
-Five different properties are easily confused:
+Keep these different evidence claims separate:
 
 | Property | Established by |
 |---|---|
 | A definition is **available** | It is present in the runtime catalogue. |
 | A backend is **eligible** | It satisfies the definition's required capabilities. |
 | A workload executor is **eligible** | It supports the operations the definition requires. |
-| **Behavioral qualification** | Recorded execution evidence for the relevant configuration. |
+| **Source verification** | Passing operation-level contract tests for all operation kinds required by an admitted managed plan. |
+| **Behavioral qualification** | Recorded execution evidence for the relevant configuration; artifact qualification runs against the verified pin. |
 | **Real-Kafka conformance** | Separately recorded comparisons against Apache Kafka, kept in the [fidelity catalogue](../../conformance/fidelity-catalogue.tsv). |
 
-A definition being discoverable establishes none of the latter four properties automatically. Check required capabilities against the [backend capability matrix](../../generated/inventory/capabilities.md) and validate the bound definition against your selected executor and target before provisioning. For caller-owned workloads, inspect the required operations in the definition.
+A definition being discoverable establishes none of the other properties automatically. Check required capabilities against the [backend capability matrix](../../generated/inventory/capabilities.md) and validate the bound definition against your selected executor and target before provisioning. For caller-owned workloads, inspect the required operations in the definition. The generated [qualification reports and regression gate](managed-actors.md#the-qualification-report-and-the-regression-gate) record revision-specific evidence separately from the catalogue inventory.
 
 ## Discover, bind and run from Java
 
@@ -65,13 +69,13 @@ The first test discovers a revision and binds its parameters. Instantiation is r
 --8<-- "kestrel-consumer-acceptance/src/test/java/example/consumer/PackagedCatalogueTest.java:catalogue-bind"
 ```
 
-Running a revision with your own implementation is the next step ([the consumer workflows](consumer-workflows.md#test-your-own-implementation)). Every recipe is a typed actor plan, including the ones that began as ordered phases (`produce.after-apply-response-loss-retry` revision 11 is its typed form): KESTREL invokes the operations of the plan with your client and judges what you report, so the code you supply is an `OperationBinding` that performs an operation and reads back, and holds no checkpoint name, record value or readback position:
+To execute without workload code, follow the [managed catalogue example](../getting-started/java.md). Running a revision with your own implementation is another option ([the consumer workflows](consumer-workflows.md#test-your-own-implementation)). Every registered recipe is a typed actor plan: KESTREL invokes the operations of the plan with your client and judges what you report, so the code you supply is an `OperationBinding` that performs an operation and reads back, and holds no checkpoint name, record value or readback position:
 
 ```java title="BindOwnImplementationWorkflowTest.java (excerpt)"
 --8<-- "kestrel-consumer-acceptance/src/test/java/example/consumer/workflows/BindOwnImplementationWorkflowTest.java:bind-recipe"
 ```
 
-When your code must own the control lane instead (arrive at each checkpoint and wait for the resume yourself), the run's bounded waits (`awaitEndpoints`, `arriveAndAwaitResume`) are the whole of the duty; see [external integration](external-harness.md).
+When your code must own the control lane instead (arrive at each checkpoint and wait for the resume yourself), use the run's bounded waits (`awaitEndpoints`, `arriveAndAwaitResume`) and submit the required actual observations; see [external integration](external-harness.md).
 
 On the external lane, where you own the order, sending records out of phase order is a common mistake; see [troubleshooting](../troubleshooting.md#the-harness-is-out-of-phase-order).
 
@@ -93,10 +97,12 @@ The second test in `imperative_test.go` (complete file in [external integration]
 go test ./quickstart -run '^TestQuickstartCatalogue_BindDefinition$' -count=1 -v
 ```
 
-The returned definition goes into `CreateRun` with your execution target. The returned typed actor plan determines which operations the caller must perform; do not substitute a one-shot producer for the multi-phase workload. The [portable example](../recipes/portable-scenarios.md) demonstrates the execution and checkpoint protocol independently of catalogue binding.
+Preflight the returned definition with your chosen target and workload binding. Use `CreateManagedRun` for an installed executor or `CreateBoundRun` with `OpenBindingSession` for your own implementation; the [remote quickstart](../getting-started/remote.md) demonstrates both. Use `CreateRun` only for a workload you drive externally (or a definition with no workload). The [portable example](../recipes/portable-scenarios.md) demonstrates that advanced checkpoint protocol.
 
 ## Satisfy the workload contract
 
-A catalogue entry defines both the experiment and its workload contract. Inspect the typed actors, ordered actions, inputs, checkpoints and receipt requirements. Use the [managed Java actor API](managed-actors.md) with a supporting executor or the explicit external workload binding. A consumer must report actual observations at the declared action boundaries, not reconstruct them from expected values or final snapshots. For example, the applied-Produce catalogue scenario uses a single idempotent producer with acknowledged sequential sends, then pauses at the declared checkpoints; do not replace it with a new producer on every phase. Wait for each resume grant before sending the next traffic. Carry out any required readback through the SUT and fail the outer test if it differs, even if the engine verdict is `Passed`.
+A catalogue entry defines both the experiment and its workload contract. Inspect its typed actors, ordered actions, inputs, checkpoints and receipt requirements. Use a [managed executor](managed-actors.md) or a [consumer binding](consumer-workflows.md#test-your-own-implementation) that can faithfully perform those operations. The engine invokes the operations in order; the performer reports actual observations, never values reconstructed from expectations. In an external workload the caller must also honour the declared sequence, checkpoint arrivals and explicit resume grants.
+
+KESTREL judges required client readback and the other declared behavioral obligations, on both Java and remote surfaces. Missing required receipts are `Invalid`; an honest wrong observation is `Failed` when it contradicts the expectation. Independent witnesses do not substitute for required client observations, and a client claim does not establish independent broker state. Keep any product-specific obligations outside the generic verdict.
 
 A backend may refuse the entry's capabilities; native qualification does not establish portability or fidelity across all Kafka versions. If your behavior is not in the catalogue, compose a [portable definition](../recipes/portable-scenarios.md), or write a Java-native scenario with your own assertions. A new server-side primitive is an API change, not a consumer plugin.

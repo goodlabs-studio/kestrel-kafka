@@ -16,7 +16,7 @@ A producer may see a closed connection after the broker has already stored its r
 
 ## Example
 
-The executable test is [`PackagedLostAcknowledgementTest.java`](../../../kestrel-consumer-acceptance/src/test/java/example/consumer/PackagedLostAcknowledgementTest.java). It consumes only the published artifacts. Copy the test and the example application below into your own project, or substitute your own application with the same behavioral contract. Set up the project as described in [Install KESTREL](../getting-started/install.md) and the [Java quickstart](../getting-started/java.md).
+The executable test is [`PackagedLostAcknowledgementTest.java`](../../../kestrel-consumer-acceptance/src/test/java/example/consumer/PackagedLostAcknowledgementTest.java). It consumes only the version-aligned packaged artifacts. This recipe demonstrates a native Java workload; for the reusable consumer-bound catalogue form see [bind a catalogue revision](../using/catalogue.md#discover-bind-and-run-from-java). Copy the test and the example application below into your own project, or substitute your own application with the same behavioral contract. Set up the project as described in [Install KESTREL](../getting-started/install.md) and the [Java quickstart](../getting-started/java.md).
 
 ??? example "Complete file: PackagedLostAcknowledgementTest.java"
 

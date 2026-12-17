@@ -11,7 +11,7 @@ KESTREL is not published to Maven Central. You obtain a **pinned distribution**:
 | You are... | You need | You do not need |
 |---|---|---|
 | **A consumer** running KESTREL from a pinned distribution | Java 17 or later; `bash`, `tar` and `sha256sum` or `shasum` (on Windows, Git Bash); the archive, its version and its SHA-256 | KESTREL source, Go, Docker, a Kafka installation, or Maven Central access for KESTREL itself |
-| A consumer using the **remote API** | the above, plus whatever generates gRPC bindings for your language (Go is the worked example) | a KESTREL client library: there is none |
+| A consumer using the **remote API** | the above, plus matching gRPC bindings for your language (Go bindings and reusable binding-session support are included in the current pin) | a comprehensive KESTREL language SDK |
 | A consumer of the **real-Kafka backend** | the above; Docker only for the managed provisioner | Docker for the external provisioner |
 | **Building KESTREL, or this documentation, from source** | a JDK, Go and Python 3.9 or later (see [AGENTS.md](../../../AGENTS.md) and the [documentation build](../../../kestrel-docs/README.md)) | |
 
@@ -27,7 +27,7 @@ Use the documentation of the **same version**. The source tree, and the latest d
 
 ## 2. Verify the archive
 
-The pin script is not inside the archive: download it from the repository at the tag of your release and vendor it into your project (for example `curl -fsSLO https://raw.githubusercontent.com/goodlabs-studio/kestrel-kafka/v<version>/kestrel-consumer-acceptance/pin/kestrel-pin.sh`). Then run:
+The pin script is not inside the archive: download it from the repository at the tag of your release (or the development pin's source commit) and vendor it into your project (for example `curl -fsSLO https://raw.githubusercontent.com/goodlabs-studio/kestrel-kafka/v<version>/kestrel-consumer-acceptance/pin/kestrel-pin.sh`). Then run:
 
 ```sh
 bash kestrel-pin.sh consume --archive kestrel-pinned-<version>.tar.gz --version <version> --sha256 <64 hex digits> --into build/kestrel
@@ -45,10 +45,11 @@ Java and JUnit consumers resolve the group `studio.goodlabs.kafka.kestrel` from 
 | `kestrel-backend-kfake` | the packaged kfake backend |
 | `kestrel-backend-kfake-sidecar` with your platform classifier | the backend executable, which KESTREL extracts, verifies and starts |
 | `kestrel-junit5` | the JUnit adapter (optional) |
+| `kestrel-kafka-actors` | the managed Kafka executor (optional; install its provider explicitly) |
 
 The complete Gradle build is shown and explained in [step 2 of the Java quickstart](java.md#2-the-build). It passes the repository location and the version as `-Pkestrel.staging` and `-Pkestrel.version`.
 
-A non-JVM consumer instead starts the packaged remote host. The command, the one-line handshake and the shutdown contract are in [starting the remote host](../../development/pinned-consumption.md#starting-the-remote-host).
+A non-JVM consumer starts the host from the verified pin, using the [runnable host ZIP and POSIX launcher](../../development/pinned-consumption.md#the-host-distribution-and-its-launcher) or its classpath assembly. Go consumers can resolve the generated `remotev1` and reusable `bindingsession` modules from the same pin; see [remote setup](remote.md#generated-grpc-bindings). The command, the one-line handshake and the shutdown contract are in [starting the remote host](../../development/pinned-consumption.md#starting-the-remote-host).
 
 ### Where KESTREL keeps files
 
@@ -60,7 +61,7 @@ The JUnit extension and the remote host extract the packaged backend executable 
 |---|---|
 | All `studio.goodlabs.kafka.kestrel:*` artifacts | one version, the pin's |
 | The remote host jar | the same pin as the artifacts it is started with |
-| Generated gRPC bindings | the `remote.proto` of that release, not the development branch |
+| Generated gRPC bindings and Go binding-session module | the same pin and schema as the host |
 | These docs | the release you pinned |
 
 The remote API is experimental and pre-1.0, so a binding generated from a different version may be refused or behave differently. Negotiate features with `GetCapabilities` before creating a run.

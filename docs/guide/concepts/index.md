@@ -29,7 +29,7 @@ An experiment is described by five choices. They are independent, but not every 
 |---|---|
 | **Consumer objective** | Reuse a catalogue experiment, test your own implementation, compose an experiment with your own checks, or author a new one. |
 | **Orchestration ownership** | KESTREL-managed (scenario execution) or consumer-managed ([imperative cluster control](../using/imperative.md), for a harness that already owns orchestration). |
-| **Workload execution** | A managed executor that performs a declared plan (the Java actor API), or a workload you provide and bind: an external workload, or a supplied native workload for a Java-authored scenario. |
+| **Workload execution** | Managed (installed executor), consumer-bound (your implementation invoked by the engine), external (you drive the workload), or a supplied native Java workload for a Java-authored scenario. |
 | **Control interface** | The Java `Kestrel` facade, or the versioned remote API (`kestrel.remote.v1`). |
 | **Execution target** | kfake (the packaged simulator) or real Apache Kafka. |
 
@@ -38,7 +38,7 @@ Orchestration ownership is not workload execution: KESTREL can orchestrate a run
 ## The life of an experiment
 
 1. **Select or author** a behavioral specification: a catalogue revision, or one you compose or write.
-2. **Bind** its parameters, the execution target and the workload.
+2. **Bind** its parameters, execution target, workload binding and policy in an execution request. The definition and request own no live resources; a run owns execution and a result records its terminal outcome.
 3. **Establish eligibility.** Admission checks the definition, the target's advertised capabilities and the workload requirements. A refusal is reported as `Unsupported`, `Inapplicable` or `Invalid`, never as a pass and never by silently weakening the experiment.
 4. **Execute.** KESTREL coordinates the workload and interventions: faults, mutations, checkpoints.
 5. **Evaluate** the outcome against the recorded evidence.

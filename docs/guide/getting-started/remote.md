@@ -41,8 +41,7 @@ Take the first row that fits.
 ```
 
 - Your test **launches the host** as a child process and owns its lifetime.
-- Your test **dials the host** with plain generated gRPC bindings for `kestrel.remote.v1`. There is no KESTREL client
-  library to install in your language.
+- Your test **dials the host** with plain generated gRPC bindings for `kestrel.remote.v1`. No comprehensive KESTREL client SDK is required. Go consumers can use the version-aligned generated bindings and reusable `bindingsession` module in the pin.
 - For every scenario run the host opens a Kafka cluster, applies the faults the scenario declares, witnesses what happens on
   the wire and judges the scenario's assertions on what it recorded. The run ends with an immutable outcome. **Only
   `PASSED` is a pass.**
@@ -166,7 +165,7 @@ are the test's own helpers over the RPCs of that name; the experiment is selecte
 ```
 
 This is the first thing to run: it needs no client code of yours and shows the verdict, the evidence and the provenance of a real experiment.
-The same definition then runs against your own implementation by [binding it](#bind-your-own-implementation): only who performs the operations changes.
+To run the same definition against your own implementation, [bind it](#bind-your-own-implementation) when the binding supports its operations: only who performs them changes. This managed excerpt uses repository test helpers, not a standalone consumer SDK. For an independent module and installation paths see [pinned consumption](../../development/pinned-consumption.md).
 The test is opt-in (it needs the executor on the host's classpath): `./gradlew :kestrel-tests:remote-go:goTestManaged`, and against the pin
 `:kestrel-dist:acceptPinnedRemoteManaged`.
 
@@ -277,11 +276,7 @@ As a **stranger to this repository** would run it, from a Go module of its own o
 ./gradlew :kestrel-dist:acceptPinnedRemoteConsumer
 ```
 
-This task (part of `verifyDistribution` and run in CI) builds the module `example.com/remoteconsumer` in
-`build/remote-consumer/module`: a copy of the committed bindings under the module's own path, the scenario definition
-and `quickstart_test.go` as they are (the one edit is the import path of the bindings, the same edit you make when you
-import your own), a `go.mod` and `go.sum`, and the host from the pin. It then runs `go test -run TestQuickstart` there,
-so nothing resolves through the KESTREL Go module, and it fails unless the sidecar was extracted from the pinned artifact.
+This task (part of `verifyDistribution` and run in CI) builds an independent consumer module using copies of the generated bindings and reusable session module from the verified pin, with rewritten module paths and matching `replace` directives. It exercises the external, portable and bound quickstarts against the host and sidecar from the pin. The product implementation is copied from the reference consumer; its session machinery comes only from the pin. See [pinned consumption](../../development/pinned-consumption.md) for the acceptance boundaries.
 
 From a pin, without Gradle, lay out your module like this (the test reads the definition from `../contracts/`), with the bindings you generated above in `remotev1/` and the import path of the bindings changed to yours:
 

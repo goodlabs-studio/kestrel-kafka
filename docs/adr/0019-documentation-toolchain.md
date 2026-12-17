@@ -2,7 +2,7 @@
 
 **Status:** Accepted (#242, owner review of PR #243). It records the toolchain chosen for the unified documentation site and the rules that keep the generated references honest. It does not change any API, schema or other ADR, and it decides nothing about where the site is hosted.
 
-**Implementation:** Implemented (#242, executable examples #267). `./gradlew docs` builds the site locally; the `docs` job of `.github/workflows/build.yml` builds, checks and uploads it, and the `docs-examples-gate` job refuses a build in which the documentation or a job that runs a documented example did not succeed. Not built: publication of any kind (the repository is private) and versioned documentation per release.
+**Implementation:** Implemented (#242, executable examples #267). `./gradlew docs` builds the site locally; the `docs` job of `.github/workflows/build.yml` builds, checks and uploads it, and the `docs-examples-gate` job refuses a build in which the documentation or a job that runs a documented example did not succeed. Since #503, `.github/workflows/docs-pages.yml` publishes the exact successful main-branch build to GitHub Pages, gated on `docs-examples-gate`; see the [documentation build and publication process](../../kestrel-docs/README.md). The site is a source-revision snapshot, not a per-release manual. Versioned documentation per release is not built. The original no-hosting decision below records the toolchain at acceptance, before this separately implemented deployment.
 
 ## Context
 

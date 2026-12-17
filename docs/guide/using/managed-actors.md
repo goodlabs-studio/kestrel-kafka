@@ -44,13 +44,13 @@ Nothing discovers the executor: register `new KafkaActorExecutorProvider()` with
 host installs it by putting the artifact and the Kafka client with its dependencies on the host classpath and naming the provider,
 `studio.goodlabs.kafka.kestrel.adapters.kafkaactors.KafkaActorExecutorProvider`, with `--managed-executor`; a remote consumer puts the executor jar and the Kafka client on `KESTREL_HOST_CLASSPATH` of the pin's `bin/kestrel-host` launcher ([pinned consumption](../../development/pinned-consumption.md#the-host-distribution-and-its-launcher)). The adapter is an `OperationBinding` like your own: the same contract, with KESTREL as the implementer.
 
-The adapter supports a subset of native producer and direct-consumer operations. It refuses unsupported profiles,
+The adapter supports a qualified subset of native producer, consumer, transactional and administrative operations as well as exact-wire probes. It refuses unsupported profiles,
 actions and target configurations, including unsupported security configurations, rather than approximating
 wire exchanges or inventing receipts. The adapter declares no product intervention (it has no product to act on), so a plan with intervention checkpoints is refused by the same capability check a consumer's binding meets, before provisioning; bind such a plan to your own `OperationBinding` that declares the intervention, or use external control. A plan that awaits an external barrier is refused for every binding. A backend must separately advertise the capabilities required by the experiment.
 
 ### What is qualified, and how it is established
 
-Three statements are kept apart, and none is listed in this documentation:
+Three statements are kept apart in the generated reports; this guide does not maintain a static support matrix:
 
 - **Preflight-admitted:** `preflight` found no refusal for that exact catalogue revision. Admission is not a run.
 - **Source-verified:** every operation kind the executor is handed has a contract test over a fake peer (`SourceVerificationTest` and the tests it
@@ -103,13 +103,13 @@ this source checkout:
 ```
 
 Use the [Java API map](../../reference/java-api.md) for signatures and the [catalogue reference](../../generated/inventory/catalogue.md)
-for the actual default plans. For a packaged-consumer example that does not require this source-only adapter, follow
+for the actual default plans. For packaged managed and consumer-bound examples, follow
 [Java and JUnit quickstart](../getting-started/java.md).
 
 ## Implement a reusable executor
 
-The `OperationBinding` preflight (`capabilities()` and `unsupported(...)`) is pure: inspect the whole definition and target without opening clients or a backend.
-Its `Session` receives bootstrap endpoints and each declared non-checkpoint action under the stable id the plan gave it. Execute actual native operations; retain observations at their proper boundaries, respect interruption,
+The `OperationBinding` preflight (`capabilities()` and `unsupported(...)`) is pure: inspect the input-only `OperationRequest` and target context without opening clients or a backend.
+Its `Session` receives a binding context with the negotiated endpoints and each declared consumer-owned action under its stable id. The engine admits cumulative receipt snapshots incrementally and does not allow admitted claims to be withdrawn or replaced. Execute actual native operations; retain observations at their proper boundaries, respect interruption,
 and report immutable typed claims only after the actions complete. Do not dispatch on catalogue IDs, convert
 expected values into observations, or reinterpret a local timeout as a Kafka response. The engine, not the adapter,
 coordinates checkpoints and evaluates the semantic report contract. External control remains available when an

@@ -22,12 +22,12 @@ These recipes illustrate how to express experiments; they are not a support matr
 
 ## Find reusable experiments
 
-Browse the [generated scenario catalogue](../generated/inventory/catalogue.md) for definitions, parameters, workload plans and required capabilities. Use the [catalogue guide](using/catalogue.md) to bind an existing definition, or [author a portable scenario](recipes/portable-scenarios.md) for a new experiment.
+Browse the [generated scenario catalogue](../generated/inventory/catalogue.md) for definitions, parameters, workload plans and required capabilities. Use the [catalogue guide](using/catalogue.md) to bind an existing definition, [bind your implementation](using/consumer-workflows.md#test-your-own-implementation), or [author a portable scenario](using/consumer-workflows.md#author-an-experiment-with-stable-action-ids) for a new experiment.
 
 ## Check your execution target
 
 - Inspect the [generated backend capability matrix](../generated/inventory/capabilities.md) and negotiate the capabilities of your configured session.
-- For managed execution, validate the bound definition, executor and target before provisioning. See [managed actors](using/managed-actors.md).
+- For managed and consumer-bound execution, preflight the bound definition, executor or binding, and target before provisioning. See [managed actors](using/managed-actors.md).
 - For Apache Kafka fidelity claims, consult the [recorded conformance results](../conformance/fidelity-catalogue.tsv) for the exact variant, broker and client versions. See [real Kafka testing](real-kafka-backend.md).
 
 Discovery and admission do not establish a successful execution or real-Kafka conformance. Only `Passed` is a passing experiment; see [outcomes](concepts/outcomes.md).

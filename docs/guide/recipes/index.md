@@ -12,7 +12,7 @@ written in the page. Start with the [Java quickstart](../getting-started/java.md
 | [Handle unsupported capabilities](unsupported-capabilities.md) | what happens when the backend cannot run my scenario? | `Unsupported` |
 | [A complete remote-control scenario](remote-scenario.md) | how do I run a scenario from outside the JVM? | `Passed` over the remote API |
 | [Author and share a portable scenario](portable-scenarios.md) | how do I extend the scenario library without rebuilding KESTREL? | `Passed` and a deliberate `Failed` |
-| [Recover from a lost acknowledgement](lost-acknowledgement.md) | did an applied write recover without a second append? | imperative trace and offset witness |
+| [Recover from a lost acknowledgement](lost-acknowledgement.md) | did an applied write recover without a second append? | native workload, retry identity and exact log witness |
 | [Hold a request or response](holds.md) | can I control an intervention boundary? | hold and resolution evidence |
 | [Verify a group rebalance](group-recovery.md) | did membership change and the group settle? | positive and negative witness assertions |
 | [Inspect transaction visibility](transaction-witness.md) | did ending the transaction release the stable offset? | ordered partition witnesses |
