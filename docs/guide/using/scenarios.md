@@ -28,7 +28,10 @@ For a Java-native experiment, use `ScenarioBuilder.buildNative(reportType)`, a t
 
 `scenarios().preflight(request)` judges the whole request without provisioning anything and reports the definition (semantic structure),
 the binding (for example an external binding that does not match the definition), the executor (a managed or supplied executor and the
-plan it must perform) and the target, each as established, refused or undeterminable; a refusal is the outcome a start would end with. None of these
-checks establishes that an actual backend session will support or pass the experiment. The runner negotiates backend capabilities and judges retained evidence.
+plan it must perform) and the target, each as established, refused or undeterminable. Use `canProceed()` or `isRefused()` to interpret
+preflight; `refusalOutcome()` is present only when a start would produce a terminal scenario refusal. An unknown executor is refused but
+starting it throws `NoSuchElementException` before a run exists. Structural preflight never establishes target support; use
+`preflight(request, Preflight.Depth.TARGET)` for the backend’s static answer. Neither depth establishes that an actual backend session
+will support or pass the experiment. The runner negotiates backend capabilities and judges retained evidence.
 
 Do not hide a missing capability or unsupported definition in a helper. A run that fails validation is not a test of the application. A run that passes checks only its declared assertions: business obligations that no assertion declares remain with your harness (a readback a catalogue definition declares is judged). See [outcomes](../concepts/outcomes.md) and [catalogue consumption](catalogue.md).

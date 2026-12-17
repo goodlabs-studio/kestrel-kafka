@@ -269,7 +269,7 @@ public record Preflight(Status status, Check definition, Check binding, Check ex
     public record Diagnostic(Severity severity, String code, String message,
             Optional<ActionRef> action, Set<CapabilityId> missing) {}
 
-    /** The outcome a start would end with, if any: Invalid or Unsupported(PREFLIGHT). Empty for ESTABLISHED and UNDETERMINABLE. */
+    /** The terminal refusal a start would produce, if any: Invalid, Unsupported(PREFLIGHT), or at target depth Inapplicable. Empty also for executor.unknown, which cannot produce a run. */
     public Optional<ScenarioOutcome> refusalOutcome() { }
     public boolean isRefused() { }
     public boolean canProceed() { }
@@ -280,9 +280,9 @@ Meaning, precisely:
 
 - **ESTABLISHED**: no known refusal at the checked depth. It never means the run will pass, that an executor works, or that the backend honours the plan at runtime.
 - **REFUSED**: a definite refusal. Definition invalid or binding mismatch -> `Invalid`. Unsupported plan, executor vocabulary, receipt vocabulary or missing capability -> `Unsupported(PREFLIGHT)` with the capability ids.
-- **UNDETERMINABLE**: cannot be decided without provisioning or negotiation (a variant whose premise needs the negotiated broker version, an undeclared client profile). Not a refusal. `start` proceeds and the run may still end `Unsupported(RUNTIME)` or `Inapplicable`.
+- **UNDETERMINABLE**: cannot be decided at the requested depth, requires negotiation, or was not evaluated because of a refusal. Overall `UNDETERMINABLE` is not a refusal. Structural depth never establishes target support: without a definite refusal it returns overall `UNDETERMINABLE`. Target depth asks the backend registry and its static capability answer, not runtime support. A run may still end `Unsupported(RUNTIME)` or `Inapplicable`.
 
-`start` always repeats the canonical checks; a prior `Preflight` is not a token and is never trusted or cached. A refusal at `start` is a terminal run (existing behaviour: invalid binding is a terminal `Invalid`, an unsupported managed plan a terminal `Unsupported` created without provisioning). Looking up an unknown executor reference is not a refusal of the plan: it throws `NoSuchElementException` before any run exists (existing behaviour), and preflight reports it as `BINDING` diagnostic `executor.unknown`.
+Use `canProceed()` or `isRefused()` for admission; an empty `refusalOutcome()` is not sufficient. `start` always repeats the canonical checks; a prior `Preflight` is not a token and is never trusted or cached. Invalid bindings and unsupported managed plans produce terminal `Invalid` or `Unsupported` runs without provisioning. An unknown executor reference is a request configuration refusal, not a terminal scenario outcome: Java preflight reports `REFUSED` with the `BINDING` diagnostic `executor.unknown` and no refusal outcome; start throws `NoSuchElementException` before any run exists.
 
 ### 3.5 Java to remote mapping
 
@@ -1219,7 +1219,7 @@ Only `Passed` is a pass. A remote pass additionally requires at least one verdic
 
 ### 10.2 Evidence
 
-`RunHandle.Result(scenario, report, judgedEvidence)` and `RunPolicy.evidence` (`SUMMARY_ONLY` | `RETAIN_JUDGED_EVIDENCE`) map to `RunEvidencePolicy` (`RETAIN_TERMINAL`), `ExportRunReport` (summary, not evidence) and paged `ReadRunEvidence` (typed, frozen at terminal, bounded by `max_run_evidence_*`). A workload report is a claim; a pass rests on independent witnesses and the complete trace. All unchanged.
+The evidence-related fields of `RunHandle.Result(scenario, report, judgedEvidence, provenance)` and `RunPolicy.evidence` (`SUMMARY_ONLY` | `RETAIN_JUDGED_EVIDENCE`) map to `RunEvidencePolicy` (`RETAIN_TERMINAL`), `ExportRunReport` (summary, not evidence) and paged `ReadRunEvidence` (typed, frozen at terminal, bounded by `max_run_evidence_*`). A workload report is a claim; a pass rests on independent witnesses and the complete trace. Evidence semantics are unchanged.
 
 ### 10.3 Provenance (completing what the issue asked for)
 
@@ -1236,7 +1236,7 @@ public record ExecutionIdentity(String backend, Optional<String> implementationV
 
 - **Digest (O3):** the canonical `definition/v1` digest is a walk over the *protobuf* definition (`Fingerprint.definitionBody`, hand-written, ~970 lines in `kestrel-host`), and the domain-to-proto encoder is `RemoteCatalogue.authored` in the same module. Java cannot compute it today. Extract encoder, decoder and digest into a shared module consumed by `kestrel-host` and `kestrel-core`; Java and remote then report identical digests for identical definitions, proven by a parity test over every catalogue entry. Native definitions (callbacks) have no digest and say so (`Optional`).
 - **Backend version:** add `Optional<String> ClusterBackend.implementationVersion()` (SPI; kfake maps `backend_version` from the sidecar handshake; real Kafka reports the broker release it was started with, absent if unknown); populate `ExecutionIdentity.implementationVersion` and the remote `implementation_version`. Absent stays absent; never invented.
-- Retained from the SDK design: provenance identifies the admitted concrete definition and the actual execution choice, not a trusted catalogue origin; a Java `Catalogue.Entry` start verifies the exact revision first; the managed provider descriptor is fixed at admission with its profile as a declaration; provenance is readable after terminal cleanup; no secret ever appears.
+- Retained from the SDK design: provenance identifies the admitted concrete definition and the actual execution choice, not a trusted catalogue origin; a Java `Catalogue.Entry` start verifies the exact revision first; the managed provider descriptor is fixed at admission with its profile as a declaration; provenance is readable after terminal cleanup; no secret ever appears. The Java terminal result carries the same frozen provenance as the terminal handle (see [Java/remote provenance mapping](java-remote-mapping.md)).
 
 ### 10.4 Lifecycle, ownership, cancellation, cleanup, concurrency
 
@@ -1317,11 +1317,11 @@ message PreflightRunResponse {
   repeated PreflightCheck checks = 2;         // one per part: DEFINITION, BINDING, EXECUTOR, TARGET
   ValidateScenarioResponse inspection = 3;    // capability ids, per-variant sets, digest, required_feature_ids
   Unsupported refusal = 4;                    // set when the start outcome would be Unsupported(PREFLIGHT)
-  RunOutcomeKind refusal_kind = 5;            // INVALID or UNSUPPORTED when REFUSED
+  RunOutcomeKind refusal_kind = 5;            // INVALID, UNSUPPORTED or INAPPLICABLE (target depth) when REFUSED
 }
 ```
 
-Absence of `target` means no capability question is asked (the Java `Depth.STRUCTURAL`). An invalid definition is still `INVALID_ARGUMENT` as `ValidateScenario` answers it; an unknown executor is `NOT_FOUND` (as today); a well-formed unsupported plan is a normal response with `status = REFUSED`.
+Absence of `target` means no backend capability question is asked (the Java `Depth.STRUCTURAL`); without a definite refusal the result is `UNDETERMINABLE`. An invalid definition is still `INVALID_ARGUMENT` as `ValidateScenario` answers it; an unknown executor returns `NOT_FOUND` rather than a preflight response; a well-formed unsupported plan is a normal response with `status = REFUSED`. Consumers proceed only on `ESTABLISHED` or `UNDETERMINABLE`, never on unspecified or unknown status values.
 
 ### 11.3 Other schema edits (additive unless stated)
 
