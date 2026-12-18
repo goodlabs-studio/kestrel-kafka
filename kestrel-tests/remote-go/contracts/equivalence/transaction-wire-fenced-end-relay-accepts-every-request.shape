@@ -1,0 +1,22 @@
+experiment transaction.wire-fenced-end-relay 5
+digest sha-256:f7b49fa8c8bc26d66a11cd06d68e7b6f3545fa822f2075d8688104728e505098
+outcome FAILED
+assertion complete log values at visible-log true
+assertion required actor reads true
+assertion required wire responses false
+assertion transaction txn-orders API 26 commit=Optional[true] count [1,1] true
+lane arrived:before-fault
+lane resumed:before-fault
+lane arrived:refused
+lane resumed:refused
+lane arrived:visible
+lane resumed:visible
+wire #10 TRANSACTION errors=[0] offset=none
+wire #2 TRANSACTION errors=[0] offset=none
+wire #3 TRANSACTION errors=[0] offset=none
+wire #4 TRANSACTION errors=[0] offset=none
+wire #5 TRANSACTION errors=[0] offset=none
+wire #6 TRANSACTION errors=[0] offset=none
+wire #7 TRANSACTION errors=[0] offset=none
+wire #8 TRANSACTION errors=[0] offset=none
+read #12 READ_WINDOW READ_COMMITTED [0@0=healthy]

@@ -11,7 +11,7 @@ cluster {
   kafka_release { major: 3 minor: 9 }
 }
 deadline_millis: 180000
-external_workload: true
+workload { untyped {} }
 steps { start_workload {} }
 steps { await_workload_checkpoint { name: "ready" } }
 parameters { name: "rule" type: PARAMETER_TYPE_STRING pattern: "[a-z-]+" default_value: "disconnect-once" }

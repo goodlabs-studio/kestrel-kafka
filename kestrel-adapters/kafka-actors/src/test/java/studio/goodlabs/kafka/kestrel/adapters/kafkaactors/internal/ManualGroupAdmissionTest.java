@@ -54,20 +54,15 @@ class ManualGroupAdmissionTest {
         assertThat(reasons(List.of(seeder, member), List.of(new Open("seeder"), new Open("reader"), new CommitConsumed("seeder", 1000)))).hasSize(1);
     }
 
-    private static GroupExchange commit(int expectedError) {
-        return new GroupExchange("wire", GroupOperation.COMMIT, expectedError, java.util.OptionalLong.of(1), false, 1000, "");
+    private static GroupExchange commit() {
+        return new GroupExchange("wire", GroupOperation.COMMIT, java.util.OptionalLong.of(1), false, 1000, "");
     }
 
-    @Test void aCommitExchangeExpectedToSucceedLiftsTheRestriction() {
+    /** The request is all the executor knows: what the commit must answer is the definition's, so a commit the plan asks for lifts the restriction (and a refusal it was never to get fails the run explicitly). */
+    @Test void aCommitExchangeTheRequestAsksForLiftsTheRestriction() {
         var wire = Actor.classicGroupWire("wire", "g");
         var member = Actor.manualGroupConsumer("reader", "g");
-        assertThat(reasons(List.of(wire, member), List.of(commit(0), new Open("reader")))).isEmpty();
-    }
-
-    @Test void aCommitExchangeExpectedToFailEstablishesNoCommittedState() {
-        var wire = Actor.classicGroupWire("wire", "g");
-        var member = Actor.manualGroupConsumer("reader", "g");
-        assertThat(reasons(List.of(wire, member), List.of(commit(25), new Open("reader")))).hasSize(1);
+        assertThat(reasons(List.of(wire, member), List.of(commit(), new Open("reader")))).isEmpty();
     }
 
     @Test void aPlanWithNoManualGroupConsumerIsNeverRestricted() {

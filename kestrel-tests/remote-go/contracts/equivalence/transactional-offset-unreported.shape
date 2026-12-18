@@ -1,0 +1,5 @@
+experiment consumer.transactional-offset-stability 4
+digest sha-256:0da80c770bf1c1f7beacba47615c53c5c60c437be5bc76605fdc1b72f5b2792c
+outcome INVALID
+lane arrived:initial
+lane resumed:initial

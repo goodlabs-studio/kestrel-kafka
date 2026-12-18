@@ -6,6 +6,12 @@ kestrel-consumer-acceptance/src/test/java/example/consumer/PackagedScenarioTest.
 kestrel-consumer-acceptance/src/test/java/example/consumer/PackagedLostAcknowledgementTest.java
 kestrel-consumer-acceptance/src/main/java/example/consumer/OrderPublisher.java
 kestrel-consumer-acceptance/src/test/java/example/consumer/PackagedCatalogueTest.java
+kestrel-consumer-acceptance/src/test/java/example/consumer/PackagedManagedCatalogueTest.java
+kestrel-consumer-acceptance/src/test/java/example/consumer/workflows/BindOwnImplementationWorkflowTest.java
+kestrel-consumer-acceptance/src/test/java/example/consumer/workflows/InterveneWorkflowTest.java
+kestrel-consumer-acceptance/src/test/java/example/consumer/workflows/JUnitWorkflowTest.java
+kestrel-consumer-acceptance/src/test/java/example/consumer/workflows/OrderPublisher.java
+kestrel-consumer-acceptance/src/test/java/example/consumer/workflows/OrderPublisherBinding.java
 kestrel-tests/remote-go/conformance/crossclient_test.go
 kestrel-tests/remote-go/conformance/scenario_test.go
 kestrel-tests/remote-go/conformance/group_tx_test.go
@@ -26,3 +32,9 @@ kestrel-consumer-acceptance/src/test/java/example/consumer/FirstClusterTest.java
 kestrel-tests/remote-go/quickstart/imperative_test.go
 kestrel-tests/kfake-backend/src/test/java/studio/goodlabs/kafka/kestrel/tests/kfake/ConsumerWorkflowsTest.java
 kestrel-tests/kfake-backend/src/test/java/studio/goodlabs/kafka/kestrel/tests/kfake/ManagedReuseWorkflowTest.java
+kestrel-tests/kfake-backend/src/test/java/studio/goodlabs/kafka/kestrel/tests/kfake/AuthoredPlanWorkflowTest.java
+kestrel-tests/kfake-backend/src/test/java/studio/goodlabs/kafka/kestrel/tests/kfake/ComposeWorkflowTest.java
+kestrel-tests/remote-go/reference-binding/orderpublisher.go
+kestrel-tests/remote-go/workflows/workflow_bind_test.go
+kestrel-tests/kfake-backend/src/test/java/studio/goodlabs/kafka/kestrel/tests/kfake/AuthoredExperimentWorkflowTest.java
+kestrel-tests/remote-go/workflows/workflow_managed_test.go

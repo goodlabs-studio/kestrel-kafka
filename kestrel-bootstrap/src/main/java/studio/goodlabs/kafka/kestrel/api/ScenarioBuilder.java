@@ -14,6 +14,7 @@ import studio.goodlabs.kafka.kestrel.domain.assertion.Assertion;
 import studio.goodlabs.kafka.kestrel.domain.capability.CapabilityRequirement;
 import studio.goodlabs.kafka.kestrel.domain.cluster.ClusterSpecification;
 import studio.goodlabs.kafka.kestrel.domain.compatibility.ScenarioCompatibility;
+import studio.goodlabs.kafka.kestrel.domain.scenario.PlanBuilder;
 import studio.goodlabs.kafka.kestrel.domain.scenario.Scenario;
 import studio.goodlabs.kafka.kestrel.domain.scenario.Step;
 import studio.goodlabs.kafka.kestrel.domain.scenario.Fragment;
@@ -21,6 +22,7 @@ import java.util.Map;
 import studio.goodlabs.kafka.kestrel.domain.scenario.ScenarioVariant;
 import studio.goodlabs.kafka.kestrel.domain.scenario.PortableScenario;
 import studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload;
+import studio.goodlabs.kafka.kestrel.domain.scenario.WorkloadContract;
 import studio.goodlabs.kafka.kestrel.domain.assertion.WorkloadObservations;
 import java.util.Optional;
 
@@ -62,6 +64,11 @@ public final class ScenarioBuilder {
     }
     /** Appends the assertions the verdict is decided on. A scenario needs at least one to be runnable. */
     public ScenarioBuilder assertions(Assertion... value) { assertions.addAll(List.of(value)); return this; }
+    /**
+     * Appends what the statements attached to a plan's operations state ({@link PlanBuilder#operation}, {@link PlanBuilder#assertions}). The statements were
+     * compiled beside the plan the scenario declares, so each judges the operation it was written for.
+     */
+    public ScenarioBuilder assertions(PlanBuilder.Compiled stated) { assertions.addAll(stated.all()); return this; }
     /** The scenario's own deadline: positive, and required to build. Exceeding it is {@code Failed(DEADLINE_EXCEEDED)}, not
      * an infrastructure error. */
     public ScenarioBuilder deadline(Duration value) { deadline = value; return this; }
@@ -83,12 +90,12 @@ public final class ScenarioBuilder {
     }
     /** A transport-independent definition with no external workload. It carries no target, endpoints or security, and
      * a scenario with no assertions is refused with {@link IllegalArgumentException}. */
-    public PortableScenario buildPortable() { return new PortableScenario(build(), false, Optional.empty()); }
+    public PortableScenario buildPortable() { return new PortableScenario(build(), new WorkloadContract.None()); }
     /** Author an external workload without the typed actor vocabulary. Uses the existing explicit control lane. */
-    public PortableScenario buildExternalPortable() { return new PortableScenario(build(), true, Optional.empty()); }
-    /** A portable definition that declares a typed actor plan, executed by a managed {@link ActorExecutor} or driven by an
+    public PortableScenario buildExternalPortable() { return new PortableScenario(build(), new WorkloadContract.Untyped()); }
+    /** A portable definition that declares a typed actor plan, executed by a managed {@link OperationBinding} or driven by an
      * {@link ExternalRun}. The plan must be concrete: no variants. */
     public PortableScenario buildPortable(ActorWorkload actors) {
-        return new PortableScenario(build(), true, Optional.of(actors));
+        return new PortableScenario(build(), new WorkloadContract.ActorPlan(actors));
     }
 }

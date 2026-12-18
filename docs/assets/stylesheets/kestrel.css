@@ -8,10 +8,23 @@
   --md-accent-fg-color: #b34d12;
 }
 [data-md-color-scheme="default"] { --md-typeset-a-color: #174d86; }
+/* Palette attributes live on body in current Material; keep the attribute selector unscoped. */
 [data-md-color-scheme="slate"] {
   --md-primary-fg-color: #062046;
   --md-accent-fg-color: #ffad73;
   --md-typeset-a-color: #91c8ff;
+}
+/* Secondary buttons use the primary colour by default; navy on slate is unreadable. */
+[data-md-color-scheme="slate"] .md-typeset .md-button:not(.md-button--primary) {
+  color: var(--md-typeset-a-color);
+  border-color: var(--md-typeset-a-color);
+}
+/* Material mutes headings; uppercase navy brand headings need full slate foreground. */
+[data-md-color-scheme="slate"] .md-typeset h1,
+[data-md-color-scheme="slate"] .md-typeset h2,
+[data-md-color-scheme="slate"] .md-typeset h3,
+[data-md-color-scheme="slate"] .md-typeset h4 {
+  color: var(--md-default-fg-color);
 }
 .md-header__button.md-logo img { background: white; border-radius: .15rem; padding: .08rem; }
 /* Typography follows goodlabs.studio: Helvetica Neue for text, Pragmatica Extended (bold, uppercase) for headings.
@@ -35,6 +48,8 @@
 .md-typeset h1 code, .md-typeset h2 code, .md-typeset h3 code, .md-typeset h4 code { text-transform: none; }
 .md-typeset .kestrel-hero { display: flex; align-items: center; gap: 1.4rem; flex-wrap: wrap; }
 .md-typeset .kestrel-hero img { width: 7rem; height: auto; border-radius: .4rem; }
+/* The wordmark paths are navy; on slate give the hero the same light plate the header mark uses. */
+[data-md-color-scheme="slate"] .md-typeset .kestrel-hero img { background: white; padding: .35rem; }
 .md-typeset .kestrel-hero p { flex: 1 1 14rem; font-size: .95rem; }
 .md-typeset .grid.cards > ul > li { border-radius: .35rem; }
 .md-typeset .grid.cards > ul > li:hover { border-color: var(--md-accent-fg-color); }

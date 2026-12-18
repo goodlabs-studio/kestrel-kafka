@@ -56,6 +56,12 @@ public final class GrpcClusterBackend implements ClusterBackend {
         this.backendVersion = backendVersion;
     }
 
+    /** The version the backend reported when the control protocol was negotiated; blank is what it did not report, so unknown. */
+    @Override
+    public java.util.Optional<String> implementationVersion() {
+        return backendVersion.isBlank() ? java.util.Optional.empty() : java.util.Optional.of(backendVersion);
+    }
+
     public static GrpcClusterBackend connect(Channel channel) {
         return connect(channel, GrpcBackendOptions.defaults());
     }

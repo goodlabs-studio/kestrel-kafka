@@ -79,6 +79,12 @@ import java.util.concurrent.atomic.AtomicLong;
  */
 public final class ObservingBackend implements ClusterBackend {
 
+    /** A double states no implementation version: unknown, explicitly. */
+    @Override
+    public java.util.Optional<String> implementationVersion() {
+        return java.util.Optional.empty();
+    }
+
     private static final PartitionReference CONTRACT_PARTITION =
             new PartitionReference(new TopicReference.Resolved("contract-topic"), 0);
 

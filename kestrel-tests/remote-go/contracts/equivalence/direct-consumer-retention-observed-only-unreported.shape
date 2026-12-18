@@ -1,0 +1,4 @@
+experiment fetch.retention-reset-policy 5
+derived every answer observed only
+digest sha-256:f4ec37ba42471489cf7f6624cc42514904c4e1928c1676d322ad61aeffe4892e
+outcome INVALID

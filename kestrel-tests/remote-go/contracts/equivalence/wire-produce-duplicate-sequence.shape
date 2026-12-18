@@ -1,0 +1,19 @@
+experiment produce.duplicate-sequence-relay 5
+digest sha-256:cceeb56548631e5346b206eadbd538053abd5c68acbfda63766d1d79944d5c8b
+outcome PASSED
+assertion exact-log:records true
+assertion fault-applied:native-duplicate=1 true
+assertion fault-applied:raw-duplicate=1 true
+assertion request count of API 0 on orders-0 is exactly 1 after after-raw through after-native true
+assertion request count of API 0 on orders-0 is exactly 1 after before-raw through after-raw true
+assertion required client operation outcomes true
+assertion required wire responses true
+lane arrived:raw-ready
+lane resumed:raw-ready
+lane arrived:raw-done
+lane resumed:raw-done
+lane arrived:native-done
+lane resumed:native-done
+wire #8 PRODUCE errors=[46] offset=none
+sent #3 [0@0=seed]
+sent #12 [0@-1=kgo-dup]

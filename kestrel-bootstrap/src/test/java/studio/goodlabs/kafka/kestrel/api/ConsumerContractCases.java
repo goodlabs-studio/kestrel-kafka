@@ -4,6 +4,7 @@
 // -- END LICENSE HEADER --------------------------------------
 
 package studio.goodlabs.kafka.kestrel.api;
+import studio.goodlabs.kafka.kestrel.domain.identity.ActionRef;
 
 import java.time.Duration;
 import java.util.List;
@@ -49,17 +50,17 @@ final class ConsumerContractCases {
             var definition = entry.definition();
             check(definition.scenario() == entry.scenario(), "duplicate scenario representation");
             check(ScenarioValidation.validate(definition).isEmpty(), "invalid catalogue entry: " + entry.id() + ": " + ScenarioValidation.validate(definition));
-            if (definition.actorWorkload().isPresent()) actors++;
+            if (definition.actorPlan().isPresent()) actors++;
         }
-        check(entries.size() == 178 && actors == 162, "unexpected catalogue counts");
+        check(actors == entries.size(), "every catalogue revision is a typed actor plan");
     }
     static void typedContractsAndTarget() {
         var scoped = Catalogue.instantiate("authorization.scoped-topic-batch", "1", Map.of());
         var d = scoped.definition();
-        rejected(() -> new PortableScenario(d.scenario(), true, Optional.empty()));
+        rejected(() -> new PortableScenario(d.scenario(), new WorkloadContract.Untyped()));
         var assertion = (ScopedTopicOracle) d.scenario().assertions().get(0);
-        var wrong = new ScopedTopicOracle(assertion.actor(), 1, assertion.expected());
-        rejected(() -> new PortableScenario(withAssertions(d.scenario(), List.of(wrong)), true, d.actorWorkload()));
+        var wrong = new ScopedTopicOracle(assertion.actor(), ActionRef.generated(1), assertion.expected());
+        rejected(() -> new PortableScenario(withAssertions(d.scenario(), List.of(wrong)), d.workload()));
         rejected(() -> d.bindTarget(d.scenario().cluster()));
         var admin = new SaslUser(SaslMechanism.SCRAM_SHA_256, "admin", "test-secret").asSuperuser();
         var limited = new SaslUser(SaslMechanism.SCRAM_SHA_256, "limited", "test-secret")
@@ -69,14 +70,14 @@ final class ConsumerContractCases {
         var bound = d.bindTarget(target);
         check(bound.cluster().equals(target) && d.scenario().cluster().security().isNone(), "binding changed portable definition");
         rejected(() -> d.bindTarget(target.withBrokers(2)));
-        rejected(() -> new PortableScenario(bound, true, d.actorWorkload()));
-        var departed = Catalogue.instantiate("consumer.departed-offset-commit", "1", Map.of());
+        rejected(() -> new PortableScenario(bound, d.workload()));
+        var departed = Catalogue.instantiate("consumer.departed-offset-commit", "4", Map.of());
         var original = (DepartedCommitOracle) departed.scenario().assertions().get(0);
         var mismatched = new DepartedCommitOracle(original.heldRule(), original.rejectRule(), original.oldActor(),
-                original.departedOrdinal(), original.freshActor(), original.fetchAOrdinal(), original.fetchBOrdinal(),
-                original.rejectOrdinal(), original.groupA(), original.groupB(), original.partition(), original.committed()+1,
+                original.departed(), original.freshActor(), original.fetchA(), original.fetchB(),
+                original.reject(), original.groupA(), original.groupB(), original.partition(), original.committed()+1,
                 original.heldWitness(), original.finalA(), original.finalB());
-        rejected(() -> new PortableScenario(withAssertions(departed.scenario(), List.of(mismatched)), true, departed.actorWorkload()));
+        rejected(() -> new PortableScenario(withAssertions(departed.scenario(), List.of(mismatched)), departed.definition().workload()));
     }
     static void validationBeforeProvider() throws Exception {
         var calls = new AtomicInteger();
@@ -89,13 +90,16 @@ final class ConsumerContractCases {
             var valid = new ScenarioVariant("good", CompatibilityRequirements.none(), List.of(new Step.StartWorkload(), new Step.AwaitWorkload()));
             var invalid = new ScenarioVariant("bad", CompatibilityRequirements.none(), List.of());
             var scenario = ScenarioBuilder.named("all-variants").cluster(SPEC).assertions(ASSERTION).deadline(BOUND).variants(valid, invalid).build();
-            var d = new PortableScenario(scenario, true, Optional.empty());
-            var result = k.scenarios().validate(d).orElseThrow();
+            var d = new PortableScenario(scenario, new WorkloadContract.Untyped());
+            var target = ExecutionTarget.of(provider.name());
+            var result = k.scenarios().preflight(ExecutionRequest.of(d).on(target)
+                    .external(ExternalWorkloadBinding.untyped(ClientProfile.undeclared()))).refusalOutcome().orElseThrow();
             check(result instanceof ScenarioOutcome.Invalid x && x.detail().contains("variant 'bad'"), "unselected invalid variant admitted");
             var nativeDef = new NativeDefinition<>(scenario, WorkloadObservations.class);
             Workload<WorkloadObservations> workload = context -> { throw new AssertionError("invalid workload ran"); };
-            check(k.scenarios().validateBinding(nativeDef, workload).equals(Optional.of(result)), "native/portable validation differs");
-            try (var run = k.scenarios().start(nativeDef, workload)) {
+            var nativeRequest = ExecutionRequest.of(nativeDef).on(target).workload(workload);
+            check(k.scenarios().preflight(nativeRequest).refusalOutcome().equals(Optional.of(result)), "native/portable validation differs");
+            try (var run = k.scenarios().start(nativeRequest)) {
                 check(run.await(BOUND).scenario().outcome().equals(result), "execution did not preserve admission result");
             }
             check(calls.get() == 0, "invalid scenario provisioned a backend");
@@ -103,15 +107,15 @@ final class ConsumerContractCases {
     }
     static void retentionAndCancellation() throws Exception {
         var completed = new Evidence(List.of(), Map.of(), Optional.empty());
-        for (var retention : RunOptions.EvidenceRetention.values()) {
+        for (var retention : RunPolicy.EvidenceRetention.values()) {
             var run = new RunHandle<WorkloadObservations>(TestProvenance.of(), progress -> {
                 progress.recordJudgedEvidence(() -> completed);
                 return new ScenarioResult(new ScenarioOutcome.Failed(FailureReason.ASSERTION_FAILED, List.of(), "test"), Optional.empty());
-            }, () -> null, retention);
+            }, () -> null, RunPolicy.defaults().withEvidence(retention));
             run.start();
             try (run) {
                 var result = run.await(BOUND);
-                check(result.judgedEvidence().isPresent() == (retention == RunOptions.EvidenceRetention.RETAIN_JUDGED_EVIDENCE), "retention policy ignored");
+                check(result.judgedEvidence().isPresent() == (retention == RunPolicy.EvidenceRetention.RETAIN_JUDGED_EVIDENCE), "retention policy ignored");
                 check(result.scenario().outcome() instanceof ScenarioOutcome.Failed, "retention rewrote verdict");
             }
         }
@@ -127,7 +131,7 @@ final class ConsumerContractCases {
                 try { release.await(); } catch (InterruptedException duplicate) { extraInterrupts.incrementAndGet(); }
             }
             return new ScenarioResult(new ScenarioOutcome.Cancelled("test"), Optional.empty());
-        }, () -> null, RunOptions.EvidenceRetention.RETAIN_JUDGED_EVIDENCE);
+        }, () -> null, RunPolicy.defaults().withEvidence(RunPolicy.EvidenceRetention.RETAIN_JUDGED_EVIDENCE));
         run.start();
         try {
             await(entered);
@@ -155,6 +159,9 @@ final class ConsumerContractCases {
             public String name() { return "gated"; }
             public ClusterBackend create(Map<String,String> options) {
                 return new ClusterBackend() {
+        /** A test double or stub states no implementation version: unknown, explicitly. */
+        @Override public java.util.Optional<String> implementationVersion() { return java.util.Optional.empty(); }
+
                     public BackendCapabilities capabilities() { return BackendCapabilities.none(); }
                     public PreflightResult preflight(ClusterSpecification spec, Set<CapabilityRequirement> required) { return new PreflightResult.Supported(); }
                     public ClusterSession start(ClusterSpecification spec) {

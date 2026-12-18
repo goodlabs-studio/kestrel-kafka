@@ -30,7 +30,7 @@ func TestCooperativeCheckpointArmsForLaterTrafficAndRequiresExplicitPermission(t
 		{Kind: &remotev1.ScenarioStep_AwaitObservation{AwaitObservation: &remotev1.AwaitObservationStep{RuleId: "late"}}},
 		checkpointStep("second"), resumeStep("second"), awaitWorkloadStep(),
 	}
-	op, err := f.scenarios().CreateRun(f.h.principal(), &remotev1.CreateRunRequest{IdempotencyKey: "checkpoint", Definition: d, Target: kfakeTarget(), RequiredFeatures: []string{"scenario.workload-checkpoint.v1"}})
+	op, err := f.scenarios().CreateRun(f.h.principal(), &remotev1.CreateRunRequest{IdempotencyKey: "checkpoint", Definition: d, Target: kfakeTarget(), RequiredFeatures: withContract([]string{"scenario.workload-checkpoint.v1"})})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -40,13 +40,13 @@ func TestCooperativeCheckpointArmsForLaterTrafficAndRequiresExplicitPermission(t
 		t.Fatalf("wrong checkpoint order: %v", running)
 	}
 	arrival := func(name string) (*remotev1.Run, error) {
-		return f.scenarios().SignalWorkload(f.h.principal(), &remotev1.SignalWorkloadRequest{RunId: id, Checkpoint: &name})
+		return f.signal(arrivalSignal(id, name, nil, 0))
 	}
 	_, err = arrival("second")
 	mustBeRefusedWith(t, err, remotev1.ErrorKind_ERROR_KIND_INVALID_ARGUMENT)
 	_, err = arrival("")
 	mustBeRefusedWith(t, err, remotev1.ErrorKind_ERROR_KIND_INVALID_ARGUMENT)
-	_, err = f.scenarios().SignalWorkload(f.h.principal(), &remotev1.SignalWorkloadRequest{RunId: id})
+	_, err = f.signal(signalOf(id)) // no variant: never "the workload has finished"
 	mustBeRefusedWith(t, err, remotev1.ErrorKind_ERROR_KIND_INVALID_ARGUMENT)
 	produce(t, running.GetBootstrapServers()[0])
 	for i := 0; i < 2; i++ {
@@ -108,7 +108,7 @@ func TestCancellationOfPausedRemoteWorkloadNeverGrantsPermission(t *testing.T) {
 	id := f.createRun(t, "cancel-checkpoint", d)
 	f.awaitPublished(t, id)
 	name := "pause"
-	if _, err := f.scenarios().SignalWorkload(f.h.principal(), &remotev1.SignalWorkloadRequest{RunId: id, Checkpoint: &name}); err != nil {
+	if _, err := f.signal(arrivalSignal(id, name, nil, 0)); err != nil {
 		t.Fatal(err)
 	}
 	waiting := f.awaitRun(t, id, func(r *remotev1.Run) bool {

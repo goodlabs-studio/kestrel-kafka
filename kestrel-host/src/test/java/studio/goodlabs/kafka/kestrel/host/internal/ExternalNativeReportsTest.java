@@ -11,12 +11,12 @@ import static studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.*;
 class ExternalNativeReportsTest {
     @Test void successfulInputIsNotAnAcknowledgmentUnlessRequiredAndReported() {
         var plan=ActorWorkload.newBuilder()
-            .addActions(ActorAction.newBuilder().setExternalOpen(ActorExternalOpen.newBuilder().setTimeoutMillis(1000).setRole(ExternalNativeRole.EXTERNAL_NATIVE_ROLE_PRODUCER).setActor("writer").setRuntime("sarama:3.6-profile")))
-            .addActions(ActorAction.newBuilder().setExternalSend(ActorExternalSend.newBuilder().setTimeoutMillis(1000).setActor("writer").addValues("r0").setRequireAcknowledgments(true)))
-            .addActions(ActorAction.newBuilder().setExternalFinish(ActorExternalFinish.newBuilder().setTimeoutMillis(1000).setActor("writer"))).build();
-        var opened=ActorExternalObservation.newBuilder().setActionOrdinal(1).setRuntime("sarama:3.6-profile").setCompleted(true).build();
-        var sent=opened.toBuilder().setActionOrdinal(2).addValues("r0").addAcknowledgedValues("r0").build();
-        var finished=opened.toBuilder().setActionOrdinal(3).build();
+            .addActions(ActorAction.newBuilder().setId("#1").setExternalOpen(ActorExternalOpen.newBuilder().setTimeoutMillis(1000).setRole(ExternalNativeRole.EXTERNAL_NATIVE_ROLE_PRODUCER).setActor("writer").setRuntime("sarama:3.6-profile")))
+            .addActions(ActorAction.newBuilder().setId("#2").setExternalSend(ActorExternalSend.newBuilder().setTimeoutMillis(1000).setActor("writer").addValues("r0").setRequireAcknowledgments(true)))
+            .addActions(ActorAction.newBuilder().setId("#3").setExternalFinish(ActorExternalFinish.newBuilder().setTimeoutMillis(1000).setActor("writer"))).build();
+        var opened=ActorExternalObservation.newBuilder().setAction(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.ActionRef.newBuilder().setId("#1")).setRuntime("sarama:3.6-profile").setCompleted(true).build();
+        var sent=opened.toBuilder().setAction(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.ActionRef.newBuilder().setId("#2")).addValues("r0").addAcknowledgedValues("r0").build();
+        var finished=opened.toBuilder().setAction(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.ActionRef.newBuilder().setId("#3")).build();
         var observation=ActorObservation.newBuilder().setActor("writer").addExternalActions(opened).addExternalActions(sent).addExternalActions(finished).build();
         assertDoesNotThrow(()->ExternalNativeReports.validate(plan,observation));
         var projected=ExternalNativeReports.runtimeDomain(ActorCompletionReport.newBuilder().addActors(observation).build()).orElseThrow();
@@ -33,9 +33,9 @@ class ExternalNativeReportsTest {
         assertThrows(RuntimeException.class,()->ExternalNativeReports.validate(submissionOnly,observation));
     }
     @Test void versionReceiptsRequireEveryDeclaredRange() {
-        var plan=ActorWorkload.newBuilder().addActions(ActorAction.newBuilder().setProbeApiVersions(ActorProbeApiVersions.newBuilder().setTimeoutMillis(1000).setActor("wire").addApis(0))).build();
+        var plan=ActorWorkload.newBuilder().addActions(ActorAction.newBuilder().setId("#1").setProbeApiVersions(ActorProbeApiVersions.newBuilder().setTimeoutMillis(1000).setActor("wire").addApis(0))).build();
         var range=ApiVersionRangeObservation.newBuilder().setApi(0).setMinimum(0).setMaximum(12).build();
-        var probe=ActorApiVersionsObservation.newBuilder().setActionOrdinal(1).addRanges(range).build();
+        var probe=ActorApiVersionsObservation.newBuilder().setAction(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.ActionRef.newBuilder().setId("#1")).addRanges(range).build();
         var observation=ActorObservation.newBuilder().setActor("wire").addApiVersions(probe).build();
         assertDoesNotThrow(()->ExternalNativeReports.validate(plan,observation));
         assertThrows(RuntimeException.class,()->ExternalNativeReports.validate(plan,observation.toBuilder().clearApiVersions().build()));

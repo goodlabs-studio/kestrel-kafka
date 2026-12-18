@@ -21,6 +21,11 @@ public record ApiVersionRange(short min, short max) {
         return new ApiVersionRange((short) min, (short) max);
     }
 
+    /** The range of one version: what an exchange at an exact version needs the target to support. */
+    public static ApiVersionRange exactly(int version) {
+        return of(version, version);
+    }
+
     public boolean intersects(ApiVersionRange other) {
         return min <= other.max && other.min <= max;
     }

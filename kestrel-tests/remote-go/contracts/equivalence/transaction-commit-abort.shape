@@ -1,0 +1,18 @@
+experiment transaction.commit-abort-record-visibility 8
+digest sha-256:d29bde4c12bc01a1b745b8f597701ec3b0ecdf4daba13f7d0167bf6a05043163
+outcome PASSED
+assertion exact-log:committed-0 true
+assertion exact-log:committed-1 true
+assertion exact-log:uncommitted-0 true
+assertion exact-log:uncommitted-1 true
+assertion required actor reads true
+assertion required client operation outcomes true
+lane arrived:ready
+lane resumed:ready
+read readback-1 READBACK READ_COMMITTED [0@0=committed 1@0=committed]
+began begin-transaction-1 completed=true
+sent produce-1 [0@0=committed 1@0=committed]
+ended end-transaction-1 commit=true completed=true
+began begin-transaction-2 completed=true
+sent produce-2 [0@2=aborted 1@2=aborted]
+ended end-transaction-2 commit=false completed=true

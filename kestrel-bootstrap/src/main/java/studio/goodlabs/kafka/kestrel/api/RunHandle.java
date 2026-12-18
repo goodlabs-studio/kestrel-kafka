@@ -42,7 +42,7 @@ import java.util.concurrent.TimeUnit;
  * <p><b>Thread safety.</b> All methods may be called from any thread except {@link #close()}, which a run cannot call on
  * itself.
  */
-public final class RunHandle<R extends WorkloadObservations> implements AutoCloseable {
+public final class RunHandle<R extends WorkloadObservations> implements Run<R> {
     /** Where the run is. {@code TERMINAL} means the {@link Result} is available and the run's execution has finished. */
     public enum State { CREATED, RUNNING, TERMINAL }
     /**
@@ -50,43 +50,66 @@ public final class RunHandle<R extends WorkloadObservations> implements AutoClos
      * completed the trace, an evidence summary; the outcome alone decides pass or fail. {@code report} is the workload's
      * own claim, present only when a workload produced one, and is not evidence of client traffic: it can be present
      * on a run that did not pass. {@code judgedEvidence} is the evidence the verdict was judged on; it exists only if the
-     * run was started with {@link RunOptions.EvidenceRetention#RETAIN_JUDGED_EVIDENCE} and the trace was actually
-     * captured as complete.
+     * run was started with {@link RunPolicy.EvidenceRetention#RETAIN_JUDGED_EVIDENCE} and the trace was actually
+     * captured as complete. {@code provenance} is the frozen definition and execution identity at terminalization; after
+     * the run is terminal, {@link #provenance()} returns the same value.
      */
-    public record Result<R>(ScenarioResult scenario, Optional<R> report, Optional<Evidence> judgedEvidence) {
+    public record Result<R>(ScenarioResult scenario, Optional<R> report, Optional<Evidence> judgedEvidence, RunProvenance provenance) {
         public Result {
             Objects.requireNonNull(scenario);
             Objects.requireNonNull(report);
             Objects.requireNonNull(judgedEvidence);
+            Objects.requireNonNull(provenance);
         }
     }
-    static final Duration CLOSE_BOUND = Duration.ofSeconds(15);
+    private final Duration cleanupBound;
     private final RunProvenance provenance;
+    private final Supplier<Optional<String>> backendVersion;
     private final StepProgress progress = StepProgress.create();
     private final Thread worker;
     private final Runnable onCancel;
     private final Runnable onTerminal;
+    private final RunEventLog log;
     private State state = State.CREATED;
     private boolean cancelled;
     private Result<R> terminal;
 
     RunHandle(RunProvenance provenance, java.util.function.Function<StepProgress, ScenarioResult> execute, Supplier<R> report) {
-        this(provenance, execute, report, RunOptions.EvidenceRetention.SUMMARY_ONLY);
+        this(provenance, execute, report, RunPolicy.defaults());
     }
 
     RunHandle(RunProvenance provenance, java.util.function.Function<StepProgress, ScenarioResult> execute, Supplier<R> report,
-            RunOptions.EvidenceRetention retention) {
-        this(provenance, execute, report, retention, () -> {}, () -> {});
+            RunPolicy policy) {
+        this(provenance, execute, report, policy, () -> {}, () -> {});
     }
     RunHandle(RunProvenance provenance, java.util.function.Function<StepProgress, ScenarioResult> execute, Supplier<R> report,
-            RunOptions.EvidenceRetention retention, Runnable onCancel, Runnable onTerminal) {
+            RunPolicy policy, Runnable onCancel, Runnable onTerminal) {
+        this(provenance, Optional::empty, execute, report, policy, onCancel, onTerminal);
+    }
+    /** {@code backendVersion}: what the run has learned of its backend's implementation version (empty until it created its backend). */
+    RunHandle(RunProvenance provenance, Supplier<Optional<String>> backendVersion, java.util.function.Function<StepProgress, ScenarioResult> execute,
+            Supplier<R> report, RunPolicy policy) {
+        this(provenance, backendVersion, execute, report, policy, () -> {}, () -> {});
+    }
+    RunHandle(RunProvenance provenance, Supplier<Optional<String>> backendVersion, java.util.function.Function<StepProgress, ScenarioResult> execute,
+            Supplier<R> report, RunPolicy policy, Runnable onCancel, Runnable onTerminal) {
+        this(provenance, backendVersion, execute, report, policy, onCancel, onTerminal, new RunEventLog());
+    }
+    /** {@code log}: what the run records for its waiters; a run whose control lane records into it too (an {@link ExternalRun}) shares it. */
+    RunHandle(RunProvenance provenance, Supplier<Optional<String>> backendVersion, java.util.function.Function<StepProgress, ScenarioResult> execute,
+            Supplier<R> report, RunPolicy policy, Runnable onCancel, Runnable onTerminal, RunEventLog log) {
+        this.log = Objects.requireNonNull(log, "log");
+        log.stateChanged(State.CREATED);
+        progress.onChange(step -> log.steps(progress));
         this.provenance = Objects.requireNonNull(provenance, "provenance");
+        this.backendVersion = Objects.requireNonNull(backendVersion, "backendVersion");
         this.onCancel = Objects.requireNonNull(onCancel);
         this.onTerminal = Objects.requireNonNull(onTerminal);
         var evidence = new AtomicReference<Evidence>();
-        if (retention == RunOptions.EvidenceRetention.RETAIN_JUDGED_EVIDENCE) progress.onJudgedEvidence(evidence::set);
+        this.cleanupBound = Objects.requireNonNull(policy, "policy").cleanupBound();
+        if (policy.evidence() == RunPolicy.EvidenceRetention.RETAIN_JUDGED_EVIDENCE) progress.onJudgedEvidence(evidence::set);
         worker = new Thread(() -> {
-            synchronized (this) { state = State.RUNNING; }
+            synchronized (this) { state = State.RUNNING; log.stateChanged(State.RUNNING); }
             ScenarioResult result;
             Optional<R> observed = Optional.empty();
             try {
@@ -100,7 +123,10 @@ public final class RunHandle<R extends WorkloadObservations> implements AutoClos
                 if (cancelled && !(result.outcome() instanceof ScenarioOutcome.InfrastructureError)) {
                     result = new ScenarioResult(new ScenarioOutcome.Cancelled("run cancellation requested"), result.selection(), result.steps(), result.evidence());
                 }
-                terminal = new Result<>(result, observed, Optional.ofNullable(evidence.get()));
+                var frozen = provenance.withImplementationVersion(backendVersion.get());
+                terminal = new Result<>(result, observed, Optional.ofNullable(evidence.get()), frozen);
+                log.steps(progress);
+                log.terminal(terminal);
                 this.onTerminal.run();
                 state = State.TERMINAL;
                 notifyAll();
@@ -110,21 +136,36 @@ public final class RunHandle<R extends WorkloadObservations> implements AutoClos
     }
     void start() { worker.start(); }
     private synchronized boolean cancelled() { return cancelled; }
-    /** Definition and execution identity; remains readable after terminal cleanup and close. */
-    public RunProvenance provenance() { return provenance; }
+    /**
+     * Definition and execution identity; remains readable after terminal cleanup and close. Once the run is terminal, this is the
+     * same frozen value carried by {@link Result#provenance()}. Before terminalization the backend's implementation version is
+     * included once the run has created its backend, and stays empty when the backend does not know its version.
+     */
+    @Override public synchronized RunProvenance provenance() {
+        if (terminal != null) return terminal.provenance();
+        return provenance.withImplementationVersion(backendVersion.get());
+    }
     /** The current state; non-blocking. */
     public synchronized State state() { return state; }
+    /** The run's lifecycle, the same as {@link #state()}; see {@link Run#lifecycle()}. */
+    @Override public State lifecycle() { return state(); }
     /** A snapshot of what became of each step so far, in commit order. Safe to call while the run executes; once the run is
      * terminal it is the final, frozen record. */
-    public List<StepResult> steps() { return progress.snapshot(); }
+    @Override public List<StepResult> steps() { return progress.snapshot(); }
+    /** Waits for a fact the run recorded, the end of the run, a cancellation request or the bound, whichever comes first; see {@link Run#awaitCondition}. */
+    @Override public AwaitResult awaitCondition(RunCondition condition, Duration bound) throws InterruptedException {
+        return log.await(Objects.requireNonNull(condition, "condition"), bound);
+    }
+    /** The cursor over this run's events; see {@link RunEvents}. */
+    @Override public RunEvents events() { return log; }
     /** The result if the run is terminal, otherwise empty. Non-blocking; see {@link #await}. */
-    public synchronized Optional<Result<R>> outcome() { return Optional.ofNullable(terminal); }
+    @Override public synchronized Optional<Result<R>> outcome() { return Optional.ofNullable(terminal); }
     /** Requests cancellation and returns without waiting; repeated calls and calls on a terminal run do nothing. The run
      * is cancelled cooperatively: foreign code that ignores interruption is not forcibly stopped, and a run that cannot
      * finish its cleanup is an {@code InfrastructureError}, not a behavioural verdict. Follow with {@link #await} or
      * {@link #close()} to learn when it has ended. */
-    public synchronized void cancel() {
-        if (state != State.TERMINAL && !cancelled) { cancelled = true; onCancel.run(); worker.interrupt(); }
+    @Override public synchronized void cancel() {
+        if (state != State.TERMINAL && !cancelled) { cancelled = true; log.cancelRequested(); onCancel.run(); worker.interrupt(); }
     }
     /**
      * Blocks until the run is terminal or the bound elapses, and returns the same {@link Result} to every caller.
@@ -135,7 +176,7 @@ public final class RunHandle<R extends WorkloadObservations> implements AutoClos
      * @throws TimeoutException if the run is not terminal within {@code bound}
      * @throws InterruptedException if the calling thread is interrupted while waiting; the run is not cancelled by this
      */
-    public synchronized Result<R> await(Duration bound) throws InterruptedException, TimeoutException {
+    @Override public synchronized Result<R> await(Duration bound) throws InterruptedException, TimeoutException {
         if (bound.isNegative() || bound.isZero()) throw new IllegalArgumentException("positive await bound required");
         long remaining = bound.toNanos();
         long start = System.nanoTime();
@@ -147,7 +188,7 @@ public final class RunHandle<R extends WorkloadObservations> implements AutoClos
         return terminal;
     }
     /**
-     * Cancels the run, then waits up to 15 seconds for its thread to finish, so that when this returns the run has
+     * Cancels the run, then waits up to {@link RunPolicy#cleanupBound()} (15 seconds by default) for its thread to finish, so that when this returns the run has
      * completed its own cleanup (a cleanup that failed is reported as an {@code InfrastructureError} outcome). Safe on a
      * terminal run. An interrupt of the calling thread does not shorten the wait and is restored on return.
      *
@@ -162,7 +203,7 @@ public final class RunHandle<R extends WorkloadObservations> implements AutoClos
         long started = System.nanoTime();
         try {
             while (worker.isAlive()) {
-                long remaining = CLOSE_BOUND.toNanos() - (System.nanoTime() - started);
+                long remaining = cleanupBound.toNanos() - (System.nanoTime() - started);
                 if (remaining <= 0) throw new IllegalStateException("run cleanup did not finish");
                 try { TimeUnit.NANOSECONDS.timedJoin(worker, remaining); }
                 catch (InterruptedException e) { interrupted = true; }

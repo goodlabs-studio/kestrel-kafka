@@ -690,3 +690,77 @@ func TestC123_anUnmodifiedClientConnectsOverTlsWithTheReturnedTrustAnchorAuthent
 		t.Fatalf("the finished trace carries a secret")
 	}
 }
+
+// disarmAllScopedRaw is a disarm-all that names the family it covers; requireFeature says whether the caller also required the feature.
+func (f *fixture) disarmAllScopedRaw(id, key string, scope remotev1.FaultScope, requireFeature bool) (*remotev1.Operation, error) {
+	request := &remotev1.DisarmAllFaultsRequest{SessionId: id, IdempotencyKey: key, Scope: scope}
+	if requireFeature {
+		request.RequiredFeatures = []string{"fault.disarm-scope.v1"}
+	}
+	return f.faultsClient().DisarmAllFaults(as(f.sess), request)
+}
+
+func TestC251_aDisarmAllNamesTheFamilyItCoversAndOnlyAllSaysThatNothingArmedThroughTheServiceIsLeft(t *testing.T) {
+	f := newFixture(t)
+	id := f.create(t, "k1").GetSessionId()
+	if got := featuresOf(t, f); !contains(got, "fault.disarm-scope.v1") {
+		t.Fatalf("the host advertises the scope of a disarm-all: %v", got)
+	}
+	f.armConn(t, id, "a1", connRule("c1", 1, refuseAction()))
+	f.arm(t, id, "a2", returnsError("r1"))
+
+	if _, err := f.disarmAllScopedRaw(id, "s0", remotev1.FaultScope_FAULT_SCOPE_CONNECTION_RULES, false); kindOf(t, err) != remotev1.ErrorKind_ERROR_KIND_UNSUPPORTED {
+		t.Fatalf("a scope the caller did not require would be read as request rules by an older host: %v", err)
+	}
+	f.assertNoRecord(t, id, "s0")
+	if _, err := f.disarmAllScopedRaw(id, "s00", remotev1.FaultScope(99), true); kindOf(t, err) != remotev1.ErrorKind_ERROR_KIND_INVALID_ARGUMENT {
+		t.Fatalf("an unknown scope is never read as another one: %v", err)
+	}
+	f.assertNoRecord(t, id, "s00")
+	if got := f.armed(t, id); len(got) != 1 || got[0] != "r1" {
+		t.Fatalf("a refusal changes nothing: %v", got)
+	}
+
+	connectionOnly, err := f.disarmAllScopedRaw(id, "s1", remotev1.FaultScope_FAULT_SCOPE_CONNECTION_RULES, true)
+	if err != nil || connectionOnly.GetState() != remotev1.OperationState_SUCCEEDED {
+		t.Fatalf("disarming the connection rules: %v %v", connectionOnly, err)
+	}
+	if got := connectionOnly.GetDisarmAllFaults().GetDisarmed(); len(got) != 1 || got[0] != "c1" || len(connectionOnly.GetDisarmAllFaults().GetResidual()) != 0 {
+		t.Fatalf("the connection scope reports the connection rule alone: %v", connectionOnly)
+	}
+	if got := f.connRules(t, id); len(got) != 0 {
+		t.Fatalf("the connection ledger is empty: %v", got)
+	}
+	if s, err := f.connStatusRaw(id, "c1"); err != nil || readConnectionRuleState(s) != "disarmed" {
+		t.Fatalf("a disarmed connection rule reads back as disarmed: %v %v", s, err)
+	}
+	if got := f.armed(t, id); len(got) != 1 || got[0] != "r1" {
+		t.Fatalf("the request rule stays armed: %v", got)
+	}
+	again, err := f.disarmAllScopedRaw(id, "s1", remotev1.FaultScope_FAULT_SCOPE_CONNECTION_RULES, true)
+	if err != nil || !proto.Equal(connectionOnly, again) {
+		t.Fatalf("a retry returns the record: %v %v", again, err)
+	}
+
+	f.armConn(t, id, "a3", connRule("c2", 1, refuseAction()))
+	all, err := f.disarmAllScopedRaw(id, "s2", remotev1.FaultScope_FAULT_SCOPE_ALL, true)
+	if err != nil || all.GetState() != remotev1.OperationState_SUCCEEDED || len(all.GetDisarmAllFaults().GetResidual()) != 0 {
+		t.Fatalf("disarming both families: %v %v", all, err)
+	}
+	if got := all.GetDisarmAllFaults().GetDisarmed(); len(got) != 2 {
+		t.Fatalf("both families are in one report: %v", got)
+	}
+	if len(f.armed(t, id)) != 0 || len(f.connRules(t, id)) != 0 {
+		t.Fatalf("nothing armed through the service is left")
+	}
+
+	f.armConn(t, id, "a4", connRule("c3", 1, refuseAction()))
+	f.arm(t, id, "a5", returnsError("r3"))
+	unscoped := f.disarmAll(t, id, "s3")
+	if got := unscoped.GetDisarmAllFaults().GetDisarmed(); len(got) != 1 || got[0] != "r3" {
+		t.Fatalf("not set is request rules only, as before the field existed: %v", got)
+	}
+	if got := f.connRules(t, id); len(got) != 1 || got[0] != "c3" {
+		t.Fatalf("an unscoped call leaves the connection rule armed: %v", got)
+	}
+}

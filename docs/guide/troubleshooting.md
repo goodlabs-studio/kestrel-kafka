@@ -63,7 +63,7 @@ The fault was applied, so the experiment was valid. The client's claim held, but
 | The pin script says the archive "does not match the pin" | The archive differs from the SHA-256 you recorded. Re-download and compare against `SHA256SUMS`; do not edit the pin to match. |
 | "needs Java 17 or newer, found Java N", or no Java | The script uses `JAVA_HOME` if it is set and never substitutes another Java. Fix `JAVA_HOME` or the `PATH`. |
 | "no sidecar for platform X in this pin" | The archive does not cover your OS and architecture. `KESTREL_PIN_PLATFORM` overrides detection; see [pinned consumption](../development/pinned-consumption.md). |
-| `kestrel.staging is not set` / `kestrel.version is not set` | Pass both Gradle properties, as in the [Java quickstart](getting-started/java.md#5-run-the-scenario-tests). |
+| `kestrel.staging is not set` / `kestrel.version is not set` | Pass both Gradle properties, as in the [Java quickstart](getting-started/java.md#8-run-the-native-scenario-tests). |
 | A KESTREL artifact cannot be resolved | The group resolves only from the pin's `repo`. Check that the pin was consumed and the version matches. |
 | An infrastructure failure naming `kestrel-kfake`, or "negotiating the control protocol failed" | The backend executable is missing or incompatible. This is reported as an infrastructure failure, never as a skip. Check that the sidecar artifact of your platform is declared. |
 | On Windows, the pin script fails to run | A WSL `bash` can come first on the `PATH`. Name Git Bash explicitly. |

@@ -27,7 +27,7 @@ class HostRunsSlotTest {
 
     /** A launch on a backend that is not registered, so the run ends at once as invalid. */
     private static RemoteScenarios.Launch plan() {
-        RemoteProto.ScenarioDefinition definition = RemoteProto.ScenarioDefinition.newBuilder()
+        RemoteProto.ScenarioDefinition definition = RemoteProto.ScenarioDefinition.newBuilder().setWorkload(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.WorkloadContract.newBuilder().setNone(com.google.protobuf.Empty.getDefaultInstance()))
                 .setSchemaVersion(1).setName("slot")
                 .setCluster(RemoteProto.ClusterSpec.newBuilder().setBrokers(1)
                         .setKafkaRelease(RemoteProto.KafkaRelease.newBuilder().setMajor(3).setMinor(7)))
@@ -35,7 +35,7 @@ class HostRunsSlotTest {
                 .addAssertions(RemoteProto.ScenarioAssertion.newBuilder()
                         .setRequestObserved(RemoteProto.RequestObservedAssertion.newBuilder().setApiKey(0).setAtLeast(1)))
                 .build();
-        RemoteProto.CreateRunRequest request = RemoteProto.CreateRunRequest.newBuilder().setDefinition(definition)
+        RemoteProto.CreateRunRequest request = RemoteProto.CreateRunRequest.newBuilder().setDefinition(definition).addRequiredFeatures("scenario.workload-contract.v1")
                 .setTarget(RemoteProto.ExecutionTarget.newBuilder().setBackend("absent")).build();
         RemoteScenarios.Plan plan = RemoteScenarios.toPlan(definition, false);
         return RemoteScenarios.launch(request, plan, RemoteScenarios.toTarget(request, Set.of("absent")));

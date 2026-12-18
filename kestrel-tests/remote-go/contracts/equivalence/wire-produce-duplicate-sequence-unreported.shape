@@ -1,0 +1,3 @@
+experiment produce.duplicate-sequence-relay 5
+digest sha-256:cceeb56548631e5346b206eadbd538053abd5c68acbfda63766d1d79944d5c8b
+outcome INVALID

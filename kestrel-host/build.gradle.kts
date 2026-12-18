@@ -16,7 +16,8 @@ import java.util.zip.ZipOutputStream
 // Child mode (the default, ADR-0017 section 2): a consumer launches `studio.goodlabs.kafka.kestrel.host.HostMain`; the
 // host listens on loopback, reads its principal's credential verifier on standard input and exits when that input
 // ends. The schema lives in kestrel-protocol and is compiled here by Gradle (pinned protoc, nothing generated is
-// checked in on the Java side).
+// checked in on the Java side). The generated MESSAGES are compiled by kestrel-definition, which the host shares with the Java engine
+// (#525, O3); only the gRPC service stubs are generated here, in the same Java package, so transport never leaves this module.
 plugins {
     alias(libs.plugins.protobuf)
 }
@@ -25,8 +26,8 @@ sourceSets {
     main {
         proto {
             srcDir("../kestrel-protocol/src/main/proto")
-            // Only the consumer API: the backend wire is compiled by the gRPC adapter.
-            include("kestrel/remote/**")
+            // Only the consumer API: the backend wire (kestrel/control) is compiled by the gRPC adapter.
+            exclude("kestrel/control/**")
         }
     }
 }
@@ -59,6 +60,8 @@ protobuf {
     }
     generateProtoTasks {
         all().configureEach {
+            // The messages come from kestrel-definition; this module generates the service stubs alone.
+            builtins.remove(builtins.getByName("java"))
             plugins {
                 create("grpc")
             }
@@ -68,6 +71,7 @@ protobuf {
 
 dependencies {
     api(project(":kestrel-application"))
+    api(project(":kestrel-definition"))
     implementation(project(":kestrel-bootstrap"))
     implementation(libs.grpc.api)
     implementation(libs.grpc.stub)

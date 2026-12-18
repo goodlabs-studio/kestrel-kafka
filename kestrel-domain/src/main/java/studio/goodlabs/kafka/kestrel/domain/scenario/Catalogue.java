@@ -4,6 +4,7 @@
 // -- END LICENSE HEADER --------------------------------------
 
 package studio.goodlabs.kafka.kestrel.domain.scenario;
+import studio.goodlabs.kafka.kestrel.domain.identity.WitnessRef;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
@@ -44,21 +45,6 @@ public final class Catalogue {
     public static final String TRIGGERED_LEADER = "produce.request-triggered-leader-move";
     public static final String PARTIAL_COMMIT = "consumer.partial-offset-commit";
     public static final String APPLIED_TIMEOUT = "produce.after-apply-timeout-retry";
-    private static final RuleId MOVED_LEADER = new RuleId("leader-retry");
-    private static final RuleId LOST = new RuleId("lost");
-    private static final RuleId COMMIT = new RuleId("commit-timeout");
-    private static final List<Fragment.Parameter> RECORD_PARAMETERS = List.of(
-            Fragment.Parameter.string("topic", "[A-Za-z][A-Za-z0-9_-]{0,63}", Optional.of("t")),
-            Fragment.Parameter.string("prefix", "[A-Za-z0-9_-]{0,32}", Optional.of("")));
-    private static final List<Fragment.Parameter> OFFSET_PARAMETERS = List.of(RECORD_PARAMETERS.get(0),
-            Fragment.Parameter.string("group", "[A-Za-z][A-Za-z0-9_-]{0,63}", Optional.of("catalogue-group")),
-            Fragment.Parameter.integer("offset", 1, 8, Optional.of(2)));
-
-    private static final List<Fragment.Parameter> DISCOVERY_PARAMETERS = List.of(RECORD_PARAMETERS.get(0), OFFSET_PARAMETERS.get(1));
-    private static final List<Fragment.Parameter> ISOLATION_PARAMETERS = List.of(RECORD_PARAMETERS.get(0),
-            Fragment.Parameter.string("late", "[A-Za-z][A-Za-z0-9_-]{0,63}", Optional.of("late-topic")));
-    private static final Set<String> BASELINES = Set.of(DURABILITY, ROUNDTRIP, DISCOVERY, METADATA_ISOLATION, TRIGGERED_LEADER, PARTIAL_COMMIT, APPLIED_TIMEOUT);
-
     private Catalogue() {}
     /** An immutable catalogue identity; revision is exact, never a floating alias. */
     public record Reference(String id, String revision) {
@@ -70,76 +56,40 @@ public final class Catalogue {
     }
 
     /** Describes the declared workload, not its implementation or qualification status. */
-    public enum WorkloadForm { NONE, EXTERNAL, LEGACY_PHASES, ACTOR_PLAN }
+    public enum WorkloadForm { NONE, EXTERNAL, ACTOR_PLAN }
 
     /**
      * Unbound catalogue metadata: the recipe's description, its parameters and the form of workload it declares. Required
      * parameters need not have defaults, so a descriptor is not necessarily instantiable without arguments.
      */
     public record Descriptor(Reference reference, String description, List<Fragment.Parameter> parameters,
-                             WorkloadForm workloadForm) {
+                             WorkloadForm workloadForm, List<SlotDescriptor> slots) {
         public Descriptor {
             Objects.requireNonNull(reference, "reference");
             Objects.requireNonNull(description, "description");
             parameters = List.copyOf(parameters);
             Objects.requireNonNull(workloadForm, "workloadForm");
+            slots = List.copyOf(slots);
         }
     }
 
-    public enum Operation { READY, PRODUCE, COMMIT_TRANSACTION, ABORT_TRANSACTION, COMMIT_OFFSET, COMMIT_OFFSET_EXPECT_TIMEOUT, COMMIT_OFFSET_RETRY, METADATA, METADATA_EXPECT_TOPIC, FIND_GROUP_COORDINATOR, PRODUCE_RECOVER, COMMIT_PARTITIONS, FETCH_COMMITTED_OFFSETS }
-    /** UTF-8 value and nullable UTF-8 key, on the named recipe topic. */
-    public record RecordInput(int partition, String key, String value) {
-        public RecordInput {
-            if (partition < 0) throw new IllegalArgumentException("negative partition");
-            Objects.requireNonNull(value, "value");
+    /**
+     * A place the revision's author offers for an additive extension, discoverable before anything is instantiated: its descriptive id and the
+     * committed neutrality fixture that supports it. The interference footprint it covers and its anchor are part of the instantiated definition's
+     * {@linkplain PortableScenario#slots() slots}, because they depend on the bound arguments (the topic).
+     */
+    public record SlotDescriptor(String id, String fixture) {
+        public SlotDescriptor {
+            Objects.requireNonNull(id, "id");
+            Objects.requireNonNull(fixture, "fixture");
         }
     }
+
     /** One expected record at its actual Kafka offset, not its index in a visible record list. Null key is distinct from empty. */
     public record ExpectedRecord(int partition, long offset, String key, String value) {
         public ExpectedRecord {
             if (partition < 0 || offset < 0) throw new IllegalArgumentException("negative partition or offset");
             Objects.requireNonNull(value, "value");
-        }
-    }
-    /** Consumer-visible prefix obligation, not authoritative backend evidence or proof of absence after the prefix. */
-    public record Readback(ReadIsolation isolation, List<ExpectedRecord> records, boolean useWorkloadClient) {
-        public Readback(ReadIsolation isolation, List<ExpectedRecord> records) { this(isolation,records,false); }
-        public Readback {
-            Objects.requireNonNull(isolation, "isolation");
-            if (useWorkloadClient && isolation != ReadIsolation.READ_UNCOMMITTED) throw new IllegalArgumentException("workload client readback is read-uncommitted");
-            records = List.copyOf(records);
-            if (records.isEmpty()) throw new IllegalArgumentException("readback needs records");
-            Map<Integer,Long> last = new HashMap<>();
-            for (var record : records) {
-                if (record.offset() <= last.getOrDefault(record.partition(), -1L))
-                    throw new IllegalArgumentException("readback offsets must increase within a partition");
-                last.put(record.partition(), record.offset());
-            }
-        }
-    }
-    /** Ordered work before a checkpoint; empty checkpoint means continue; complete after the last phase. readback is a consumer obligation. */
-    public record OffsetCheck(int partition, long offset, int errorCode, boolean absent) {
-        public OffsetCheck {
-            if (partition < 0 || (absent ? offset != -1 || errorCode != 0 : offset < 0))
-                throw new IllegalArgumentException("invalid offset check");
-        }
-    }
-    public record Phase(Operation operation, List<RecordInput> records, String checkpoint, Optional<Readback> readback, long offset, String topic, List<OffsetCheck> offsets) {
-        public Phase {
-            records = List.copyOf(records); offsets = List.copyOf(offsets); Objects.requireNonNull(readback, "readback"); Objects.requireNonNull(topic, "topic");
-            boolean batchedOffsets = operation == Operation.COMMIT_PARTITIONS || operation == Operation.FETCH_COMMITTED_OFFSETS;
-            if (batchedOffsets != !offsets.isEmpty() || offsets.stream().map(OffsetCheck::partition).distinct().count() != offsets.size())
-                throw new IllegalArgumentException("batched offsets must be nonempty and distinct");
-            if (operation == Operation.COMMIT_PARTITIONS && offsets.stream().anyMatch(OffsetCheck::absent))
-                throw new IllegalArgumentException("cannot commit an absent offset");
-            if (!topic.isEmpty() && operation != Operation.METADATA && operation != Operation.METADATA_EXPECT_TOPIC)
-                throw new IllegalArgumentException("topic override is only valid for Metadata");
-        }
-        public Phase(Operation operation, List<RecordInput> records, String checkpoint, Optional<Readback> readback, long offset) {
-            this(operation, records, checkpoint, readback, offset, "", List.of());
-        }
-        public Phase(Operation operation, List<RecordInput> records, String checkpoint, Optional<Readback> readback, long offset, String topic) {
-            this(operation,records,checkpoint,readback,offset,topic,List.of());
         }
     }
     /**
@@ -150,60 +100,444 @@ public final class Catalogue {
      */
     public record Entry(String id, String revision, String description, PortableScenario definition,
                         List<Fragment.Parameter> parameters, Map<String,String> arguments,
-                        String topic, String group, List<Phase> phases, List<String> instructions, boolean nonIdempotentProducer, Optional<KafkaTarget> maxClientTarget) {
+                        String topic, String group, List<String> instructions) {
         public Entry(String id, String revision, String description, Scenario scenario,
                      List<Fragment.Parameter> parameters, Map<String,String> arguments, String topic, String group,
-                     List<Phase> phases, List<String> instructions, boolean nonIdempotentProducer, Optional<KafkaTarget> maxClientTarget) {
-            this(id,revision,description,scenario,parameters,arguments,topic,group,phases,instructions,nonIdempotentProducer,maxClientTarget,Optional.empty());
+                     List<String> instructions) {
+            this(id,revision,description,scenario,parameters,arguments,topic,group,instructions,Optional.empty());
         }
         public Entry(String id, String revision, String description, Scenario scenario,
                      List<Fragment.Parameter> parameters, Map<String,String> arguments, String topic, String group,
-                     List<Phase> phases, List<String> instructions, boolean nonIdempotentProducer,
-                     Optional<KafkaTarget> maxClientTarget, Optional<ActorWorkload> actorWorkload) {
-            this(id, revision, description, new PortableScenario(scenario, true, actorWorkload), parameters,
-                    arguments, topic, group, phases, instructions, nonIdempotentProducer, maxClientTarget);
+                     List<String> instructions, Optional<ActorWorkload> actorWorkload) {
+            this(id, revision, description, new PortableScenario(statingJudged(scenario, actorWorkload), contract(actorWorkload)), parameters,
+                    arguments, topic, group, instructions);
+        }
+        /**
+         * Recipe construction states, explicitly and after the recipe's own assertions, the data-read and exact-wire obligations the plan
+         * declares, because {@link PortableScenario} refuses a definition that omits them (#455). It never adds one an author wrote.
+         */
+        static WorkloadContract contract(Optional<ActorWorkload> plan) {
+            return plan.<WorkloadContract>map(WorkloadContract.ActorPlan::new).orElseGet(WorkloadContract.Untyped::new);
+        }
+        private static Scenario statingJudged(Scenario scenario, Optional<ActorWorkload> plan) {
+            if (plan.isEmpty()) return scenario;
+            var assertions = new ArrayList<>(scenario.assertions());
+            if (assertions.stream().noneMatch(ClientOperationOracle.class::isInstance)) ClientOperationAdmission.oracle(plan.get()).ifPresent(assertions::add);
+            if (assertions.size() == scenario.assertions().size()) return scenario;
+            return new Scenario(scenario.name(), scenario.cluster(), scenario.requirements(), scenario.steps(), assertions, scenario.deadline(),
+                    scenario.compatibility(), scenario.variants(), scenario.premises(), scenario.resolvedFrom());
         }
         public Entry {
             parameters = List.copyOf(parameters); arguments = Map.copyOf(arguments);
-            phases = List.copyOf(phases); instructions = List.copyOf(instructions);
-            Objects.requireNonNull(maxClientTarget); Objects.requireNonNull(definition);
-            if (!definition.externalWorkload()) throw new IllegalArgumentException("catalogue requires an external workload");
-            if (definition.actorWorkload().isPresent() && (!phases.isEmpty() || !definition.actorWorkload().orElseThrow().topic().equals(topic)))
-                throw new IllegalArgumentException("actor workload must match the recipe topic and replace linear phases");
-            if (nonIdempotentProducer && phases.stream().anyMatch(p -> p.operation() == Operation.COMMIT_TRANSACTION || p.operation() == Operation.ABORT_TRANSACTION))
-                throw new IllegalArgumentException("transactional producer must be idempotent");
+            instructions = List.copyOf(instructions);
+            Objects.requireNonNull(definition);
+            if (!definition.hasWorkload()) throw new IllegalArgumentException("catalogue requires an external workload");
+            if (definition.actorPlan().isPresent() && !definition.actorPlan().orElseThrow().topic().equals(topic))
+                throw new IllegalArgumentException("actor workload must match the recipe topic");
         }
+        /** The insertion slots the revision declares, by descriptive id: where {@link ScenarioExtension#named(String)} may add an independent read. */
+        public List<InsertionSlot> slots() { return definition.slots(); }
         public Scenario scenario() { return definition.scenario(); }
-        public Optional<ActorWorkload> actorWorkload() { return definition.actorWorkload(); }
-        public boolean transactionalProducer() {
-            return phases.stream().anyMatch(p -> p.operation() == Operation.COMMIT_TRANSACTION || p.operation() == Operation.ABORT_TRANSACTION);
-        }
+        public Optional<ActorWorkload> actorWorkload() { return definition.actorPlan(); }
+    }
+    /**
+     * Typed plans that declare a data read (Readback, ReadTopics, ReadValuesWindow, NoCommittedRecords) are registered only as the
+     * revision that judges the client's report of it (#455): the revision after the recipe's own. The recipe is unchanged; the
+     * earlier revision, whose Passed did not establish the read, is retired and no longer registered. A test holds this set equal to
+     * the typed entries that declare such a read.
+     */
+    private static final Set<String> ACTOR_READ_IDS = Set.of(
+            "fetch.fenced-epoch-relay", "fetch.future-epoch-relay", "metadata.absent-leader-recovery",
+            "produce.acknowledgment-modes", "produce.after-append-replica-shortfall", "produce.before-apply-disconnect-idempotent",
+            "produce.before-apply-disconnect-plain", "produce.compressed-leader-roll-gzip", "produce.compressed-leader-roll-lz4",
+            "produce.compressed-leader-roll-snappy", "produce.compressed-leader-roll-zstd", "produce.existing-client-leader-move",
+            "produce.held-head-pipeline", "produce.leader-recovery-intervention", "produce.oversized-terminal",
+            "produce.sequence-error-route-stability", "produce.stale-leader-answer", "transaction.abortable-end-recovery",
+            "transaction.abortable-produce-recovery", "transaction.acknowledged-abort-finality", "transaction.broker-timeout-recovery",
+            "transaction.classic-coordinator-move", "transaction.classic-offset-atomicity", "transaction.classic-protocol-order",
+            "transaction.competing-producer-fencing", "transaction.concurrent-transactions-retry", "transaction.coordinator-restart-abort",
+            "transaction.end-abort-response-loss", "transaction.end-commit-response-loss", "transaction.enrol-response-loss",
+            "transaction.implicit-offset-atomicity", "transaction.implicit-protocol-order", "transaction.init-response-loss",
+            "transaction.invalid-epoch-end", "transaction.invalid-epoch-enrol", "transaction.invalid-state-end",
+            "transaction.invalid-state-enrol", "transaction.multi-partition-leader-move", "transaction.native-produce-identity",
+            "transaction.overlapping-init-fencing", "transaction.producer-fenced-end", "transaction.producer-fenced-enrol",
+            "transaction.rejected-end-reuse", "transaction.wire-commit-abort-continuity", "transaction.wire-competing-sockets",
+            "transaction.wire-fenced-end-relay", "transaction.wire-repeated-abort", "transaction.wire-unknown-producer-reinit",
+            "transaction.wire-wrong-epoch-recovery");
+    /**
+     * Typed plans that declare an exact-wire request (WireProduce, WireListOffset, WirePartitionRead below Fetch v13, GroupExchange,
+     * TransactionExchange, EstablishRouting) are registered only as the revision that judges the response the client reports it
+     * received (#455): one revision after the one that judged the reads (or after the recipe's own where the entry declares no data
+     * read). The recipe is unchanged; the earlier revision, whose Passed did not establish the response, is retired. A test holds this
+     * set equal to the typed entries that declare such a request.
+     */
+    private static final Set<String> ACTOR_WIRE_IDS = Set.of(
+            "consumer.applied-commit-timeout-retained", "consumer.classic-wire-lifecycle", "consumer.coordinator-loading-retained",
+            "consumer.coordinator-move-commit", "consumer.coordinator-move-fetch", "consumer.coordinator-move-join",
+            "consumer.coordinator-move-leave", "consumer.coordinator-move-sync", "consumer.coordinator-unavailable-rediscovery",
+            "consumer.departed-offset-commit", "consumer.group-authorization-retained", "consumer.group-capacity-retained",
+            "consumer.late-join-after-removal", "consumer.mixed-coordinator-discovery", "consumer.mixed-offset-fetch",
+            "consumer.retired-generation-late-heartbeat", "consumer.transactional-offset-stability", "fetch.fenced-epoch-relay",
+            "fetch.future-epoch-relay", "fetch.live-fenced-epoch", "fetch.retention-mid-read", "fetch.retention-reset-policy",
+            "produce.after-append-replica-shortfall", "produce.duplicate-sequence-relay", "produce.non-transactional-init",
+            "produce.replica-shortfall-before-apply", "transaction.overlapping-init-fencing", "transaction.wire-commit-abort-continuity",
+            "transaction.wire-competing-sockets", "transaction.wire-fenced-end-relay", "transaction.wire-repeated-abort",
+            "transaction.wire-unknown-producer-reinit", "transaction.wire-wrong-epoch-recovery");
+    /**
+     * Typed plans that send records (Produce, SeedRecord) are registered only as the revision that judges the outcome the client reports for each
+     * send (#525, S13): one revision after the one that judged the reads and the exact-wire responses, or after the recipe's own where the entry
+     * declares neither. The recipe is unchanged; the earlier revision, which did not state what each send must have done, is retired. A test holds this
+     * set equal to the typed entries that send. The recipes of {@link RecipeCatalogue} state their revision themselves.
+     */
+    private static final Set<String> ACTOR_SEND_IDS = Set.of(
+            "admin.not-controller-recovery", "client.broker-incarnation-recovery", "client.broker-retirement-recovery",
+            "client.native-version-broker-roll", "client.new-broker-discovery", "client.throttle-response-and-recovery",
+            "consumer.applied-commit-timeout-retained", "consumer.classic-wire-lifecycle", "consumer.commit-coordinator-loading",
+            "consumer.commit-unavailable-isolation", "consumer.concurrent-produce-poll", "consumer.cooperative-member-churn",
+            "consumer.coordinator-loading-retained", "consumer.coordinator-move-commit", "consumer.coordinator-move-fetch",
+            "consumer.coordinator-move-join", "consumer.coordinator-move-leave", "consumer.coordinator-move-sync",
+            "consumer.coordinator-outage-expiry", "consumer.coordinator-unavailable-rediscovery", "consumer.duplicate-static-fencing",
+            "consumer.explicit-member-leave", "consumer.group-authorization-retained", "consumer.group-retention-disconnected",
+            "consumer.isolated-coordinator-move", "consumer.live-illegal-generation", "consumer.live-rebalance-in-progress",
+            "consumer.live-unknown-member", "consumer.membership-errors-then-move", "consumer.mixed-coordinator-discovery",
+            "consumer.mixed-offset-fetch", "consumer.native-broker-outage", "consumer.native-classic-lifecycle", "consumer.native-coordinator-move",
+            "consumer.static-member-intervention", "consumer.subscription-all-partitions", "fetch.abandoned-native-poll",
+            "fetch.compaction-offset-gaps", "fetch.concurrent-reader-sessions", "fetch.fenced-epoch-relay", "fetch.future-epoch-relay",
+            "fetch.held-response-leader-move", "fetch.latest-offset-election", "fetch.live-fenced-epoch", "fetch.live-inconsistent-topic-id",
+            "fetch.live-unknown-topic-id", "fetch.retention-mid-read", "fetch.retention-reset-policy", "fetch.sequential-reader-sessions",
+            "fetch.session-epoch-recovery", "fetch.session-id-recovery", "fetch.session-partition-move", "fetch.session-pause-resume",
+            "fetch.session-reuse", "fetch.session-topic-id-recovery", "fetch.successor-fresh-session", "fetch.triggered-leader-move",
+            "fetch.truncation-reset-policy", "metadata.absent-leader-recovery", "metadata.auto-create-transient", "metadata.election-window",
+            "metadata.leader-epoch-history", "metadata.leader-unavailable-recovery", "metadata.offline-replica-routing",
+            "metadata.topic-incarnation", "produce.acks-all-idempotent-rolls", "produce.acks-all-plain-rolls",
+            "produce.after-append-replica-shortfall", "produce.before-apply-disconnect-idempotent", "produce.before-apply-disconnect-plain",
+            "produce.compressed-leader-roll-gzip", "produce.compressed-leader-roll-lz4", "produce.compressed-leader-roll-snappy",
+            "produce.compressed-leader-roll-zstd", "produce.crash-after-apply-election", "produce.duplicate-sequence-relay",
+            "produce.existing-client-leader-move", "produce.first-init-loss-unknown-id", "produce.graceful-leader-restart",
+            "produce.held-head-pipeline", "produce.inflight-backend-disconnect", "produce.invalid-epoch-recovery",
+            "produce.leader-outage-bootstrap-up", "produce.leader-recovery-intervention", "produce.native-all-broker-outage",
+            "produce.native-broker-outage", "produce.oversized-terminal", "produce.repeated-leader-flips", "produce.sequence-error-route-stability",
+            "produce.stale-leader-answer", "produce.unknown-producer-recovery", "transaction.abortable-end-recovery",
+            "transaction.abortable-produce-recovery", "transaction.acknowledged-abort-finality", "transaction.broker-timeout-recovery",
+            "transaction.classic-coordinator-move", "transaction.classic-offset-atomicity", "transaction.classic-protocol-order",
+            "transaction.competing-producer-fencing", "transaction.concurrent-transactions-retry", "transaction.coordinator-discovery",
+            "transaction.coordinator-restart-abort", "transaction.coordinator-restart-atomicity", "transaction.end-abort-response-loss",
+            "transaction.end-commit-response-loss", "transaction.group-coordinator-move-atomicity", "transaction.implicit-offset-atomicity",
+            "transaction.implicit-protocol-order", "transaction.invalid-epoch-end", "transaction.invalid-epoch-enrol",
+            "transaction.invalid-state-end", "transaction.invalid-state-enrol", "transaction.leader-crash-atomicity",
+            "transaction.multi-partition-leader-move", "transaction.native-produce-identity", "transaction.producer-fenced-end",
+            "transaction.producer-fenced-enrol", "transaction.rejected-end-reuse", "transaction.unknown-producer-recovery");
+    /**
+     * Typed plans that begin, end or abandon a transaction (BeginTransaction, EndTransaction, AbandonTransaction) are registered only as the revision
+     * that judges what the client reports for each of those operations (#525, S14), one revision after the one that judged their sends: the recipe is
+     * unchanged and the earlier revision, which left the transition to the independent evidence alone, is retired. A test holds this set equal to the typed
+     * entries that move a transaction (the recipe {@link RecipeCatalogue} states its own revision).
+     */
+    private static final Set<String> ACTOR_TRANSACTION_IDS = Set.of(
+            "transaction.abortable-end-recovery", "transaction.abortable-produce-recovery", "transaction.acknowledged-abort-finality",
+            "transaction.broker-timeout-recovery", "transaction.classic-coordinator-move", "transaction.classic-offset-atomicity",
+            "transaction.classic-protocol-order", "transaction.competing-producer-fencing", "transaction.concurrent-transactions-retry",
+            "transaction.coordinator-restart-abort", "transaction.coordinator-restart-atomicity", "transaction.end-abort-response-loss",
+            "transaction.end-commit-response-loss", "transaction.enrol-response-loss", "transaction.group-coordinator-move-atomicity",
+            "transaction.implicit-offset-atomicity", "transaction.implicit-protocol-order", "transaction.init-response-loss",
+            "transaction.invalid-epoch-end", "transaction.invalid-epoch-enrol", "transaction.invalid-state-end", "transaction.invalid-state-enrol",
+            "transaction.leader-crash-atomicity", "transaction.multi-partition-leader-move", "transaction.native-produce-identity",
+            "transaction.producer-fenced-end", "transaction.producer-fenced-enrol", "transaction.rejected-end-reuse",
+            "transaction.unknown-producer-recovery");
+    static final String TRANSACTION_INSTRUCTION = "Transactions are judged: for each BeginTransaction, EndTransaction and AbandonTransaction action of the plan, report the transition you actually made "
+            + "(the producer identity you held where your client exposes it, whether you committed or aborted, and the error you saw if it did not complete). "
+            + "A transition that failed is reported as failed, never omitted; a run in which a transition was required to complete and did not is Failed, and one with no report is never a pass.";
+    /**
+     * The entries that state a coordinator placement, a coordinator movement, a closed transaction or the members of a group (#525, S19) are registered
+     * only as the revision that states it as a generic state invariant, one revision after the one that used a specialised oracle for it. The
+     * recipes build the invariants themselves, so unlike the sets above this adds no obligation: the revision records that the definition, and with it
+     * its digest, changed. The earlier revision is retired and no longer registered. A test holds this set equal to the entries that state such a fact.
+     */
+    private static final Set<String> STATE_FACT_IDS = Set.of(
+            "consumer.coordinator-move-join", "consumer.coordinator-move-sync", "consumer.coordinator-move-leave", "consumer.classic-wire-lifecycle",
+            "consumer.group-authorization-retained", "consumer.applied-commit-timeout-retained", "consumer.static-member-intervention",
+            "consumer.commit-coordinator-loading", "consumer.membership-errors-then-move", "transaction.coordinator-discovery",
+            "consumer.mixed-coordinator-discovery", "coordinator.ordered-directory-batches", "consumer.group-capacity-retained",
+            "consumer.late-join-after-removal", "consumer.retired-generation-late-heartbeat", "transaction.leader-crash-atomicity",
+            "transaction.coordinator-restart-atomicity", "transaction.coordinator-restart-abort", "consumer.duplicate-static-fencing",
+            "consumer.coordinator-outage-expiry");
+    static final String SEND_INSTRUCTION ="Sends are judged: for each Produce and SeedRecord action of the plan, and for each AwaitAcks that drains records queued with QueueProduce (whose receipt is that of the await, one acknowledgement per queued record in the order queued), report each record as you sent it (topic, partition, key, value) and either the offset it was acknowledged at or the error you saw. "
+            + "A send that failed is reported as failed, never omitted or retried silently; a run in which a send was required to be acknowledged and was not is Failed, and one with no report is never a pass.";
+    static final String READ_INSTRUCTION = "Reads are judged: for each read action of the plan, report the records you actually read through the SUT (topic, partition, offset, key, value) "
+            + "under the declared isolation. A window is read for its whole declared duration. Completing without that report, or with differing records, is never a pass.";
+    static final String WIRE_INSTRUCTION = "Exact-wire responses are judged: for each exact-wire request of the plan (Produce, ListOffsets, partition read, group, transaction or routing request), "
+            + "report the Kafka error code(s) of the response you actually received and, where the response answers an offset, that offset. "
+            + "Completing without that report, or with a differing response, is never a pass.";
+    /**
+     * The entries whose actions no longer embed the response they expect and whose definitions state it instead (#525, S21) are registered only as the
+     * revision that does, one revision after the one whose digest named the expectation inside the request. The recipes build the statements themselves, so
+     * like {@link #STATE_FACT_IDS} this adds no obligation: it records that the definition, and with it its digest, changed, and the earlier revision is retired.
+     */
+    private static final Set<String> EXPECTATION_IDS = Set.of(
+            "coordinator.ordered-directory-batches", "transaction.coordinator-discovery",
+            "produce.after-append-replica-shortfall", "produce.duplicate-sequence-relay", "consumer.coordinator-move-join",
+            "consumer.coordinator-move-sync", "consumer.coordinator-move-commit", "consumer.coordinator-move-fetch",
+            "consumer.coordinator-move-leave", "consumer.classic-wire-lifecycle", "consumer.coordinator-loading-retained",
+            "consumer.coordinator-unavailable-rediscovery", "consumer.group-authorization-retained", "consumer.applied-commit-timeout-retained",
+            "transaction.wire-commit-abort-continuity", "transaction.wire-repeated-abort", "transaction.wire-competing-sockets",
+            "transaction.wire-unknown-producer-reinit", "transaction.wire-wrong-epoch-recovery", "transaction.wire-fenced-end-relay",
+            "fetch.fenced-epoch-relay", "fetch.future-epoch-relay", "consumer.transactional-offset-stability",
+            "consumer.mixed-coordinator-discovery", "consumer.mixed-offset-fetch", "fetch.triggered-leader-move",
+            "produce.replica-shortfall-before-apply", "consumer.group-capacity-retained", "transaction.overlapping-init-fencing",
+            "consumer.departed-offset-commit", "metadata.topic-incarnation", "consumer.late-join-after-removal",
+            "consumer.retired-generation-late-heartbeat", "fetch.live-fenced-epoch", "fetch.retention-reset-policy",
+            "fetch.retention-mid-read");
+    /**
+     * The entries whose client operations no longer embed the answer they expect (#525, S21, second tranche: native offset lookups, member and offset requests,
+     * epoch lookups, exact Metadata, topic administration, throttle probes, batched Produce, Produce attempts, commit attempts and consumer errors) and whose
+     * definitions state it in an action answer assertion are registered only as the revision that does, one revision after the revision that named the answer
+     * inside the request; the earlier revision is retired.
+     */
+    private static final Set<String> ACTION_ANSWER_IDS = Set.of(
+            "admin.expand-alter-topic", "admin.multi-resource-create-topics", "admin.multi-resource-delete-topics",
+            "admin.not-controller-recovery", "admin.validate-only", "client.throttle-response-and-recovery",
+            "consumer.departed-offset-commit", "consumer.duplicate-static-fencing", "consumer.group-retention-disconnected",
+            "consumer.isolated-coordinator-move", "consumer.late-join-after-removal", "consumer.native-broker-outage",
+            "consumer.retired-generation-late-heartbeat", "fetch.compaction-offset-gaps", "metadata.absent-leader-recovery",
+            "metadata.auto-create-transient", "metadata.broker-directory-omission", "metadata.deleted-subscription-topic",
+            "metadata.election-window", "metadata.leader-epoch-history", "metadata.missing-topic-bounded",
+            "metadata.offline-replica-routing", "metadata.partition-growth-live-clients", "metadata.pipeline-fifo",
+            "metadata.pipeline-isolation", "metadata.topic-incarnation", "produce.delivery-timeout-outage",
+            "produce.graceful-leader-restart", "produce.invalid-epoch-recovery", "produce.leader-outage-bootstrap-up",
+            "produce.mixed-topic-outcomes", "produce.native-all-broker-outage", "produce.native-broker-outage",
+            "produce.oversized-terminal", "produce.replica-shortfall-before-apply", "produce.spurious-unknown-topic",
+            "produce.topic-authorization-isolation", "produce.two-topic-leader-move", "transaction.abortable-end-recovery",
+            "transaction.abortable-produce-recovery", "transaction.broker-timeout-recovery", "transaction.classic-coordinator-move",
+            "transaction.competing-producer-fencing", "transaction.invalid-epoch-end", "transaction.invalid-epoch-enrol",
+            "transaction.invalid-state-end", "transaction.invalid-state-enrol", "transaction.producer-fenced-end",
+            "transaction.producer-fenced-enrol", "transaction.rejected-end-reuse");
+    /**
+     * The entries whose plans hold data reads and are registered through the generic revision shift (#525, S21, third tranche: the read input model; the typed recipes of
+     * {@link RecipeCatalogue} move their own revision). A read asks for a topic, a partition, an isolation, an extent and a
+     * duration and no longer holds the records, values or visibility it expects: the definition's read assertion states them. Such an entry is registered only as the
+     * revision whose reads are inputs, one revision after the revision whose requests held their expectations; the earlier revision is retired.
+     */
+    private static final Set<String> READ_INPUT_IDS = Set.of("transaction.rejected-end-reuse",  "fetch.fenced-epoch-relay", "fetch.future-epoch-relay",
+            "metadata.absent-leader-recovery", "metadata.broker-directory-omission",
+            "produce.acknowledgment-modes", "produce.after-append-replica-shortfall", "produce.before-apply-disconnect-idempotent", "produce.before-apply-disconnect-plain",
+            "produce.compressed-leader-roll-gzip", "produce.compressed-leader-roll-lz4", "produce.compressed-leader-roll-snappy",
+            "produce.compressed-leader-roll-zstd", "produce.delivery-timeout-outage", "produce.existing-client-leader-move",
+            "produce.held-head-pipeline", "produce.inflight-backend-disconnect", "produce.invalid-epoch-recovery", "produce.leader-recovery-intervention", "produce.oversized-terminal",
+            "produce.replica-shortfall-before-apply", "produce.sequence-error-route-stability", "produce.spurious-unknown-topic",
+            "produce.stale-leader-answer", "produce.topic-authorization-isolation", "produce.two-topic-leader-move",
+            "transaction.abortable-end-recovery", "transaction.abortable-produce-recovery", "transaction.acknowledged-abort-finality",
+            "transaction.broker-timeout-recovery", "transaction.classic-coordinator-move", "transaction.classic-offset-atomicity",
+            "transaction.classic-protocol-order", "transaction.competing-producer-fencing",
+            "transaction.concurrent-transactions-retry", "transaction.coordinator-restart-abort", "transaction.coordinator-restart-atomicity",
+            "transaction.end-abort-response-loss", "transaction.end-commit-response-loss", "transaction.enrol-response-loss",
+            "transaction.group-coordinator-move-atomicity", "transaction.implicit-offset-atomicity", "transaction.implicit-protocol-order",
+            "transaction.init-response-loss", "transaction.invalid-epoch-end", "transaction.invalid-epoch-enrol",
+            "transaction.invalid-state-end", "transaction.invalid-state-enrol", "transaction.leader-crash-atomicity",
+            "transaction.multi-partition-leader-move", "transaction.native-produce-identity", "transaction.overlapping-init-fencing",
+            "transaction.producer-fenced-end", "transaction.producer-fenced-enrol", "transaction.unknown-producer-recovery",
+            "transaction.wire-commit-abort-continuity", "transaction.wire-competing-sockets", "transaction.wire-fenced-end-relay",
+            "transaction.wire-repeated-abort", "transaction.wire-unknown-producer-reinit", "transaction.wire-wrong-epoch-recovery");
+    /**
+     * The entries that declared an operation whose observation no assertion judged (#525, S21, the mandatory-judgment contract of {@link OperationJudgment}: the
+     * group coordinator bindings of the group-capacity recipe, which no assertion stated anything of) and now state it explicitly, as observed only, are registered
+     * only as the revision that does, one revision after the revision that left the operation unjudged; the earlier revision is retired.
+     */
+    private static final Set<String> MANDATORY_JUDGMENT_IDS = Set.of("consumer.group-capacity-retained");
+    /**
+     * The entries whose awaits, quiet intervals, staged offsets, finalized features, timed Produces and stable offset fetches no longer embed or imply what they must show and whose definitions state it as an action answer instead (#525, S21, fourth tranche) are registered only as the revision that does, one revision after the one whose admission judged it; the earlier revision is retired.
+     */
+    private static final Set<String> OUTCOME_ANSWER_IDS = Set.of(
+            "client.throttle-response-and-recovery",
+            "consumer.transactional-offset-stability",
+            "metadata.concurrent-auto-create",
+            "metadata.create-after-discovery",
+            "metadata.pipeline-fifo",
+            "produce.acks-all-idempotent-rolls",
+            "produce.acks-all-plain-rolls",
+            "produce.crash-after-apply-election",
+            "produce.first-init-loss-unknown-id",
+            "produce.held-head-pipeline",
+            "produce.repeated-leader-flips",
+            "produce.stale-leader-answer",
+            "transaction.abortable-end-recovery",
+            "transaction.abortable-produce-recovery",
+            "transaction.enrol-response-loss",
+            "transaction.implicit-offset-atomicity",
+            "transaction.implicit-protocol-order",
+            "transaction.init-response-loss",
+            "transaction.leader-crash-atomicity");
+    /**
+     * The entries whose raw-Produce awaits, transaction initialization awaits, acknowledgment probes, resolutions and keyed Produces no longer embed what they must show and whose definitions state it instead (#525, S21, fourth tranche) are registered only as the revision that does, one revision after the one whose request or admission judged it; the earlier revision is retired.
+     */
+    private static final Set<String> SEPARATED_OUTCOME_IDS = Set.of(
+            "metadata.partition-growth-live-clients",
+            "produce.acknowledgment-modes",
+            "produce.inflight-backend-disconnect",
+            "transaction.coordinator-restart-atomicity",
+            "transaction.group-coordinator-move-atomicity",
+            "transaction.leader-crash-atomicity",
+            "transaction.overlapping-init-fencing",
+            "transaction.unknown-producer-recovery");
+    /**
+     * The entries whose polls, awaits, observations of a group member and external readbacks no longer embed what they must have returned or seen, and whose definitions state it as an
+     * action answer instead (#525, S21, fifth tranche: the observations that poll or wait until a condition), are registered only as the revision that does, one revision after the one
+     * whose request named the records, values, errors or ownership it expected; the earlier revision is retired.
+     */
+    private static final Set<String> OBSERVATION_IDS = Set.of(
+            "client.broker-incarnation-recovery",
+            "client.broker-retirement-recovery",
+            "client.java37-broker-roll",
+            "client.java4-broker-roll",
+            "client.librdkafka-broker-roll",
+            "client.native-version-broker-roll",
+            "client.new-broker-discovery",
+            "client.sarama-broker-roll",
+            "consumer.commit-coordinator-loading",
+            "consumer.commit-unavailable-isolation",
+            "consumer.cooperative-member-churn",
+            "consumer.coordinator-move-fetch",
+            "consumer.coordinator-outage-expiry",
+            "consumer.duplicate-static-fencing",
+            "consumer.explicit-member-leave",
+            "consumer.group-retention-disconnected",
+            "consumer.isolated-coordinator-move",
+            "consumer.live-illegal-generation",
+            "consumer.live-rebalance-in-progress",
+            "consumer.live-unknown-member",
+            "consumer.membership-errors-then-move",
+            "consumer.native-broker-outage",
+            "consumer.native-classic-lifecycle",
+            "consumer.native-coordinator-move",
+            "consumer.static-member-intervention",
+            "consumer.subscription-all-partitions",
+            "fetch.abandoned-native-poll",
+            "fetch.compaction-offset-gaps",
+            "fetch.concurrent-reader-sessions",
+            "fetch.held-response-leader-move",
+            "fetch.latest-offset-election",
+            "fetch.live-fenced-epoch",
+            "fetch.live-inconsistent-topic-id",
+            "fetch.live-unknown-topic-id",
+            "fetch.retention-mid-read",
+            "fetch.retention-reset-policy",
+            "fetch.sequential-reader-sessions",
+            "fetch.session-epoch-recovery",
+            "fetch.session-id-recovery",
+            "fetch.session-partition-move",
+            "fetch.session-pause-resume",
+            "fetch.session-reuse",
+            "fetch.session-topic-id-recovery",
+            "fetch.successor-fresh-session",
+            "fetch.triggered-leader-move",
+            "fetch.truncation-reset-policy",
+            "metadata.concurrent-auto-create",
+            "metadata.create-after-discovery",
+            "metadata.deleted-subscription-topic",
+            "metadata.leader-unavailable-recovery",
+            "metadata.offline-replica-routing",
+            "metadata.topic-incarnation",
+            "produce.crash-after-apply-election",
+            "produce.graceful-leader-restart",
+            "produce.native-all-broker-outage",
+            "produce.native-broker-outage",
+            "transaction.classic-offset-atomicity",
+            "transaction.group-coordinator-move-atomicity",
+            "transaction.implicit-offset-atomicity");
+    /**
+     * The entries that count the requests of an API that name a partition between two witnessed frontiers (#525, S19b) state it with the generic
+     * count scoped to the partition and bounded by a range, and are registered only as the revision that does, one revision after the one that used
+     * the specialised partition request window oracle, which no longer exists. The recipes build the count themselves, so this adds no obligation: the
+     * revision records that the definition, and with it its digest, changed. The earlier revision is retired. A test holds this set equal to the entries
+     * that state such a count.
+     */
+    private static final Set<String> PARTITION_COUNT_IDS = Set.of(
+            "fetch.abandoned-native-poll",
+            "produce.after-append-replica-shortfall",
+            "produce.duplicate-sequence-relay",
+            "produce.held-head-pipeline",
+            "produce.invalid-epoch-recovery",
+            "produce.leader-outage-bootstrap-up",
+            "produce.mixed-topic-outcomes",
+            "transaction.competing-producer-fencing");
+    /**
+     * The entries whose recovery of a transaction reprocesses the input (a recovery that names no record of its own) and so state, in an action answer
+     * assertion, the record it must have consumed (#525, S21, owner review of the ninth tranche): comparing it with the request's input is the definition's
+     * judgment (a validly attributed receipt for another record is Failed), no longer an admission rule that ended the run INVALID. They are registered only as
+     * the revision that states it, one revision after the one that left the comparison to admission; the earlier revision is retired. A test holds this set equal
+     * to the entries that plan such a recovery.
+     */
+    private static final Set<String> RECOVERY_JUDGMENT_IDS = Set.of("transaction.group-coordinator-move-atomicity");
+    /**
+     * The entries whose recovery of a transaction no longer carries, in its request, the record it must have consumed (#525, S21, twelfth tranche): the request holds the
+     * value to write only, and the record it must have consumed is stated once, by the definition's processed input answer. One revision after the one whose request
+     * still held it; that revision is retired.
+     */
+    private static final Set<String> RECOVERY_REQUEST_INPUT_REMOVED_IDS = Set.of("transaction.group-coordinator-move-atomicity");
+    /**
+     * The entries whose plan has a window read that names an independent log witness (#525, S23: one read receipt). The comparison of that window with the witness was added
+     * to the verdict by the engine and stated by no assertion of the definition; the definition now states it in an {@code ActorReadAssertion}, which the request that names the
+     * witness requires. They are registered only as the revision that states it, one revision after the one whose definition left it implicit; the earlier revision is retired.
+     * A test holds this set equal to the entries whose plan has such a window.
+     */
+    private static final Set<String> WINDOW_AGREEMENT_IDS = Set.of(
+            "metadata.broker-directory-omission",
+            "produce.acknowledgment-modes",
+            "produce.delivery-timeout-outage",
+            "produce.inflight-backend-disconnect",
+            "produce.invalid-epoch-recovery",
+            "produce.replica-shortfall-before-apply",
+            "produce.spurious-unknown-topic",
+            "produce.topic-authorization-isolation",
+            "produce.two-topic-leader-move",
+            "transaction.coordinator-restart-atomicity",
+            "transaction.group-coordinator-move-atomicity",
+            "transaction.leader-crash-atomicity",
+            "transaction.unknown-producer-recovery");
+    /**
+     * The entries whose plan drains queued sends with an {@code AwaitAcks} (#525, S23: one acknowledgement receipt). The acknowledgement of a queued send was a control-lane
+     * observation judged by a bespoke answer of the await ({@code AllAcknowledged}); it is now the receipt every send has and the definition states its outcome with the one
+     * {@link ClientOperationOracle}, which the await requires. They are registered only as the revision that states it, one revision after the one whose definition judged the
+     * drain with the bespoke answer; the earlier revision is retired. A test holds this set equal to the entries whose plan has such an await.
+     */
+    private static final Set<String> QUEUED_ACKNOWLEDGEMENT_IDS = Set.of(
+            "metadata.concurrent-auto-create",
+            "metadata.create-after-discovery",
+            "produce.acks-all-idempotent-rolls",
+            "produce.acks-all-plain-rolls",
+            "produce.crash-after-apply-election",
+            "produce.first-init-loss-unknown-id",
+            "produce.held-head-pipeline",
+            "produce.repeated-leader-flips",
+            "produce.stale-leader-answer",
+            "transaction.enrol-response-loss",
+            "transaction.init-response-loss",
+            "transaction.leader-crash-atomicity");
+    /**
+     * The entries whose answer statements are now compiled from the operations they are stated beside (#525, S23h: unified operation and statement authoring), so the
+     * assertion lists them in the order of the plan's operations. The statements, their action identities and their number are those of the earlier revision; only the
+     * order of the list differs (the earlier revision listed the Produce attempts and the Metadata refusal before the two polls, the plan interleaves them), which is part of
+     * the digest. The earlier revision is retired.
+     */
+    private static final Set<String> ANSWER_ORDER_IDS = Set.of(
+            "metadata.deleted-subscription-topic");
+    private static int enforcements(String id) {
+        return (ACTOR_READ_IDS.contains(id) ? 1 : 0) + (ACTOR_WIRE_IDS.contains(id) ? 1 : 0) + (ACTOR_SEND_IDS.contains(id) ? 1 : 0) + (ACTOR_TRANSACTION_IDS.contains(id) ? 1 : 0)
+                + (STATE_FACT_IDS.contains(id) ? 1 : 0) + (EXPECTATION_IDS.contains(id) ? 1 : 0) + (ACTION_ANSWER_IDS.contains(id) ? 1 : 0) + (MANDATORY_JUDGMENT_IDS.contains(id) ? 1 : 0) + (READ_INPUT_IDS.contains(id) ? 1 : 0) + (OUTCOME_ANSWER_IDS.contains(id) ? 1 : 0) + (SEPARATED_OUTCOME_IDS.contains(id) ? 1 : 0) + (OBSERVATION_IDS.contains(id) ? 1 : 0) + (PARTITION_COUNT_IDS.contains(id) ? 1 : 0) + (RECOVERY_JUDGMENT_IDS.contains(id) ? 1 : 0) + (RECOVERY_REQUEST_INPUT_REMOVED_IDS.contains(id) ? 1 : 0) + (CatalogueSlots.IDS.contains(id) ? 1 : 0) + (WINDOW_AGREEMENT_IDS.contains(id) ? 1 : 0) + (QUEUED_ACKNOWLEDGEMENT_IDS.contains(id) ? 1 : 0) + (ANSWER_ORDER_IDS.contains(id) ? 1 : 0);
+    }
+    private static String enforcedRevision(String id, String recipeRevision) {
+        return Integer.toString(Integer.parseInt(recipeRevision) + enforcements(id));
     }
     /** The single registration source: every exact (id, revision) the catalogue holds, in catalogue order. Discovery,
      * lookup and instantiation all derive from it; there is no second index. */
     private static final List<Reference> REFERENCES = registered();
     private static final Set<Reference> REGISTERED = Set.copyOf(REFERENCES);
 
-    private static void add(List<Reference> refs, String id, String revision) { refs.add(new Reference(id, revision)); }
+    private static void add(List<Reference> refs, String id, String revision) { refs.add(new Reference(id, enforcedRevision(id, revision))); }
 
     private static List<Reference> registered() {
         var refs = new ArrayList<Reference>();
-        add(refs, PRODUCE, "1");
-        add(refs, PRODUCE, "2");
-        add(refs, TRANSACTION, "1");
-        add(refs, PRODUCE, "3");
-        add(refs, TRANSACTION, "2");
-        add(refs, OFFSET, "1");
-        add(refs, LEADER, "1");
-        add(refs, OFFSET, "2");
-        add(refs, PRODUCE, "4");
-        add(refs, DURABILITY, "1");
-        add(refs, ROUNDTRIP, "1");
-        add(refs, DISCOVERY, "1");
-        add(refs, METADATA_ISOLATION, "1");
-        add(refs, TRIGGERED_LEADER, "1");
-        add(refs, PARTIAL_COMMIT, "1");
-        add(refs, APPLIED_TIMEOUT, "1");
+        // Revisions that declare a client readback are registered only as the revisions that enforce it (#455); the
+        // earlier revisions, whose Passed did not establish the readback, are retired and are no longer registered.
         add(refs, ActorCatalogue.COOPERATIVE, "1");
         add(refs, ActorCatalogue.LEAVE, "1");
         add(refs, ActorCatalogue.PIPELINE, "1");
@@ -270,6 +604,7 @@ public final class Catalogue {
         WireIdentityCatalogue.IDS.forEach(id -> add(refs, id, "1"));
         DirectConsumerCatalogue.IDS.forEach(id -> add(refs, id, "1"));
         add(refs, PartitionGrowthCatalogue.ID, "1");
+        refs.addAll(RecipeCatalogue.REFERENCES);
         return List.copyOf(refs);
     }
 
@@ -279,11 +614,11 @@ public final class Catalogue {
         private static Descriptor of(Reference reference) {
             // Registered metadata is the declaration of the registered recipe; no default is bound into the descriptor.
             var entry = instantiate(reference.id(), reference.revision(), Map.of());
-            var form = entry.actorWorkload().isPresent() ? WorkloadForm.ACTOR_PLAN
-                    : entry.phases().isEmpty() ? WorkloadForm.EXTERNAL : WorkloadForm.LEGACY_PHASES;
-            return new Descriptor(reference, entry.description(), entry.parameters(), form);
+            var form = entry.actorWorkload().isPresent() ? WorkloadForm.ACTOR_PLAN : WorkloadForm.EXTERNAL;
+            return new Descriptor(reference, entry.description(), entry.parameters(), form, CatalogueSlots.descriptors(entry));
         }
     }
+
 
     /** Unbound metadata of every registered exact revision, sorted by id then revision. Binds and allocates nothing. */
     public static List<Descriptor> descriptors() { return Descriptors.ALL; }
@@ -297,7 +632,9 @@ public final class Catalogue {
 
     /**
      * Check, before an entry's identity is recorded, that it is what the catalogue registers for its exact revision and
-     * canonical bound arguments: same declaration, topology, steps and assertions of the re-bound recipe. A hand-built or
+     * canonical bound arguments. The registered recipe is re-instantiated with the entry's arguments and the entry must be equal to it in
+     * every part: the whole definition by value (topology, every step and assertion with its parameters, the workload plan), the
+     * declaration, the parameters and the workload description. A hand-built or
      * altered entry that merely carries a catalogue label is refused, so provenance never claims a catalogue origin the
      * definition does not have. A refusal is {@link IllegalArgumentException}.
      */
@@ -309,17 +646,9 @@ public final class Catalogue {
         catch (IllegalArgumentException invalid) { throw new IllegalArgumentException("entry arguments do not bind: " + invalid.getMessage()); }
         boolean same = fresh.arguments().equals(entry.arguments()) && fresh.description().equals(entry.description())
                 && fresh.topic().equals(entry.topic()) && fresh.group().equals(entry.group())
-                && fresh.instructions().equals(entry.instructions()) && fresh.phases().equals(entry.phases())
-                && fresh.nonIdempotentProducer() == entry.nonIdempotentProducer() && fresh.maxClientTarget().equals(entry.maxClientTarget())
+                && fresh.instructions().equals(entry.instructions())
                 && sameParameters(fresh.parameters(), entry.parameters())
-                && fresh.actorWorkload().isPresent() == entry.actorWorkload().isPresent()
-                && fresh.definition().externalWorkload() == entry.definition().externalWorkload()
-                && fresh.scenario().name().equals(entry.scenario().name()) && fresh.scenario().cluster().equals(entry.scenario().cluster())
-                && fresh.scenario().deadline().equals(entry.scenario().deadline())
-                && fresh.scenario().steps().stream().map(Object::getClass).toList()
-                        .equals(entry.scenario().steps().stream().map(Object::getClass).toList())
-                && fresh.scenario().assertions().stream().map(Assertion::name).toList()
-                        .equals(entry.scenario().assertions().stream().map(Assertion::name).toList());
+                && fresh.definition().equals(entry.definition());
         if (!same) throw new IllegalArgumentException("entry does not match catalogue revision " + entry.id() + "@" + entry.revision());
     }
 
@@ -346,7 +675,38 @@ public final class Catalogue {
      * The entry retains every canonical bound argument, defaults included. An unknown id or revision, or a missing,
      * unknown or invalid argument, is {@link IllegalArgumentException}. */
     public static Entry instantiate(String id, String revision, Map<String,String> arguments) {
+        return CatalogueSlots.declare(instantiateWithoutSlots(id, revision, arguments));
+    }
+    private static Entry instantiateWithoutSlots(String id, String revision, Map<String,String> arguments) {
         if (!contains(id,revision)) throw new IllegalArgumentException("unknown catalogue id or revision");
+        if (enforcements(id) == 0) return instantiateRegistered(id, revision, arguments);
+        var built = instantiateRegistered(id, Integer.toString(Integer.parseInt(revision) - enforcements(id)), arguments);
+        if (!ACTOR_READ_IDS.contains(id) && !ACTOR_WIRE_IDS.contains(id) && !ACTOR_SEND_IDS.contains(id) && !ACTOR_TRANSACTION_IDS.contains(id) && !QUEUED_ACKNOWLEDGEMENT_IDS.contains(id)) {
+            return new Entry(built.id(), revision, built.description(), built.definition(), built.parameters(), built.arguments(), built.topic(), built.group(), built.instructions());
+        }
+        var plan = built.actorWorkload().orElseThrow();
+        var assertions = new ArrayList<>(built.scenario().assertions());
+        var instructions = new ArrayList<>(built.instructions());
+        if (ACTOR_READ_IDS.contains(id)) {
+            instructions.add(READ_INSTRUCTION);
+        }
+        if (ACTOR_WIRE_IDS.contains(id)) {
+            instructions.add(WIRE_INSTRUCTION);
+        }
+        if (ACTOR_SEND_IDS.contains(id) || QUEUED_ACKNOWLEDGEMENT_IDS.contains(id)) {
+            if (assertions.stream().noneMatch(ClientOperationOracle.class::isInstance)) assertions.add(ClientOperationAdmission.oracle(plan).orElseThrow());
+            if (!instructions.contains(SEND_INSTRUCTION)) instructions.add(SEND_INSTRUCTION);
+        }
+        if (ACTOR_TRANSACTION_IDS.contains(id)) {
+            if (assertions.stream().noneMatch(ClientOperationOracle.class::isInstance)) assertions.add(ClientOperationAdmission.oracle(plan).orElseThrow());
+            instructions.add(TRANSACTION_INSTRUCTION);
+        }
+        var scenario = new Scenario(built.scenario().name(), built.scenario().cluster(), built.scenario().requirements(), built.scenario().steps(),
+                assertions, built.scenario().deadline(), built.scenario().compatibility(), built.scenario().variants(), built.scenario().premises(), built.scenario().resolvedFrom());
+        return new Entry(built.id(), revision, built.description(), new PortableScenario(scenario, Entry.contract(built.actorWorkload())), built.parameters(), built.arguments(),
+                built.topic(), built.group(), instructions);
+    }
+    private static Entry instantiateRegistered(String id, String revision, Map<String,String> arguments) {
         if (ControllerCatalogue.ID.equals(id)) return ControllerCatalogue.instantiate(id,arguments);
         if (ScopedAuthorizationCatalogue.ID.equals(id)) return ScopedAuthorizationCatalogue.instantiate(arguments);
         if (TaggedProtocolCatalogue.ID.equals(id)) return TaggedProtocolCatalogue.instantiate(arguments);
@@ -399,327 +759,7 @@ public final class Catalogue {
         if (DirectConsumerCatalogue.IDS.contains(id)) return DirectConsumerCatalogue.instantiate(id,arguments);
         if (PartitionRecoveryCatalogue.IDS.contains(id)) return PartitionRecoveryCatalogue.instantiate(id,arguments);
         if (TransactionProtocolCatalogue.IDS.contains(id)) return TransactionProtocolCatalogue.instantiate(id,arguments);
-        var params = (DISCOVERY.equals(id) || PARTIAL_COMMIT.equals(id)) ? DISCOVERY_PARAMETERS : METADATA_ISOLATION.equals(id) ? ISOLATION_PARAMETERS :
-                BASELINES.contains(id) ? RECORD_PARAMETERS : OFFSET.equals(id) ? OFFSET_PARAMETERS : (PRODUCE.equals(id) && List.of("3","4").contains(revision)
-                || TRANSACTION.equals(id) && "2".equals(revision) || LEADER.equals(id)) ? RECORD_PARAMETERS : List.<Fragment.Parameter>of();
-        var binding = Fragment.binding(params, arguments);
-        Map<String,String> bound = new TreeMap<>();
-        params.forEach(p -> bound.put(p.name(),binding.apply("${"+p.name()+"}")));
-        String topic = bound.getOrDefault("topic","t"), prefix = bound.getOrDefault("prefix","");
-        if (BASELINES.contains(id)) return baseline(id,params,bound,topic,prefix);
-        if (PRODUCE.equals(id)) return produce(revision, params, bound, topic, prefix);
-        if (TRANSACTION.equals(id)) return transaction(revision, params, bound, topic, prefix);
-        if (LEADER.equals(id)) return leader(params,bound,topic,prefix);
-        return offset(revision,params,bound,topic);
-    }
-    private static Entry entry(String id,String revision,String description,List<Fragment.Parameter> params,
-            Map<String,String> args,String topic,String group,int partitions,List<Step> steps,List<Assertion> assertions,
-            List<Phase> phases,List<String> instructions) {
-        return entry(id,revision,description,params,args,topic,group,1,partitions,steps,assertions,phases,instructions);
-    }
-    private static Entry entry(String id,String revision,String description,List<Fragment.Parameter> params,
-            Map<String,String> args,String topic,String group,int brokers,int partitions,List<Step> steps,List<Assertion> assertions,
-            List<Phase> phases,List<String> instructions) {
-        var scenario = new Scenario(id,new ClusterSpecification(brokers,List.of(new TopicSpec(topic,partitions)),KafkaTarget.of(3,7)),
-                Set.of(),steps,assertions,Duration.ofMinutes(3));
-        return new Entry(id,revision,description,scenario,params,args,topic,group,phases,instructions,false,Optional.empty());
-    }
-    private static RecordInput record(int p,String value) { return new RecordInput(p,value,value); }
-    private static Phase phase(Operation operation,String checkpoint,RecordInput... records) {
-        return new Phase(operation,List.of(records),checkpoint,Optional.empty(),0);
-    }
-    private static Phase checkedPhase(Operation operation,String checkpoint,Readback readback,RecordInput... records) {
-        return new Phase(operation,List.of(records),checkpoint,Optional.of(readback),0);
-    }
-    private static Readback prefix(ReadIsolation isolation, RecordInput... records) {
-        Map<Integer,Long> next = new HashMap<>();
-        List<ExpectedRecord> expected = new ArrayList<>();
-        for (var record : records) {
-            long offset = next.getOrDefault(record.partition(), 0L);
-            expected.add(new ExpectedRecord(record.partition(), offset, record.key(), record.value()));
-            next.put(record.partition(), offset+1);
-        }
-        return new Readback(isolation,expected);
-    }
-    private static void checkpoint(List<Step> steps,String name) { steps.add(new Step.AwaitWorkloadCheckpoint(name)); }
-    private static void resume(List<Step> steps,String name) { steps.add(new Step.ResumeWorkload(name)); }
-    private static Step.Witness witness(String name,StateQuery query,ConsistencyGuarantee minimum,Step.WitnessTiming timing) {
-        return new Step.Witness(name,new StateRequest(query,minimum),timing);
-    }
-    private static void offsets(List<Step> steps,String name,TopicPartition p,Step.WitnessTiming timing) {
-        steps.add(witness(name,new StateQuery.PartitionOffsets(Set.of(p)),ConsistencyGuarantee.AT_LEAST_FRONTIER,timing));
-    }
-    private static Step.Witness log(String name,TopicPartition p,ReadIsolation isolation) {
-        return witness(name,new StateQuery.LogRead(p,32,isolation),ConsistencyGuarantee.UNORDERED,Step.WitnessTiming.AFTER_WORKLOAD);
-    }
-    private static ExactLogOracle exact(String name,TopicPartition p,long end,long[] offsets,String... values) {
-        List<StateValue.LogRecord> records = new ArrayList<>();
-        for(int i=0;i<values.length;i++) { byte[] b=values[i].getBytes(StandardCharsets.UTF_8); records.add(new StateValue.LogRecord(offsets[i],b,b)); }
-        return new ExactLogOracle(name,p,0,end,records);
-    }
-    private static ExactLogOracle exactRecords(String name,TopicPartition p,RecordInput... inputs) {
-        List<StateValue.LogRecord> records = new ArrayList<>();
-        for (int i=0;i<inputs.length;i++) {
-            var record = inputs[i];
-            records.add(new StateValue.LogRecord(i,record.key()==null?null:record.key().getBytes(StandardCharsets.UTF_8),record.value().getBytes(StandardCharsets.UTF_8)));
-        }
-        return new ExactLogOracle(name,p,0,inputs.length,records);
-    }
-    /** Portable baseline contracts formerly independently specified by proxy consumers. */
-    private static Entry baseline(String id,List<Fragment.Parameter> params,Map<String,String> args,String topic,String prefix) {
-        var p = new TopicPartition(topic,0);
-        List<Step> steps = new ArrayList<>();
-        List<Assertion> assertions = new ArrayList<>();
-        List<Phase> phases = new ArrayList<>();
-        String description;
-        String group = args.getOrDefault("group", "");
-        boolean nonIdempotent = !DURABILITY.equals(id) && !APPLIED_TIMEOUT.equals(id);
-        int partitions = PARTIAL_COMMIT.equals(id) ? 2 : 1;
-        int brokers = 2; // same two-broker environment as the original contracts
-        if (TRIGGERED_LEADER.equals(id)) steps.add(new Step.Mutate(new ClusterMutation.MoveLeader(p,new BrokerId(0))));
-        steps.add(new Step.StartWorkload());
-        phases.add(phase(Operation.READY,"ready")); checkpoint(steps,"ready");
-        switch (id) {
-            case DURABILITY -> {
-                description = "Four acknowledged idempotent sends correspond to exactly four durable appends.";
-                offsets(steps,"empty",p,Step.WitnessTiming.WHEN_REACHED); resume(steps,"ready");
-                var records = new ArrayList<RecordInput>();
-                for (int i=0; i<4; i++) records.add(new RecordInput(0,null,prefix+"idem-"+i));
-                phases.add(new Phase(Operation.PRODUCE,records,"",Optional.empty(),0));
-                steps.add(new Step.AwaitWorkload()); offsets(steps,"final",p,Step.WitnessTiming.AFTER_WORKLOAD);
-                steps.add(log("records",p,ReadIsolation.READ_UNCOMMITTED));
-                assertions.add(new StateInvariantOracle("acknowledgements equal durable appends",List.of(
-                        new StateInvariant.EndOffset("empty",p,Comparison.EXACTLY,0),
-                        new StateInvariant.EndOffset("final",p,Comparison.EXACTLY,4))));
-                assertions.add(new RequestObservedAssertion(Optional.of(KafkaApiKey.of(0)),1));
-                assertions.add(exactRecords("records",p,records.toArray(RecordInput[]::new)));
-            }
-            case ROUNDTRIP -> {
-                description = "Named-topic Metadata, a non-idempotent Produce and readback of the acknowledged record.";
-                resume(steps,"ready"); phases.add(phase(Operation.METADATA,""));
-                var record = new RecordInput(0,"k","v-"+topic);
-                phases.add(checkedPhase(Operation.PRODUCE,"",new Readback(ReadIsolation.READ_UNCOMMITTED,prefix(ReadIsolation.READ_UNCOMMITTED,record).records(),true),record));
-                steps.add(new Step.AwaitWorkload()); steps.add(log("records",p,ReadIsolation.READ_UNCOMMITTED));
-                assertions.add(new RequestObservedAssertion(Optional.of(KafkaApiKey.of(0)),1));
-                assertions.add(exactRecords("records",p,record));
-            }
-            case DISCOVERY -> {
-                description = "After named-topic Metadata, group coordinator discovery succeeds; only load-in-progress may be retried.";
-                resume(steps,"ready"); phases.add(phase(Operation.METADATA,""));
-                phases.add(phase(Operation.FIND_GROUP_COORDINATOR,"")); steps.add(new Step.AwaitWorkload());
-                assertions.add(new RequestObservedAssertion(Optional.of(KafkaApiKey.of(10)),1));
-            }
-            case METADATA_ISOLATION -> {
-                description = "Discover a topic, create a different topic, discover it, then rediscover the first topic without errors.";
-                String late = args.get("late");
-                if (late.equals(topic)) throw new IllegalArgumentException("early and late topics must differ");
-                resume(steps,"ready"); phases.add(phase(Operation.METADATA_EXPECT_TOPIC,"early"));
-                checkpoint(steps,"early"); steps.add(new Step.Mutate(new ClusterMutation.CreateTopic(new TopicSpec(late,1)))); resume(steps,"early");
-                phases.add(new Phase(Operation.METADATA_EXPECT_TOPIC,List.of(),"",Optional.empty(),0,late));
-                phases.add(phase(Operation.METADATA_EXPECT_TOPIC,"")); steps.add(new Step.AwaitWorkload());
-                // The external Metadata responses are checked by the native adapter; the trace independently proves traffic reached Kafka.
-                assertions.add(new RequestObservedAssertion(Optional.of(KafkaApiKey.of(3)),1));
-            }
-            case TRIGGERED_LEADER -> {
-                description = "A native leader move triggered by the next Produce, followed by acknowledged recovery (no injected error).";
-                resume(steps,"ready"); phases.add(phase(Operation.PRODUCE,"baseline",new RecordInput(0,null,"before")));
-                checkpoint(steps,"baseline");
-                steps.add(witness("leader-before",StateQuery.Topology.ofTopics(topic),ConsistencyGuarantee.AT_LEAST_FRONTIER,Step.WitnessTiming.WHEN_REACHED));
-                steps.add(new Step.Inject(new FaultRule(MOVED_LEADER,RequestSelector.of(KafkaApiKey.of(0),topic,0,new Occurrence(1,OccurrenceScope.CLUSTER)),
-                        RequestPhase.BEFORE_APPLY,new RuleAction.ApplyMutation(new ClusterMutation.MoveLeader(p,new BrokerId(1))))));
-                resume(steps,"baseline"); phases.add(phase(Operation.PRODUCE,"triggered",new RecordInput(0,null,"triggering")));
-                checkpoint(steps,"triggered");
-                steps.add(witness("leader-after",StateQuery.Topology.ofTopics(topic),ConsistencyGuarantee.AT_LEAST_FRONTIER,Step.WitnessTiming.WHEN_REACHED));
-                resume(steps,"triggered"); phases.add(phase(Operation.PRODUCE_RECOVER,"",new RecordInput(0,null,"after-move")));
-                steps.add(new Step.AwaitWorkload());
-                steps.add(witness("leader-final",StateQuery.Topology.ofTopics(topic),ConsistencyGuarantee.AT_LEAST_FRONTIER,Step.WitnessTiming.AFTER_WORKLOAD));
-                assertions.add(new FaultAppliedAssertion(MOVED_LEADER,1));
-                assertions.add(new TopologyRecoveryOracle(p,Optional.empty(),"leader-before","leader-after","leader-final"));
-            }
-            case PARTIAL_COMMIT -> {
-                description = "One two-partition OffsetCommit accepts partition zero and rejects partition one; only the accepted offset is stored and visible.";
-                var rejected = new TopicPartition(topic,1);
-                resume(steps,"ready"); phases.add(phase(Operation.METADATA,"primed")); checkpoint(steps,"primed");
-                var rule = new RuleId("partial-commit");
-                steps.add(new Step.Inject(new FaultRule(new RuleId("partial-commit"),new RequestSelector(KafkaApiKey.of(8),Optional.of(topic),Optional.of(1),Optional.of(group),new Occurrence(1,OccurrenceScope.CLUSTER)),
-                        RequestPhase.BEFORE_APPLY,new RuleAction.ReturnPartitionError(KafkaErrorCode.of(-1)))));
-                resume(steps,"primed");
-                phases.add(new Phase(Operation.COMMIT_PARTITIONS,List.of(),"committed",Optional.empty(),0,"",List.of(new OffsetCheck(0,100,0,false),new OffsetCheck(1,101,-1,false))));
-                checkpoint(steps,"committed");
-                steps.add(witness("committed-offsets",new StateQuery.CommittedOffsets(group,Set.of(p,rejected)),ConsistencyGuarantee.AT_LEAST_FRONTIER,Step.WitnessTiming.WHEN_REACHED));
-                resume(steps,"committed");
-                phases.add(new Phase(Operation.FETCH_COMMITTED_OFFSETS,List.of(),"",Optional.empty(),0,"",List.of(new OffsetCheck(0,100,0,false),new OffsetCheck(1,-1,0,true))));
-                steps.add(new Step.AwaitWorkload());
-                assertions.add(new FaultAppliedAssertion(rule,1));
-                assertions.add(new StateInvariantOracle("only successful partition commit is stored",List.of(
-                        new StateInvariant.CommittedOffset("committed-offsets",p,Comparison.EXACTLY,100),
-                        new StateInvariant.CommittedAbsent("committed-offsets",rejected))));
-            }
-            case APPLIED_TIMEOUT -> {
-                description = "An idempotent Produce receives REQUEST_TIMED_OUT after apply, retries under the same identity and leaves exactly two records.";
-                var before = new RecordInput(0,null,"before"); var ambiguous = new RecordInput(0,null,"ambiguous");
-                offsets(steps,"empty",p,Step.WitnessTiming.WHEN_REACHED); resume(steps,"ready");
-                phases.add(phase(Operation.PRODUCE,"baseline",before)); checkpoint(steps,"baseline"); offsets(steps,"before",p,Step.WitnessTiming.WHEN_REACHED);
-                steps.add(new Step.Inject(new FaultRule(LOST,RequestSelector.of(KafkaApiKey.of(0),topic,0,new Occurrence(1,OccurrenceScope.CLUSTER)),
-                        RequestPhase.AFTER_APPLY_BEFORE_RESPONSE,new RuleAction.ReturnError(KafkaErrorCode.of(7)))));
-                resume(steps,"baseline"); phases.add(checkedPhase(Operation.PRODUCE,"retried",prefix(ReadIsolation.READ_UNCOMMITTED,before,ambiguous),ambiguous));
-                checkpoint(steps,"retried"); offsets(steps,"retry",p,Step.WitnessTiming.WHEN_REACHED);
-                resume(steps,"retried"); steps.add(new Step.AwaitWorkload()); steps.add(log("records",p,ReadIsolation.READ_UNCOMMITTED));
-                assertions.add(new FaultAppliedAssertion(LOST,1));
-                assertions.add(new RetryIdentityOracle(LOST,p,"retry",OptionalInt.of(7)));
-                assertions.add(new StateInvariantOracle("isolated partition end offsets",List.of(
-                        new StateInvariant.EndOffset("empty",p,Comparison.EXACTLY,0),new StateInvariant.EndOffset("before",p,Comparison.EXACTLY,1),new StateInvariant.EndOffset("retry",p,Comparison.EXACTLY,2))));
-                assertions.add(exactRecords("records",p,before,ambiguous));
-            }
-            default -> throw new IllegalArgumentException("unknown baseline " + id);
-        }
-        var scenario = new Scenario(id,new ClusterSpecification(brokers,List.of(new TopicSpec(topic,partitions)),KafkaTarget.of(3,7)),
-                Set.of(),steps,assertions,Duration.ofMinutes(3));
-        return new Entry(id,"1",description,scenario,params,args,topic,group,phases,List.of(description),nonIdempotent, PARTIAL_COMMIT.equals(id) ? Optional.of(KafkaTarget.of(3,8)) : Optional.empty());
-    }
-    private static Entry produce(String rev,List<Fragment.Parameter> params,Map<String,String> args,String topic,String prefix) {
-        var p = new TopicPartition(topic,0);
-        boolean complete = rev.equals("4");
-        ReadIsolation isolation = complete ? ReadIsolation.READ_UNCOMMITTED : ReadIsolation.READ_COMMITTED;
-        List<Step> steps = new ArrayList<>(); steps.add(new Step.StartWorkload());
-        checkpoint(steps,"ready"); offsets(steps,"empty",p,Step.WitnessTiming.WHEN_REACHED); resume(steps,"ready");
-        checkpoint(steps,"baseline"); offsets(steps,"before",p,Step.WitnessTiming.WHEN_REACHED);
-        steps.add(new Step.Inject(new FaultRule(LOST,RequestSelector.of(KafkaApiKey.of(0),topic,0,new Occurrence(1,OccurrenceScope.CLUSTER)),
-                RequestPhase.AFTER_APPLY_BEFORE_RESPONSE,new RuleAction.DisconnectConnection())));
-        resume(steps,"baseline"); checkpoint(steps,"retried"); offsets(steps,"retry",p,Step.WitnessTiming.WHEN_REACHED);
-        if (complete) steps.add(witness("retry-records",new StateQuery.LogRead(p,32,isolation),ConsistencyGuarantee.UNORDERED,Step.WitnessTiming.WHEN_REACHED));
-        resume(steps,"retried");
-        steps.add(new Step.AwaitWorkload()); offsets(steps,"final",p,Step.WitnessTiming.AFTER_WORKLOAD);
-        List<StateInvariant> invariants = new ArrayList<>(); String[] names={"empty","before","retry","final"};
-        for(int i=0;i<names.length;i++) invariants.add(new StateInvariant.EndOffset(names[i],p,Comparison.EXACTLY,i));
-        List<Assertion> assertions = new ArrayList<>(List.of(new FaultAppliedAssertion(LOST,1),new RetryIdentityOracle(LOST,p,"retry"),
-                new StateInvariantOracle("isolated partition end offsets",invariants)));
-        String before=prefix+"before", ambiguous=prefix+"ambiguous", after=prefix+"after";
-        RecordInput first = complete ? new RecordInput(0,null,before) : record(0,before);
-        RecordInput second = complete ? new RecordInput(0,null,ambiguous) : record(0,ambiguous);
-        RecordInput third = complete ? new RecordInput(0,null,after) : record(0,after);
-        if(!rev.equals("1")) { steps.add(log("records",p,isolation)); assertions.add(exactRecords("records",p,first,second,third)); }
-        if(complete) assertions.add(exactRecords("retry-records",p,first,second));
-        String description = switch (rev) {
-            case "1" -> "Idempotent Produce retry preserves batch identity, acknowledgement mode and partition end offsets after an applied disconnect.";
-            case "2" -> "The revision 1 retry scenario with independent exact record-level durability and uniqueness evidence.";
-            case "3" -> "Parameterized idempotent Produce retry after applied disconnect with exact record evidence.";
-            default -> "Two-broker idempotent Produce recovery with exact null-key records before continuation and at completion, in the read-uncommitted view.";
-        };
-        List<String> instructions = new ArrayList<>(List.of(
-                "Use one idempotent producer, acks=all, explicit partition t/0, one record per Produce. No other producers to t.",
-                "ready: start and verify the SUT before signalling arrival; no Produce yet.",
-                "baseline: send before, wait for acknowledgement, then arrive; wait for resume before sending ambiguous.",
-                "retried: send ambiguous and wait for acknowledgement, read back before and ambiguous, then arrive; wait for resume."));
-        if (rev.equals("1")) instructions.add("Send after using the same producer; read back all three values in order; complete only after these checks. Record readback is consumer evidence, not a backend log witness.");
-        else instructions.add("Send after using the same producer, confirm acknowledgements and read back all three records; KESTREL independently checks exact committed log contents.");
-        if (rev.equals("3")) instructions = List.of("Use one idempotent producer, acks=all, uncompressed, one record per request on the declared partition. Isolate the topic.",
-                "Execute the declared phases in order; wait for resume after each checkpoint. Complete only after acknowledged sends and required client readback.");
-        if (complete) instructions = List.of("Use one idempotent producer, acks=all, uncompressed, explicit partition, no other writer. Send the declared null-key records.",
-                "Check read-uncommitted records through the SUT before the retried checkpoint and at completion. KESTREL independently reads the exact records at both boundaries.");
-        return entry(PRODUCE,rev,description,params,args,topic,"",complete?2:1,1,steps,assertions,
-                List.of(phase(Operation.READY,"ready"),phase(Operation.PRODUCE,"baseline",first),
-                        checkedPhase(Operation.PRODUCE,"retried",prefix(isolation,first,second),second),
-                        checkedPhase(Operation.PRODUCE,"",prefix(isolation,first,second,third),third)),
-                instructions);
-    }
-    private static Entry transaction(String rev,List<Fragment.Parameter> params,Map<String,String> args,String topic,String prefix) {
-        List<Step> steps=new ArrayList<>(); steps.add(new Step.StartWorkload()); checkpoint(steps,"ready");
-        offsets(steps,"empty",new TopicPartition(topic,0),Step.WitnessTiming.WHEN_REACHED); resume(steps,"ready"); steps.add(new Step.AwaitWorkload());
-        List<Assertion> assertions=new ArrayList<>(); String committed=prefix+"committed", aborted=prefix+"aborted";
-        for(int i=0;i<2;i++) { var p=new TopicPartition(topic,i); String c="committed-"+i,u="uncommitted-"+i;
-            steps.add(log(c,p,ReadIsolation.READ_COMMITTED)); steps.add(log(u,p,ReadIsolation.READ_UNCOMMITTED));
-            assertions.add(exact(c,p,4,new long[]{0},committed)); assertions.add(exact(u,p,4,new long[]{0,2},committed,aborted)); }
-        return entry(TRANSACTION,rev,"Committed records on both partitions are visible; aborted records are present physically but absent from read_committed.",params,args,topic,"",2,steps,assertions,
-                List.of(phase(Operation.READY,"ready"),phase(Operation.COMMIT_TRANSACTION,"",record(0,committed),record(1,committed)),
-                        checkedPhase(Operation.ABORT_TRANSACTION,"",prefix(ReadIsolation.READ_COMMITTED,record(0,committed),record(1,committed)),record(0,aborted),record(1,aborted))),
-                rev.equals("1") ? List.of("ready: establish SUT readiness; no producer writes yet.",
-                        "Use one transactional producer; commit one record keyed/valued committed on each of t/0 and t/1; abort one record keyed/valued aborted on each partition. Wait for transaction completion before signalling final completion.") :
-                        List.of("Use a single transactional producer with uncompressed batches. Commit then abort; read committed through the SUT. Empty checkpoint on an intermediate phase means continue, not complete."));
-    }
-    /** Two live brokers; the mutation and retriable error happen at an explicit quiescent boundary.
-     * No claim of an in-flight leader roll or a naturally occurring stale-leader error. */
-    private static Entry leader(List<Fragment.Parameter> params,Map<String,String> args,String topic,String prefix) {
-        var p=new TopicPartition(topic,0);
-        var topology=StateQuery.Topology.ofTopics(topic);
-        List<Step> steps=new ArrayList<>();
-        // Fix the initial route before the SUT sees any endpoint. A leader assignment to its current broker is allowed.
-        steps.add(new Step.Mutate(new ClusterMutation.MoveLeader(p,new BrokerId(0))));
-        steps.add(new Step.StartWorkload()); checkpoint(steps,"ready");
-        offsets(steps,"empty",p,Step.WitnessTiming.WHEN_REACHED); resume(steps,"ready");
-        checkpoint(steps,"baseline"); offsets(steps,"before",p,Step.WitnessTiming.WHEN_REACHED);
-        steps.add(witness("leader-before",topology,ConsistencyGuarantee.AT_LEAST_FRONTIER,Step.WitnessTiming.WHEN_REACHED));
-        steps.add(new Step.Mutate(new ClusterMutation.MoveLeader(p,new BrokerId(1))));
-        steps.add(witness("leader-after",topology,ConsistencyGuarantee.AT_LEAST_FRONTIER,Step.WitnessTiming.WHEN_REACHED));
-        steps.add(new Step.Inject(new FaultRule(MOVED_LEADER,RequestSelector.of(KafkaApiKey.of(0),topic,0,new Occurrence(1,OccurrenceScope.CLUSTER)),
-                RequestPhase.BEFORE_APPLY,new RuleAction.ReturnError(KafkaErrorCode.of(6)))));
-        resume(steps,"baseline"); checkpoint(steps,"recovered");
-        offsets(steps,"retry",p,Step.WitnessTiming.WHEN_REACHED); resume(steps,"recovered");
-        steps.add(new Step.AwaitWorkload()); offsets(steps,"final",p,Step.WitnessTiming.AFTER_WORKLOAD);
-        steps.add(witness("leader-final",topology,ConsistencyGuarantee.AT_LEAST_FRONTIER,Step.WitnessTiming.AFTER_WORKLOAD));
-        steps.add(log("records",p,ReadIsolation.READ_COMMITTED));
-        String before=prefix+"before", moved=prefix+"moved", after=prefix+"after";
-        List<Assertion> assertions=List.of(new FaultAppliedAssertion(MOVED_LEADER,1),
-                new TopologyRecoveryOracle(p,Optional.empty(),"leader-before","leader-after","leader-final"),
-                new StateInvariantOracle("leader move preserves isolated partition end offsets",List.of(
-                        new StateInvariant.EndOffset("empty",p,Comparison.EXACTLY,0),
-                        new StateInvariant.EndOffset("before",p,Comparison.EXACTLY,1),
-                        new StateInvariant.EndOffset("retry",p,Comparison.EXACTLY,2),
-                        new StateInvariant.EndOffset("final",p,Comparison.EXACTLY,3))),
-                exact("records",p,3,new long[]{0,1,2},before,moved,after));
-        return entry(LEADER,"1","Quiescent leader movement followed by a one-shot NOT_LEADER_OR_FOLLOWER Produce error; same producer recovers and preserves exact log contents.",
-                params,args,topic,"",2,1,steps,assertions,
-                List.of(phase(Operation.READY,"ready"),phase(Operation.PRODUCE,"baseline",record(0,before)),
-                        checkedPhase(Operation.PRODUCE,"recovered",prefix(ReadIsolation.READ_COMMITTED,record(0,before),record(0,moved)),record(0,moved)),
-                        checkedPhase(Operation.PRODUCE,"",prefix(ReadIsolation.READ_COMMITTED,record(0,before),record(0,moved),record(0,after)),record(0,after))),
-                List.of("Use one idempotent producer, acks=all, uncompressed, explicit partition, no other writer. Reuse the producer across both broker assignments.",
-                        "Leader 0 is established before startup. After baseline KESTREL changes it to 1 and arms one synthetic retriable error. Do not issue extra Produce while at a checkpoint.",
-                        "The engine checks fault application, changed leader, clean selected Produce on both witnessed leaders and exact records. No in-flight or automatic metadata-refresh timing guarantee."));
-    }
-    private static Entry offset(String revision,List<Fragment.Parameter> params,Map<String,String> args,String topic) {
-        String group=args.get("group"); int offset=Integer.parseInt(args.get("offset")); var p=new TopicPartition(topic,0);
-        List<Step> steps=new ArrayList<>(); steps.add(new Step.StartWorkload()); checkpoint(steps,"ready"); resume(steps,"ready");
-        checkpoint(steps,"baseline");
-        var query=new StateQuery.CommittedOffsets(group,Set.of(p));
-        steps.add(witness("baseline-commit",query,ConsistencyGuarantee.UNORDERED,Step.WitnessTiming.WHEN_REACHED));
-        steps.add(new Step.Inject(new FaultRule(COMMIT,RequestSelector.ofGroup(KafkaApiKey.of(8),group,new Occurrence(1,OccurrenceScope.CLUSTER)),
-                RequestPhase.AFTER_APPLY_BEFORE_RESPONSE,new RuleAction.ReturnError(KafkaErrorCode.of(7)))));
-        resume(steps,"baseline"); checkpoint(steps,"ambiguous");
-        steps.add(witness("ambiguous-commit",query,ConsistencyGuarantee.AT_LEAST_FRONTIER,Step.WitnessTiming.WHEN_REACHED));
-        boolean move=revision.equals("2");
-        var topology=new StateQuery.Topology(Set.of(),Set.of(group));
-        if(move) {
-            steps.add(witness("coordinator-before",topology,ConsistencyGuarantee.AT_LEAST_FRONTIER,Step.WitnessTiming.WHEN_REACHED));
-            steps.add(new Step.Mutate(ClusterMutation.MoveGroupCoordinator.of(group)));
-            steps.add(witness("coordinator-after",topology,ConsistencyGuarantee.AT_LEAST_FRONTIER,Step.WitnessTiming.WHEN_REACHED));
-            steps.add(witness("moved-commit",query,ConsistencyGuarantee.AT_LEAST_FRONTIER,Step.WitnessTiming.WHEN_REACHED));
-        }
-        resume(steps,"ambiguous");
-        steps.add(new Step.AwaitWorkload()); steps.add(witness("final-commit",query,ConsistencyGuarantee.AT_LEAST_FRONTIER,Step.WitnessTiming.AFTER_WORKLOAD));
-        List<StateInvariant> commits=new ArrayList<>(List.of(
-                new StateInvariant.CommittedOffset("baseline-commit",p,Comparison.EXACTLY,0),
-                new StateInvariant.CommittedOffset("ambiguous-commit",p,Comparison.EXACTLY,offset),
-                new StateInvariant.CommittedOffset("final-commit",p,Comparison.EXACTLY,offset)));
-        if(move) {
-            commits.add(new StateInvariant.CommittedOffset("moved-commit",p,Comparison.EXACTLY,offset));
-            steps.add(witness("coordinator-final",topology,ConsistencyGuarantee.AT_LEAST_FRONTIER,Step.WitnessTiming.AFTER_WORKLOAD));
-        }
-        List<Assertion> assertions=new ArrayList<>(List.of(new FaultAppliedAssertion(COMMIT,1),new OffsetCommitRetryOracle(COMMIT,group,p,"ambiguous-commit","final-commit"),
-                new StateInvariantOracle("ambiguous commit is applied and retry preserves it",commits)));
-        // Seed real records; committed next offset is not beyond the end. One record at each offset.
-        List<RecordInput> records=new ArrayList<>(); List<StateValue.LogRecord> expected=new ArrayList<>();
-        for(int i=0;i<offset;i++){ String v="record-"+i; records.add(record(0,v)); byte[] b=v.getBytes(StandardCharsets.UTF_8); expected.add(new StateValue.LogRecord(i,b,b)); }
-        steps.add(log("records",p,ReadIsolation.READ_COMMITTED));
-        assertions.add(new ExactLogOracle("records",p,0,offset,expected));
-        if(move) assertions.add(new TopologyRecoveryOracle(p,Optional.of(group),"coordinator-before","coordinator-after","coordinator-final"));
-        return entry(OFFSET,revision,move ? "After-apply OffsetCommit timeout, coordinator move and explicit rediscovery before retry" : "After-apply OffsetCommit timeout; same group retries the same next offset",params,args,topic,group,move?2:1,1,steps,assertions,
-                List.of(phase(Operation.READY,"ready"),new Phase(Operation.PRODUCE,records,"",Optional.empty(),0),
-                        new Phase(Operation.COMMIT_OFFSET,List.of(),"baseline",Optional.empty(),0),
-                        new Phase(Operation.COMMIT_OFFSET_EXPECT_TIMEOUT,List.of(),"ambiguous",Optional.empty(),offset),
-                        new Phase(Operation.COMMIT_OFFSET_RETRY,List.of(),"",Optional.of(prefix(ReadIsolation.READ_COMMITTED,records.toArray(RecordInput[]::new))),offset)),
-                move ? List.of("Use a simple group commit outside group membership; no other commits. Require REQUEST_TIMED_OUT before signalling ambiguous.",
-                        "KESTREL moves the coordinator while paused and checks the committed offset before allowing retry. Explicitly rediscover the coordinator after resume; retry identical next offset and require success and offset readback.",
-                        "This is explicit rediscovery, not automatic recovery of an active consumer group. The engine checks the changed coordinator and clean commits on both witnessed routes.") :
-                        List.of("Use a simple group commit outside group membership; no other commits. Require the first faulted response to report REQUEST_TIMED_OUT before signalling ambiguous. Retry identical next offset and require success."));
+        if (RecipeCatalogue.contains(id, revision)) return RecipeCatalogue.instantiate(id, revision, arguments);
+        throw new IllegalArgumentException("unknown catalogue id or revision");
     }
 }

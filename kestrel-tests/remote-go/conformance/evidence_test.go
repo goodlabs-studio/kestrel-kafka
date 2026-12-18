@@ -50,9 +50,16 @@ func countAssertion(api *int32, target remotev1.CountTarget, comparison remotev1
 		ApiKey: api, Target: target, Comparison: comparison, Expected: expected}}}
 }
 
-func neverObservedAssertion(api, errorCode *int32) *remotev1.ScenarioAssertion {
-	return &remotev1.ScenarioAssertion{Kind: &remotev1.ScenarioAssertion_NeverObserved{NeverObserved: &remotev1.NeverObservedAssertion{
-		ApiKey: api, ErrorCode: errorCode}}}
+// absenceAssertion states that nothing happened in the whole run (S19b: a count of exactly zero): no request of the API was observed or, with an
+// error code, no response to a request of the API reported it. It is judged on the complete trace.
+func absenceAssertion(api, errorCode *int32) *remotev1.ScenarioAssertion {
+	target := remotev1.CountTarget_COUNT_TARGET_REQUESTS
+	if errorCode != nil {
+		target = remotev1.CountTarget_COUNT_TARGET_RESPONSES
+	}
+	zero := uint64(0)
+	return &remotev1.ScenarioAssertion{Kind: &remotev1.ScenarioAssertion_Count{Count: &remotev1.CountAssertion{
+		ApiKey: api, Target: target, Comparison: remotev1.CountComparison_COUNT_COMPARISON_EXACTLY, Expected: &zero, ErrorCode: errorCode}}}
 }
 
 func observedOrderAssertion(apis ...int32) *remotev1.ScenarioAssertion {
@@ -75,7 +82,7 @@ func workloadReport(identity string, sends uint32) *remotev1.WorkloadReport {
 }
 
 func (f *fixture) signalWithReport(id string, report *remotev1.WorkloadReport) (*remotev1.Run, error) {
-	return f.scenarios().SignalWorkload(f.h.principal(), &remotev1.SignalWorkloadRequest{RunId: id, Report: report})
+	return f.signal(untypedSignal(id, report))
 }
 
 // runToEnd runs a definition whose workload is one Produce and returns the terminal run.
@@ -109,7 +116,7 @@ func TestC99_mutationAndWitnessStepsAndEvidenceAssertionsThatCannotMeanOneThingA
 	steps := func(s ...*remotev1.ScenarioStep) []*remotev1.ScenarioStep { return s }
 	noExternal := with(nil, &remotev1.ScenarioAssertion{Kind: &remotev1.ScenarioAssertion_FaultEffectiveness{
 		FaultEffectiveness: &remotev1.FaultEffectivenessAssertion{Rules: []string{"r1"}}}})
-	noExternal.ExternalWorkload = false
+	noExternal.Workload = noWorkload()
 	noExternal.Steps = nil
 	noExternal.Assertions = noExternal.Assertions[1:]
 	invalid := map[string]*remotev1.ScenarioDefinition{
@@ -132,7 +139,7 @@ func TestC99_mutationAndWitnessStepsAndEvidenceAssertionsThatCannotMeanOneThingA
 		"a count with no comparison":                    with(nil, countAssertion(i32p(0), countRequests, remotev1.CountComparison_COUNT_COMPARISON_UNSPECIFIED, u64p(1))),
 		"a count with no expected value (0 is a claim)": with(nil, countAssertion(i32p(0), countRequests, countAtLeast, nil)),
 		"a count with no API (0 is Produce)":            with(nil, countAssertion(nil, countRequests, countAtLeast, u64p(1))),
-		"a never-observed with no API":                  with(nil, neverObservedAssertion(nil, nil)),
+		"an absence with no API":                        with(nil, absenceAssertion(nil, nil)),
 		"an empty observed order":                       with(nil, observedOrderAssertion()),
 		"a recovery with no bound": with(nil, &remotev1.ScenarioAssertion{Kind: &remotev1.ScenarioAssertion_Recovery{
 			Recovery: &remotev1.RecoveryAssertion{RuleId: "r1", ApiKey: i32p(0)}}}),
@@ -181,7 +188,7 @@ func TestC100_aRunThatMutatesTheClusterTakesAWitnessAndJudgesCountsOrderAbsenceA
 	}
 	done := f.runToEnd(t, "k1", base(
 		countAssertion(i32p(0), countRequests, countAtLeast, u64p(1)),
-		neverObservedAssertion(i32p(1), nil),
+		absenceAssertion(i32p(1), nil),
 		observedOrderAssertion(0),
 		stateInvariantAssertion("end of t-0", endOffsetInvariant("ends", "t", 0, stateEq, u64p(1))),
 		stateInvariantAssertion("the created topic is empty", endOffsetInvariant("fresh", "u", 0, stateEq, u64p(0)))))
@@ -202,7 +209,7 @@ func TestC100_aRunThatMutatesTheClusterTakesAWitnessAndJudgesCountsOrderAbsenceA
 
 	falsified := map[string]*remotev1.ScenarioDefinition{
 		"a count that is not exact":           base(countAssertion(i32p(0), countRequests, countExactly, u64p(5))),
-		"an absence that is false":            base(neverObservedAssertion(i32p(0), nil)),
+		"an absence that is false":            base(absenceAssertion(i32p(0), nil)),
 		"an end offset that is not the state": base(stateInvariantAssertion("end", endOffsetInvariant("ends", "t", 0, stateEq, u64p(7)))),
 	}
 	n := 2
@@ -254,7 +261,7 @@ func TestC101_aMutationOrWitnessKindTheBackendDoesNotAdvertiseIsARunThatEndsUnsu
 
 func TestC102_theWorkloadReportIsAClaimRecordedOnceWithTheFinalSignalAndAnOracleThatCannotBeServedOrJudgedIsNeverPassed(t *testing.T) {
 	f := newFixture(t)
-	// A report nobody reads, or one given with a barrier, is refused, and refusing it leaves the run as it was.
+	// A report nobody reads is refused (one given with a barrier cannot be written: the variants of a SignalRun are exclusive), and refusing it leaves the run as it was.
 	d := scenarioDefinition("c102")
 	d.Steps = []*remotev1.ScenarioStep{
 		startWorkloadStep(),
@@ -264,8 +271,6 @@ func TestC102_theWorkloadReportIsAClaimRecordedOnceWithTheFinalSignalAndAnOracle
 	plain := f.createRun(t, "k1", d)
 	published := f.awaitPublished(t, plain)
 	_, err := f.signalWithReport(plain, workloadReport("a", 1))
-	mustBeRefusedWith(t, err, remotev1.ErrorKind_ERROR_KIND_INVALID_ARGUMENT)
-	_, err = f.scenarios().SignalWorkload(f.h.principal(), &remotev1.SignalWorkloadRequest{RunId: plain, Barrier: "go", Report: workloadReport("a", 1)})
 	mustBeRefusedWith(t, err, remotev1.ErrorKind_ERROR_KIND_INVALID_ARGUMENT)
 	if run := f.getRun(t, plain); run.GetWorkloadSignalled() || len(run.GetSignalledBarriers()) != 0 {
 		t.Fatalf("a refused report changed nothing: %v", run)

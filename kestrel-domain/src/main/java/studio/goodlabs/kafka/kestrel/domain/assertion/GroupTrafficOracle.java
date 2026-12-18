@@ -5,6 +5,8 @@
 
 package studio.goodlabs.kafka.kestrel.domain.assertion;
 
+import static studio.goodlabs.kafka.kestrel.domain.assertion.WitnessReading.*;
+
 import java.util.*;
 import studio.goodlabs.kafka.kestrel.domain.capability.*;
 import studio.goodlabs.kafka.kestrel.domain.event.*;
@@ -21,7 +23,8 @@ public record GroupTrafficOracle(String group, String from, String to, List<Expe
         public Expected {
             if(!Set.of(8,9,10,11,12,13,14).contains(api) || minimum<0 || maximum<minimum || coordinatorWitness==null
                     || selectCoordinator && coordinatorWitness.isBlank() || errors.stream().anyMatch(e->e<0 || e>Short.MAX_VALUE)) throw new IllegalArgumentException("invalid group traffic expectation");
-            errors=Set.copyOf(errors);
+            // the set is sorted so that the name of the assertion, which a verdict prints, does not depend on the order a JVM happens to iterate an immutable set in
+            errors=java.util.Collections.unmodifiableSortedSet(new java.util.TreeSet<>(errors));
         }
     }
     public GroupTrafficOracle {
@@ -82,26 +85,6 @@ public record GroupTrafficOracle(String group, String from, String to, List<Expe
         if(joinBeforeSync && (seen.indexOf(11)<0 || seen.indexOf(14)<0 || seen.indexOf(11)>seen.indexOf(14))) return fail("SyncGroup must follow JoinGroup");
         if(!order.isEmpty() && !seen.equals(order)) return fail("observed group sequence "+seen+", expected "+order);
         return AssertionResult.pass(name());
-    }
-    static boolean names(ScenarioEvent.RequestObserved r,String group) {
-        if(r.api().value()==10) {
-            var keys=r.details().coordinatorKeys().orElseThrow(()->new AssertionEvidenceException("unreported coordinator keys"));
-            if(keys.completeKeys().isEmpty() || r.version()>0 && keys.keyType().isEmpty()) throw new AssertionEvidenceException("incomplete coordinator keys");
-            return keys.keyType().orElse(0)==0 && keys.completeKeys().orElseThrow().contains(group);
-        }
-        if(r.api().value()==9 || r.api().value()==13) {
-            var groups=r.details().groups().orElseThrow(()->new AssertionEvidenceException("unreported group keys"));
-            if(groups.completeGroups().isEmpty()) throw new AssertionEvidenceException("incomplete group keys");
-            return groups.names(group);
-        }
-        return r.groupMember().orElseThrow(()->new AssertionEvidenceException("unreported group member")).groupId().equals(group);
-    }
-    static long frontier(Evidence e,String name) { return e.witness(name).frontier().orElseThrow(()->new AssertionEvidenceException("missing frontier "+name)); }
-    static int coordinator(Evidence e,String witness,String group) {
-        if(!(e.witness(witness).answer() instanceof StateAnswer.Present p) || !(p.value() instanceof StateValue.TopologyValue t)) throw new AssertionEvidenceException("missing topology "+witness);
-        var matches=t.coordinators().stream().filter(c->c.group().equals(group)).toList();
-        if(matches.size()!=1 || matches.get(0).coordinator()<0) throw new AssertionEvidenceException("missing group coordinator "+group);
-        return matches.get(0).coordinator();
     }
     private AssertionResult fail(String reason) { return AssertionResult.fail(name(),reason); }
 }

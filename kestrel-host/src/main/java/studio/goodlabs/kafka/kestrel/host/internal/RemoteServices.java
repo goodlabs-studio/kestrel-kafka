@@ -291,20 +291,6 @@ public final class RemoteServices {
             core.checkInstance(instance);
             core.checkFeatures(features);
         }
-        @Override public void listScenarios(RemoteProto.ListScenariosRequest request,
-                StreamObserver<RemoteProto.ListScenariosResponse> out) {
-            unary(out, () -> {
-                admit(request.getHostInstanceId(), request.getRequiredFeaturesList());
-                return RemoteProto.ListScenariosResponse.newBuilder().addAllScenarios(RemoteCatalogue.list(core, request.getRequiredFeaturesList())).build();
-            });
-        }
-        @Override public void describeScenario(RemoteProto.DescribeScenarioRequest request,
-                StreamObserver<RemoteProto.CatalogueScenario> out) {
-            unary(out, () -> {
-                admit(request.getHostInstanceId(), request.getRequiredFeaturesList());
-                return RemoteCatalogue.describe(core, request.getId(), request.getRevision(), request.getRequiredFeaturesList());
-            });
-        }
         @Override public void listScenarioDescriptors(RemoteProto.ListScenarioDescriptorsRequest request,
                 StreamObserver<RemoteProto.ListScenarioDescriptorsResponse> out) {
             unary(out, () -> {
@@ -367,11 +353,14 @@ public final class RemoteServices {
         }
 
         @Override
-        public void validateManagedRun(RemoteProto.ValidateManagedRunRequest request,
-                StreamObserver<RemoteProto.ValidateManagedRunResponse> out) {
+        public void preflightRun(RemoteProto.PreflightRunRequest request, StreamObserver<RemoteProto.PreflightRunResponse> out) {
             unary(out, () -> {
-                admit(request.getHostInstanceId(), withFeature(request.getRequiredFeaturesList(), HostCore.FEATURE_MANAGED));
-                return core.validateManagedRun(request);
+                // The managed lane is its own feature, added for the caller; the preflight itself must be asked for by name.
+                var features = request.hasManagedExecutor() ? withFeature(request.getRequiredFeaturesList(), HostCore.FEATURE_MANAGED)
+                        : request.hasRemoteBinding() ? BindingDeclarations.featuresOf(request.getRequiredFeaturesList(), request.getRemoteBinding())
+                        : request.getRequiredFeaturesList();
+                admit(request.getHostInstanceId(), features);
+                return core.preflightRun(request);
             });
         }
 
@@ -381,6 +370,36 @@ public final class RemoteServices {
                 admit(request.getHostInstanceId(), withFeature(request.getRequiredFeaturesList(), HostCore.FEATURE_MANAGED));
                 return core.createManagedRun(request);
             });
+        }
+
+        @Override
+        public void createBoundRun(RemoteProto.CreateBoundRunRequest request, StreamObserver<RemoteProto.Operation> out) {
+            unary(out, () -> {
+                admit(request.getHostInstanceId(), BindingDeclarations.featuresOf(request.getRequiredFeaturesList(), request.getBinding()));
+                return core.createBoundRun(request);
+            });
+        }
+
+        /**
+         * The consumer's stream of a bound run. The credential is read here, on the call, and the first message (Attach) is checked by the host before
+         * the run's session sees anything; a call refused before then ends with its typed status and no session exists.
+         */
+        @Override
+        public StreamObserver<RemoteProto.BindingClientMessage> openBindingSession(StreamObserver<RemoteProto.BindingHostMessage> out) {
+            try {
+                requireCredential();
+                return core.openBindingSession(secret(), out);
+            } catch (StatusRuntimeException refused) {
+                out.onError(refused);
+            } catch (RuntimeException e) {
+                out.onError(RemoteErrors.refusal(
+                        RemoteProto.ErrorKind.ERROR_KIND_INFRASTRUCTURE, "the host failed unexpectedly: " + e.getClass().getSimpleName()));
+            }
+            return new StreamObserver<>() {
+                @Override public void onNext(RemoteProto.BindingClientMessage ignored) { /* the call was refused */ }
+                @Override public void onError(Throwable ignored) { /* the call was refused */ }
+                @Override public void onCompleted() { /* the call was refused */ }
+            };
         }
 
         /** A new operation is its own feature: an old or unconfigured host refuses it explicitly, never falls back. */
@@ -431,10 +450,10 @@ public final class RemoteServices {
         }
 
         @Override
-        public void signalWorkload(RemoteProto.SignalWorkloadRequest request, StreamObserver<RemoteProto.Run> out) {
+        public void signalRun(RemoteProto.SignalRunRequest request, StreamObserver<RemoteProto.SignalRunResponse> out) {
             unary(out, () -> {
                 admit(request.getHostInstanceId(), request.getRequiredFeaturesList());
-                return core.signalWorkload(request);
+                return core.signalRun(request);
             });
         }
 

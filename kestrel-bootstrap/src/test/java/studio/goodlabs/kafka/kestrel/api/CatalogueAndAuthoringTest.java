@@ -5,6 +5,7 @@
 
 package studio.goodlabs.kafka.kestrel.api;
 
+import studio.goodlabs.kafka.kestrel.domain.scenario.Arguments;
 import static org.junit.jupiter.api.Assertions.*;
 
 import java.time.Duration;
@@ -40,6 +41,12 @@ class CatalogueAndAuthoringTest {
         return Kestrel.builder().sharedRegistry(studio.goodlabs.kafka.kestrel.bootstrap.BackendRegistry.of(List.of())).build();
     }
 
+    /** The definition part of the preflight of a definition declaring an external workload: nothing about a binding or a backend. */
+    private static Preflight.Check definitionCheck(Kestrel k, studio.goodlabs.kafka.kestrel.domain.scenario.PortableScenario definition) {
+        return k.scenarios().preflight(ExecutionRequest.of(definition).on(ExecutionTarget.of("kfake"))
+                .external(ExternalWorkloadBinding.untyped(studio.goodlabs.kafka.kestrel.domain.compatibility.ClientProfile.undeclared()))).definition();
+    }
+
     private static Fragment endOffsetProbe() {
         var topic = Fragment.Parameter.string("topic", "[a-z]+", Optional.empty());
         var witness = new Step.Witness("end-${topic}", new StateRequest(
@@ -59,23 +66,29 @@ class CatalogueAndAuthoringTest {
                 .deadline(BOUND);
     }
 
+    @Test void theCatalogueIsOneVocabularyAndTheSecondOneThatBoundEveryEntryWithDefaultsIsGone() {
+        var methods = java.util.Arrays.stream(Kestrel.CatalogueAccess.class.getDeclaredMethods())
+                .filter(m -> java.lang.reflect.Modifier.isPublic(m.getModifiers())).map(java.lang.reflect.Method::getName).sorted().toList();
+        assertEquals(List.of("describe", "descriptors", "instantiate"), methods);
+    }
+
     @Test void discoveryListsEveryExactRevisionAndDescribeNeverBindsDefaults() throws Exception {
         try (var k = kestrel()) {
-            var descriptors = k.catalogue().listDescriptors();
+            var descriptors = k.catalogue().descriptors();
             assertEquals(Catalogue.list().size(), descriptors.size());
-            var lost = k.catalogue().describe(new Catalogue.Reference(Catalogue.PRODUCE, "3"));
-            assertEquals(Catalogue.WorkloadForm.LEGACY_PHASES, lost.workloadForm());
+            var lost = k.catalogue().describe(new Catalogue.Reference(Catalogue.PRODUCE, "11"));
+            assertEquals(Catalogue.WorkloadForm.ACTOR_PLAN, lost.workloadForm());
             assertEquals(List.of("topic", "prefix"), lost.parameters().stream().map(Fragment.Parameter::name).toList());
         }
     }
 
     @Test void instantiationRetainsCanonicalBoundArgumentsAndPinsTheExactRevision() throws Exception {
         try (var k = kestrel()) {
-            var ref = new Catalogue.Reference(Catalogue.PRODUCE, "3");
-            var bound = k.catalogue().instantiate(ref, Map.of("topic", "orders"));
+            var ref = new Catalogue.Reference(Catalogue.PRODUCE, "11");
+            var bound = k.catalogue().instantiate(ref, Arguments.of("topic", "orders"));
             assertEquals(Map.of("topic", "orders", "prefix", ""), bound.arguments());
-            assertEquals("3", bound.revision());
-            assertEquals("4", k.catalogue().instantiate(new Catalogue.Reference(Catalogue.PRODUCE, "4"), Map.of()).revision());
+            assertEquals("11", bound.revision());
+            assertEquals("9", k.catalogue().instantiate(new Catalogue.Reference(Catalogue.OFFSET, "9"), Arguments.none()).revision());
         }
     }
 
@@ -83,24 +96,24 @@ class CatalogueAndAuthoringTest {
         try (var k = kestrel()) {
             var unknown = new Catalogue.Reference(Catalogue.PRODUCE, "latest");
             assertThrows(NoSuchElementException.class, () -> k.catalogue().describe(unknown));
-            assertThrows(NoSuchElementException.class, () -> k.catalogue().instantiate(unknown, Map.of()));
-            var ref = new Catalogue.Reference(Catalogue.PRODUCE, "3");
-            assertThrows(IllegalArgumentException.class, () -> k.catalogue().instantiate(ref, Map.of("nope", "x")));
-            assertThrows(IllegalArgumentException.class, () -> k.catalogue().instantiate(ref, Map.of("topic", "9 bad topic")));
-            var offset = new Catalogue.Reference(Catalogue.OFFSET, "1");
-            assertThrows(IllegalArgumentException.class, () -> k.catalogue().instantiate(offset, Map.of("offset", "999")));
+            assertThrows(NoSuchElementException.class, () -> k.catalogue().instantiate(unknown, Arguments.none()));
+            var ref = new Catalogue.Reference(Catalogue.PRODUCE, "11");
+            assertThrows(IllegalArgumentException.class, () -> k.catalogue().instantiate(ref, Arguments.of("nope", "x")));
+            assertThrows(IllegalArgumentException.class, () -> k.catalogue().instantiate(ref, Arguments.of("topic", "9 bad topic")));
+            var offset = new Catalogue.Reference(Catalogue.OFFSET, "9");
+            assertThrows(IllegalArgumentException.class, () -> k.catalogue().instantiate(offset, Arguments.of("offset", "999")));
         }
     }
 
     @Test void inspectionReportsTheUnionAndEachVariantWithoutSelectingOne() throws Exception {
         try (var k = kestrel()) {
-            var plain = k.catalogue().instantiate(new Catalogue.Reference(Catalogue.PRODUCE, "4"), Map.of()).definition();
+            var plain = k.catalogue().instantiate(new Catalogue.Reference(Catalogue.PRODUCE, "11"), Arguments.none()).definition();
             var flat = k.scenarios().inspect(plain);
             assertTrue(flat.variants().isEmpty());
             assertEquals(plain.scenario().requiredCapabilities(), flat.union());
 
             var base = authored("orders").build();
-            var inject = studio.goodlabs.kafka.kestrel.domain.scenario.Catalogue.instantiate(Catalogue.PRODUCE, "4", Map.of())
+            var inject = studio.goodlabs.kafka.kestrel.domain.scenario.Catalogue.instantiate(Catalogue.PRODUCE, "11", Map.of())
                     .scenario().steps().stream().filter(Step.Inject.class::isInstance).toList();
             List<Step> plainSteps = List.of(new Step.StartWorkload(), new Step.AwaitWorkload());
             var withFault = new java.util.ArrayList<Step>(plainSteps);
@@ -109,7 +122,7 @@ class CatalogueAndAuthoringTest {
                     .deadline(BOUND)
                     .variants(new ScenarioVariant("quiet", CompatibilityRequirements.none(), plainSteps),
                             new ScenarioVariant("faulted", CompatibilityRequirements.none(), withFault)).build();
-            var requirements = k.scenarios().inspect(new studio.goodlabs.kafka.kestrel.domain.scenario.PortableScenario(variants, true, Optional.empty()));
+            var requirements = k.scenarios().inspect(new studio.goodlabs.kafka.kestrel.domain.scenario.PortableScenario(variants, new studio.goodlabs.kafka.kestrel.domain.scenario.WorkloadContract.Untyped()));
             assertEquals(List.of("quiet", "faulted"), requirements.variants().stream().map(v -> v.name()).toList(), "declaration order");
             var quiet = requirements.variants().get(0).requirements();
             var faulted = requirements.variants().get(1).requirements();
@@ -123,11 +136,14 @@ class CatalogueAndAuthoringTest {
     @Test void inspectionRefusesAnInvalidDefinitionWithTheValidationDetail() throws Exception {
         try (var k = kestrel()) {
             var noWorkloadLifecycle = authored("orders").buildExternalPortable();
-            assertTrue(k.scenarios().validate(noWorkloadLifecycle).isEmpty());
+            assertEquals(Preflight.Status.ESTABLISHED, definitionCheck(k, noWorkloadLifecycle).status());
             var bad = ScenarioBuilder.named("bad").cluster(new ClusterSpecification(1, List.of(new TopicSpec("orders", 1)), KafkaTarget.of(3, 7)))
                     .steps(new Step.AwaitWorkload()).assertions(new studio.goodlabs.kafka.kestrel.domain.assertion.RequestObservedAssertion(Optional.empty(), 1))
                     .deadline(BOUND).buildExternalPortable();
-            var outcome = k.scenarios().validate(bad).orElseThrow();
+            var preflight = k.scenarios().preflight(ExecutionRequest.of(bad).on(ExecutionTarget.of("kfake"))
+                    .external(ExternalWorkloadBinding.untyped(studio.goodlabs.kafka.kestrel.domain.compatibility.ClientProfile.undeclared())));
+            var outcome = preflight.refusalOutcome().orElseThrow();
+            assertEquals(Preflight.Status.REFUSED, preflight.definition().status());
             var thrown = assertThrows(IllegalArgumentException.class, () -> k.scenarios().inspect(bad));
             assertEquals(((ScenarioOutcome.Invalid) outcome).detail(), thrown.getMessage());
         }
@@ -136,13 +152,13 @@ class CatalogueAndAuthoringTest {
     @Test void anAuthoredExperimentExpandsAFragmentAndBuildsAnExternalDefinition() throws Exception {
         try (var k = kestrel()) {
             var experiment = authored("orders").buildExternalPortable();
-            assertTrue(experiment.externalWorkload());
-            assertTrue(experiment.actorWorkload().isEmpty());
+            assertTrue(experiment.hasWorkload());
+            assertTrue(experiment.actorPlan().isEmpty());
             assertEquals("end-orders", ((Step.Witness) experiment.scenario().steps().get(2)).name());
-            assertTrue(k.scenarios().validate(experiment).isEmpty());
+            assertEquals(Preflight.Status.ESTABLISHED, definitionCheck(k, experiment).status());
             assertFalse(k.scenarios().inspect(experiment).union().isEmpty());
-            assertTrue(k.scenarios().validateBinding(experiment, ExternalWorkloadBinding.untyped(
-                    studio.goodlabs.kafka.kestrel.domain.compatibility.ClientProfile.undeclared())).isEmpty());
+            assertTrue(k.scenarios().preflight(ExecutionRequest.of(experiment).on(ExecutionTarget.of("kfake")).external(ExternalWorkloadBinding.untyped(
+                    studio.goodlabs.kafka.kestrel.domain.compatibility.ClientProfile.undeclared()))).canProceed());
         }
     }
 

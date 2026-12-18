@@ -1,0 +1,5 @@
+experiment produce.acknowledged-durability 3
+digest sha-256:feb28b0e2ce2c4e6aedf0f4bdfc3fea6bf687c88ce3dc611ce1bf6dfd9fc8671
+outcome INVALID
+lane arrived:ready
+lane resumed:ready

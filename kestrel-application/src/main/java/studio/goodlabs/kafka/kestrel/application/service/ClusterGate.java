@@ -63,13 +63,10 @@ final class ClusterGate {
             Function<ClusterSession, Optional<ScenarioOutcome>> afterStart) {
         Stage stage = Stage.PREFLIGHT;
         try {
-            Set<CapabilityRequirement> all = new LinkedHashSet<>(required);
-            all.addAll(cluster.derivedRequirements());
-            required = Set.copyOf(all);
-            PreflightResult preflight = backend.preflight(cluster, required);
-            if (preflight instanceof PreflightResult.Unsupported unsupported) {
-                return new Opening.Stopped(new ScenarioOutcome.Unsupported(
-                        unsupported.missing(), UnsupportedStage.PREFLIGHT, unsupported.reason()));
+            required = withDerived(cluster, required);
+            Optional<ScenarioOutcome> refused = preflight(backend, cluster, required);
+            if (refused.isPresent()) {
+                return new Opening.Stopped(refused.get());
             }
 
             stage = Stage.START;
@@ -95,6 +92,28 @@ final class ClusterGate {
         } catch (BackendError e) {
             return new Opening.Stopped(failed(e, stage));
         }
+    }
+
+    /** What the caller needs plus what the specification itself derives, so no caller can under-negotiate a cluster by forgetting it. */
+    static Set<CapabilityRequirement> withDerived(ClusterSpecification cluster, Set<CapabilityRequirement> required) {
+        Set<CapabilityRequirement> all = new LinkedHashSet<>(required);
+        all.addAll(cluster.derivedRequirements());
+        return Set.copyOf(all);
+    }
+
+    /**
+     * The backend's static answer about {@code required} (already {@link #withDerived complete}): the one question both opening a
+     * cluster and a preflight at target depth ask, before anything is provisioned. Empty means no refusal; a refusal is
+     * {@code Unsupported(PREFLIGHT)}. A backend error is the caller's to map ({@link #failed}).
+     */
+    static Optional<ScenarioOutcome> preflight(
+            ClusterBackend backend, ClusterSpecification cluster, Set<CapabilityRequirement> required) {
+        PreflightResult preflight = backend.preflight(cluster, required);
+        if (preflight instanceof PreflightResult.Unsupported unsupported) {
+            return Optional.of(new ScenarioOutcome.Unsupported(
+                    unsupported.missing(), UnsupportedStage.PREFLIGHT, unsupported.reason()));
+        }
+        return Optional.empty();
     }
 
     /**

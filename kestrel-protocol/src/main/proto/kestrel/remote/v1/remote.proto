@@ -1367,10 +1367,11 @@ service Faults {
   rpc ArmFault(ArmFaultRequest) returns (Operation);
   // Removes one rule the host armed. A mutation. Idempotent once it has succeeded.
   rpc DisarmFault(DisarmFaultRequest) returns (Operation);
-  // Removes every REQUEST rule armed through this service, continuing past failures. A mutation; its result is the report.
-  // It covers request rules only: a connection rule (ArmConnectionRule) is in a ledger of its own, is NOT disarmed by this
-  // call and stays armed until DisarmConnectionRule or the end of the session, so a clean report speaks for request rules
-  // and never for connection rules (owner decision of 2026-11-22: the separate ledger is retained provisionally).
+  // Removes every rule of the family `scope` names that was armed through this service, continuing past failures. A mutation;
+  // its result is the report. Without a scope it covers request rules only: a connection rule (ArmConnectionRule) is in a ledger
+  // of its own and is NOT disarmed by an unscoped call (owner decision of 2026-11-22: the separate ledger is retained
+  // provisionally), so a clean report speaks for the family it covered and never for another. Naming FAULT_SCOPE_CONNECTION_RULES
+  // or FAULT_SCOPE_ALL needs `fault.disarm-scope.v1`.
   rpc DisarmAllFaults(DisarmAllFaultsRequest) returns (Operation);
   // A bounded wait on one rule, replayed from the cursor arming returned, so an event that preceded the call is found. A read.
   rpc WaitFault(WaitFaultRequest) returns (WaitFaultResponse);
@@ -1792,10 +1793,30 @@ message DisarmAllFaultsRequest {
   string idempotency_key = 2;
   repeated string required_features = 3;
   string host_instance_id = 4;
+  // Which family of rules this call covers (#525 S8, the Java `FaultLifecycle.disarmAll(Scope)`). Not set is
+  // FAULT_SCOPE_UNSPECIFIED, which is request rules only, exactly as before the field existed, so a retry identity and every
+  // existing caller are unchanged. A caller that sets a scope must list `fault.disarm-scope.v1` in `required_features`: a host
+  // that does not know the field would silently read it as request rules only, and a caller that asked for CONNECTION_RULES or ALL
+  // must be refused rather than told that nothing is armed. An unknown scope value is INVALID_ARGUMENT, never read as another one.
+  FaultScope scope = 5;
 }
 
-// The report of DisarmAllFaults, which covers REQUEST rules only; a connection rule is neither listed in `disarmed` nor in
-// `residual` and stays armed (it is disarmed with DisarmConnectionRule or by the end of the session).
+// The family of rules a DisarmAllFaults covers (feature `fault.disarm-scope.v1`). The two families share one rule-id namespace
+// and have ledgers of their own, so a report speaks only for the family it covered: a clean report of REQUEST_RULES says nothing
+// about a connection rule, and only ALL says that nothing armed through the service is left.
+enum FaultScope {
+  // Request rules only: the behaviour of the call before it had a scope (owner decision of 2026-11-22). Not an error.
+  FAULT_SCOPE_UNSPECIFIED = 0;
+  FAULT_SCOPE_REQUEST_RULES = 1;
+  // Connection rules only (feature `fault.connection.v1` also applies).
+  FAULT_SCOPE_CONNECTION_RULES = 2;
+  // Both families, disarmed in one report.
+  FAULT_SCOPE_ALL = 3;
+}
+
+// The report of DisarmAllFaults, which covers the family its `scope` names (REQUEST rules when none is named); a connection rule
+// is neither listed in `disarmed` nor in `residual` unless the scope covers it, and otherwise stays armed (it is disarmed with
+// DisarmConnectionRule, with a scope that covers it, or by the end of the session).
 // The report: it is the answer, so the operation SUCCEEDED even when some rule could not be disarmed. A reader that wants
 // "nothing armed" checks that `residual` is empty, and never reads the operation state alone (TIER 2: a non-empty residual
 // is never a clean disarm). Requests a rule had already matched are unaffected by a disarm.
@@ -2108,34 +2129,29 @@ message ConnectionWaitTimedOut {}
 
 // ---- Scenario runs (D9) ---------------------------------------------------------------------------------
 
-// Read-only, host-owned portable recipes. No resource is allocated by these calls.
-// Feature scenario.catalogue.v1. Exact revisions only; definitions use the ordinary run API.
-// The built-in scenario catalogue (docs/design/remote-catalogue.md; feature scenario.catalogue.v1, advertised only when the
-// Scenarios service is served). Every call is an authenticated read by the principal: it takes no idempotency key, keeps no
-// record, provisions nothing and is safe to repeat. An entry is an exact, immutable (id, revision); the set is bounded and static,
-// with no runtime registration, and a revision is a label, never an order or a range (`latest` and an empty revision are not
-// revisions). Unknown id or revision is NOT_FOUND. Normal host-instance, feature and credential refusals apply.
+// Read-only, host-owned portable recipes, in one vocabulary: unbound descriptors, and instantiation of an exact revision. No resource
+// is allocated by these calls (docs/design/remote-catalogue.md). Every call is an authenticated read by the principal: it takes no
+// idempotency key, keeps no record, provisions nothing and is safe to repeat. An entry is an exact, immutable (id, revision); the
+// set is bounded and static, with no runtime registration, and a revision is a label, never an order or a range (`latest` and an
+// empty revision are not revisions). Unknown id or revision is NOT_FOUND. Normal host-instance, feature and credential refusals
+// apply. ListScenarios and DescribeScenario, which bound every entry with its defaults (unbounded) and left out, rather than
+// refused, an entry whose features the request did not list, were removed with their feature scenario.catalogue.v1 (#525, S10).
 service Catalogue {
-  // The entries this request declares features for: an entry whose `required_feature_ids` are not all listed in this request's
-  // `required_features` is left out, not refused, so a client that lists none sees only the entries that need none. Listing
-  // the host's `supported_features` (GetCapabilities) shows every entry the host serves.
-  rpc ListScenarios(ListScenariosRequest) returns (ListScenariosResponse);
-  // PROPOSED, feature scenario.catalogue.descriptors.v1. Metadata for exact revisions, not bound defaults or support claims.
+  // Feature scenario.catalogue.descriptors.v1. Metadata for exact revisions, not bound defaults or support claims.
   // A complete, deterministic snapshot of every registered revision, sorted by id then revision, with no filtering by
   // capability, hold or feature. A snapshot over 2 MiB is RESOURCE_EXHAUSTED, never truncated.
   rpc ListScenarioDescriptors(ListScenarioDescriptorsRequest) returns (ListScenarioDescriptorsResponse);
-  // PROPOSED, feature scenario.catalogue.descriptors.v1. One exact reference; a blank id or revision is NOT_FOUND.
+  // Feature scenario.catalogue.descriptors.v1. One exact reference; a blank id or revision is NOT_FOUND.
   rpc DescribeScenarioDescriptor(DescribeScenarioRequest) returns (CatalogueDescriptor);
-  // The entry with its parameters bound to their defaults. The same declaration of required features as ValidateScenario:
-  // the request must list every one of the entry's `required_feature_ids`, or it is refused UNSUPPORTED naming the missing ones.
-  rpc DescribeScenario(DescribeScenarioRequest) returns (CatalogueScenario);
-  // Validate recipe arguments and return a concrete definition and matching workload, without provisioning.
+  // Validate recipe arguments and return a concrete definition and matching workload, without provisioning. With no arguments every
+  // parameter takes its declared default.
   // An argument that is missing and has no default, one that is not a declared parameter and one that breaks its constraint are
-  // INVALID_ARGUMENT. The same declaration of required features as DescribeScenario applies. Nothing is created: the result is a
+  // INVALID_ARGUMENT. The same declaration of required features as ValidateScenario applies: the request must list every one of the
+  // entry's `required_feature_ids`, or it is refused UNSUPPORTED naming the missing ones. Nothing is created: the result is a
   // value to keep or to pass unchanged to Scenarios.CreateRun with an execution target.
   rpc InstantiateScenario(InstantiateScenarioRequest) returns (CatalogueScenario);
 }
-// PROPOSED. A complete bounded snapshot or a typed refusal, never a silently truncated/filtered list.
+// A complete bounded snapshot or a typed refusal, never a silently truncated/filtered list.
 message ListScenarioDescriptorsRequest {
   repeated string required_features = 1;
   string host_instance_id = 2;
@@ -2147,19 +2163,27 @@ message CatalogueDescriptor {
   string description = 3;
   repeated ParameterDecl parameters = 4;
   CatalogueWorkloadForm workload_form = 5;
+  // The insertion points this revision's author offers for an additive extension (#525, S23b), each by its descriptive id: discoverable
+  // before anything is instantiated, under this same feature (an additive field; empty for a revision that declares none). The anchor and
+  // the interference footprint a slot covers depend on the bound arguments, so they are read from the instantiated definition's
+  // `insertion_slots`, never from here.
+  repeated CatalogueSlotDescriptor slots = 6;
+}
+message CatalogueSlotDescriptor {
+  // The slot's descriptive lowercase id, such as `after-retry`: what an extension's `SlotInsertion.slot` names.
+  string id = 1;
+  // The committed neutrality fixture that supports the slot (a positive case and a deliberate negative one).
+  string fixture = 2;
 }
 enum CatalogueWorkloadForm {
   CATALOGUE_WORKLOAD_FORM_UNSPECIFIED = 0;
   CATALOGUE_WORKLOAD_FORM_NONE = 1;
   CATALOGUE_WORKLOAD_FORM_EXTERNAL = 2;
-  CATALOGUE_WORKLOAD_FORM_LEGACY_PHASES = 3;
+  reserved 3; // CATALOGUE_WORKLOAD_FORM_LEGACY_PHASES: the phase recipes were retired (#525, S7c)
+  reserved "CATALOGUE_WORKLOAD_FORM_LEGACY_PHASES";
   CATALOGUE_WORKLOAD_FORM_ACTOR_PLAN = 4;
 }
-message ListScenariosRequest {
-  repeated string required_features = 1;
-  string host_instance_id = 2;
-}
-message ListScenariosResponse { repeated CatalogueScenario scenarios = 1; }
+// The exact reference of DescribeScenarioDescriptor.
 message DescribeScenarioRequest {
   // The exact entry. Both are required and neither is a pattern: an unknown pair, an empty revision and `latest` are NOT_FOUND.
   string id = 1;
@@ -2175,37 +2199,6 @@ message InstantiateScenarioRequest {
   repeated string required_features = 4;
   string host_instance_id = 5;
 }
-// Consumer obligations, not evidence. Execute in order, signal each named checkpoint and await resume.
-// Signal completion only after every phase (including consumer checks) succeeds.
-message CatalogueWorkload {
-  string topic = 1;
-  string group = 2; // empty for workloads that do not commit group offsets
-  repeated CataloguePhase phases = 3;
-  bool transactional_producer = 4; // otherwise one idempotent producer unless non_idempotent_producer
-  bool non_idempotent_producer = 5; // workload v3; incompatible with transactional_producer
-  KafkaRelease max_client_release = 6; // optional client ceiling, e.g. name-addressed offsets
-}
-enum CatalogueOperation {
-  CATALOGUE_OPERATION_UNSPECIFIED = 0;
-  CATALOGUE_OPERATION_READY = 1;
-  CATALOGUE_OPERATION_PRODUCE = 2;
-  CATALOGUE_OPERATION_COMMIT_TRANSACTION = 3;
-  CATALOGUE_OPERATION_ABORT_TRANSACTION = 4;
-  CATALOGUE_OPERATION_COMMIT_OFFSET = 5;
-  CATALOGUE_OPERATION_COMMIT_OFFSET_RETRY = 6;
-  CATALOGUE_OPERATION_COMMIT_OFFSET_EXPECT_TIMEOUT = 7;
-  CATALOGUE_OPERATION_METADATA = 8; // explicit named-topic Metadata exchange
-  CATALOGUE_OPERATION_METADATA_EXPECT_TOPIC = 9; // also require named topic and no topic error
-  CATALOGUE_OPERATION_FIND_GROUP_COORDINATOR = 10; // retry COORDINATOR_LOAD_IN_PROGRESS only
-  CATALOGUE_OPERATION_PRODUCE_RECOVER = 11; // bounded retry with Metadata refresh after a failed send
-  CATALOGUE_OPERATION_COMMIT_PARTITIONS = 12; // single batched OffsetCommit
-  CATALOGUE_OPERATION_FETCH_COMMITTED_OFFSETS = 13; // single batched OffsetFetch
-}
-message CatalogueRecordInput {
-  uint32 partition = 1;
-  optional string key = 2; // UTF-8; absent is a null Kafka key, present empty is an empty key
-  string value = 3; // UTF-8
-}
 message CatalogueExpectedRecord {
   uint32 partition = 1;
   uint64 offset = 2;
@@ -2214,28 +2207,18 @@ message CatalogueExpectedRecord {
 }
 // Expected prefix through the SUT, with explicit physical offsets and isolation.
 // This is a workload obligation, not proof of absence after the prefix.
+// How much of one partition a prefix read asks for: the request (#525, S21). The records it must return are the definition's ActorReadAssertion.
+message ReadExtent {
+  uint32 partition = 1;
+  uint32 records = 2;
+}
 message CatalogueReadback {
   ReadIsolation isolation = 1;
-  repeated CatalogueExpectedRecord records = 2;
-  bool use_workload_client = 3; // workload v3: same native client, read-uncommitted, topic subscription
-}
-// A requested next offset and expected partition error for a commit, or the
-// expected committed offset for a fetch. For fetch, absent means missing or -1.
-message CatalogueOffsetCheck {
-  uint32 partition = 1;
-  int64 offset = 2;
-  int32 error_code = 3;
-  bool absent = 4;
-}
-message CataloguePhase {
-  CatalogueOperation operation = 1;
-  repeated CatalogueRecordInput records = 2;
-  string checkpoint = 3; // empty means continue, not implicit completion
-  reserved 4; // pre-release workload v1 boolean readback
-  optional uint64 offset = 5; // next offset for group commit operations only
-  CatalogueReadback readback = 6; // absent means no readback required
-  string topic = 7; // workload v3: optional topic override, only for Metadata operations
-  repeated CatalogueOffsetCheck offsets = 8; // workload v3: batched commit/fetch only
+  // The expected records are the definition's ActorReadAssertion, never the request (#525, S21): the read asks for an extent.
+  reserved 2; reserved "records";
+  repeated ReadExtent extent = 4;
+  reserved 3; // use_workload_client: a phase-recipe hint, retired with the phase recipes (#525, S7c)
+  reserved "use_workload_client";
 }
 message CatalogueScenario {
   string id = 1;
@@ -2253,9 +2236,10 @@ message CatalogueScenario {
   repeated string workload_instructions = 7;
   // Declarations and canonical bound values also appear in the concrete definition's provenance. Not set when the definition
   // carries an `actor_workload`: that plan is then the workload.
-  CatalogueWorkload workload = 8;
+  reserved 8; // workload: the phase-recipe description, retired with the phase recipes (#525, S7c)
+  reserved "workload";
   // Sorted unique remote extensions required by the concrete definition, not backend capability IDs. A request that uses this
-  // definition (ListScenarios, DescribeScenario, InstantiateScenario, ValidateScenario, CreateRun) must list every one in its
+  // definition (InstantiateScenario, ValidateScenario, CreateRun) must list every one in its
   // `required_features`; a missing one is refused UNSUPPORTED before any change.
   repeated string required_feature_ids = 9;
 }
@@ -2271,13 +2255,41 @@ service Scenarios {
   // extension the definition needs, which the response names in `required_feature_ids`; one that is not listed is refused
   // UNSUPPORTED naming it, so list them from a first answer or from the catalogue entry. The same check applies to CreateRun.
   rpc ValidateScenario(ValidateScenarioRequest) returns (ValidateScenarioResponse);
-  // PROPOSED, feature scenario.additive-composition.v1. Pure composition and validation of a new authored definition.
+  // Feature scenario.additive-composition.v1. Pure composition and validation of a new authored definition: an additive extension
+  // (neutral insertions under declared slots) or, with scenario.derivation.v1, a derived definition with recorded lineage.
   rpc ComposeScenario(ComposeScenarioRequest) returns (ComposeScenarioResponse);
   // PROPOSED, feature scenario.managed-execution.v1. Registration is local to the host; these are consumer operations only.
   rpc ListManagedExecutors(ListManagedExecutorsRequest) returns (ListManagedExecutorsResponse);
-  rpc ValidateManagedRun(ValidateManagedRunRequest) returns (ValidateManagedRunResponse);
+  // Read-only structured preflight (feature scenario.preflight.v1; #525, S4), replacing ValidateManagedRun: what can be said about a run
+  // BEFORE it is created, per part (DEFINITION, BINDING, EXECUTOR, TARGET), each ESTABLISHED, REFUSED or UNDETERMINABLE. It starts nothing,
+  // records nothing and opens no cluster. It is never a token, never proof that the run will pass and never qualification:
+  // ESTABLISHED means only that no refusal is known at the depth checked, and CreateRun / CreateManagedRun repeat every check and trust
+  // nothing a preflight said. The binding is one of the lanes (`none`, `managed_executor`, `external`); because this call has no effect,
+  // it is safe for it to carry a lane `oneof` (an old host answers UNIMPLEMENTED, never a different lane's answer).
+  //
+  // The depth is chosen by the request: with a `target` the host asks the ACTUAL backend registry and the backend's own static
+  // answer (DEPTH_TARGET: is the backend registered, does it accept the options, can it present the Kafka release the definition
+  // needs, does it support every capability, fault and state read the definition requires; this may start the backend's sidecar
+  // but never opens a cluster), without one only the definition, binding and executor are judged (DEPTH_STRUCTURAL, no I/O). The
+  // same question is asked by the Java Kestrel.ScenarioAccess.preflight, which this call and it answer identically.
+  // A definition that cannot be decoded is INVALID_ARGUMENT as ValidateScenario answers it, an unknown executor is NOT_FOUND, an
+  // unlisted extension is UNSUPPORTED; a well-formed request the host would end as Invalid, Unsupported or Inapplicable is a normal
+  // response with status REFUSED.
+  rpc PreflightRun(PreflightRunRequest) returns (PreflightRunResponse);
   // Separate RPC deliberately: an old host must not ignore a new managed binding and start a different execution mode.
   rpc CreateManagedRun(CreateManagedRunRequest) returns (Operation);
+  // The third creation RPC, one per lane (#525, S7b; feature scenario.binding-session.v1): the run is executed by the CONSUMER's own implementation,
+  // which KESTREL invokes operation by operation over OpenBindingSession, so the host engine owns the sequence, the synchronization, the faults and the
+  // verdict and the consumer owns only the operations it registered in `binding`. A separate RPC for the reason CreateManagedRun is: an old host must
+  // never read a new lane as another, so it answers UNIMPLEMENTED. The run-creation key space is the one CreateRun and CreateManagedRun share (a key used
+  // on another lane is KEY_REUSED_WITH_DIFFERENT_REQUEST). The run is admitted AWAITING_BINDING and provisions nothing until the session attaches; a binding
+  // that does not attach within the host's attach bound ends INFRASTRUCTURE_ERROR. A definition with no typed actor plan (legacy phase recipes, untyped
+  // external) or a plan the declaration cannot perform is a terminal UNSUPPORTED run at PREFLIGHT with nothing provisioned; a declaration that contradicts
+  // the definition (intervention choices that are not the definition's checkpoints) is INVALID_ARGUMENT before any record.
+  rpc CreateBoundRun(CreateBoundRunRequest) returns (Operation);
+  // The one stream by which the host invokes the operations a bound run's consumer registered (feature scenario.binding-session.v1). The consumer opens it, sends
+  // Attach first, and then serves what the host sends; see BindingClientMessage for the whole protocol. It carries no verdict: the outcome is Run.outcome.
+  rpc OpenBindingSession(stream BindingClientMessage) returns (stream BindingHostMessage);
   // A mutation: principal-scoped key, retained record, result create_run. Validates fully before anything exists.
   //
   // The operation SUCCEEDS as soon as the run exists and stays SUCCEEDED whatever the run later ends as: a run that ends FAILED,
@@ -2299,15 +2311,15 @@ service Scenarios {
   // so NOT_FOUND for an id this host issued does not mean the run expired; after a host restart no run of the earlier instance
   // exists.
   rpc GetRun(GetRunRequest) returns (Run);
-  // The external workload says it has finished driving traffic. A synchronization claim made by the caller, never evidence
-  // of backend state; idempotent by state. Refused if the run has no external workload.
-  // A signal has no idempotency key: it is idempotent by state, and a repeat is answered with the run as it stands. It is one of
-  // three kinds: the final signal (`barrier`, `checkpoint` and the checkpoint-only fields empty), a named barrier, or the
-  // arrival at a named checkpoint (the request fields say which fields may accompany which). A final signal is refused before the
-  // run has published its workload endpoints; barrier signals may be given earlier. A signal for a run with no external workload,
-  // for a managed run, for a barrier the definition does not await, or with a combination of fields the request forbids is
-  // INVALID_ARGUMENT. A TERMINAL run is returned unchanged, and signals are refused once cancellation has been admitted.
-  rpc SignalWorkload(SignalWorkloadRequest) returns (Run);
+  // A claim of the external workload about its own traffic (feature scenario.signals.v1; #525, S4), replacing SignalWorkload: never evidence
+  // of backend state. The signal is a discriminated `oneof`: EXACTLY ONE variant is set, and a request with none is INVALID_ARGUMENT,
+  // never "the workload has finished" (the old flat request read an empty one that way, and an old host would have done so for a new
+  // client). It is a new RPC name for that reason: an old host answers UNIMPLEMENTED and can never misread it.
+  // A signal has no idempotency key; it is idempotent by state, and the response says whether this call changed the run (ADMITTED)
+  // or the run already stood as the signal says (REPLAYED), so a client that lost a response replays it and learns which. The
+  // variants and their legal combinations are on SignalRunRequest. A signal for a managed run or a run with no external workload is
+  // INVALID_ARGUMENT, a TERMINAL run is returned unchanged, and signals are refused once cancellation has been admitted.
+  rpc SignalRun(SignalRunRequest) returns (SignalRunResponse);
   // Cancels a run that is not terminal; idempotent by state. A run that is already terminal is returned unchanged with its
   // recorded outcome (cancelling never rewrites a result).
   // The call waits up to 15 seconds for the run to end and returns the Run as it stands: if it is not yet TERMINAL, the cancellation
@@ -2332,6 +2344,9 @@ service Scenarios {
   // such an end resume with the last sequence processed as `after_sequence`, or read the outcome with GetRun, which is
   // authoritative. A slow reader is flow controlled, never buffered without bound. Cancelling the stream does not affect the run
   // (CancelRun does).
+  // This stream is the one primitive for waiting on a run (feature `scenario.run-sync.v1` for the bodies `endpoints_published`,
+  // `completion_accepted` and `intervention_recorded`): a consumer reads from the first event until the body it waits for or the terminal
+  // one, which also ends a wait that can no longer succeed, and never polls GetRun. There is no separate wait RPC.
   rpc StreamRunEvents(StreamRunEventsRequest) returns (stream RunEvent);
   // A read of a TERMINAL run's REPORT as one deterministic document (D7-18, #205; feature `scenario.report.v1`; before
   // #205 `ExportRunEvidence`, feature `scenario.export.v1`, schema `kestrel.evidence.v1`). A report is a SUMMARY of how the run
@@ -2395,7 +2410,58 @@ message RunEvent {
     BarrierSignalled barrier_signalled = 4;
     RunTerminal terminal = 5;
     WorkloadCheckpointChanged workload_checkpoint_changed = 6;
+    // The three bodies below need the feature `scenario.run-sync.v1` of a reader that relies on them (a reader that does not list it
+    // still counts and ignores them, tier 1, and polls GetRun as before).
+    EndpointsPublished endpoints_published = 7;
+    CompletionAccepted completion_accepted = 8;
+    InterventionRecorded intervention_recorded = 9;
+    // The binding session of a bound run (feature scenario.binding-session.v1; tier 1 for a reader that does not know them): what the session did, so a
+    // result shows which session performed which operation. Transport facts: never a verdict and never evidence of the product's effect.
+    SessionAttached binding_attached = 10;
+    SessionLost binding_lost = 11;
+    SessionReattached binding_reattached = 12;
+    InvocationSent invocation_sent = 13;
+    ReceiptAdmitted receipt_admitted = 14;
+    DeliveryAcked delivery_acked = 15;
+    ReceiptLate receipt_late = 16;
+    InvocationUnknown invocation_unknown = 17;
   }
+}
+
+// A consumer session attached to the run at `epoch` (the first attach, or a take-over of an earlier session).
+message SessionAttached { uint64 epoch = 1; string consumer_instance_id = 2; }
+// The session was lost (the stream dropped, a heartbeat budget was exhausted or it was fenced) while the run was in `state`.
+message SessionLost { uint64 epoch = 1; string state = 2; string cause = 3; }
+// A consumer session re-attached at a higher epoch, fencing the one before.
+message SessionReattached { uint64 epoch = 1; string consumer_instance_id = 2; }
+// The host delivered an Open, Invoke or Intervene: `subject_id` is the invocation id (`<run id>/<action id>`), the intervention id or the open id.
+message InvocationSent { string subject_id = 1; uint32 delivery = 2; uint64 epoch = 3; }
+// The receipt for `subject_id` was admitted by the same contract as every receipt (a claim, never evidence).
+message ReceiptAdmitted { string subject_id = 1; uint64 epoch = 2; }
+// The consumer acknowledged a delivery: it recorded it in its journal and is about to act. Not a receipt and never evidence.
+message DeliveryAcked { string subject_id = 1; uint32 delivery = 2; uint64 epoch = 3; }
+// A receipt arrived after the host had decided otherwise (a cancel, a deadline or the end of the run): recorded, never admitted.
+message ReceiptLate { string subject_id = 1; uint64 epoch = 2; string reason = 3; }
+// The effect of `subject_id` cannot be known (the consumer cannot say whether it acted): the run ends INFRASTRUCTURE_ERROR and the action is never repeated.
+message InvocationUnknown { string subject_id = 1; string reason = 2; }
+
+// The run published the bootstrap servers its external workload connects to (feature `scenario.run-sync.v1`). Recorded in the
+// same critical section that publishes them, so a GetRun made after the event has been read already carries them in
+// `Run.bootstrap_servers` (while the run is RUNNING), and a reader that connects later replays it from the retained window.
+// RUNNING does not imply it: a run is RUNNING before its cluster is open, and a run that is refused, cancelled or fails first never
+// publishes, ending with its terminal event instead. At most once per run.
+message EndpointsPublished {
+  repeated string bootstrap_servers = 1;
+}
+
+// The consumer's completion claim (the final signal) was admitted (feature `scenario.run-sync.v1`). Not announced again for an
+// identical replay. A claim, never evidence.
+message CompletionAccepted {}
+
+// The intervention receipt the workload gave with an arrival at `checkpoint` was recorded (feature `scenario.run-sync.v1`): a claim of
+// the caller, never proof of the product's effect. Follows the arrival's own `workload_checkpoint_changed` event.
+message InterventionRecorded {
+  string checkpoint = 1;
 }
 
 message RunStateChanged {
@@ -2444,6 +2510,11 @@ message DefinitionProvenance {
   // What the definition requires of a backend; for a definition with variants the union over all of them (the selected
   // variant's own is in the run's `selection`).
   repeated string required_capability_ids = 6;
+  // The digest of the definition this one was composed or derived from (its `lineage.base_digest`), when it was. Absent for an
+  // authored or catalogue definition. A claim about where the definition came from, never that it inherits the base's guarantees.
+  optional string derived_from_digest = 7;
+  // How it was composed: EXTENSION or DERIVATION. Set exactly when `derived_from_digest` is.
+  optional LineageKind lineage_kind = 8;
 }
 
 // What a run's evidence was (D9-08, D7-18): a reference, never the evidence (no event bodies, no witness values).
@@ -2497,9 +2568,10 @@ message ScenarioDefinition {
   // Positive (0, not set, is INVALID_ARGUMENT); bounds the whole run (steps, workload, evaluation). A run past it ends TERMINAL
   // FAILED, never cancelled. It is the run's own bound on the host, not a gRPC deadline: a call that expires does not shorten it.
   uint32 deadline_millis = 8;
-  // True: the run publishes its bootstrap servers and waits for SignalWorkload (or cancel, or the deadline) before it
-  // closes the cluster and judges the assertions. False: the run has no workload (faults and protocol assertions only).
-  bool external_workload = 9;
+  // Replaced by `workload` (field 19) in the portable model revision (#525, S5). 9 was `bool external_workload` and 17 was
+  // `ActorWorkload actor_workload`.
+  reserved 9, 17;
+  reserved "external_workload", "actor_workload";
   // Composition (S9b; feature `scenario.composition.v1`). Typed parameters (D8-03) the steps and the assertions' rule
   // ids may refer to as ${name}, the arguments bound to them (a parameter with no argument takes its default and is otherwise
   // required; an argument that is not a parameter or breaks its constraint is refused), and fragments (D8-13) the steps may
@@ -2519,15 +2591,107 @@ message ScenarioDefinition {
   // Provenance (D8-19; feature `scenario.provenance.v1`): the caller's own name for this exact definition (a commit,
   // a catalogue entry). Opaque, never interpreted, part of the definition's identity for idempotency. Empty: none stated.
   string revision = 16;
-  // scenario.actor-workload.v1: a concrete finite operation plan, part of the definition identity.
-  // The external binding executes it. This is not a backend-side Kafka client or proof of client observations.
-  ActorWorkload actor_workload = 17;
+  // What the definition declares about the client workload that runs beside it (feature scenario.workload-contract.v1, which the host
+  // derives for every definition, so a host without it refuses the definition before any change). Unset is INVALID_ARGUMENT, never
+  // "no workload": a client that forgot the field must not be read as declaring none.
+  WorkloadContract workload = 19;
   // scenario.stated-requirements.v1: capabilities the author states IN ADDITION to the ones KESTREL derives from the steps,
   // assertions and cluster (never instead of them). Open capability ids, a set: order and repetition carry no meaning, and
   // validation, run admission and the backend's preflight treat the union of derived and stated ids as the requirement, so a
   // capability the target does not advertise ends the run UNSUPPORTED before anything is provisioned. A host that does not
   // negotiate the feature refuses a definition that sets this (feature-gated, so it is never silently dropped).
   repeated string stated_capability_ids = 18;
+  // Insertion slots (feature scenario.insertion-slots.v2, #525 S6): the places the AUTHOR of this definition declares an additive
+  // extension may add something, each with the interference footprint it covers and the neutrality fixture that supports it. A slot
+  // is data in the definition and part of its digest. It is a contract the author declares and executable fixtures exercise, NOT a
+  // proof of noninterference for an arbitrary consumer implementation. Absent when empty, so a definition that declares none keeps its digest.
+  repeated InsertionSlot insertion_slots = 20;
+  // Lineage (feature scenario.derivation.v1, #525 S6): the digest of the definition this one was composed or derived from, and how.
+  // Part of the definition and of its digest, so a composed definition is never the base's own identity. Unset for an authored
+  // or catalogue definition.
+  DefinitionLineage lineage = 21;
+}
+
+// What a composed definition came from (consolidation design 5.5). An EXTENSION preserved the base's obligations and execution
+// contract under a declared slot; a DERIVATION promises nothing inherited.
+message DefinitionLineage {
+  LineageKind kind = 1;
+  // `sha-256:<hex>` of the base definition as it was composed.
+  string base_digest = 2;
+}
+
+enum LineageKind {
+  LINEAGE_KIND_UNSPECIFIED = 0;  // never valid
+  LINEAGE_KIND_EXTENSION = 1;
+  LINEAGE_KIND_DERIVATION = 2;
+}
+
+// What an action or step may do to the experiment (operation and evidence algebra 3.7): declared, never inferred. Compared by set
+// inclusion with the footprint of an insertion.
+message InterferenceFootprint {
+  // Kafka API keys it may send.
+  repeated uint32 api_keys = 1;
+  // Topics it touches; "*" is every topic.
+  repeated string topics = 2;
+  // Partitions of those topics; empty is every partition.
+  repeated uint32 partitions = 3;
+  // It uses an existing actor's client.
+  bool uses_existing_client = 4;
+  // It opens a connection (so adds one to attribute).
+  bool opens_connection = 5;
+  // It consumes time (a wait, a window, a pause).
+  bool consumes_time = 6;
+}
+
+enum InsertionPosition {
+  INSERTION_POSITION_UNSPECIFIED = 0;  // never valid
+  INSERTION_POSITION_BEFORE = 1;
+  INSERTION_POSITION_AFTER = 2;
+}
+
+message InsertionSlot {
+  oneof anchor {
+    // Actions inserted immediately before or after the named action (a reference in either wire form).
+    ActionSlotAnchor action = 1;
+    // Steps inserted immediately before the resume of the named top-level pause.
+    string checkpoint = 2;
+  }
+  InterferenceFootprint covers = 3;
+  // The committed neutrality fixture that supports the slot (a positive case and a deliberate negative one).
+  string fixture = 4;
+  // The slot's descriptive id (feature scenario.insertion-slots.v2): lowercase letters, digits and single hyphens, such as `before-retry`.
+  // An extension inserts AT this id and never at a position of the plan; unique within the definition. Part of the slot's canonical encoding.
+  string id = 5;
+}
+
+message ActionSlotAnchor {
+  ActionRef action = 1;
+  InsertionPosition position = 2;
+}
+
+// The workload a definition declares (operation and evidence algebra, section 8). It replaces a flag and an optional plan whose
+// fourth combination (no workload, but a plan) was only forbidden by a check. `none`: faults, mutations and protocol assertions
+// only. `untyped`: a consumer-driven workload without a typed plan (the run publishes its bootstrap servers and waits for SignalRun,
+// cancellation or the deadline before it closes the cluster and judges the assertions). `actor_plan`: a concrete finite typed
+// operation plan (feature scenario.actor-workload.v1); the binding executes it, and it is part of the definition identity. This
+// is not a backend-side Kafka client or proof of client observations.
+message WorkloadContract {
+  oneof kind {
+    google.protobuf.Empty none = 1;
+    google.protobuf.Empty untyped = 2;
+    ActorWorkload actor_plan = 3;
+  }
+}
+
+// The stable identity of an action in a plan, or a reference to one (feature scenario.action-ids.v1; consolidation design 5.4).
+// A plan has one wire form: every action states its `id` (ActorAction.id) and every reference is an `id`. An authored action has a
+// name; an action of a catalogue plan, whose position is its identity, is the literal string "#<n>" (one-based), and so is a frozen
+// action of a composed definition. The definition digest is computed from these ids, so one definition has one digest. The positional
+// `ordinal` of the first revision of this message is reserved.
+message ActionRef {
+  string id = 1;
+  reserved 2;
+  reserved "ordinal";
 }
 
 // A finite ordered control lane with concurrently active native client actors. All actors are
@@ -2598,44 +2762,55 @@ message ActorRecordInput {
   string value = 2; // UTF-8 value
   optional string key = 3; // absent is Kafka null; present empty is empty bytes
 }
-message ActorProduce { string actor = 1; repeated ActorRecordInput records = 2; uint32 timeout_millis = 3; }
+// `topic` (feature scenario.topic-addressing.v1, #525 S17): the topic the records are sent to; empty is the workload's primary topic. A named topic
+// must be declared by the definition's cluster and must not be the primary topic's own name. Both `produce` and `queue_produce` may name a topic (S23: one acknowledgement
+// receipt): the acknowledgement of a queued record, reported by the await that drains it, names the topic it was sent to. `timeout_millis` is a `produce` field only.
+message ActorProduce { string actor = 1; repeated ActorRecordInput records = 2; uint32 timeout_millis = 3; string topic = 4; }
 message ActorWait { string actor = 1; uint32 timeout_millis = 2; }
 message ActorAssignment { string actor = 1; uint32 count = 2; }
+// The request: wait until the named members hold disjoint, non-empty assignments covering `partition_count` partitions (a coordination condition, not an expectation).
+// How many partitions each holds, and which, is the definition's ActionAnswerAssertion (assignment_shares), never the request (#525, S21).
 message ActorAssignments {
-  repeated ActorAssignment assignments = 1;
-  repeated uint32 partitions = 2;
+  reserved 1, 2; reserved "assignments", "partitions";
   uint32 timeout_millis = 3;
+  repeated string actors = 4;
+  uint32 partition_count = 5;
 }
 message ActorPartitionBinding { string actor = 1; string name = 2; }
-message ActorValues { string actor = 1; repeated string values = 2; uint32 timeout_millis = 3; bool exact = 4; }
+// The request: wait until the consumer has received every one of `values` (the stop condition). Whether they had to be exact is the definition's ActionAnswerAssertion (values_received) (#525, S21).
+message ActorValues { string actor = 1; repeated string values = 2; uint32 timeout_millis = 3; reserved 4; reserved "exact"; }
 message ActorRevocation { repeated WorkloadPartition partitions = 1; }
-message ActorRevocations { string actor = 1; repeated ActorRevocation events = 2; }
+// The request: report the revocation callbacks seen so far. Which callbacks were required is the definition's ActionAnswerAssertion (revocations) (#525, S21).
+message ActorRevocations { string actor = 1; reserved 2; reserved "events"; }
 message ActorEndTransaction {
   string actor = 1;
   optional bool commit = 2;
   uint32 timeout_millis = 3;
   uint32 retry_millis = 4;
 }
-message ActorNoCommittedRecords { uint32 partition = 1; uint32 duration_millis = 2; }
+message ActorNoCommittedRecords { uint32 partition = 1; uint32 duration_millis = 2; string topic = 3; /* scenario.topic-addressing.v1; empty is the primary topic */ }
 message ActorWireConnect { string actor = 1; uint32 partition = 2; uint32 timeout_millis = 3; string route_topic = 4; }
-message ProduceEntityExpectation { TopicPartitionRef partition = 1; string value = 2; repeated int32 errors = 3; }
+// One topic-partition entity of a batched Produce and the value it carries; the error it must be answered with is the definition's ActionAnswerAssertion (#525, S21).
+message ProduceEntity { TopicPartitionRef partition = 1; string value = 2; reserved 3; reserved "errors"; }
 enum ThrottleApi { THROTTLE_API_UNSPECIFIED = 0; THROTTLE_API_PRODUCE = 1; THROTTLE_API_FETCH = 2; THROTTLE_API_METADATA = 3; }
-message ActorWireThrottleProbe { string actor = 1; ThrottleApi api = 2; uint32 partition = 3; uint32 version = 4; string value = 5; optional int32 expected_millis = 6; uint32 timeout_millis = 7; }
+message ActorWireThrottleProbe { string actor = 1; ThrottleApi api = 2; uint32 partition = 3; uint32 version = 4; string value = 5; reserved 6; reserved "expected_millis"; /* the answer it must have is the definition's ActionAnswerAssertion, never the request (#525, S21) */ uint32 timeout_millis = 7; }
 message ActorOpenAbandonablePoll { string actor = 1; uint32 fetch_max_wait_millis = 2; }
-message ActorResetPollObservation { uint32 action_ordinal = 1; uint32 sockets_reset = 2; bool poll_pending = 3; bool joined = 4; }
-message ActorNativeTimedProduce { string actor = 1; uint32 partition = 2; string value = 3; uint32 minimum_millis = 4; optional uint32 maximum_exclusive_millis = 5; optional int32 observed_throttle_millis = 6; uint32 timeout_millis = 7; }
-message ActorThrottleObservation { uint32 action_ordinal = 1; optional int32 millis = 2; }
-message ActorTimedProduceObservation { uint32 action_ordinal = 1; optional uint64 elapsed_nanos = 2; optional int64 offset = 3; repeated int32 observed_throttles = 4; }
-message ActorWireBatchProduce { string actor = 1; uint32 version = 2; optional int32 acks = 3; repeated ProduceEntityExpectation entities = 4; uint32 timeout_millis = 5; }
+message ActorResetPollObservation { ActionRef action = 101; uint32 sockets_reset = 2; bool poll_pending = 3; bool joined = 4;  reserved 1; reserved "action_ordinal"; }
+// The time the acknowledgment must take and the throttle the client must observe are the definition's ActionAnswerAssertion (timed_produce), never the request (#525, S21).
+message ActorNativeTimedProduce { string actor = 1; uint32 partition = 2; string value = 3; reserved 4, 5, 6; reserved "minimum_millis", "maximum_exclusive_millis", "observed_throttle_millis"; uint32 timeout_millis = 7; }
+message ActorThrottleObservation { ActionRef action = 101; optional int32 millis = 2;  reserved 1; reserved "action_ordinal"; }
+message ActorTimedProduceObservation { ActionRef action = 101; optional uint64 elapsed_nanos = 2; optional int64 offset = 3; repeated int32 observed_throttles = 4;  reserved 1; reserved "action_ordinal"; }
+message ActorWireBatchProduce { string actor = 1; uint32 version = 2; optional int32 acks = 3; reserved 4; reserved "entities"; /* the entities and what each must be answered with are now ProduceEntity (the request) and the ActionAnswerAssertion (the answer) */ uint32 timeout_millis = 5; repeated ProduceEntity targets = 6; }
 message ProduceEntityObservation { TopicPartitionRef partition = 1; optional int32 error_code = 2; }
-message ActorBatchProduceObservation { uint32 action_ordinal = 1; repeated ProduceEntityObservation entities = 2; }
+message ActorBatchProduceObservation { ActionRef action = 101; repeated ProduceEntityObservation entities = 2;  reserved 1; reserved "action_ordinal"; }
 message ActorWireProduce {
   string actor = 1;
   uint32 partition = 2;
   uint32 version = 3;
   string value = 4;
-  optional int32 expected_error = 5;
+  reserved 5; reserved "expected_error"; // the response it must have is the definition's ActorWireAssertion, never the request (#525, S21)
   uint32 timeout_millis = 6;
+  string topic = 7; // scenario.topic-addressing.v1; empty is the primary topic
 }
 // Classic group operations use explicit wire versions: FindCoordinator 3,
 // JoinGroup 5, SyncGroup 3, Heartbeat 3, LeaveGroup 2, OffsetCommit/Fetch 7.
@@ -2667,27 +2842,27 @@ message ProtocolProbeLeg {
   ProtocolBodyTag tag = 9; string request_digest = 10;
   repeated int32 commit_codes = 11; repeated int32 enrol_codes = 12; repeated int32 response_codes = 13;
 }
-message ActorProtocolProbeReceipt { uint32 action_ordinal = 1; ProtocolProbeLeg plain = 2; ProtocolProbeLeg tagged = 3; }
-message ProtocolProbeAssertion { ActorProtocolProbePair exchange = 1; uint32 ordinal = 2; }
+message ActorProtocolProbeReceipt { ActionRef action = 101; ProtocolProbeLeg plain = 2; ProtocolProbeLeg tagged = 3;  reserved 1; reserved "action_ordinal"; }
+message ProtocolProbeAssertion { ActorProtocolProbePair exchange = 1; ActionRef action = 102;  reserved 2; reserved "ordinal"; }
 message ActorScopedTopicExchange { string actor = 1; map<string,string> values = 2; uint32 metadata_timeout_millis = 3; uint32 timeout_millis = 4; }
 message ScopedTopicVerdict { string topic = 1; optional int32 error_code = 2; }
-message ActorScopedTopicReceipt { uint32 action_ordinal = 1; repeated ScopedTopicVerdict metadata = 2; repeated ScopedTopicVerdict produce = 3; }
-message ScopedTopicAssertion { string actor = 1; uint32 ordinal = 2; repeated ScopedTopicVerdict expected = 3; }
+message ActorScopedTopicReceipt { ActionRef action = 101; repeated ScopedTopicVerdict metadata = 2; repeated ScopedTopicVerdict produce = 3;  reserved 1; reserved "action_ordinal"; }
+message ScopedTopicAssertion { string actor = 1; ActionRef action = 102; repeated ScopedTopicVerdict expected = 3;  reserved 2; reserved "ordinal"; }
 message ActorShareCoordinatorLookup { string actor = 1; ShareCoordinatorKey key = 2; uint32 timeout_millis = 3; }
-message ActorShareCoordinatorReceipt { uint32 action_ordinal = 1; ShareCoordinatorKey key = 2; string topic_id = 3; CoordinatorKeyObservation share = 4; CoordinatorKeyObservation group = 5; }
-message ShareCoordinatorAssertion { string actor = 1; uint32 ordinal = 2; ShareCoordinatorKey key = 3; string before = 4; string after = 5; }
+message ActorShareCoordinatorReceipt { ActionRef action = 101; ShareCoordinatorKey key = 2; string topic_id = 3; CoordinatorKeyObservation share = 4; CoordinatorKeyObservation group = 5;  reserved 1; reserved "action_ordinal"; }
+message ShareCoordinatorAssertion { string actor = 1; ActionRef action = 102; ShareCoordinatorKey key = 3; string before = 4; string after = 5;  reserved 2; reserved "ordinal"; }
 message ActorStartTransactionInit { string actor = 1; uint32 timeout_millis = 2; }
-message ActorAwaitTransactionInit { string actor = 1; uint32 start_ordinal = 2; bool require_success = 3; }
+message ActorAwaitTransactionInit { string actor = 1; ActionRef start = 102; reserved 3; reserved "require_success"; /* what each initialization must have answered is the definition's OverlappingInitAssertion (#525, S21) */ reserved 2; reserved "start_ordinal"; }
 message ActorProbeSupersededTransaction { string actor = 1; string peer_actor = 2; string value = 3; uint32 timeout_millis = 4; }
-message ActorTransactionInitReceipt { uint32 action_ordinal = 1; uint32 start_ordinal = 2; optional int32 error_code = 3; optional int64 producer_id = 4; optional int32 epoch = 5; }
+message ActorTransactionInitReceipt { ActionRef action = 101; ActionRef start = 102; optional int32 error_code = 3; optional int64 producer_id = 4; optional int32 epoch = 5;  reserved 1, 2; reserved "action_ordinal", "start_ordinal"; }
 // Empty codes only when the older initialization was rejected; otherwise enrol, Produce, EndTxn in order.
-message ActorSupersededTransactionReceipt { uint32 action_ordinal = 1; repeated int32 codes = 2; }
-message ActorOffsetRequest { string actor = 1; string group = 2; OffsetMode mode = 3; optional int64 offset = 4; optional int32 error_code = 5; uint32 start_ordinal = 6; uint32 timeout_millis = 7; }
+message ActorSupersededTransactionReceipt { ActionRef action = 101; repeated int32 codes = 2;  reserved 1; reserved "action_ordinal"; }
+message ActorOffsetRequest { string actor = 1; string group = 2; OffsetMode mode = 3; optional int64 offset = 4; /* COMMIT and START_COMMIT only: the offset asked to commit; a FETCH states the offset it must answer in its ActionAnswerAssertion */ reserved 5; reserved "error_code"; /* the answer it must have is the definition's ActionAnswerAssertion, never the request (#525, S21) */ ActionRef start = 106; uint32 timeout_millis = 7;  reserved 6; reserved "start_ordinal"; }
 message ActorGroupExchange {
   string actor = 1;
   ClassicGroupOperation operation = 2;
-  optional int32 expected_error = 3;
-  optional int64 offset = 4;
+  reserved 3; reserved "expected_error"; // the response it must have is the definition's ActorWireAssertion, never the request (#525, S21)
+  optional int64 offset = 4; // COMMIT only: the offset the commit asks for; a FETCH states the offset it must answer in its ActorWireAssertion
   bool memberless = 5;
   uint32 timeout_millis = 6;
   string coordinator_witness = 7; // DISCOVER: compare returned node with this independent topology witness
@@ -2703,14 +2878,13 @@ enum ProducerAttemptOutcome {
 message ActorProduceAttempt {
   string actor = 1;
   ActorRecordInput record = 2;
-  ProducerAttemptOutcome outcome = 3;
-  repeated int32 error_codes = 4;
+  reserved 3, 4; reserved "outcome", "error_codes"; // what became of the attempt must be is the definition's ActionAnswerAssertion, never the request (#525, S21)
   uint32 timeout_millis = 5;
   uint32 retry_millis = 6;
   string topic = 7; // empty means workload topic
 }
 message ActorAbandonTransaction { string actor = 1; optional bool attempt_abort = 2; uint32 timeout_millis = 3; }
-message ActorReadValuesWindow { uint32 partition = 1; ReadIsolation isolation = 2; repeated string values = 3; uint32 duration_millis = 4; repeated string optional_values = 5; string log_witness = 6; string topic = 7; }
+message ActorReadValuesWindow { uint32 partition = 1; ReadIsolation isolation = 2; reserved 3; reserved "values"; /* the values the window must show are the definition's ActorReadAssertion, or its log witness assertion (#525, S21) */ uint32 duration_millis = 4; reserved 5; reserved "optional_values"; string log_witness = 6; string topic = 7; }
 enum ClassicTransactionOperation {
   CLASSIC_TRANSACTION_OPERATION_UNSPECIFIED = 0;
   CLASSIC_TRANSACTION_OPERATION_DISCOVER = 1;
@@ -2719,30 +2893,25 @@ enum ClassicTransactionOperation {
   CLASSIC_TRANSACTION_OPERATION_PRODUCE = 4;
   CLASSIC_TRANSACTION_OPERATION_END = 5;
 }
-enum WireOutcome {
-  WIRE_OUTCOME_UNSPECIFIED = 0;
-  WIRE_OUTCOME_EXACT = 1;
-  WIRE_OUTCOME_NONZERO = 2;
-  WIRE_OUTCOME_ANY = 3;
-}
 message ActorTransactionExchange {
   string actor = 1;
   ClassicTransactionOperation operation = 2;
-  WireOutcome outcome = 3;
-  optional int32 error_code = 4; // EXACT only, including zero
+  reserved 3, 4, 8; reserved "outcome", "error_code", "require_new_identity"; // the response it must have is the definition's ActorWireAssertion, never the request (#525, S21)
   string value = 5;
   optional bool commit = 6; // END only
   uint32 epoch_delta = 7; // deliberate invalid-epoch probe
-  bool require_new_identity = 8; // successful INIT differs from previous tuple
   uint32 timeout_millis = 9;
   optional uint32 version = 10; // explicit v1 for INIT or END; absence retains v3
   optional uint32 transaction_timeout_millis = 11; // INIT only; absence retains 60000
 }
 message ActorStageTransactionalOffset { string transaction_actor = 1; string group_actor = 2; optional int64 offset = 3; uint32 timeout_millis = 4; }
-message ActorStableOffsetFetch { string actor = 1; optional int32 partition_error = 2; optional int64 offset = 3; uint32 timeout_millis = 4; bool retry_unstable = 5; }
+// The error and offset the partition must answer are the definition's ActionAnswerAssertion (stable_offset), never the request (#525, S21).
+message ActorStableOffsetFetch { string actor = 1; reserved 2, 3; reserved "partition_error", "offset"; uint32 timeout_millis = 4; bool retry_unstable = 5; }
 message ActorSeedRecord { string topic = 1; uint32 partition = 2; string value = 3; uint32 timeout_millis = 4; }
-message ActorProcessOne { string actor = 1; string input = 2; string output = 3; uint32 timeout_millis = 4; }
-message ActorFinalizedFeature { string feature = 1; optional uint32 level = 2; uint32 timeout_millis = 3; }
+// The record it must have consumed is the definition's ActionAnswerAssertion (processed_input), never the request (#525, S21).
+message ActorProcessOne { string actor = 1; reserved 2; reserved "input"; string output = 3; uint32 timeout_millis = 4; }
+// The level it must be finalized at is the definition's ActionAnswerAssertion (feature_level), never the request (#525, S21).
+message ActorFinalizedFeature { string feature = 1; reserved 2; reserved "level"; uint32 timeout_millis = 3; }
 enum PartitionReadOperation {
   PARTITION_READ_OPERATION_UNSPECIFIED = 0;
   PARTITION_READ_OPERATION_FETCH = 1;
@@ -2754,13 +2923,13 @@ message ActorWirePartitionRead {
   PartitionReadOperation operation = 3;
   uint32 version = 4;
   optional int32 current_epoch = 5;
-  optional int32 expected_error = 6;
+  reserved 6; reserved "expected_error"; // the response it must have is the definition's ActorWireAssertion, never the request (#525, S21)
   uint32 timeout_millis = 7;
-  uint32 metadata_ordinal = 8; // explicit preceding Metadata observation, Fetch v13
+  ActionRef metadata = 108; // explicit preceding Metadata observation, Fetch v13
   int64 fetch_offset = 9;
-  optional int64 expected_high_watermark = 10;
-  bool require_records = 11;
-  string required_token = 12;
+  reserved 10, 11, 12; reserved "expected_high_watermark", "require_records", "required_token"; // the extent it must show is the definition's TopicIdFetchAssertion (#525, S21)
+  string topic = 13; // scenario.topic-addressing.v1; empty is the primary topic
+  reserved 8; reserved "metadata_ordinal";
 }
 enum DirectResetPolicy {
   DIRECT_RESET_POLICY_UNSPECIFIED = 0;
@@ -2781,44 +2950,49 @@ message DirectOffsetValue { uint32 partition = 1; optional int64 offset = 2; str
 message ActorOpenGroupConsumer { string actor = 1; DirectResetPolicy reset = 2; uint32 metadata_min_age_millis = 81; uint32 metadata_max_age_millis = 82; }
 message ActorOpenKeyedProducer { string actor = 1; uint32 metadata_min_age_millis = 2; uint32 metadata_max_age_millis = 3; }
 message KeyedInputRecord { string key = 1; string value = 2; }
-message ActorProduceKeyed { string actor = 1; repeated KeyedInputRecord records = 2; uint32 batch_size = 3; uint32 partition_limit = 4; repeated uint32 required_partitions = 5; uint32 timeout_millis = 6; }
-message ActorPollProduced { string actor = 1; string producer = 2; uint32 produce_ordinal = 3; uint32 timeout_millis = 4; }
+message ActorProduceKeyed { string actor = 1; repeated KeyedInputRecord records = 2; uint32 batch_size = 3; uint32 partition_limit = 4; reserved 5; reserved "required_partitions"; uint32 timeout_millis = 6; repeated uint32 until_partitions = 7; /* a stop condition: the batches are sent until the records have reached these partitions; that they did is the definition's ActionAnswerAssertion (keyed_destinations) */ string topic = 8; /* scenario.topic-addressing.v1; empty is the primary topic (#525, S24g) */ }
+message ActorPollProduced { string actor = 1; string producer = 2; ActionRef produce = 103; uint32 timeout_millis = 4;  reserved 3; reserved "produce_ordinal"; }
 message KeyedRecordObservation { uint32 partition = 1; optional int64 offset = 2; string key = 3; string value = 4; }
-message ActorKeyedBatchObservation { uint32 action_ordinal = 1; repeated KeyedRecordObservation records = 2; }
-message KeyedLogAssertion { string actor = 1; repeated uint32 produce_ordinals = 2; string topic = 3; repeated string log_witnesses = 4; }
+// `topic` is the name of the topic the batch was sent to, or the consumer read it from (the primary topic's own name for a batch that named none): a batch of another topic is never read as the request's (#525, S24g).
+message ActorKeyedBatchObservation { ActionRef action = 101; repeated KeyedRecordObservation records = 2; string topic = 3;  reserved 1; reserved "action_ordinal"; }
+message KeyedLogAssertion { string actor = 1; repeated ActionRef produce = 102; string topic = 3; repeated string log_witnesses = 4;  reserved 2; reserved "produce_ordinals"; }
 message ActorCommitRecord { string actor = 1; uint32 partition = 2; optional int64 offset = 3; uint32 timeout_millis = 4; }
 // Unspecified is strict; data-loss-only accepts the native client's own reset notice, never a Kafka error.
 enum PollErrorPolicy { POLL_ERROR_POLICY_UNSPECIFIED = 0; POLL_ERROR_POLICY_DATA_LOSS_ONLY = 1; POLL_ERROR_POLICY_ANY = 2; }
+// The request: poll until `stop_after_records` records have been returned, or (until_error) until a poll ended in an error, or the deadline. With
+// `tolerate_errors` the consumer records the errors its polls raise and continues. The records, their matching mode and the errors the experiment
+// requires are the definition's ActionAnswerAssertion (polled), never the request (#525, S21).
 message ActorPollRecords {
   string actor = 1;
-  repeated DirectOffsetValue records = 2;
-  optional int32 expected_error = 3;
+  reserved 2, 3, 5, 6, 7, 8;
+  reserved "records", "expected_error", "allow_trailing", "unordered_values", "error_policy", "positions_only";
   uint32 timeout_millis = 4;
-  bool allow_trailing = 5; // prefix is allowed only for manual group consumption
-  bool unordered_values = 6; // exact unique value set and contiguous offsets from zero on one partition
-  PollErrorPolicy error_policy = 7; // scenario.native-client-recovery.v1
-  bool positions_only = 8; // exact positions, no record value claim
+  uint32 stop_after_records = 9;
+  bool until_error = 10;
+  bool tolerate_errors = 11;
 }
 message ActorEstablishRouting { string actor = 1; string group = 2; string transactional_id = 3; uint32 timeout_millis = 4; }
-message ActorTopicCreation { string topic = 1; uint32 partitions = 2; optional int32 expected_error = 3; }
+message ActorTopicCreation { string topic = 1; uint32 partitions = 2; reserved 3; reserved "expected_error"; /* the answer it must have is the definition's ActionAnswerAssertion, never the request (#525, S21) */ }
 enum TopicAdminKind { TOPIC_ADMIN_KIND_UNSPECIFIED = 0; TOPIC_ADMIN_KIND_DELETE = 1; TOPIC_ADMIN_KIND_EXPAND = 2; TOPIC_ADMIN_KIND_SET_CONFIG = 3; TOPIC_ADMIN_KIND_CREATE = 4; TOPIC_ADMIN_KIND_DESCRIBE_CONFIG = 5; }
 // UNSPECIFIED (the zero default) is the native client route; the others are exact retained controller exchanges.
 enum AdminRoute { ADMIN_ROUTE_UNSPECIFIED = 0; ADMIN_ROUTE_CONTROLLER = 1; ADMIN_ROUTE_DIRECT_CONTROLLER = 2; }
-message ActorTopicAdminResource { string topic = 1; uint32 partitions = 2; string config_key = 3; string config_value = 4; optional int32 expected_error = 5; }
+message ActorTopicAdminResource { string topic = 1; uint32 partitions = 2; string config_key = 3; string config_value = 4; /* the value a SET_CONFIG sets; a DESCRIBE_CONFIG reports its value in the ActionAnswerAssertion */ reserved 5; reserved "expected_error"; /* the answer it must have is the definition's ActionAnswerAssertion, never the request (#525, S21) */ }
 // Extended fields/operations require scenario.admin-exchange.v1. Exact exchanges retain one controller socket per actor.
 message ActorTopicAdmin { string actor = 1; TopicAdminKind operation = 2; repeated ActorTopicAdminResource resources = 3; uint32 timeout_millis = 4; bool validate_only = 5; AdminRoute route = 6; optional uint32 version = 7; }
 message ActorCreateTopics { string actor = 1; repeated ActorTopicCreation topics = 2; bool validate_only = 3; uint32 timeout_millis = 4; }
 message ActorWireInitProducerId { string actor = 1; optional uint32 version = 2; uint32 timeout_millis = 3; }
-message ActorNativeListOffset { string actor = 1; uint32 partition = 2; optional int64 timestamp = 3; optional int64 expected_offset = 4; uint32 timeout_millis = 5; }
+message ActorNativeListOffset { string actor = 1; uint32 partition = 2; optional int64 timestamp = 3; reserved 4; reserved "expected_offset"; /* the answer it must have is the definition's ActionAnswerAssertion, never the request (#525, S21) */ uint32 timeout_millis = 5; string topic = 6; /* scenario.topic-addressing.v1; empty is the primary topic (#525, S24f) */ }
 message ActorWireListOffset {
   string actor = 1;
   uint32 partition = 2;
   uint32 version = 3;
   optional int64 timestamp = 4;
-  optional int64 expected_offset = 5;
+  reserved 5; reserved "expected_offset"; // the response it must have is the definition's ActorWireAssertion, never the request (#525, S21)
   uint32 timeout_millis = 6;
+  string topic = 7; // scenario.topic-addressing.v1; empty is the primary topic
 }
-enum ActorPollMode { ACTOR_POLL_MODE_UNSPECIFIED = 0; ACTOR_POLL_MODE_ONE_CALL = 1; ACTOR_POLL_MODE_NONEMPTY = 2; ACTOR_POLL_MODE_CONTAINS_VALUE = 3; ACTOR_POLL_MODE_EMPTY_CALL = 4; }
+// When a native poll stops: after one call, once a poll returned a record, or once it returned `value`. That a call must return nothing is the definition's statement, not a mode (#525, S21).
+enum ActorPollMode { ACTOR_POLL_MODE_UNSPECIFIED = 0; ACTOR_POLL_MODE_ONE_CALL = 1; ACTOR_POLL_MODE_NONEMPTY = 2; ACTOR_POLL_MODE_CONTAINS_VALUE = 3; reserved 4; reserved "ACTOR_POLL_MODE_EMPTY_CALL"; }
 message ActorPollNative { string actor = 1; ActorPollMode mode = 2; string value = 3; bool tolerate_errors = 4; uint32 timeout_millis = 5; }
 message MetadataPartitionExpectation {
   uint32 partition = 1;
@@ -2836,29 +3010,30 @@ message ActorOpenDiscovery {
   uint32 metadata_min_age_millis = 5;
   uint32 metadata_max_age_millis = 6;
 }
-message ActorCheckConsumerErrors { string actor = 1; optional int32 expected_error = 2; bool non_retriable = 3; uint32 timeout_millis = 4; }
+// The request's stop condition (not an expectation): wait, up to the deadline, for a consumer error with `until_error` (not retriable when `until_non_retriable`), then report the errors seen.
+message ActorCheckConsumerErrors { string actor = 1; reserved 2, 3; reserved "expected_error", "non_retriable"; /* the answer it must have is the definition's ActionAnswerAssertion, never the request (#525, S21) */ uint32 timeout_millis = 4; optional int32 until_error = 5; bool until_non_retriable = 6; }
 message ActorConsumerError { optional int32 kafka_code = 1; optional bool retriable = 2; string message = 3; }
-message ActorConsumerErrorObservation { uint32 action_ordinal = 1; repeated ActorConsumerError errors = 2; }
-message ActorCaptureLeaderEpoch { string actor = 1; uint32 partition = 2; uint32 prior_ordinal = 3; uint32 increment = 4; uint32 timeout_millis = 5; }
-message ActorEpochEndOffset { string actor = 1; uint32 partition = 2; uint32 current_ordinal = 3; uint32 requested_ordinal = 4; int64 expected_end_offset = 5; uint32 timeout_millis = 6; }
-message ActorLeaderEpochCapture { uint32 action_ordinal = 1; uint32 partition = 2; optional int32 broker = 3; optional int32 epoch = 4; string topic_id = 5; }
+message ActorConsumerErrorObservation { ActionRef action = 101; repeated ActorConsumerError errors = 2;  reserved 1; reserved "action_ordinal"; }
+message ActorCaptureLeaderEpoch { string actor = 1; uint32 partition = 2; ActionRef prior = 103; uint32 increment = 4; uint32 timeout_millis = 5; string topic = 6; /* scenario.topic-addressing.v1; empty is the primary topic (#525, S24f): an epoch lookup is of the topic its captures name */  reserved 3; reserved "prior_ordinal"; }
+message ActorEpochEndOffset { string actor = 1; uint32 partition = 2; ActionRef current = 103; ActionRef requested = 104; reserved 5; reserved "expected_end_offset"; /* the answer it must have is the definition's ActionAnswerAssertion, never the request (#525, S21) */ uint32 timeout_millis = 6;  reserved 3, 4; reserved "current_ordinal", "requested_ordinal"; }
+// `topic` is the name of the topic the client asked (the primary topic's own name for a capture that names none); the epoch lookup that names the capture is of that topic (#525, S24f).
+message ActorLeaderEpochCapture { ActionRef action = 101; uint32 partition = 2; optional int32 broker = 3; optional int32 epoch = 4; string topic_id = 5; string topic = 6;  reserved 1; reserved "action_ordinal"; }
 message EpochEndOffsetResult { optional int32 error_code = 1; optional int32 epoch = 2; optional int64 end_offset = 3; }
-message ActorEpochEndOffsetObservation { uint32 action_ordinal = 1; optional int32 current_epoch = 2; optional int32 requested_epoch = 3; EpochEndOffsetResult selected = 4; EpochEndOffsetResult direct = 5; }
+message ActorEpochEndOffsetObservation { ActionRef action = 101; optional int32 current_epoch = 2; optional int32 requested_epoch = 3; EpochEndOffsetResult selected = 4; EpochEndOffsetResult direct = 5;  reserved 1; reserved "action_ordinal"; }
 message ActorOpenSubscription { string actor = 1; repeated string topics = 2; uint32 metadata_min_age_millis = 3; uint32 metadata_max_age_millis = 4; uint32 fetch_max_wait_millis = 5; }
 message TopicOffsetValue { string topic = 1; uint32 partition = 2; optional int64 offset = 3; string value = 4; }
-message ActorPollTopicRecords { string actor = 1; repeated TopicOffsetValue records = 2; bool tolerate_errors = 3; uint32 timeout_millis = 4; }
-message ActorTopicPollObservation { uint32 action_ordinal = 1; repeated TopicOffsetValue records = 2; repeated string errors = 3; }
+// The request: poll until `stop_after_records` records have been returned or the deadline. The records are the definition's ActionAnswerAssertion (topic_delivery) (#525, S21).
+message ActorPollTopicRecords { string actor = 1; reserved 2; reserved "records"; bool tolerate_errors = 3; uint32 timeout_millis = 4; uint32 stop_after_records = 5; }
+message ActorTopicPollObservation { ActionRef action = 101; repeated TopicOffsetValue records = 2; repeated string errors = 3;  reserved 1; reserved "action_ordinal"; }
 message ActorSetFetchPaused { string actor = 1; repeated uint32 partitions = 2; bool paused = 3; }
 message ActorWaitInterval { uint32 duration_millis = 1; }
 message ActorAwaitDiscovery { string actor = 1; bool require_pending_produce = 2; uint32 timeout_millis = 3; }
-message ActorDiscoveryObservation { uint32 action_ordinal = 1; uint64 metadata_reads = 2; optional bool pending_produce = 3; }
+message ActorDiscoveryObservation { ActionRef action = 101; uint64 metadata_reads = 2; optional bool pending_produce = 3;  reserved 1; reserved "action_ordinal"; }
 message ActorWireMetadata {
   string actor = 1;
   string topic = 2;
   uint32 version = 3;
-  optional int32 expected_topic_error = 4;
-  repeated MetadataPartitionExpectation partitions = 5;
-  repeated int32 absent_brokers = 6;
+  reserved 4, 5, 6; reserved "expected_topic_error", "partitions", "absent_brokers"; // what the answer must show is the definition's ActionAnswerAssertion, never the request (#525, S21)
   uint32 timeout_millis = 7;
   bool allow_auto_creation = 8;
   bool retry_fresh_transport = 9; // scenario.outage-recovery.v1: first non-creating read only
@@ -2866,7 +3041,8 @@ message ActorWireMetadata {
 message ActorReadTopics {
   message TopicRead {
     string topic = 1;
-    repeated CatalogueExpectedRecord records = 2;
+    reserved 2; reserved "records";  // what the read must return is the definition's ActorReadAssertion (#525, S21)
+    repeated ReadExtent extent = 3;
   }
   ReadIsolation isolation = 1;
   repeated TopicRead topics = 2;
@@ -2881,35 +3057,53 @@ message ActorLookupCoordinator {
   string actor = 1;
   CoordinatorKind kind = 2;
   uint32 version = 3;
-  repeated CoordinatorKeyExpectation keys = 4;
+  reserved 4; reserved "keys"; // what each key must answer is the definition's CoordinatorLookupAssertion (#525, S21)
   bool retry_retriable = 5;
   uint32 timeout_millis = 6;
+  repeated string key_names = 7;
 }
-message ActorBindGroupCoordinator { string actor = 1; string lookup_actor = 2; uint32 lookup_ordinal = 3; uint32 timeout_millis = 4; }
+message ActorBindGroupCoordinator { string actor = 1; string lookup_actor = 2; ActionRef lookup = 103; uint32 timeout_millis = 4;  reserved 3; reserved "lookup_ordinal"; }
 message ActorInitAtCoordinator {
   string actor = 1;
-  uint32 lookup_ordinal = 2;
+  ActionRef lookup = 102;
   string key = 3;
   CoordinatorRoute route = 4;
-  optional int32 expected_error = 5;
+  reserved 5; reserved "expected_error"; // the answer it must give is the definition's CoordinatorInitAssertion (#525, S21)
   uint32 timeout_millis = 6;
+  reserved 2; reserved "lookup_ordinal";
 }
-// One exact OffsetFetch v8 on an existing group connection. Success carries one offset; group errors carry none.
+// One exact OffsetFetch v8 on an existing group connection. A clean answer (error_code 0) carries the committed offset, or none when the group holds no
+// commit for the partition (the coordinator's offset -1: error_code 0 with offset unset, an uncommitted group); a group error carries none.
 message GroupOffsetResult { string group = 1; optional int32 error_code = 2; optional int64 offset = 3; }
-message ActorBatchOffsetFetch { string actor = 1; uint32 partition = 2; repeated GroupOffsetResult groups = 3; uint32 timeout_millis = 4; }
-message ActorBatchOffsetObservation { uint32 action_ordinal = 1; repeated GroupOffsetResult groups = 2; }
-enum AcksMode { ACKS_MODE_UNSPECIFIED = 0; ACKS_MODE_ACKED = 1; ACKS_MODE_SEND_ONLY = 2; ACKS_MODE_UNAVAILABLE = 3; ACKS_MODE_RECOVERED = 4; }
-message ActorWireAcksProduce { string actor = 1; uint32 partition = 2; uint32 version = 3; optional int32 acks = 4; string value = 5; AcksMode mode = 6; uint32 timeout_millis = 7; }
-message ActorWireAcksObservation { uint32 action_ordinal = 1; optional bool sent = 2; optional int32 error_code = 3; string transport = 4; }
-message ActorResolveTransaction { string actor = 1; ActorRecordInput last_record = 2; uint32 produce_millis = 3; uint32 produce_retry_millis = 4; uint32 commit_millis = 5; optional bool retry_commit = 6; uint32 abort_millis = 7; optional bool require_abort = 8; }
-message ActorSettleTransaction { string actor = 1; uint32 prior_ordinal = 2; }
-message ActorRecoverTransaction { string actor = 1; string prior_actor = 2; uint32 prior_ordinal = 3; ActorRecordInput record = 4; string input = 5; string output = 6; uint32 timeout_millis = 7; }
-message ActorTransactionResolutionObservation { uint32 action_ordinal = 1; optional bool produced = 2; string produce_error = 3; optional bool commit_attempted = 4; optional bool committed = 5; string commit_error = 6; optional bool abort_attempted = 7; string abort_error = 8; uint32 settlement_ordinal = 9; }
-message ActorTransactionRecoveryObservation { uint32 action_ordinal = 1; uint32 prior_ordinal = 2; optional bool skipped = 3; optional bool committed = 4; }
+message ActorBatchOffsetFetch { string actor = 1; uint32 partition = 2; reserved 3; reserved "groups"; uint32 timeout_millis = 4; repeated string group_names = 5; }
+message ActorBatchOffsetObservation { ActionRef action = 101; repeated GroupOffsetResult groups = 2;  reserved 1; reserved "action_ordinal"; }
+// What one partition of a multi-partition group offset request answers: its own Kafka error code and the committed offset. `offset` is unset for a
+// partition that has no commit (a fetch answering no offset, with no error) and for a partition whose answer was an error.
+message ActorPartitionOffset { uint32 partition = 1; optional int64 offset = 2; int32 error = 3; bool absent = 4; }
+// Feature scenario.partitioned-offsets.v1. One memberless OffsetCommit naming several partitions of the plan topic on the bound group coordinator connection.
+message ActorCommitOffset { uint32 partition = 1; int64 offset = 2; }
+message ActorPartitionedOffsetCommit { string actor = 1; reserved 2; reserved "checks"; // the answer each partition must give is the definition's PartitionedOffsetAssertion (#525, S21)
+  uint32 timeout_millis = 3; repeated ActorCommitOffset offsets = 4;
+  string topic = 5; // scenario.topic-addressing.v1; empty is the primary topic (#525, S24e)
+}
+// Feature scenario.partitioned-offsets.v1. One OffsetFetch naming several partitions of the plan topic on the bound group coordinator connection.
+message ActorPartitionedOffsetFetch { string actor = 1; reserved 2; reserved "checks"; uint32 timeout_millis = 3; repeated uint32 partitions = 4; string topic = 5; /* scenario.topic-addressing.v1; empty is the primary topic (#525, S24e) */ }
+// What the client received for the action `action`: each partition's error and offset, in the request's partition order.
+// `topic` is the name of the topic the client asked (the primary topic's own name for a request that names none): an answer for another topic is never read as the request's (#525, S24e).
+message ActorPartitionedOffsetObservation { ActionRef action = 101; repeated ActorPartitionOffset results = 2; string topic = 3;  reserved 1; reserved "action_ordinal"; }
+// `fresh_connection`: the request is sent on a new connection instead of the actor's own. The outcome it must have (acknowledged, answered no response, refused) is the definition's WireAcksAssertion, never the request (#525, S21).
+message ActorWireAcksProduce { string actor = 1; uint32 partition = 2; uint32 version = 3; optional int32 acks = 4; string value = 5; reserved 6; reserved "mode"; bool fresh_connection = 9; uint32 timeout_millis = 7; string topic = 8; /* scenario.topic-addressing.v1; empty is the primary topic */ }
+message ActorWireAcksObservation { ActionRef action = 101; optional bool sent = 2; optional int32 error_code = 3; string transport = 4;  reserved 1; reserved "action_ordinal"; }
+message ActorResolveTransaction { string actor = 1; ActorRecordInput last_record = 2; uint32 produce_millis = 3; uint32 produce_retry_millis = 4; uint32 commit_millis = 5; optional bool retry_commit = 6; uint32 abort_millis = 7; reserved 8; reserved "require_abort"; /* whether the abort must have succeeded is the definition's ActionAnswerAssertion (resolution_abort) (#525, S21) */ }
+message ActorSettleTransaction { string actor = 1; ActionRef prior = 102;  reserved 2; reserved "prior_ordinal"; }
+// The record a recovery that names none of its own (it reprocesses the input) must have consumed is the definition's ActionAnswerAssertion (processed_input), never the request (#525, S21).
+message ActorRecoverTransaction { string actor = 1; string prior_actor = 2; ActionRef prior = 103; ActorRecordInput record = 4; reserved 5; reserved "input"; /* the record a reprocessing recovery must have consumed is the definition's ProcessedInputAnswer, never the request (#525, S21) */ string output = 6; uint32 timeout_millis = 7;  reserved 3; reserved "prior_ordinal"; }
+message ActorTransactionResolutionObservation { ActionRef action = 101; optional bool produced = 2; string produce_error = 3; optional bool commit_attempted = 4; optional bool committed = 5; string commit_error = 6; optional bool abort_attempted = 7; string abort_error = 8;  reserved 1, 9, 109; reserved "action_ordinal", "settlement_ordinal", "settlement"; /* the settling action is a fact of the plan and no observation; the receipt of a native resolution is reported at that settlement (#525, S21) */ }
+message ActorTransactionRecoveryObservation { ActionRef action = 101; ActionRef prior = 102; optional bool skipped = 3; optional bool committed = 4; optional string consumed = 5; /* the value a reprocessing recovery consumed from its input topic, present exactly when one was observed (an empty or whitespace-only value is a value); the performer never compares it: whether it is the required one is the definition's ActionAnswerAssertion (processed_input), so another value is FAILED and none reported where one is due is INVALID (#525, S21) */ reserved 1, 2; reserved "action_ordinal", "prior_ordinal"; }
 enum MetadataPipelineMode { METADATA_PIPELINE_MODE_UNSPECIFIED = 0; METADATA_PIPELINE_MODE_SEND = 1; METADATA_PIPELINE_MODE_QUIET = 2; METADATA_PIPELINE_MODE_DRAIN = 3; }
 message ActorMetadataPipeline { string actor = 1; MetadataPipelineMode mode = 2; repeated string topics = 3; uint32 timeout_millis = 4; }
 message PipelineResponse { int32 correlation = 1; string topic = 2; }
-message ActorMetadataPipelineObservation { uint32 action_ordinal = 1; repeated int32 sent_correlations = 2; repeated PipelineResponse responses = 3; optional bool quiet = 4; }
+message ActorMetadataPipelineObservation { ActionRef action = 101; repeated int32 sent_correlations = 2; repeated PipelineResponse responses = 3; optional bool quiet = 4;  reserved 1; reserved "action_ordinal"; }
 enum ExternalNativeRole {
   EXTERNAL_NATIVE_ROLE_UNSPECIFIED = 0;
   EXTERNAL_NATIVE_ROLE_PRODUCER = 1;
@@ -2917,27 +3111,29 @@ enum ExternalNativeRole {
 }
 message ActorExternalOpen { string actor = 1; string runtime = 2; ExternalNativeRole role = 3; uint32 read_count = 4; uint32 timeout_millis = 5; }
 message ActorExternalSend { string actor = 1; repeated string values = 2; uint32 timeout_millis = 3; bool require_acknowledgments = 4; }
-message ActorExternalFinish { string actor = 1; repeated string values = 2; uint32 timeout_millis = 3; }
+// The values a consumer must have read are the definition's ActionAnswerAssertion (external_values), never the request (#525, S21).
+message ActorExternalFinish { string actor = 1; reserved 2; reserved "values"; uint32 timeout_millis = 3; }
 enum MemberOperation {
   MEMBER_OPERATION_UNSPECIFIED = 0;
   MEMBER_OPERATION_JOIN = 1;
   MEMBER_OPERATION_HEARTBEAT = 2;
   MEMBER_OPERATION_LEAVE = 3;
 }
-message ActorMemberRequest { string actor = 1; MemberOperation operation = 2; string member_actor = 3; string generation_actor = 4; optional int32 expected_error = 5; bool outstanding = 6; uint32 timeout_millis = 7; }
-message ActorRequestReference { string actor = 1; uint32 start_ordinal = 2; }
+message ActorMemberRequest { string actor = 1; MemberOperation operation = 2; string member_actor = 3; string generation_actor = 4; reserved 5; reserved "expected_error"; /* the answer it must have is the definition's ActionAnswerAssertion, never the request (#525, S21) */ bool outstanding = 6; uint32 timeout_millis = 7; }
+message ActorRequestReference { string actor = 1; ActionRef start = 102;  reserved 2; reserved "start_ordinal"; }
 message ActorStartRawProduce { string actor = 1; uint32 partition = 2; string value = 3; uint32 request_millis = 4; uint32 timeout_millis = 5; }
-message ActorAwaitRawProduce { string actor = 1; uint32 start_ordinal = 2; optional int32 response_error = 3; uint32 disconnect_witness_millis = 4; }
-message ActorMemberReceipt { uint32 start_ordinal = 1; string member = 2; optional int32 generation = 3; optional int32 error_code = 4; string joined_member = 5; optional int32 joined_generation = 6; }
-message ActorRawProduceReceipt { uint32 start_ordinal = 1; optional int32 response_error = 2; optional bool peer_closed = 3; optional uint32 disconnects_before = 4; optional uint32 disconnects_observed = 5; optional uint32 disconnects_after = 6; optional uint32 elapsed_millis = 7; }
+message ActorAwaitRawProduce { string actor = 1; ActionRef start = 102; reserved 3; reserved "response_error"; /* the response it must have is the definition's RawDisconnectAssertion (#525, S21) */ uint32 disconnect_witness_millis = 4;  reserved 2; reserved "start_ordinal"; }
+message ActorMemberReceipt { ActionRef start = 101; string member = 2; optional int32 generation = 3; optional int32 error_code = 4; string joined_member = 5; optional int32 joined_generation = 6;  reserved 1; reserved "start_ordinal"; }
+message ActorRawProduceReceipt { ActionRef start = 101; optional int32 response_error = 2; optional bool peer_closed = 3; optional uint32 disconnects_before = 4; optional uint32 disconnects_observed = 5; optional uint32 disconnects_after = 6; optional uint32 elapsed_millis = 7;  reserved 1; reserved "start_ordinal"; }
 message ActorControllerExchange { string actor = 1; bool create = 2; optional int32 broker = 3; string topic_prefix = 4; uint32 attempts = 5; bool refresh = 6; uint32 timeout_millis = 7; }
-message ActorControllerObservation { uint32 action_ordinal = 1; optional int32 broker = 2; string created_topic = 3; uint32 attempts = 4; }
+message ActorControllerObservation { ActionRef action = 101; optional int32 broker = 2; string created_topic = 3; uint32 attempts = 4;  reserved 1; reserved "action_ordinal"; }
 message ActorProbeApiVersions { string actor = 1; repeated uint32 apis = 2; uint32 timeout_millis = 3; }
 // Send values mean submitted input (not an acknowledgment). Finish values are actual consumer output.
-message ActorExternalObservation { uint32 action_ordinal = 1; string runtime = 2; optional bool completed = 3; repeated string values = 4; repeated string acknowledged_values = 5; }
+message ActorExternalObservation { ActionRef action = 101; string runtime = 2; optional bool completed = 3; repeated string values = 4; repeated string acknowledged_values = 5;  reserved 1; reserved "action_ordinal"; }
 message ApiVersionRangeObservation { uint32 api = 1; optional int32 minimum = 2; optional int32 maximum = 3; }
-message ActorApiVersionsObservation { uint32 action_ordinal = 1; repeated ApiVersionRangeObservation ranges = 2; }
+message ActorApiVersionsObservation { ActionRef action = 101; repeated ApiVersionRangeObservation ranges = 2;  reserved 1; reserved "action_ordinal"; }
 message ActorAction {
+  reserved 21; reserved "failed_commit"; // replaced by commit_attempt (111): the request holds no expectation of its answer (#525, S21)
   oneof kind {
     ActorOpenKeyedProducer open_keyed_producer = 81;
     ActorProduceKeyed produce_keyed = 82;
@@ -2962,7 +3158,7 @@ message ActorAction {
     ActorWireConnect wire_connect = 18;
     ActorGroupExchange group_exchange = 19;
     ActorProduceAttempt produce_attempt = 20;
-    ActorFailedCommit failed_commit = 21;
+    ActorCommitAttempt commit_attempt = 111; // the former failed_commit (21, reserved): an attempt whose refusal is the definition's expectation, never the request's
     ActorAbandonTransaction abandon_transaction = 22;
     ActorReadValuesWindow read_values_window = 23;
     ActorTransactionExchange transaction_exchange = 24;
@@ -3022,6 +3218,8 @@ message ActorAction {
     ActorOpenDiscovery open_discovery = 53; // scenario.topic-lifecycle.v1
     ActorAwaitDiscovery await_discovery = 54; // scenario.topic-lifecycle.v1
     ActorBatchOffsetFetch batch_offset_fetch = 52; // scenario.batch-offset-fetch.v1
+    ActorPartitionedOffsetCommit partitioned_offset_commit = 109; // scenario.partitioned-offsets.v1
+    ActorPartitionedOffsetFetch partitioned_offset_fetch = 110; // scenario.partitioned-offsets.v1
     ActorBindGroupCoordinator bind_group_coordinator = 51; // scenario.group-coordinator-binding.v1
     ActorInitAtCoordinator init_at_coordinator = 50; // scenario.coordinator-discovery.v1
     ActorReadTopics read_topics = 48; // scenario.multi-topic-readback.v1
@@ -3032,6 +3230,10 @@ message ActorAction {
     ActorNativeListOffset native_list_offset = 42; // scenario.manual-group-consumer.v1
     ActorWireListOffset wire_list_offset = 31; // scenario.direct-consumer.v1
   }
+
+  // Required (scenario.action-ids.v1): the stable identity of this action, a name or the frozen literal "#<n>"; an action with no id
+  // is INVALID_ARGUMENT (consolidation design 5.4).
+  string id = 200;
 }
 
 message VariantSpec {
@@ -3240,7 +3442,7 @@ message BarrierStep {
   string name = 1;
 }
 
-// Waits for the external workload to give the named signal (SignalWorkload.barrier). A claim of the caller, never evidence.
+// Waits for the external workload to give the named signal (SignalRun.barrier). A claim of the caller, never evidence.
 // Only for a definition with an external workload.
 message AwaitSignalStep {
   string name = 1;
@@ -3524,60 +3726,61 @@ message ReleaseHoldStep {
 
 // A closed, portable set of assertions over the complete trace of the run. An unset assertion is refused.
 message BatchOffsetFetchAssertion {
-  string actor = 1; uint32 ordinal = 2; TopicPartitionRef partition = 3; optional int32 broker = 4;
+  string actor = 1; ActionRef action = 102; TopicPartitionRef partition = 3; optional int32 broker = 4;
   string before = 5; string after = 6; repeated GroupOffsetResult groups = 7;
   optional string fault_rule_id = 8; optional string previous_window = 9;
+  reserved 2; reserved "ordinal";
 }
-message TransactionPlacementAssertion { string transactional_id = 1; optional int32 broker = 2; string before = 3; string after = 4; }
-message GroupPlacementAssertion { string group = 1; optional int32 broker = 2; string before = 3; string after = 4; }
-message GroupBindingAssertion { string actor = 1; uint32 ordinal = 2; string lookup_actor = 3; uint32 lookup_ordinal = 4; string group = 5; optional int32 broker = 6; string before = 7; string after = 8; }
+// Feature scenario.partitioned-offsets.v1. The per-partition answers the client must report for the multi-partition offset request `action`: each partition's
+// own error and offset. A request the client does not report is INVALID; a differing answer FAILS.
+message PartitionedOffsetAssertion {
+  string actor = 1; ActionRef action = 102; repeated ActorPartitionOffset expected = 3;
+  reserved 2; reserved "ordinal";
+}
+message GroupBindingAssertion { string actor = 1; ActionRef action = 102; string lookup_actor = 3; ActionRef lookup = 104; string group = 5; optional int32 broker = 6; string before = 7; string after = 8;  reserved 2, 4; reserved "ordinal", "lookup_ordinal"; }
 message CoordinatorLookupAssertion {
   string actor = 1;
-  uint32 action_ordinal = 2;
+  ActionRef action = 102;
   string before = 3;
   string after = 4;
   optional string fault_rule_id = 5;
   CoordinatorKind kind = 6;
   uint32 version = 7;
   repeated CoordinatorKeyExpectation keys = 8;
+  reserved 2; reserved "action_ordinal";
 }
 message CoordinatorInitAssertion {
   string actor = 1;
-  uint32 action_ordinal = 2;
+  ActionRef action = 102;
   string before = 3;
   string after = 4;
-  uint32 lookup_ordinal = 5;
+  ActionRef lookup = 105;
   string key = 6;
   CoordinatorRoute route = 7;
   optional int32 expected_error = 8;
-}
-message CoordinatorMovedAssertion {
-  string transactional_id = 1;
-  string before = 2;
-  string after = 3;
+  reserved 2, 5; reserved "action_ordinal", "lookup_ordinal";
 }
 // Counts applications to requests in (after_witness, through_witness] on the complete trace.
 message RequestApiAllowlistAssertion { string after_witness = 1; string through_witness = 2; repeated int32 allowed_api_keys = 3; }
 message AppliedResponseAssertion { string rule_id = 1; optional int32 api_key = 2; TopicPartitionRef partition = 3; string before = 4; string after = 5; optional int32 broker = 6; optional uint32 version = 7; }
-message BatchProduceAssertion { string actor = 1; uint32 ordinal = 2; string before = 3; string after = 4; optional int32 broker = 5; uint32 version = 6; optional int32 acks = 7; repeated TopicPartitionRef partitions = 8; }
+message BatchProduceAssertion { string actor = 1; ActionRef action = 102; string before = 3; string after = 4; optional int32 broker = 5; uint32 version = 6; optional int32 acks = 7; repeated TopicPartitionRef partitions = 8;  reserved 2; reserved "ordinal"; }
 message FaultResultAssertion { string rule_id = 1; optional int32 api_key = 2; RequestPhase phase = 3; TopicPartitionRef partition = 4; optional int32 error_code = 5; }
 message GroupResponseAssertion { string group = 1; string before = 2; string after = 3; string route = 4; repeated int32 apis = 5; optional int32 error_code = 6; repeated int32 forbidden_after = 7; }
 message GroupOutageAssertion { string group = 1; string before = 2; string expired = 3; string route = 4; }
-message LeaderEpochHistoryAssertion { string actor = 1; TopicPartitionRef partition = 2; uint32 before_ordinal = 3; uint32 after_ordinal = 4; string before = 5; string after = 6; string through = 7; optional int32 broker = 8; uint32 requests = 9; }
+message LeaderEpochHistoryAssertion { string actor = 1; TopicPartitionRef partition = 2; ActionRef before_ref = 103; ActionRef after_ref = 104; string before = 5; string after = 6; string through = 7; optional int32 broker = 8; uint32 requests = 9;  reserved 3, 4; reserved "before_ordinal", "after_ordinal"; }
 message FetchForgottenAssertion { TopicPartitionRef partition = 1; optional int32 broker = 2; string before = 3; string after = 4; uint32 minimum_forgotten = 5; }
 message FetchSessionMoveAssertion { TopicPartitionRef partition = 1; optional int32 old_broker = 2; optional int32 new_broker = 3; string before = 4; string after = 5; string rule_id = 6; string through = 7; }
-message MetadataTopologyAssertion { string actor = 1; uint32 action_ordinal = 2; string topic = 3; string witness = 4; }
+message MetadataTopologyAssertion { string actor = 1; ActionRef action = 102; string topic = 3; string witness = 4;  reserved 2; reserved "action_ordinal"; }
 message FaultApplicationWindowAssertion { string rule_id = 1; optional int32 api_key = 2; optional uint32 exactly = 3; string after_witness = 4; string through_witness = 5; }
 message ConnectionRejectionAssertion { string before = 1; string after = 2; optional int32 broker = 3; uint64 minimum = 4; }
-message MemberRequestAssertion { string group = 1; string actor = 2; uint32 ordinal = 3; uint32 api = 4; optional int32 error_code = 5; string before = 6; string after = 7; string member_witness = 8; string generation_witness = 9; string joined_witness = 10; }
-message HeldMemberResponseAssertion { string group = 1; string rule_id = 2; string actor = 3; uint32 ordinal = 4; uint32 api = 5; string remover = 6; uint32 removal_ordinal = 7; string before = 8; string held = 9; string removed = 10; string release_after = 11; string after = 12; optional bool replacement = 13; }
-message RawDisconnectAssertion { string rule_id = 1; string actor = 2; uint32 ordinal = 3; TopicPartitionRef partition = 4; string before = 5; string completed = 6; string after = 7; optional int32 response_error = 8; uint32 timeout_millis = 9; }
-message WireAcksAssertion { string actor = 1; uint32 ordinal = 2; string before = 3; string after = 4; TopicPartitionRef partition = 5; optional int32 broker = 6; uint32 version = 7; optional int32 acks = 8; optional bool unavailable = 9; }
-message ResolutionLog { string witness = 1; TopicPartitionRef partition = 2; repeated string committed = 3; repeated string uncommitted = 4; }
+message MemberRequestAssertion { string group = 1; string actor = 2; ActionRef action = 103; uint32 api = 4; optional int32 error_code = 5; string before = 6; string after = 7; string member_witness = 8; string generation_witness = 9; string joined_witness = 10;  reserved 3; reserved "ordinal"; }
+message HeldMemberResponseAssertion { string group = 1; string rule_id = 2; string actor = 3; ActionRef action = 104; uint32 api = 5; string remover = 6; ActionRef removal = 107; string before = 8; string held = 9; string removed = 10; string release_after = 11; string after = 12; optional bool replacement = 13;  reserved 4, 7; reserved "ordinal", "removal_ordinal"; }
+message RawDisconnectAssertion { string rule_id = 1; string actor = 2; ActionRef action = 103; TopicPartitionRef partition = 4; string before = 5; string completed = 6; string after = 7; optional int32 response_error = 8; uint32 timeout_millis = 9;  reserved 3; reserved "ordinal"; }
+message WireAcksAssertion { string actor = 1; ActionRef action = 102; string before = 3; string after = 4; TopicPartitionRef partition = 5; optional int32 broker = 6; uint32 version = 7; optional int32 acks = 8; optional bool unavailable = 9;  reserved 2; reserved "ordinal"; }
+message ResolutionLog { string witness = 1; TopicPartitionRef partition = 2; repeated string committed = 3; repeated string uncommitted = 4; ActionRef read = 101; /* the window read whose values must be the verdict of the resolution (its receipt is an ordinary read) */ }
 message ResolutionOffset { string witness = 1; string group = 2; TopicPartitionRef partition = 3; int64 committed_offset = 4; }
-message TransactionResolutionAssertion { string actor = 1; uint32 ordinal = 2; repeated ResolutionLog logs = 3; ResolutionOffset offset = 4; }
+message TransactionResolutionAssertion { string actor = 1; ActionRef action = 102; repeated ResolutionLog logs = 3; ResolutionOffset offset = 4;  reserved 2; reserved "ordinal"; }
 message GroupMoveTriggerAssertion { string group = 1; uint32 api = 2; string before = 3; string after = 4; string rule_id = 5; }
-message TransactionClosedAssertion { string witness = 1; string transactional_id = 2; }
 // Broker lifecycle is observed through ordered topology and data-plane evidence.
 message BrokerLifecycleAssertion {
   enum Kind {
@@ -3599,18 +3802,18 @@ message BrokerLifecycleAssertion {
   string terminal = 10;
 }
 
-message ControllerCreateAssertion { string actor = 1; uint32 ordinal = 2; string before = 3; string after = 4; optional int32 receiving = 5; optional int32 native_controller = 6; }
-message NegotiatedVersionsAssertion { string actor = 1; uint32 ordinal = 2; string before = 3; string after = 4; uint32 api = 5; uint32 minimum_highest = 6; }
+message ControllerCreateAssertion { string actor = 1; ActionRef action = 102; string before = 3; string after = 4; optional int32 receiving = 5; optional int32 native_controller = 6;  reserved 2; reserved "ordinal"; }
+message NegotiatedVersionsAssertion { string actor = 1; ActionRef action = 102; string before = 3; string after = 4; uint32 api = 5; uint32 minimum_highest = 6;  reserved 2; reserved "ordinal"; }
 message MetadataPipelineAssertion { string rule_id = 1; string head = 2; optional string bystander = 3; }
 message OverlappingInitAssertion {
   string rule = 1;
   string transactional_id = 2;
   TopicPartitionRef partition = 3;
   string old_actor = 4;
-  uint32 old_ordinal = 5;
+  ActionRef old = 105;
   string new_actor = 6;
-  uint32 new_ordinal = 7;
-  uint32 probe_ordinal = 8;
+  ActionRef new = 107;
+  ActionRef probe = 108;
   string held = 9;
   string initialized = 10;
   string committed = 11;
@@ -3619,10 +3822,19 @@ message OverlappingInitAssertion {
   string end = 14;
   string old_state = 15;
   string new_state = 16;
+  reserved 5, 7, 8; reserved "old_ordinal", "new_ordinal", "probe_ordinal";
 }
-message DepartedCommitAssertion { string held_rule = 1; string reject_rule = 2; string old_actor = 3; uint32 departed_ordinal = 4; string fresh_actor = 5; uint32 fetch_a_ordinal = 6; uint32 fetch_b_ordinal = 7; uint32 reject_ordinal = 8; string group_a = 9; string group_b = 10; TopicPartitionRef partition = 11; int64 committed = 12; string held_witness = 13; string final_a = 14; string final_b = 15; }
-message TopicIdFetchAssertion { string actor = 1; uint32 ordinal = 2; TopicPartitionRef partition = 3; string source = 4; string current = 5; string before = 6; string after = 7; optional int32 error_code = 8; optional int64 high_watermark = 9; bool require_records = 10; string required_token = 11; }
+message DepartedCommitAssertion { string held_rule = 1; string reject_rule = 2; string old_actor = 3; ActionRef departed = 104; string fresh_actor = 5; ActionRef fetch_a = 106; ActionRef fetch_b = 107; ActionRef reject = 108; string group_a = 9; string group_b = 10; TopicPartitionRef partition = 11; int64 committed = 12; string held_witness = 13; string final_a = 14; string final_b = 15;  reserved 4, 6, 7, 8; reserved "departed_ordinal", "fetch_a_ordinal", "fetch_b_ordinal", "reject_ordinal"; }
+message TopicIdFetchAssertion { string actor = 1; ActionRef action = 102; TopicPartitionRef partition = 3; string source = 4; string current = 5; string before = 6; string after = 7; optional int32 error_code = 8; optional int64 high_watermark = 9; bool require_records = 10; string required_token = 11;  reserved 2; reserved "ordinal"; }
 message ScenarioAssertion {
+  // The coordinator, transaction-state and group-state oracles are retired (#525, S19): their facts are the StateInvariantSpec kinds
+  // coordinator_is, coordinator_changed, transaction_resolved and group_members of state_invariant (7), judged identically.
+  reserved 21, 36, 38, 40, 55;
+  reserved "group_membership", "coordinator_moved", "group_placement", "transaction_placement", "transaction_closed";
+  // The never-observed and partition request window oracles are retired (#525, S19b): absence is a count of exactly zero, a partition window is a
+  // count scoped to the partition and bounded by a range, both of count (3), judged identically.
+  reserved 4, 18;
+  reserved "never_observed", "partition_request_window";
   oneof kind {
     FaultAppliedAssertion fault_applied = 1;
     RequestObservedAssertion request_observed = 2;
@@ -3631,7 +3843,6 @@ message ScenarioAssertion {
     // is INVALID, one answered unsupported or too weak never passes, an unavailable one is an infrastructure error, a trace that
     // is not complete is never judged.
     CountAssertion count = 3;
-    NeverObservedAssertion never_observed = 4;
     ObservedOrderAssertion observed_order = 5;
     RecoveryAssertion recovery = 6;
     StateInvariantAssertion state_invariant = 7;
@@ -3650,7 +3861,6 @@ message ScenarioAssertion {
     // Feature scenario.assert.topology-recovery.v1. A quiescent topology move and successful selected traffic.
     TopologyRecoveryAssertion topology_recovery = 16;
     GroupChurnAssertion group_churn = 17; // scenario.assert.group-churn.v1
-    PartitionRequestWindowAssertion partition_request_window = 18; // scenario.assert.partition-window.v1
     TransactionRequestAssertion transaction_request = 19; // scenario.transaction-actors.v1
     GroupTrafficAssertion group_traffic = 20; // scenario.classic-group-wire.v1
     LogValuesAssertion log_values = 22; // scenario.producer-outcomes.v1
@@ -3662,11 +3872,8 @@ message ScenarioAssertion {
     PartitionResponseWindowAssertion partition_response_window = 28; // scenario.assert.partition-response-window.v1
     CoordinatorLookupAssertion coordinator_lookup = 34; // scenario.coordinator-discovery.v1
     CoordinatorInitAssertion coordinator_init = 35;
-    CoordinatorMovedAssertion coordinator_moved = 36;
     GroupBindingAssertion group_binding = 37;
     BatchOffsetFetchAssertion batch_offset_fetch = 39; // scenario.batch-offset-fetch.v1
-    TransactionPlacementAssertion transaction_placement = 40; // scenario.transaction-coordinator-placement.v1
-    GroupPlacementAssertion group_placement = 38; // scenario.group-coordinator-binding.v1
     RequestApiAllowlistAssertion request_api_allowlist = 43; // scenario.topic-lifecycle.v1
     NegotiatedVersionsAssertion negotiated_versions = 91;
     ControllerCreateAssertion controller_create = 92;
@@ -3683,7 +3890,6 @@ message ScenarioAssertion {
     WireAcksAssertion wire_acks = 56; // scenario.wire-acknowledgments.v1
     TransactionResolutionAssertion transaction_resolution = 53; // scenario.transaction-resolution.v1
     GroupMoveTriggerAssertion group_move_trigger = 54;
-    TransactionClosedAssertion transaction_closed = 55;
     KeyedLogAssertion keyed_log = 81;
     BrokerLifecycleAssertion broker_lifecycle = 80; // scenario.broker-lifecycle.v1
     AppliedResponseAssertion applied_response = 52; // scenario.throttle-exchange.v1
@@ -3698,11 +3904,15 @@ message ScenarioAssertion {
     MetadataTopologyAssertion metadata_topology = 42; // scenario.topic-lifecycle.v1
     FaultApplicationWindowAssertion fault_application_window = 41; // scenario.assert.fault-window.v1
     TransactionCoordinatorRecoveryAssertion transaction_coordinator_recovery = 33; // scenario.transaction-coordinator.v1
+    ActorReadAssertion actor_read = 103; // scenario.actor-read.v1
+    ActorWireAssertion actor_wire = 104; // scenario.actor-wire-response.v1
+    PartitionedOffsetAssertion partitioned_offset = 105; // scenario.partitioned-offsets.v1
+    ClientOperationAssertion client_operation = 106; // scenario.client-operation-receipts.v1
+    ActionAnswerAssertion action_answer = 107; // scenario.action-answers.v1
     NativeProducerIdentityAssertion native_producer_identity = 32; // scenario.native-producer-identity.v1
     FetchSessionWindowsAssertion fetch_session_windows = 31; // scenario.fetch-session-windows.v1
     FetchLeaderTransitionAssertion fetch_leader_transition = 30; // scenario.fetch-leader-transition.v1
     FetchSessionAssertion fetch_session = 29; // scenario.fetch-session-evidence.v1
-    GroupMembershipAssertion group_membership = 21; // scenario.classic-group-wire.v1
   }
 }
 
@@ -3793,14 +4003,6 @@ enum MembershipRelation {
   MEMBERSHIP_RELATION_SAME = 2;
   MEMBERSHIP_RELATION_DISJOINT = 3;
 }
-message GroupMembershipAssertion {
-  string group = 1;
-  string witness = 2;
-  optional uint32 count = 3;
-  string previous = 4;
-  MembershipRelation relation = 5;
-  string heartbeat_after = 6;
-}
 message GroupChurnAssertion {
   string group = 1;
   string topic = 2;
@@ -3839,10 +4041,11 @@ message NativeProducerIdentityAssertion {
   TopicPartitionRef partition = 1;
   string transactional_id = 2;
   string actor = 3;
-  uint32 action_ordinal = 4;
+  ActionRef action = 104;
   string before = 5;
   string after = 6;
   uint32 batch_count = 7;
+  reserved 4; reserved "action_ordinal";
 }
 message FetchSessionWindowsAssertion {
   TopicPartitionRef partition = 1;
@@ -3889,14 +4092,6 @@ message ProducerReinitializationAssertion {
   string after = 4;
   uint32 max_attempts = 5;
   bool cold = 6; // scenario.native-client-recovery.v1
-}
-message PartitionRequestWindowAssertion {
-  optional int32 api_key = 1;
-  TopicPartitionRef partition = 2;
-  string before = 3;
-  string after = 4;
-  optional uint32 minimum = 5;
-  optional uint32 maximum = 6;
 }
 
 // Count attributed transactional requests, optionally from a witness frontier and
@@ -3950,7 +4145,8 @@ enum CountComparison {
   COUNT_COMPARISON_EXACTLY = 3;
 }
 
-// The requests (or responses) of the API on the complete trace, compared with `expected` (0 is a real claim).
+// The requests (or responses) of the API on the complete trace, compared with `expected` (0 is a real claim: absence is a count of exactly zero,
+// claimed only from a complete interval).
 message CountAssertion {
   optional int32 api_key = 1;
   CountTarget target = 2;
@@ -3959,13 +4155,16 @@ message CountAssertion {
   string after_witness = 5; // scenario.assert.count-window.v1; strictly after the partition-offset frontier
   string through_witness = 6; // scenario.assert.closed-count-window.v1; inclusive ending frontier
   string named_topic = 7; // scenario.assert.named-topic-count.v1; Metadata/ListOffsets explicitly naming this topic
-}
-
-// No request of the API was observed (no response of it reported the error, when `error_code` is set), judged on the complete
-// trace: absence is claimed only from a complete interval, and an unreported error is never read as none.
-message NeverObservedAssertion {
-  optional int32 api_key = 1;
-  optional int32 error_code = 2;
+  // Only RESPONSES: count the responses that report this error code at the top level or for any entity (scenario.assert.response-error-count.v1).
+  // A response whose errors were not reported, or were cut before the code could be seen, makes the count an interval: the claim holds when every
+  // value of the interval satisfies it, fails when none does and is INVALID otherwise, never a pass or a failure it cannot prove.
+  optional int32 error_code = 8;
+  // Only REQUESTS with comparison AT_LEAST (and expected at least 1): the count may not exceed this, so the claim is "between expected and at_most"
+  // (scenario.assert.count-range.v1). Greater than expected; exactly, at least and at most state the rest.
+  optional uint64 at_most = 9;
+  // Only REQUESTS: count the requests that name this partition, attributed completely in the window, whose witnesses must be offsets witnesses of the
+  // partition (scenario.assert.partition-count.v1).
+  TopicPartitionRef partition = 10;
 }
 
 // The APIs were observed in this order (a subsequence of the observation order, which is not processing order).
@@ -4005,7 +4204,40 @@ message StateInvariantSpec {
     OpenConnectionsInvariant open_connections = 9; // scenario.assert.connection-count.v1
     TopicIdentityUnchangedInvariant topic_identity_unchanged = 7; // scenario.native-producer.v1
     TopicLayoutInvariant topic_layout = 6; // scenario.native-admin.v1
+    // The four kinds below carry the facts of the coordinator, transaction-state and group-state oracles as generic invariants (#525, S18); a
+    // definition that uses one requires scenario.state-invariants.v1.
+    CoordinatorIsInvariant coordinator_is = 10;
+    CoordinatorChangedInvariant coordinator_changed = 11;
+    TransactionResolvedInvariant transaction_resolved = 12;
+    GroupMembersInvariant group_members = 13;
   }
+}
+
+// The coordinator of key (a group or a transactional id, by kind) is broker at every named topology witness. With more than one witness they are
+// placed against each other by their frontiers, in the order named, so "at both frontiers" names both.
+message CoordinatorIsInvariant { CoordinatorKind kind = 1; string key = 2; optional int32 broker = 3; repeated string witnesses = 4; }
+// The coordinator of key is not the same broker at before as at after (read later, by frontier).
+message CoordinatorChangedInvariant { CoordinatorKind kind = 1; string key = 2; string before = 3; string after = 4; }
+// What a transaction's state must show to be resolved as claimed: CLOSED is no open transaction however it ended (empty, a completed abort or a
+// completed commit), ABORTED is empty or a completed abort, COMMITTED is a completed commit. Unspecified is refused, never read as CLOSED.
+enum TransactionResolution {
+  TRANSACTION_RESOLUTION_UNSPECIFIED = 0;
+  TRANSACTION_RESOLUTION_CLOSED = 1;
+  TRANSACTION_RESOLUTION_ABORTED = 2;
+  TRANSACTION_RESOLUTION_COMMITTED = 3;
+}
+// The transactional id has no open transaction at the witness and its last one was resolved as stated: the state is one that resolution admits, with
+// no start time and no partition.
+message TransactionResolvedInvariant { string witness = 1; string transactional_id = 2; TransactionResolution resolution = 3; }
+// The group has exactly count members at witness (stable when it has any), related as stated to the members at previous (empty exactly for ANY),
+// and, when heartbeat_after names a witness, its sole member is the member identity of the group's last SyncGroup or Heartbeat after that witness.
+message GroupMembersInvariant {
+  string group = 1;
+  string witness = 2;
+  optional uint32 count = 3;
+  string previous = 4;
+  MembershipRelation relation = 5;
+  string heartbeat_after = 6;
 }
 
 message LeaderIsInvariant { string witness = 1; TopicPartitionRef partition = 2; optional int32 broker = 3; }
@@ -4045,12 +4277,18 @@ message OffsetsNeverRegressedInvariant {
   TopicPartitionRef partition = 3;
 }
 
-// Reads the workload's report (WorkloadReport, a client claim) and complete log witnesses taken by witness steps. Needs an
-// external workload and a backend that serves the log witness; on one that does not a run that needs it is UNSUPPORTED.
+// Reads what the workload says it sent and saw acknowledged (a client claim) and complete log witnesses taken by witness steps:
+// the receipts of the operations that sent the records (ActorClientOperationReceipt, where each acknowledgement is one send of the
+// record it carries, identified by key and value on its topic partition) or, for a workload with no typed plan, its WorkloadReport.
+// Needs an external workload and a backend that serves the log witness; on one that does not a run that needs it is UNSUPPORTED.
 message NoLossAssertion {
   repeated string log_witnesses = 1;
 }
 
+// No record is in the log of its partition more often than the sends justify: each send an operation reports (successful or not as
+// the client saw it) is one copy, a retry inside the client is not reported and justifies none, and a record the application sends
+// again as an operation of its own is one more send. The receipts that carry it are the sends of the plan, so a run whose
+// operations reported no send, or reported both a receipt set and a WorkloadReport, ends INVALID.
 message NoUnjustifiedDuplicatesAssertion {
   repeated string log_witnesses = 1;
 }
@@ -4068,9 +4306,12 @@ enum DeliverySemantics {
 
 // What the caller's producing workload says it did (client reported application evidence, never a broker witness): the records it
 // sent under a deterministic identity (the record's key as UTF-8).
+//
 message WorkloadReport {
   DeliverySemantics semantics = 1;
   repeated ReportedRecord records = 2;
+  reserved 3; // readbacks: a typed plan's Readback action reports its read in ActorCompletionReport (#525, S7c)
+  reserved "readbacks";
 }
 
 message ReportedRecord {
@@ -4119,17 +4360,59 @@ message VariantCapabilities {
   repeated string required_capability_ids = 2;
 }
 
-// PROPOSED. Base is decoded and bound using the existing definition decoder. The result is concrete, not a recipe alias.
+// Base is decoded and bound using the existing definition decoder. The result is concrete, not a recipe alias.
 message ComposeScenarioRequest {
   ScenarioDefinition base = 1;
+  // Exactly one of `extension` and `derive` is set (neither or both is INVALID_ARGUMENT). An additive extension keeps the base's
+  // obligations and execution contract and is refused, with the message "... cannot be established as experiment-neutral for this
+  // definition; use a derived definition", when an inserted step or action is not covered by a slot the base declares.
   ScenarioExtension extension = 2;
   repeated string required_features = 3;
   string host_instance_id = 4;
+  // A derived definition (feature scenario.derivation.v1): a deliberate behavioural change with recorded lineage and no inherited promise.
+  DeriveScenario derive = 5;
 }
 message ScenarioExtension {
   string name = 1;
   repeated CheckpointExtension checkpoints = 2;
   repeated ScenarioAssertion assertions = 3;
+  // The position-based insertion of an extension was removed (#525, S23b): an additive extension inserts at a slot the base names.
+  reserved 4;
+  reserved "actions";
+  // Actions inserted at the base's named slots (feature scenario.insertion-slots.v2, which the client lists: a host without it refuses the
+  // request before composing, never ignoring the field).
+  repeated SlotInsertion slot_insertions = 5;
+}
+// Planned actions to insert at the named slot of the base (the slot's own `id`). Each action has an id (the id form), whatever form the base is in.
+// A slot the definition does not declare, or one whose footprint does not cover an action, is refused as not experiment-neutral.
+message SlotInsertion {
+  string slot = 1;
+  repeated ActorAction actions = 2;
+}
+// Planned actions to insert before or after an existing action. Each has an id (the id form), whatever form the base is in. Only a
+// derivation addresses a position of the plan; an extension inserts at a named slot.
+message ActionInsertion {
+  ActionRef anchor = 1;
+  InsertionPosition position = 2;
+  repeated ActorAction actions = 3;
+}
+// A derived definition. It must be renamed; the base's assertions are not inherited unless restated; the base's slots are not inherited.
+message DeriveScenario {
+  string name = 1;
+  repeated CheckpointExtension checkpoints = 2;
+  repeated ActionInsertion actions = 3;
+  // Obligations of the derived experiment itself.
+  repeated ScenarioAssertion assertions = 4;
+  // Names of base assertions the derived experiment restates, as its own.
+  repeated string restated_assertions = 5;
+  // Restate every base assertion, deliberately.
+  bool restate_all_assertions = 6;
+  // Slots the derived experiment declares.
+  repeated InsertionSlot insertion_slots = 7;
+  // Topics the derived cluster adds to the base's (feature scenario.derivation-topics.v1, which the client lists). A changed topology is a
+  // changed experiment, so only a derivation may declare it; an additive extension keeps the base's cluster. A name the base already holds, or
+  // one declared twice, is INVALID_ARGUMENT: a derivation adds topics and never redefines one. They follow the base's topics, in this order.
+  repeated TopicSpec extra_topics = 8;
 }
 message CheckpointExtension {
   string checkpoint = 1;
@@ -4157,24 +4440,321 @@ message ListManagedExecutorsRequest {
   string host_instance_id = 2;
 }
 message ListManagedExecutorsResponse { repeated ManagedExecutorDescriptor executors = 1; }
-message ValidateManagedRunRequest {
+// A request to judge a run before it exists (rpc PreflightRun). Exactly one lane is named in `binding`; none set is INVALID_ARGUMENT
+// (there is no default lane to fall back to). `remote_binding` is the host-driven remote binding (#525, S7b).
+message PreflightRunRequest {
   ScenarioDefinition definition = 1;
+  // Optional: present asks the target depth (the backend registry and the backend's static answer), absent asks the structural depth.
   ExecutionTarget target = 2;
-  ManagedExecutorReference executor = 3;
-  repeated string required_features = 4;
-  string host_instance_id = 5;
+  oneof binding {
+    google.protobuf.Empty none = 3;                     // the definition declares no workload
+    ManagedExecutorReference managed_executor = 4;      // an installed provider executes the plan (CreateManagedRun)
+    ActorBinding external = 5;                          // the consumer drives the control lane (CreateRun with an actor binding)
+    BindingDeclaration remote_binding = 8;              // the consumer's registered operations, invoked by the host (CreateBoundRun; feature scenario.binding-session.v1)
+  }
+  repeated string required_features = 6;                // must include scenario.preflight.v1, and scenario.managed-execution.v1 for a managed binding
+  string host_instance_id = 7;
 }
-message ValidateManagedRunResponse {
-  // An unknown or unset result is never ready. Ready does not establish backend support or behavioral qualification.
-  oneof result {
-    ManagedRunReady ready = 1;
-    Unsupported unsupported = 2;
+
+message PreflightRunResponse {
+  // TIER 2: an unspecified or unknown status is UNRECOGNISED, never read as established.
+  PreflightStatus status = 1;
+  // One per part, in judging order (DEFINITION, BINDING, EXECUTOR, TARGET). The first refusal is the one a start would end with.
+  repeated PreflightCheck checks = 2;
+  // What the definition requires of a backend (capability ids, per-variant sets, digest, required feature ids): set when the definition is decoded.
+  ValidateScenarioResponse inspection = 3;
+  // Set when the start would end Unsupported at PREFLIGHT.
+  Unsupported refusal = 4;
+  // Set when status is REFUSED: INVALID, UNSUPPORTED or (target depth only) INAPPLICABLE: what a start would end with.
+  RunOutcomeKind refusal_kind = 5;
+  // The depth that was checked.
+  PreflightDepth depth = 6;
+  // The remote features a host needs to run this request (the definition-derived ones and the lane's), which the creating call must list.
+  repeated string required_feature_ids = 7;
+}
+
+enum PreflightStatus {
+  PREFLIGHT_STATUS_UNSPECIFIED = 0;     // never established
+  PREFLIGHT_STATUS_ESTABLISHED = 1;     // no known refusal at the checked depth: not a verdict, not qualification
+  PREFLIGHT_STATUS_REFUSED = 2;         // a definite refusal
+  PREFLIGHT_STATUS_UNDETERMINABLE = 3;  // not decidable without provisioning or negotiation (or not evaluated because an earlier part is refused): not a refusal
+}
+
+enum PreflightPart {
+  PREFLIGHT_PART_UNSPECIFIED = 0;
+  PREFLIGHT_PART_DEFINITION = 1;
+  PREFLIGHT_PART_BINDING = 2;
+  PREFLIGHT_PART_EXECUTOR = 3;
+  PREFLIGHT_PART_TARGET = 4;
+}
+
+enum PreflightDepth {
+  PREFLIGHT_DEPTH_UNSPECIFIED = 0;
+  PREFLIGHT_DEPTH_STRUCTURAL = 1;       // no I/O: no target was sent
+  PREFLIGHT_DEPTH_TARGET = 2;           // the actual backend registry and the backend's static answer; no cluster is opened
+}
+
+enum PreflightSeverity {
+  PREFLIGHT_SEVERITY_UNSPECIFIED = 0;
+  PREFLIGHT_SEVERITY_ERROR = 1;
+  PREFLIGHT_SEVERITY_NOTICE = 2;
+}
+
+message PreflightCheck {
+  PreflightPart part = 1;
+  PreflightStatus status = 2;
+  repeated PreflightDiagnostic diagnostics = 3;
+}
+
+message PreflightDiagnostic {
+  PreflightSeverity severity = 1;
+  // A stable machine-readable id (for example `definition.invalid`, `binding.workload-required`, `executor.unsupported-plan`,
+  // `target.backend-unknown`, `target.capability-missing`, `target.kafka-inapplicable`).
+  string code = 2;
+  string message = 3;
+  // The capabilities an unsupported plan lacks.
+  repeated string missing_capability_ids = 4;
+}
+
+// ---- Host-driven remote binding (#525, S7b; feature scenario.binding-session.v1) ------------------------------------------------
+//
+// KESTREL owns the sequence, the synchronization, the faults, the witnesses and the verdict. The consumer registers the operations (and the
+// interventions) it supports, receives ONE typed invocation at a time carrying the INPUTS of the operation (never what the experiment expects
+// to observe, never a recipe, a checkpoint list or a next action) and returns what it ACTUALLY observed as a typed receipt. No code is
+// transferred. The session is explicit: attach, open, invoke / intervene, finish, with a delivery acknowledgement distinct from a receipt,
+// a heartbeat, reattach under a higher epoch that fences the session before it, and a redelivery rule that never repeats an effect that
+// may have happened.
+
+// The operations a consumer registers (a declaration of what it can perform, not a promise that a run will pass) and the actual choice it
+// makes for every intervention checkpoint the definition declares.
+message BindingDeclaration {
+  // The kinds of ActorAction the consumer can perform, by the name of the ActorAction.kind field (`open`, `close`, `produce`, ...): a
+  // closed vocabulary, an unknown name is INVALID_ARGUMENT. A plan that needs an operation not named here is UNSUPPORTED at PREFLIGHT.
+  repeated string operations = 1;
+  // One explicit choice per checkpoint the definition declares as an intervention (not a flag): a mismatch with the definition is INVALID.
+  // DIRECT_CONTROL is UNSUPPORTED for a hosted run (there is no control lane for the consumer to act on).
+  repeated InterventionBinding interventions = 2;
+  // Barriers and external runtime profiles the consumer says it supports. No action of a plan signals a barrier and none of a plan is bound to
+  // a runtime profile the host can verify, so a plan that needs one is UNSUPPORTED at PREFLIGHT whatever is declared here.
+  repeated string barriers = 3;
+  repeated string external_runtime_profiles = 4;
+  ClientProfileSpec client_profile = 5;
+  // Self-reported, recorded as such in the run's provenance.
+  string implementation_name = 6;
+  string implementation_version = 7;
+  // The consumer uses the controller endpoint the host hands it in `BindingOpen.controller_bootstrap_servers` (feature `binding.controller-endpoint.v1`, which a consumer
+  // that sets this must list in `required_features`, or the run is UNSUPPORTED naming the feature). A plan that has an exchange that addresses the controller directly
+  // is UNSUPPORTED at PREFLIGHT (`executor.controller-endpoint-unsupported`) when this is not set, and on a target that presents no controller endpoint
+  // (`target.controller-endpoint-unavailable`) whatever is declared here.
+  bool controller_endpoint = 8;
+}
+
+message CreateBoundRunRequest {
+  string idempotency_key = 1;
+  ScenarioDefinition definition = 2;
+  repeated string required_features = 3;
+  string host_instance_id = 4;
+  ExecutionTarget target = 5;
+  RunEvidencePolicy evidence_policy = 6;
+  BindingDeclaration binding = 7;
+}
+
+// The whole session protocol. Every message after Attach carries the session `epoch`; the first message must be Attach (anything else is
+// INVALID_ARGUMENT, the stream is ended); exactly one body is set; an unknown body or enum value is never success.
+//
+// A consumer serves a session like this: Attach; answer Open with DeliveryAck then Opened; answer each Invoke with DeliveryAck, then
+// perform the operation, then Receipt (an error response the action describes, such as a Produce answered NOT_ENOUGH_REPLICAS, is an
+// ordinary receipt: an actual); answer Intervene the same way with an InterventionReceipt; answer Finish with Closed; answer Ping with
+// Pong; stop whatever it is doing on Cancel and answer Closed. It MUST write each delivery to its own journal before it acknowledges it and
+// before it acts, and it MUST NOT perform an operation it has already performed because of a redelivery: it reports what it did.
+//
+// The epoch is the consumer's: the first Attach claims any epoch of at least 1, and a reattach claims a strictly higher one. An
+// Attach at an epoch below the one the host accepted is fenced (the host sends Fence and ends the stream); an Attach at the same epoch of
+// a live session is ALREADY_EXISTS. A message of a fenced session is refused and ignored.
+message BindingClientMessage {
+  uint64 epoch = 1;
+  oneof body {
+    BindingAttach attach = 10;
+    BindingOpened opened = 11;
+    BindingReceipt receipt = 12;
+    BindingFailure failure = 13;
+    InterventionReceipt intervention_receipt = 14;
+    BindingBarrierReached barrier = 15;
+    BindingPong pong = 16;
+    BindingResume resume = 17;
+    BindingClosed closed = 18;
+    BindingDetach detach = 19;
+    BindingDeliveryAck delivery_ack = 20;
   }
 }
-message ManagedRunReady {
-  ValidateScenarioResponse inspection = 1;
-  ManagedExecutorDescriptor executor = 2;
+
+message BindingHostMessage {
+  uint64 epoch = 1;
+  oneof body {
+    BindingAttached attached = 10;
+    BindingOpen open = 11;
+    BindingInvoke invoke = 12;
+    BindingIntervene intervene = 13;
+    BindingPing ping = 14;
+    BindingCancel cancel = 15;
+    BindingFinish finish = 16;
+    BindingFence fence = 17;
+  }
 }
+
+message BindingAttach {
+  string run_id = 1;
+  string host_instance_id = 2;
+  repeated string required_features = 3;
+  // The digest the host reported for the declaration (Run.execution.binding.digest): the consumer attaches to the run it declared for.
+  string declaration_digest = 4;
+  // The process that holds the consumer's journal. Only the SAME instance can attest that it never acted on a delivery (rule D3): a fresh
+  // process cannot prove it, and answers UNKNOWN.
+  string consumer_instance_id = 5;
+}
+
+message BindingAttached {
+  Run run = 1;
+  uint32 heartbeat_interval_millis = 2;
+  uint32 reattach_bound_millis = 3;
+  // True when a session attached to this run before this one: the consumer's first message after this one MUST be a Resume saying where it stands
+  // (a process that holds the journal of the session before it attests from it; a fresh process says UNKNOWN). False for the first attach, and
+  // when `run` is already TERMINAL (nothing is redelivered and the stream ends).
+  bool resume_expected = 4;
+}
+
+// The host provisioned the cluster: open the clients. Idempotent by contract (a redelivery under the same `open_id`): close any client already
+// created under the issued prefix, then open again.
+message BindingOpen {
+  // What the consumer's clients connect to: the cluster's bootstrap servers (the same as Run.bootstrap_servers of an external run).
+  repeated string bootstrap_servers = 1;
+  // The host-issued per-run client id prefix: the client of actor `a` uses client id `<prefix>.<a>`, which is how the broker-side evidence of
+  // the consumer's own traffic is attributed to it. A consumer that does not use it leaves attribution-dependent oracles without their
+  // evidence, and the run ends INVALID, never PASSED.
+  string client_id_prefix = 2;
+  uint32 open_bound_millis = 3;
+  string open_id = 4;
+  uint32 delivery = 5;
+  // The topic the experiment's actions address when an action names none: what an in-process binding is given as the plan's topic. It is where the
+  // cluster is to be used, not what the experiment expects; a consumer that reads or writes another topic leaves the experiment's evidence without it.
+  string topic = 6;
+  // The configuration of the actors whose operations the consumer is asked to perform (#525, S21 consumer qualification), as an in-process binding is handed
+  // them: which group an actor commits for, which transactional identity it holds, which topic it reads. Inputs only, never an expectation: a consumer that
+  // commits or fetches for a group other than the actor's own leaves the experiment's witnesses without it, and the run ends INVALID or FAILED, never PASSED.
+  repeated BindingActor actors = 7;
+  // The controller endpoint of the cluster (feature `binding.controller-endpoint.v1`; #525, S21): where an exchange that addresses the controller directly (an
+  // administration exchange routed DIRECT_CONTROLLER) connects, reachable without passing through `bootstrap_servers`. Present only when the consumer declared
+  // `BindingDeclaration.controller_endpoint`, the plan needs it and the target presents one; a plan that needs it against a target that presents none is UNSUPPORTED at
+  // PREFLIGHT and never opened. Never an address the host guessed, and an address that is also in `bootstrap_servers` only when nothing sits between the two.
+  repeated string controller_bootstrap_servers = 8;
+}
+
+// The configuration of one actor of the plan, as the definition declares it. An empty string is the absence of the setting.
+message BindingActor {
+  string id = 1;
+  string group = 2;
+  string transactional_id = 3;
+  string input_topic = 4;
+  string instance_id = 5;
+  // What kind of client the plan declares the actor to be: a producer, a member of a consumer group, a directly assigned consumer, an exact-wire connection.
+  // Open and Close address an actor by id only, and a consumer must know which client to create for it. Configuration only, like the rest.
+  WorkloadActorRole role = 6;
+  // Whether a member of a consumer group rebalances cooperatively (the cooperative-sticky assignor) rather than eagerly: a member created without it would give up every
+  // partition at each rebalance, which is another behaviour from the one the plan declares. Configuration only, like the rest.
+  bool cooperative = 7;
+  // The native transactional producer's configuration the plan declares (WorkloadActor.transaction_timeout_millis and max_inflight): inputs, zero is the client's default. A producer
+  // that cannot honour a non-zero value refuses the operation by name and never runs with another (#525, S24d).
+  uint32 transaction_timeout_millis = 8;
+  uint32 max_inflight = 9;
+}
+
+// Perform ONE operation. `request` is the closed typed ActorAction with its INPUTS only: every embedded expectation is cleared, and a consumer is
+// never told what is expected. `invocation_id` is `<run id>/<action id>` and never changes across redelivery.
+message BindingInvoke {
+  string invocation_id = 1;
+  ActionRef action = 2;
+  ActorAction request = 3;
+  uint32 deadline_millis = 4;   // relative: min(the action's bound, the run's remaining deadline); no shared clock is assumed
+  uint32 delivery = 5;          // 1 on first delivery
+}
+
+// Perform the product intervention bound to a checkpoint, at most once, then answer with an InterventionReceipt.
+message BindingIntervene {
+  string checkpoint = 1;
+  InterventionBinding choice = 2;
+  string run_id = 3;
+  uint32 bound_millis = 4;
+  string intervention_id = 5;
+  uint32 delivery = 6;
+}
+
+// A delivery reached the consumer and is in its journal: it is about to act. Distinct from a receipt, carries no observation and is never
+// evidence or completion.
+message BindingDeliveryAck {
+  string subject_id = 1;   // the invocation id, the intervention id or the open id
+  uint32 delivery = 2;
+}
+
+message BindingOpened { string open_id = 1; }
+
+// What the consumer ACTUALLY observed for `invocation_id`. `report` carries only this action's typed receipts, in the same envelope as an
+// external completion (`actors` for the acknowledgments of queued sends, `control_receipts`, `reads`, `wire_responses`, keyed by this action's
+// ActionRef) and is admitted by the same contract; `done` is for an action that has no receipt family (it was performed). A receipt is a claim
+// and never substitutes independent evidence.
+message BindingReceipt {
+  string invocation_id = 1;
+  oneof body {
+    BindingDone done = 2;
+    ActorCompletionReport report = 3;
+  }
+}
+message BindingDone {}
+
+enum BindingFailureKind {
+  BINDING_FAILURE_KIND_UNSPECIFIED = 0;
+  BINDING_FAILURE_KIND_UNSUPPORTED = 1;      // an operation it declared but cannot perform
+  BINDING_FAILURE_KIND_UNKNOWN_OUTCOME = 2;  // it cannot say whether it performed the operation
+  BINDING_FAILURE_KIND_INTERNAL = 3;         // the binding itself failed
+}
+
+// The binding itself failing, never an observed Kafka error (that is a receipt). It ends the run INFRASTRUCTURE_ERROR.
+message BindingFailure {
+  string invocation_id = 1;
+  BindingFailureKind kind = 2;
+  string detail = 3;
+}
+
+enum BindingResumeState {
+  BINDING_RESUME_STATE_UNSPECIFIED = 0;
+  BINDING_RESUME_STATE_NOT_SEEN = 1;             // never saw the delivery (attested from the journal of the same consumer instance)
+  BINDING_RESUME_STATE_RECEIVED_NOT_STARTED = 2; // saw it, and had not started (attested from that journal)
+  BINDING_RESUME_STATE_STARTED = 3;              // is performing it and will send a receipt
+  BINDING_RESUME_STATE_COMPLETED = 4;            // performed it: `receipt` or `intervention_receipt` is the stored one
+  BINDING_RESUME_STATE_UNKNOWN = 5;              // cannot say (a fresh process, a lost journal)
+  BINDING_RESUME_STATE_OPEN_DONE = 6;            // the Open is done: the clients are open
+}
+
+// Mandatory on every reattach, and the first message after it: the state of the one outstanding subject (an Open, an Invoke or an Intervene) the
+// consumer holds a delivery of, named by `subject_id`. A consumer that holds no unsettled delivery (it never saw the host's last one, or it is a fresh
+// process with no journal) names none: NOT_SEEN says it holds nothing unsettled (attested only by the process that holds the journal), UNKNOWN says
+// it cannot say. Every other state names its subject.
+message BindingResume {
+  string subject_id = 1;
+  BindingResumeState state = 2;
+  BindingReceipt receipt = 3;
+  InterventionReceipt intervention_receipt = 4;
+}
+
+message BindingClosed {}
+message BindingDetach {}
+message BindingPing { uint64 nonce = 1; }
+message BindingPong { uint64 nonce = 1; }
+message BindingCancel { string subject_id = 1; string reason = 2; }
+message BindingFinish {}
+message BindingFence { uint64 current_epoch = 1; }
+// A declared external barrier was reached. A plan never needs one, so this is refused INVALID_ARGUMENT and ends the run INFRASTRUCTURE_ERROR.
+message BindingBarrierReached { string name = 1; }
+
 message CreateManagedRunRequest {
   string idempotency_key = 1;
   ScenarioDefinition definition = 2;
@@ -4222,6 +4802,22 @@ message ExecutionProvenance {
   optional string implementation_version = 2;
   // PROPOSED: present only for managed execution, fixed at admission; a client profile is not wire evidence.
   ManagedExecutorDescriptor managed_executor = 3;
+  // Present only on a run executed by a consumer's registered binding (CreateBoundRun), fixed at admission.
+  BindingProvenance binding = 4;
+}
+
+enum BindingKind {
+  BINDING_KIND_UNSPECIFIED = 0;
+  BINDING_KIND_REMOTE_SESSION = 1;   // the consumer's implementation, invoked by the host over OpenBindingSession
+}
+
+// What performed the operations of a bound run. The implementation name and version are what the consumer SAID (self-reported, a label and
+// never evidence); the digest is the host's own digest of the declaration the run was admitted with.
+message BindingProvenance {
+  BindingKind kind = 1;
+  string digest = 2;
+  string implementation_name = 3;
+  string implementation_version = 4;
 }
 
 message CreateRunResult {
@@ -4267,22 +4863,24 @@ message ActorAckObservation {
   string error = 4;
 }
 message ActorRevocationObservation { repeated int32 partitions = 1; }
-message ActorProducerIdentity { int64 producer_id = 1; int32 producer_epoch = 2; uint32 version = 3; }
+message ActorProducerIdentity { int64 producer_id = 1; int32 producer_epoch = 2; uint32 version = 3; ActionRef action = 4; /* the WireInitProducerId action this identity answers: a receipt is attributed by the action it names and never by its position (#525, S21) */ }
 message ActorTopicVerdict { string topic = 1; optional int32 error_code = 2; optional string config_value = 3; }
-message ActorTopicAdminObservation { uint32 action_ordinal = 1; repeated ActorTopicVerdict verdicts = 2; optional uint32 wire_version = 3; AdminRoute route = 4; }
-message ActorNativePollObservation { uint32 action_ordinal = 1; repeated ActorRecordObservation records = 2; repeated string errors = 3; repeated int32 kafka_error_codes = 4; }
-message ActorWireFetchObservation { uint32 action_ordinal = 1; uint32 partition = 2; bytes topic_id = 3; optional int32 error_code = 4; optional int64 high_watermark = 5; optional uint32 record_bytes = 6; string matched_token = 7; }
-message ActorListOffsetObservation { uint32 action_ordinal = 1; uint32 partition = 2; optional int64 offset = 3; }
-message ActorCommittedRecordObservation { uint32 action_ordinal = 1; uint32 partition = 2; optional int64 offset = 3; }
-message ActorPollWindowObservation { uint32 start_action = 1; uint32 join_action = 2; uint64 elapsed_millis = 3; uint32 polls = 4; }
+message ActorTopicAdminObservation { ActionRef action = 101; repeated ActorTopicVerdict verdicts = 2; optional uint32 wire_version = 3; AdminRoute route = 4;  reserved 1; reserved "action_ordinal"; }
+message ActorNativePollObservation { ActionRef action = 101; repeated ActorRecordObservation records = 2; repeated string errors = 3; repeated int32 kafka_error_codes = 4;  reserved 1; reserved "action_ordinal"; }
+message ActorWireFetchObservation { ActionRef action = 101; uint32 partition = 2; bytes topic_id = 3; optional int32 error_code = 4; optional int64 high_watermark = 5; optional uint32 record_bytes = 6; repeated string record_values = 8; /* the value of every record the answer carried, exactly as received: the definition's TopicIdFetchAssertion states what it must show (#525, S24c) */  reserved 1; reserved "action_ordinal"; reserved 7; reserved "matched_token"; }
+// `topic` is the name of the topic the client asked (the primary topic's own name for a lookup that names none): an answer for another topic is never read as the lookup's (#525, S24f).
+message ActorListOffsetObservation { ActionRef action = 101; uint32 partition = 2; optional int64 offset = 3; string topic = 4;  reserved 1; reserved "action_ordinal"; }
+message ActorCommittedRecordObservation { ActionRef action = 101; uint32 partition = 2; optional int64 offset = 3;  reserved 1; reserved "action_ordinal"; }
+message ActorPollWindowObservation { reserved 1, 2; reserved "start_action", "join_action"; ActionRef start = 101; ActionRef join = 102; uint64 elapsed_millis = 3; uint32 polls = 4; }
 message ActorProduceAttemptObservation {
-  uint32 action_ordinal = 1;
+  ActionRef action = 101;
   string topic = 2;
   uint32 partition = 3;
   optional bool succeeded = 4;
   string error = 5;
   optional int32 kafka_error_code = 6;
   bool native_callback = 7;
+  reserved 1; reserved "action_ordinal";
 }
 message MetadataPartitionObservation {
   uint32 partition = 1;
@@ -4292,51 +4890,58 @@ message MetadataPartitionObservation {
   repeated int32 offline_replicas = 5;
 }
 message ActorWireMetadataObservation {
-  uint32 action_ordinal = 1;
+  ActionRef action = 101;
   string topic = 2;
   optional int32 topic_error = 3;
   repeated MetadataPartitionObservation partitions = 4;
   repeated int32 brokers = 5;
   string topic_id = 6; // canonical lower-case hex; absent if no usable v10+ ID
   optional uint32 transport_attempts = 7; // present only for explicitly retried fresh reads
+  reserved 1; reserved "action_ordinal";
 }
 message ActorFetchStartObservation {
-  uint32 action_ordinal = 1;
+  ActionRef action = 101;
   optional bool written = 2;
   uint32 poll_calls = 3;
+  reserved 1; reserved "action_ordinal";
 }
 message NativeProducerIdentityObservation {
-  uint32 action_ordinal = 1;
+  ActionRef action = 101;
   optional int64 producer_id = 2;
   optional int32 producer_epoch = 3;
+  reserved 1; reserved "action_ordinal";
 }
 message ActorStagedOffsetObservation {
-  uint32 action_ordinal = 1;
+  ActionRef action = 101;
   string group_actor = 2;
   optional int64 producer_id = 3;
   optional int32 producer_epoch = 4;
   optional int32 add_offsets_error = 5;
   optional int32 txn_offset_commit_error = 6;
+  reserved 1; reserved "action_ordinal";
 }
 message ActorStableOffsetObservation {
-  uint32 action_ordinal = 1;
+  ActionRef action = 101;
   optional int32 top_error = 2;
   optional int32 partition_error = 3;
   optional int64 offset = 4;
   uint32 attempts = 5;
+  reserved 1; reserved "action_ordinal";
 }
-// Native EndTransaction(TryCommit) returned a refusal before its deadline.
-// A native commit refusal; absent expected_error allows any actual native refusal.
-message ActorFailedCommit {
+// Attempt to commit the open transaction with the native producer and report what became of it: a refusal (observed before the deadline) leaves the
+// transaction unresolved until explicit cleanup. Whether it was required to be refused, and with which error, is the definition's ActionAnswerAssertion (#525, S21).
+message ActorCommitAttempt {
   string actor = 1;
   uint32 timeout_millis = 2;
-  optional int32 expected_error = 3;
+  reserved 3; reserved "expected_error";
 }
-message ActorFailedCommitObservation {
-  uint32 action_ordinal = 1;
+// `error` is the client's refusal, or empty when the commit succeeded.
+message ActorCommitAttemptObservation {
+  ActionRef action = 101;
   string error = 2;
   optional int32 kafka_error_code = 3;
   optional bool returned_before_deadline = 4;
+  reserved 1; reserved "action_ordinal";
 }
 message CoordinatorKeyObservation {
   string key = 1;
@@ -4345,24 +4950,27 @@ message CoordinatorKeyObservation {
   string endpoint = 4;
 }
 message ActorCoordinatorLookupObservation {
-  uint32 action_ordinal = 1;
+  ActionRef action = 101;
   CoordinatorKind kind = 2;
   uint32 version = 3;
   uint32 attempts = 4;
   repeated CoordinatorKeyObservation keys = 5;
   repeated int32 preceding_errors = 6;
+  reserved 1; reserved "action_ordinal";
 }
-message ActorGroupBindingObservation { uint32 action_ordinal = 1; string lookup_actor = 2; uint32 lookup_ordinal = 3; string group = 4; optional int32 node = 5; string endpoint = 6; }
+message ActorGroupBindingObservation { ActionRef action = 101; string lookup_actor = 2; ActionRef lookup = 103; string group = 4; optional int32 node = 5; string endpoint = 6;  reserved 1, 3; reserved "action_ordinal", "lookup_ordinal"; }
 message ActorCoordinatorInitObservation {
-  uint32 action_ordinal = 1;
-  uint32 lookup_ordinal = 2;
+  ActionRef action = 101;
+  ActionRef lookup = 102;
   string key = 3;
   optional int32 node = 4;
   optional int32 error_code = 5;
   string endpoint = 6;
+  reserved 1, 2; reserved "action_ordinal", "lookup_ordinal";
 }
-message ActorOffsetReceipt { uint32 action_ordinal = 1; string group = 2; optional int32 error_code = 3; optional int64 offset = 4; uint32 departed_start_ordinal = 5; }
+message ActorOffsetReceipt { ActionRef action = 101; string group = 2; optional int32 error_code = 3; optional int64 offset = 4; ActionRef departed_start = 105;  reserved 1, 5; reserved "action_ordinal", "departed_start_ordinal"; }
 message ActorObservation {
+  reserved 21; reserved "failed_commits"; // replaced by commit_attempts (112) (#525, S21)
   repeated ActorTransactionInitReceipt transaction_init_receipts = 97;
   repeated ActorSupersededTransactionReceipt superseded_transaction_receipts = 98;
   repeated ActorScopedTopicReceipt scoped_topic_receipts = 100;
@@ -4375,11 +4983,14 @@ message ActorObservation {
   repeated ActorRecordObservation records = 3;
   repeated ActorAckObservation acknowledgements = 4;
   repeated ActorRevocationObservation revocations = 5;
-  repeated string errors = 6;
+  reserved 6; reserved "errors"; // the terminal error list of a consumer, which only cross-checked the receipt of a CheckConsumerErrors against itself: the receipt is the claim and the definition's statement judges it (#525, S21)
   repeated ActorProducerIdentity producer_identities = 7;
   repeated ActorTopicAdminObservation topic_admin_observations = 8;
   repeated ActorPollWindowObservation poll_windows = 9;
-  repeated uint32 completed_native_commits = 10;
+  reserved 10;
+  reserved "completed_native_commits";
+  // The native commit actions the client completed (previously by position, now by action id, in the plan's own form).
+  repeated ActionRef completed_commit = 110;
   repeated ActorNativePollObservation native_polls = 11;
   repeated ActorCommittedRecordObservation committed_records = 13;
   repeated ActorListOffsetObservation native_list_offsets = 14;
@@ -4389,11 +5000,12 @@ message ActorObservation {
   repeated NativeProducerIdentityObservation native_producer_identities = 18;
   repeated ActorStagedOffsetObservation staged_offsets = 19;
   repeated ActorStableOffsetObservation stable_offsets = 20;
-  repeated ActorFailedCommitObservation failed_commits = 21;
+  repeated ActorCommitAttemptObservation commit_attempts = 112;
   repeated ActorCoordinatorLookupObservation coordinator_lookups = 22;
   repeated ActorCoordinatorInitObservation coordinator_inits = 23;
   repeated ActorGroupBindingObservation group_bindings = 24;
   repeated ActorBatchOffsetObservation batch_offsets = 25;
+  repeated ActorPartitionedOffsetObservation partitioned_offsets = 111; // scenario.partitioned-offsets.v1
   repeated ActorThrottleObservation throttle_probes = 32;
   repeated ActorExternalObservation external_actions = 91;
   repeated ActorApiVersionsObservation api_versions = 92;
@@ -4415,9 +5027,6 @@ message ActorObservation {
   repeated ActorProduceAttemptObservation produce_attempts = 12; // scenario.native-producer.v1
 }
 message ActorCoordinatorObservation { string witness = 1; string group = 2; int32 node = 3; }
-message ActorLogObservation { string witness = 1; repeated string values = 2; }
-message ActorControlAck { optional int32 partition = 1; optional int64 offset = 2; optional string value = 3; string error = 4; }
-message ActorQueuedCallbacks { string actor = 1; repeated ActorControlAck callbacks = 2; }
 message ActorQuietCallbacks { string actor = 1; optional uint64 elapsed_nanos = 2; optional uint32 completions = 3; }
 message ActorAssignedMember { string actor = 1; repeated int32 partitions = 2; }
 message ActorAssignmentSnapshot { repeated ActorAssignedMember members = 1; }
@@ -4429,9 +5038,8 @@ message ActorProcessedPosition { optional int32 partition = 1; optional int64 of
 message ActorProcessedRecord { string actor = 1; string input_topic = 2; ActorProcessedPosition input = 3; string output_topic = 4; ActorProcessedPosition output = 5; }
 // Observations at the actual action boundary, not reconstructed from final actor state.
 message ActorControlReceipt {
-  uint32 action_ordinal = 1;
+  ActionRef action = 101;
   oneof observation {
-    ActorQueuedCallbacks acknowledged = 2;
     ActorQuietCallbacks quiet = 3;
     ActorAssignmentSnapshot assignment = 4;
     ActorPartitionBindingSnapshot partition_binding = 5;
@@ -4440,33 +5048,402 @@ message ActorControlReceipt {
     ActorFinalizedFeatureObservation feature = 8;
     ActorProcessedRecord processed = 9;
   }
+  reserved 1; reserved "action_ordinal";
+  reserved 2; reserved "acknowledged";  // the acknowledgements of a queued send are the ActorProduceReceipt of the AwaitAcks that drains the queue (S23: one acknowledgement receipt)
 }
 message ActorCompletionReport {
-  // Actual completed action ordinals (1-based), in the current control-lane order.
-  repeated uint32 completed_actions = 1;
+  // The actions actually completed, in the current control-lane order: exactly the plan's action ids, in plan order, each in the plan's own form.
+  repeated ActionRef completed = 101;
   repeated ActorObservation actors = 2;
   repeated ActorCoordinatorObservation coordinators = 3;
-  repeated ActorLogObservation logs = 4;
+  reserved 4; reserved "logs";  // a window that names a log witness is reported as an ordinary read (S23): its agreement with the witness is the definition's ActorReadAssertion
   repeated ActorControlReceipt control_receipts = 5;
+  // Feature scenario.actor-read.v1: what the client actually read for each data read action the plan declares (Readback, ReadTopics,
+  // ReadValuesWindow whether or not it names a log witness, NoCommittedRecords). Omitting one is never a pass: the run is INVALID.
+  repeated ActorReadObservation reads = 6;
+  // Feature scenario.actor-wire-response.v1: the response the client actually received for each exact-wire request the plan declares
+  // (Produce, ListOffsets, a partition read below Fetch v13 and other than v16, a classic group or transaction request, the routing
+  // lookups). Omitting one is never a pass: the run is INVALID.
+  repeated ActorWireObservation wire_responses = 7;
+  // Features scenario.client-operation-receipts.v1 and scenario.transaction-receipts.v1: what the client actually did for each Produce, SeedRecord (the record
+  // it sent and the offset it was acknowledged at, or the error it saw), BeginTransaction, EndTransaction and AbandonTransaction (the transition it made and the
+  // error it saw) action the plan declares. Omitting one is never a pass: the run is INVALID (a skipped operation).
+  repeated ActorClientOperationReceipt operation_receipts = 8;
+  reserved 1; reserved "completed_actions";
 }
-message SignalWorkloadRequest {
+
+// Feature scenario.client-operation-receipts.v1. The receipt of the Produce, SeedRecord or AwaitAcks action `action` (an AwaitAcks drains the records QueueProduce queued for its actor: its receipt is the acknowledgement of each of them, as a Produce reports its own, S23). The client reports what it did, never a
+// belief that an expectation held: a Produce reports one record per record of the action, in order; an AwaitAcks reports one record per record queued for its actor since the last await, in the order queued, each with the topic it was sent to; a SeedRecord reports its one record.
+message ActorClientOperationReceipt {
+  ActionRef action = 101;
+  oneof operation {
+    ActorProduceReceipt produce = 2;
+    ActorSeedReceipt seed = 3;
+    ActorBeginReceipt begin = 4;                 // scenario.transaction-receipts.v1
+    ActorEndReceipt end = 5;                     // scenario.transaction-receipts.v1
+    ActorAbandonReceipt abandon = 6;             // scenario.transaction-receipts.v1
+  }
+  reserved 1; reserved "action_ordinal";
+}
+
+message ActorProduceReceipt { string actor = 1; repeated ActorSentRecord records = 2; }
+
+message ActorSeedReceipt { ActorSentRecord record = 1; }
+
+// Feature scenario.transaction-receipts.v1. The producer identity the client held when a transition completed: the client's own claim, read from the client, which
+// a client that does not expose it leaves unset (an unset identity is not a producer id of zero).
+message ActorHeldIdentity {
+  int64 producer_id = 1;
+  uint32 epoch = 2;
+}
+
+// Feature scenario.transaction-receipts.v1. The transaction a BeginTransaction action began (initializing the client's transactional identity on first use): `identity`
+// is set only when it completed and the client exposes it, and `error` is empty exactly when it completed.
+message ActorBeginReceipt {
+  string actor = 1;
+  ActorHeldIdentity identity = 2;
+  string error = 3;
+}
+
+// Feature scenario.transaction-receipts.v1. How an EndTransaction action ended the transaction: `commit` is the resolution the client performed, which must be the
+// action's own; `error` is what the client saw when the end did not complete (the transaction is then unresolved), empty exactly when it completed.
+message ActorEndReceipt {
+  string actor = 1;
+  bool commit = 2;
+  ActorHeldIdentity identity = 3;
+  string error = 4;
+}
+
+// Feature scenario.transaction-receipts.v1. An AbandonTransaction action disposed of the client. `abort_attempted` is whether it tried to abort first (it must be the
+// action's own policy) and `abort_error` what it saw: the abort is an attempt and never proof, so a refused attempt is observed and is not a failure of the disposal.
+message ActorAbandonReceipt {
+  string actor = 1;
+  bool abort_attempted = 2;
+  string abort_error = 3;
+}
+
+// One record as the client sent it and what became of it: `offset` is set exactly when it was acknowledged, and `error` is empty exactly then. An unset
+// key is a null key, which is distinct from an empty key. `not_attempted` is set when the client was definitively never asked to send the record (an
+// earlier queued record failed first, or the transactional identity was never established): it needs a non-empty `error`, never an `offset`, and the
+// record is then no send of its identity, whereas an attempted send that failed or timed out is one, because it may have reached the log. Unset means
+// attempted. The distinction is this field, never the text of `error`.
+message ActorSentRecord {
+  string topic = 1;
+  uint32 partition = 2;
+  optional int64 offset = 3;
+  optional string key = 4;
+  string value = 5;
+  string error = 6;
+  bool not_attempted = 7;
+}
+
+enum ActorWireKind {
+  ACTOR_WIRE_KIND_UNSPECIFIED = 0;  // never valid
+  ACTOR_WIRE_KIND_PRODUCE = 1;
+  ACTOR_WIRE_KIND_LIST_OFFSET = 2;
+  ACTOR_WIRE_KIND_PARTITION_READ = 3;
+  ACTOR_WIRE_KIND_GROUP = 4;
+  ACTOR_WIRE_KIND_TRANSACTION = 5;
+  ACTOR_WIRE_KIND_ROUTING = 6;
+}
+
+// The response the client received for the action `action`, of the stated kind: one Kafka error code per response
+// in request order (two for ROUTING, the group and then the transaction coordinator lookup; exactly one otherwise) and, only for a
+// ListOffsets or a group offset fetch, the offset the response answered (unset when it answered none). The client reports what it
+// received, never a belief that an expectation held and never the expectation itself.
+message ActorWireObservation {
+  ActionRef action = 101;
+  ActorWireKind kind = 2;
+  repeated int32 error_codes = 3;
+  optional int64 offset = 4;
+  optional int64 producer_id = 5;     // a successful transaction INIT only: the identity the response issued
+  optional int32 producer_epoch = 6;  // set exactly when producer_id is
+  reserved 1; reserved "action_ordinal";
+}
+
+// Feature scenario.actor-wire-response.v1: the exact-wire responses a typed plan declares, as the definition states them (#525, S21: the
+// request holds no expectation). EXACT: the received
+// codes equal `error_codes`. NONZERO: the single received code is not zero. ANY: the single received code is not judged (only that a
+// response was received). When `offset` is set the response must have answered exactly it. A response that is not reported is never
+// judged: the run is INVALID, naming the missing response.
+message ActorWireAssertion {
+  repeated ActorWireExpectation responses = 1;
+  repeated ActorWireDistinctIdentity distinct_identities = 2;
+}
+
+// The identity issued to the InitProducerId answered to `later` must differ from the one issued to `earlier` (both successful, both reported
+// with their identity); a response reported without its identity is missing evidence, never a pass.
+message ActorWireDistinctIdentity {
+  ActionRef later = 1;
+  ActionRef earlier = 2;
+}
+
+enum ActorWireMatch {
+  ACTOR_WIRE_MATCH_UNSPECIFIED = 0;  // never valid
+  ACTOR_WIRE_MATCH_EXACT = 1;
+  ACTOR_WIRE_MATCH_NONZERO = 2;
+  ACTOR_WIRE_MATCH_ANY = 3;
+}
+
+message ActorWireExpectation {
+  ActionRef action = 101;
+  ActorWireKind kind = 2;
+  ActorWireMatch match = 3;
+  repeated int32 error_codes = 4;  // EXACT only
+  optional int64 offset = 5;
+  reserved 1; reserved "action_ordinal";
+}
+
+// Feature scenario.action-answers.v1: what the definition requires of the answer to each client operation that has one (#525, S21; the request holds
+// none of it and the receipt is only what the performer observed). Exactly one answer per such action, of the kind its action has. A receipt that was
+// not reported is missing evidence (INVALID), never a pass.
+message ActionAnswerAssertion {
+  repeated ActionAnswer answers = 1;
+}
+message ActionAnswer {
+  ActionRef action = 101;
+  reserved 1; reserved "action_ordinal";
+  reserved 15; reserved "all_acknowledged";  // AwaitAcks is judged like every send, by the ClientOperationAssertion over its one receipt (S23)
+  oneof answer {
+    int64 list_offset = 2;               // NativeListOffset: the offset it must answer
+    int64 epoch_end_offset = 3;          // EpochEndOffset: the end offset both routes must answer for the requested epoch
+    int32 member_error = 4;              // MemberRequest: the error it must be answered with
+    int32 offset_commit_error = 5;       // OffsetRequest COMMIT: the error it must be answered with
+    OffsetFetchAnswer offset_fetch = 6;  // OffsetRequest FETCH
+    CommitAttemptAnswer commit_attempt = 7;
+    ConsumerErrorsAnswer consumer_errors = 8;
+    ThrottleAnswer throttle = 9;
+    TopicVerdictsAnswer topic_verdicts = 10;  // CreateTopics and TopicAdmin
+    MetadataAnswer metadata = 11;
+    ProduceAttemptAnswer produce_attempt = 12;
+    BatchProduceAnswer batch_produce = 13;
+    // The explicit statement that the experiment requires nothing of what the operation answered (any operation that has a result to judge). It is the
+    // only unrestricted form: an operation with no statement at all is refused (#455, #525 S21), so an omission never replaces an intended expectation.
+    ObservedOnlyAnswer observed_only = 14;
+    ActionOutcomeAnswer no_completion = 16;     // NoAcks: no send completed during the interval
+    ActionOutcomeAnswer offset_staged = 17;     // StageTransactionalOffset: both staging requests were answered without error
+    ActionOutcomeAnswer pipeline_quiet = 18;    // MetadataPipeline QUIET: no response arrived during the interval
+    FeatureLevelAnswer feature_level = 19;      // FinalizedFeature
+    TimedProduceAnswer timed_produce = 20;      // NativeTimedProduce
+    StableOffsetAnswer stable_offset = 21;      // StableOffsetFetch
+    ResolutionAbortAnswer resolution_abort = 22;  // ResolveTransaction
+    KeyedDestinationsAnswer keyed_destinations = 23;  // ProduceKeyed
+    PolledAnswer polled = 24;                         // PollRecords and PollNative
+    TopicDeliveryAnswer topic_delivery = 25;          // PollTopicRecords
+    ValuesReceivedAnswer values_received = 26;        // AwaitValues
+    RevocationsAnswer revocations = 27;               // CheckRevocations
+    AssignmentSharesAnswer assignment_shares = 28;    // AwaitAssignment
+    ExternalValuesAnswer external_values = 29;        // ExternalFinish
+    ProcessedInputAnswer processed_input = 30;        // ProcessOne
+  }
+}
+// What a native poll must have returned (`delivery`) and which errors its polls may have raised (`errors`: unspecified is strict; an `error_only` poll states no policy).
+message PolledAnswer {
+  oneof delivery {
+    PolledRecords exact = 1;             // exactly these records, per partition in order, and no others
+    PolledRecords prefix = 2;            // these records first, per partition; more may follow
+    PolledRecords positions = 3;         // exactly these positions (offsets per partition); values are not stated
+    PolledRecords unordered_values = 4;  // exactly this set of values at contiguous offsets from zero of one partition, in any order
+    int32 error_only = 5;                // no record, and every error carried this Kafka code (and there was one)
+    ActionOutcomeAnswer empty = 6;       // no record at all
+    ActionOutcomeAnswer non_empty = 7;   // at least one record
+    string contains = 8;                 // a record with this value among those returned
+    ActionOutcomeAnswer unrestricted = 9;  // nothing is required of the records
+  }
+  PollErrorPolicy errors = 10;
+}
+message PolledRecords { repeated DirectOffsetValue records = 1; }
+// Exactly these records per topic and partition, in order; errors are permitted only with `tolerate_errors`.
+message TopicDeliveryAnswer { repeated TopicOffsetValue records = 1; bool tolerate_errors = 2; }
+// Exactly these values in order with no consumer error when `exact`; otherwise at least these.
+message ValuesReceivedAnswer { repeated string values = 1; bool exact = 2; }
+// The revocation callbacks the member must have seen, in order, each as the partitions it listed.
+message RevocationsAnswer { repeated ActorRevocation events = 1; }
+// Each member holds exactly its share, and together they hold exactly `partitions`, none twice.
+message AssignmentSharesAnswer { repeated ActorAssignment shares = 1; repeated uint32 partitions = 2; }
+message ExternalValuesAnswer { repeated string values = 1; }
+message ProcessedInputAnswer { string input = 1; }
+// An answer that carries no value of its own: the operation's kind says what is required (the field of the oneof names it).
+message ActionOutcomeAnswer {}
+message FeatureLevelAnswer { uint32 level = 1; }
+// `must_abort_cleanly`: the abort the resolution attempted must have raised no error; unset: the abort is observed only.
+message ResolutionAbortAnswer { bool must_abort_cleanly = 1; }
+// The acknowledged keyed records must have reached at least these partitions.
+message KeyedDestinationsAnswer { repeated uint32 partitions = 1; }
+// `maximum_exclusive_millis` and `throttle_millis` unset: no upper time bound, no throttle required.
+message TimedProduceAnswer { uint32 minimum_millis = 1; optional uint32 maximum_exclusive_millis = 2; optional int32 throttle_millis = 3; }
+// `offset` is set exactly when `partition_error` is 0.
+message StableOffsetAnswer { int32 partition_error = 1; optional int64 offset = 2; }
+message ObservedOnlyAnswer {}
+message OffsetFetchAnswer { int32 error = 1; int64 offset = 2; }
+enum CommitResult { COMMIT_RESULT_UNSPECIFIED = 0; COMMIT_RESULT_REFUSED = 1; COMMIT_RESULT_SUCCEEDED = 2; }
+// REFUSED with `error` set: exactly that Kafka error; REFUSED without it: any refusal; SUCCEEDED: no error.
+message CommitAttemptAnswer { CommitResult result = 1; optional int32 error = 2; }
+// `error` set: a consumer error with that code (not retriable when `non_retriable`) must have been observed; unset: no consumer error may have been.
+message ConsumerErrorsAnswer { optional int32 error = 1; bool non_retriable = 2; }
+// `millis` set: the throttle time the response must have carried; unset: observed, not judged.
+message ThrottleAnswer { optional int32 millis = 1; }
+message TopicVerdictAnswer { string topic = 1; int32 error = 2; optional string config_value = 3; }
+message TopicVerdictsAnswer { repeated TopicVerdictAnswer verdicts = 1; }
+message MetadataAnswer { int32 topic_error = 1; repeated MetadataPartitionExpectation partitions = 2; repeated int32 absent_brokers = 3; }
+message ProduceAttemptAnswer { ProducerAttemptOutcome outcome = 1; repeated int32 error_codes = 2; }
+message BatchProduceEntityAnswer { TopicPartitionRef entity = 1; repeated int32 errors = 2; }
+message BatchProduceAnswer { repeated BatchProduceEntityAnswer entities = 1; }
+
+enum ActorReadKind {
+  ACTOR_READ_KIND_UNSPECIFIED = 0;  // never valid
+  ACTOR_READ_KIND_READBACK = 1;
+  ACTOR_READ_KIND_READ_TOPICS = 2;
+  ACTOR_READ_KIND_READ_WINDOW = 3;
+  ACTOR_READ_KIND_NO_COMMITTED_RECORDS = 4;
+}
+
+// The records the client observed for the action `action`, of the stated kind, under `isolation`. The client
+// reports what it read, never a belief that an expectation held. `elapsed_millis` is how long a window was read (a window read for
+// less than its declared duration is refused) and is zero for a prefix read.
+message ActorReadObservation {
+  ActionRef action = 101;
+  ActorReadKind kind = 2;
+  ReadIsolation isolation = 3;
+  uint64 elapsed_millis = 4;
+  repeated ActorObservedRecord records = 5;
+  reserved 1; reserved "action_ordinal";
+}
+
+// One record as the client saw it, at its actual offset. An unset key is a null key, which is distinct from an empty key.
+message ActorObservedRecord {
+  string topic = 1;
+  uint32 partition = 2;
+  uint64 offset = 3;
+  optional string key = 4;
+  optional string value = 5;
+}
+
+// Feature scenario.actor-read.v1: the data reads a typed plan declares, derived from the plan. A prefix read (READBACK, READ_TOPICS)
+// must begin, per declared topic and partition, with the expected records at their actual offsets with the exact key (unset is not
+// empty), value and isolation; records after the prefix do not fail it. A window read (READ_WINDOW, NO_COMMITTED_RECORDS) is exact:
+// the values read from the one partition are `values` in order and nothing else was read. A read that is not reported is never judged:
+// the run is INVALID, naming the missing read.
+message ActorReadAssertion {
+  repeated ActorReadExpectation reads = 1;
+}
+
+message ActorReadExpectation {
+  ActionRef action = 101;
+  ActorReadKind kind = 2;
+  ReadIsolation isolation = 3;
+  // Prefix reads.
+  repeated ActorTopicPrefix topics = 4;
+  // Window reads.
+  string topic = 5;
+  uint32 partition = 6;
+  repeated string values = 7;
+  // A READ_WINDOW that must agree with an independent log witness (S23): the values read are exactly the values of the complete log the witness of this
+  // name took of the same topic partition at the same isolation. The request that names the witness (ActorReadValuesWindow.log_witness) requires this
+  // statement, and a window that names none cannot have it. Set instead of `values`, never beside them.
+  string log_witness = 8;
+  reserved 1; reserved "action_ordinal";
+}
+
+// Features scenario.client-operation-receipts.v1 and scenario.transaction-receipts.v1: the outcome the definition requires of each Produce, SeedRecord, BeginTransaction, EndTransaction and AbandonTransaction action of the plan, judged from the
+// receipt the client reported for it (ActorCompletionReport.operation_receipts). Admission of the receipt (a record that is the one the action sent, from the
+// action's actor) is distinct from this judgment: a failed acknowledgement is an honest observation that is admitted, and whether it satisfies the experiment is
+// decided here. The assertion names every such action of the plan exactly once and no other action (a definition that does not is refused INVALID_ARGUMENT); for a transaction
+// operation ACKNOWLEDGED means it completed as the action says (begun, committed or aborted as requested, disposed of) and FAILED means the client saw an error; an abandonment is a
+// disposal that is always performed (its abort attempt is observed, never judged), so it is only ever ACKNOWLEDGED.
+// An outcome that differs from the expectation is FAILED; a receipt that was not reported is never judged: the run is INVALID, naming the operation.
+message ClientOperationAssertion {
+  repeated ClientOperationExpectation operations = 1;
+}
+
+message ClientOperationExpectation {
+  ActionRef action = 1;
+  ClientOperationOutcome outcome = 2;
+}
+
+enum ClientOperationOutcome {
+  CLIENT_OPERATION_OUTCOME_UNSPECIFIED = 0;  // never valid
+  CLIENT_OPERATION_OUTCOME_ACKNOWLEDGED = 1; // every record was acknowledged by the broker, or the transaction operation completed as the action says
+  CLIENT_OPERATION_OUTCOME_FAILED = 2;       // every record failed, or the transaction operation did not complete, with an error the client saw
+}
+
+message ActorTopicPrefix {
+  string topic = 1;
+  repeated CatalogueExpectedRecord records = 2;
+}
+message SignalRunRequest {
   string run_id = 1;
+  // Must include scenario.signals.v1, and scenario.actor-report.v1 for an intervention receipt or an actor completion.
   repeated string required_features = 2;
   string host_instance_id = 3;
-  // Empty: the workload has finished (as before). Set: the named external barrier (AwaitSignalStep) has been reached; a name the
-  // definition does not await is refused. Idempotent: a signal is given once and stays given.
-  string barrier = 4;
-  // With the final signal only (barrier empty; S10a, feature `scenario.assert.v2`): what the workload reports, for the
-  // assertions that read it. A report is a claim, recorded once with the first final signal; a different report later is
-  // ALREADY_EXISTS, the same one is idempotent, and a report that no assertion reads, or one given with a barrier, is refused.
-  optional WorkloadReport report = 5;
-  // Mutually exclusive with barrier and report. Claim quiescence at the next selected checkpoint.
-  // The caller must wait for its name in resumed_workload_checkpoints before driving further traffic.
-  optional string checkpoint = 6;
-  // Required on the bound intervention checkpoint only; exact replay is idempotent.
-  InterventionReceipt intervention_receipt = 7;
-  // Final signal only, required for a run created with an actor binding.
-  ActorCompletionReport actor_report = 8;
+  // Exactly one. None set is INVALID_ARGUMENT, never "finished".
+  oneof signal {
+    BarrierSignal       barrier            = 10;
+    CheckpointArrival   checkpoint_arrival = 11;
+    UntypedCompletion   untyped_completion = 12;
+    ActorCompletion     actor_completion   = 13;
+    BareCompletion      bare_completion    = 14;
+  }
+}
+
+// The named external barrier (AwaitSignalStep) has been reached. `name` is nonempty and one the definition awaits. Allowed before the
+// workload is active; given once and for good (a repeat is REPLAYED).
+message BarrierSignal { string name = 1; }
+
+// Claim quiescence at the next selected checkpoint. The caller waits for its name in resumed_workload_checkpoints before driving further traffic.
+message CheckpointArrival {
+  string name = 1;
+  // Present exactly when the binding bound an EXTERNAL intervention at this checkpoint; it must equal the binding's explicit choice. Absent
+  // where one is bound, or present where none is, is INVALID_ARGUMENT. An exact replay is REPLAYED, a changed receipt ALREADY_EXISTS.
+  InterventionReceipt receipt = 2;
+  // 0: answer at once. Otherwise at most Limits.max_await_millis (a larger value is INVALID_ARGUMENT): the host answers once the engine
+  // has granted resume for the checkpoint, the run is TERMINAL or cancellation has been admitted, or the time has elapsed, whichever
+  // comes first, with the run as it stands. State based: a timeout is an ordinary answer (read `resumed_workload_checkpoints`), never an
+  // error, and the arrival stands whatever happens to the wait. Replaces the poll of GetRun after every arrival.
+  uint32 await_resume_millis = 3;
+}
+
+// The workload is done, for a definition with NO typed actor plan and an assertion that reads the workload report (an untyped external workload: the
+// consumer's own application runs outside any plan KESTREL holds, so there are no actions to attribute a receipt to, and the report is the one claim it can
+// make: the records it sent under an identity, how often and whether each was acknowledged, and the delivery it promised). What it reports (records, at
+// least one present) is a claim, recorded once, never independent evidence: only an assertion that also reads the backend's complete log judges it. A report
+// no assertion reads is INVALID_ARGUMENT, an identical one later is REPLAYED, a different one ALREADY_EXISTS. A workload with a typed plan reports typed
+// receipts instead (ActorCompletion), and one that reports nothing signals BareCompletion.
+message UntypedCompletion { WorkloadReport report = 1; }
+
+// The workload is done, for a definition with a typed actor plan and a bound actor binding: the typed receipts are validated against the plan.
+message ActorCompletion { ActorCompletionReport report = 1; }
+
+// The workload is done and reports nothing, for a definition with no typed plan. Accepted as a claim even when the definition requires
+// a report: the run then ends INVALID at judgment (the runner contract), it is not refused at signal time. A repeat is REPLAYED.
+message BareCompletion {}
+
+message SignalRunResponse {
+  // The run as it stands after the signal (and after the wait, for an arrival that asked for one).
+  Run run = 1;
+  // TIER 2: an unspecified or unknown disposition is never read as admitted.
+  SignalDisposition disposition = 2;
+  // What became of the wait a checkpoint arrival asked for (CheckpointArrival.await_resume_millis), decided by the host in the same moment
+  // it answers. A successful call is never by itself permission to resume: the workload may drive further traffic past the checkpoint only on
+  // RESUME_GRANTED (which agrees with the checkpoint being in Run.resumed_workload_checkpoints). Every other value is "not granted".
+  // TIER 2: an unspecified or unknown value is never read as a grant.
+  ResumeWaitOutcome resume_wait = 3;
+}
+
+enum ResumeWaitOutcome {
+  RESUME_WAIT_OUTCOME_UNSPECIFIED = 0;
+  RESUME_WAIT_OUTCOME_NOT_REQUESTED = 1;    // the signal was not an arrival that asked to wait: nothing was waited for, and nothing is granted by this answer
+  RESUME_WAIT_OUTCOME_RESUME_GRANTED = 2;   // the engine granted resume for the checkpoint: the only value that lets the workload continue
+  RESUME_WAIT_OUTCOME_WAIT_EXPIRED = 3;     // the time elapsed first: an ordinary answer, the arrival stands, resume is not granted (ask again or read the run)
+  RESUME_WAIT_OUTCOME_RUN_ENDED = 4;        // the run became TERMINAL first (its own deadline or outcome, not the wait's bound): resume is never granted now
+  RESUME_WAIT_OUTCOME_CANCELLED = 5;        // cancellation was admitted first: resume is never granted
+  RESUME_WAIT_OUTCOME_WAIT_INTERRUPTED = 6; // the host's wait was interrupted (the call was abandoned or the host is shutting down): not granted
+}
+
+enum SignalDisposition {
+  SIGNAL_DISPOSITION_UNSPECIFIED = 0;
+  SIGNAL_DISPOSITION_ADMITTED = 1;    // this call changed the run
+  SIGNAL_DISPOSITION_REPLAYED = 2;    // an exact replay: the run already stood as the signal says, and nothing changed
 }
 
 message CancelRunRequest {
@@ -4478,7 +5455,7 @@ message CancelRunRequest {
 enum RunState {
   RUN_STATE_UNSPECIFIED = 0;  // never valid
   RUN_STATE_CREATED = 1;      // accepted, not yet executing
-  RUN_STATE_RUNNING = 2;      // executing; with an external workload and an open cluster, bootstrap_servers is set
+  RUN_STATE_RUNNING = 2;      // executing; with an external workload and an open cluster, bootstrap_servers is set (announced by the `endpoints_published` event, which RUNNING does not imply)
   RUN_STATE_TERMINAL = 3;     // ended: `outcome` is set and immutable
 }
 
@@ -4508,7 +5485,7 @@ message Run {
   ExecutionProvenance execution = 11;
   // Selected mandatory checkpoints, published with bootstrap servers, in execution order.
   repeated string workload_checkpoints = 12;
-  // Checkpoints the workload has claimed to have reached (SignalWorkload.checkpoint): a claim, not broker evidence.
+  // Checkpoints the workload has claimed to have reached (SignalRun.checkpoint_arrival): a claim, not broker evidence.
   repeated string arrived_workload_checkpoints = 13;
   // Checkpoints the engine has permitted the workload to continue past. Wait for a name here before driving further traffic.
   repeated string resumed_workload_checkpoints = 14;

@@ -1,0 +1,19 @@
+experiment consumer.native-classic-lifecycle 3
+digest sha-256:dc2959efcd919c2b36a0b4e1eda16dfbb7a35c506041e2c3079246e6db41f6c6
+outcome PASSED
+assertion group orders-group traffic before..after [Expected[api=8, minimum=1, maximum=2147483647, coordinatorWitness=before, errors=[], selectCoordinator=false], Expected[api=9, minimum=0, maximum=2147483647, coordinatorWitness=, errors=[], selectCoordinator=false], Expected[api=10, minimum=1, maximum=2147483647, coordinatorWitness=, errors=[], selectCoordinator=false], Expected[api=11, minimum=1, maximum=2147483647, coordinatorWitness=before, errors=[], selectCoordinator=false], Expected[api=12, minimum=1, maximum=2147483647, coordinatorWitness=before, errors=[], selectCoordinator=false], Expected[api=13, minimum=1, maximum=2147483647, coordinatorWitness=before, errors=[], selectCoordinator=false], Expected[api=14, minimum=1, maximum=2147483647, coordinatorWitness=before, errors=[], selectCoordinator=false]] true
+assertion native commit is durable true
+assertion partition traffic 1 orders-0 seeded..ended true
+assertion required action answers true
+assertion required client operation outcomes true
+lane arrived:seeded
+lane resumed:seeded
+lane arrived:committed
+lane resumed:committed
+lane arrived:left
+lane resumed:left
+sent #3 [0@0=lifecycle-1]
+sent #4 [0@1=lifecycle-2]
+sent #5 [0@2=lifecycle-3]
+values #8 [lifecycle-1 lifecycle-2 lifecycle-3] errors=0
+commit #9

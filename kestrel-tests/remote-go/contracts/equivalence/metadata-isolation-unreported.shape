@@ -1,0 +1,7 @@
+experiment metadata.late-topic-isolation 3
+digest sha-256:6107d796927887bbdc1e0b1b1f357ea2f622cd371c2ff143a14424af85a4cdf7
+outcome INVALID
+lane arrived:ready
+lane resumed:ready
+lane arrived:early
+lane resumed:early

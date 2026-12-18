@@ -1,0 +1,30 @@
+experiment transaction.wire-wrong-epoch-recovery 5
+digest sha-256:7f496b19e01380c612a615c0cd1ef24758f9b0e4eae861aab7bbec44b4b340e3
+outcome PASSED
+assertion complete log values at visible-log true
+assertion fault-applied:refusal=1 true
+assertion required actor reads true
+assertion required wire responses true
+assertion transaction txn-orders API 22 commit=Optional.empty count [1,1] true
+lane arrived:before-fault
+lane resumed:before-fault
+lane arrived:before-reinit
+lane resumed:before-reinit
+lane arrived:reinitialized
+lane resumed:reinitialized
+lane arrived:visible
+lane resumed:visible
+wire #10 TRANSACTION errors=[47] offset=none
+wire #11 TRANSACTION errors=[90] offset=none
+wire #13 TRANSACTION errors=[0] offset=none
+wire #14 TRANSACTION errors=[0] offset=none
+wire #16 TRANSACTION errors=[0] offset=none
+wire #17 TRANSACTION errors=[0] offset=none
+wire #2 TRANSACTION errors=[0] offset=none
+wire #3 TRANSACTION errors=[0] offset=none
+wire #4 TRANSACTION errors=[0] offset=none
+wire #5 TRANSACTION errors=[0] offset=none
+wire #6 TRANSACTION errors=[0] offset=none
+wire #7 TRANSACTION errors=[0] offset=none
+wire #8 TRANSACTION errors=[0] offset=none
+read #18 READ_WINDOW READ_COMMITTED [0@0=healthy 0@4=after-reinit]

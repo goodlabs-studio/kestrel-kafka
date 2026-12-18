@@ -1,0 +1,22 @@
+experiment consumer.offset-commit-after-apply-timeout 9
+digest sha-256:37ea5a708b070e393dbe578cb015bec2079d505a1873f1f83fda4b969838ef9d
+outcome PASSED
+assertion ambiguous OffsetCommit retry for catalogue-group/t-0 true
+assertion ambiguous commit is applied and retry preserves it true
+assertion exact-log:records true
+assertion fault-applied:commit-timeout=1 true
+assertion required actor reads true
+assertion required client operation outcomes true
+assertion required wire responses true
+lane arrived:ready
+lane resumed:ready
+lane arrived:baseline
+lane resumed:baseline
+lane arrived:ambiguous
+lane resumed:ambiguous
+wire group-exchange-1 GROUP errors=[0] offset=none
+wire group-exchange-2 GROUP errors=[0] offset=none
+wire group-exchange-3 GROUP errors=[7] offset=none
+wire group-exchange-4 GROUP errors=[0] offset=none
+read readback-1 READBACK READ_COMMITTED [0@0=record-0 0@1=record-1]
+sent produce-1 [0@0=record-0 0@1=record-1]

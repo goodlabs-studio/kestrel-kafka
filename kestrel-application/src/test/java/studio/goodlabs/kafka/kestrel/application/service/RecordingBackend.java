@@ -35,6 +35,9 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 /** A scriptable backend that records which lifecycle operations were invoked. */
 final class RecordingBackend implements ClusterBackend {
+        /** A test double or stub states no implementation version: unknown, explicitly. */
+        @Override public java.util.Optional<String> implementationVersion() { return java.util.Optional.empty(); }
+
 
     PreflightResult preflightResult = new PreflightResult.Supported();
     BackendCapabilities sessionCapabilities = BackendCapabilities.none();

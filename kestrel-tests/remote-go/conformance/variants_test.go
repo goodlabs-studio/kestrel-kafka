@@ -124,10 +124,10 @@ func TestC95_aDefinitionWithVariantsThatCannotMeanOneThingIsRefusedBeforeAnyRunR
 	}
 	withoutLifecycle := proto.Clone(classic).(*remotev1.VariantSpec)
 	withoutLifecycle.Steps = []*remotev1.ScenarioStep{w}
-	noWorkload := with(variants(withoutLifecycle))
-	noWorkload.ExternalWorkload = false
-	noWorkload.Client = clientProfile("classic")
-	invalid["a client profile with no external workload to be the client of"] = noWorkload
+	withoutWorkload := with(variants(withoutLifecycle))
+	withoutWorkload.Workload = noWorkload()
+	withoutWorkload.Client = clientProfile("classic")
+	invalid["a client profile with no external workload to be the client of"] = withoutWorkload
 	missing := proto.Clone(withoutLifecycle).(*remotev1.VariantSpec)
 	missing.Name = "consumer"
 	missing.Applicability = reqs(clientMode("consumer"))
@@ -149,7 +149,7 @@ func TestC95_aDefinitionWithVariantsThatCannotMeanOneThingIsRefusedBeforeAnyRunR
 		}
 	}
 
-	if _, err := f.validate(noWorkload); err == nil || !strings.Contains(err.Error(), "a client profile describes the external workload's client") {
+	if _, err := f.validate(withoutWorkload); err == nil || !strings.Contains(err.Error(), "a client profile describes the external workload's client") {
 		t.Fatalf("client profile must be rejected for lack of an external workload: %v", err)
 	}
 	if _, err := f.validate(missingLifecycle); err == nil || !strings.Contains(err.Error(), "variant 'consumer'") || !strings.Contains(err.Error(), "requires explicit StartWorkload and AwaitWorkload") {

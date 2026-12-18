@@ -4,15 +4,17 @@
 // -- END LICENSE HEADER --------------------------------------
 
 package studio.goodlabs.kafka.kestrel.domain.assertion;
+import studio.goodlabs.kafka.kestrel.domain.identity.ActionRef;
 import java.util.*;
 import studio.goodlabs.kafka.kestrel.domain.capability.*;
 import studio.goodlabs.kafka.kestrel.domain.event.*;
 import studio.goodlabs.kafka.kestrel.domain.kafka.*;
 import studio.goodlabs.kafka.kestrel.domain.state.*;
 /** Exact, unsplit backend request and attributable answer must equal the client receipt, entity by entity. */
-public record BatchProduceOracle(String actor,int ordinal,String before,String after,int broker,int version,int acks,Set<TopicPartition> partitions) implements EvidenceAssertion {
-    public BatchProduceOracle{partitions=Set.copyOf(partitions);if(actor.isBlank() || ordinal<1 || ordinal>256 || before.isBlank() || after.isBlank() || before.equals(after) || broker<0 || version<3 || version>8 || acks!=1 && acks!=-1 || partitions.isEmpty() || partitions.size()>64)throw new IllegalArgumentException("invalid batch Produce assertion");}
-    @Override public String name(){return "exact batch Produce "+actor+"/"+ordinal;}
+public record BatchProduceOracle(String actor,ActionRef action,String before,String after,int broker,int version,int acks,Set<TopicPartition> partitions) implements EvidenceAssertion, ActionReferences {
+    @Override public List<ActionRef> references(){return List.of(action);}
+    public BatchProduceOracle{partitions=Set.copyOf(partitions);if(actor.isBlank() || before.isBlank() || after.isBlank() || before.equals(after) || broker<0 || version<3 || version>8 || acks!=1 && acks!=-1 || partitions.isEmpty() || partitions.size()>64)throw new IllegalArgumentException("invalid batch Produce assertion");}
+    @Override public String name(){return "exact batch Produce "+actor+"/"+action;}
     @Override public boolean requiresWorkload(){return true;}
     @Override public List<WitnessRequirement> witnesses(){return List.of(before,after).stream().map(n->new WitnessRequirement(n,"partition-offsets",ConsistencyGuarantee.AT_LEAST_FRONTIER)).toList();}
     @Override public Set<CapabilityRequirement> requires(){var c=new HashSet<>(EvidenceAssertion.super.requires());for(var id:List.of(ObservationCapabilities.REQUEST_OBSERVED,ObservationCapabilities.RESPONSE_WRITTEN,ObservationCapabilities.RESPONSE_ERRORS,ObservationCapabilities.PRODUCE_ACKS))c.add(new CapabilityRequirement(id));return Set.copyOf(c);}
@@ -34,7 +36,7 @@ public record BatchProduceOracle(String actor,int ordinal,String before,String a
         var entities=errors.completeEntities().orElseThrow(()->new AssertionEvidenceException("truncated Produce response entities"));var actual=new HashMap<TopicPartition,Integer>();
         if(errors.topLevel().isPresent())return fail("unexpected top-level Produce error");
         for(var entity:entities){if(entity.group().isPresent() || !(entity.entity() instanceof ResponseErrors.Entity.Partition p) || !expected.containsKey(p.partition()) || actual.put(expected.get(p.partition()),(int)entity.error().value())!=null)return fail("unexpected or duplicate response entity");}
-        var receipt=e.workload(BatchProduceReport.class).receipt(actor,ordinal);return actual.keySet().equals(partitions) && actual.equals(receipt.errors())?AssertionResult.pass(name()):fail("client and actual backend response disagree");
+        var receipt=e.workload(BatchProduceReport.class).receipt(actor,action);return actual.keySet().equals(partitions) && actual.equals(receipt.errors())?AssertionResult.pass(name()):fail("client and actual backend response disagree");
     }
     private AssertionResult fail(String why){return AssertionResult.fail(name(),why);}
 }

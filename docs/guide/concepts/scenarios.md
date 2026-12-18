@@ -24,7 +24,7 @@ Sequential steps run in order; parallel branches may execute concurrently with e
 | PrepareObservation | Arms a named observation rule before traffic starts or at an established checkpoint, for example "the second Produce to `orders-0`". It has no fault effect. |
 | AwaitObservation | Waits for the backend’s recorded match of a prepared observation by id. A match already recorded satisfies the await; repeating an await does not consume or rearm it. See [evidence](evidence.md). |
 
-The excerpt below is the complete scenario of the Java quickstart: one injected error, then a wait for the retry, then two assertions.
+The excerpt below is the native-workload example from the Java quickstart: one injected error, then a wait for the retry, then two assertions.
 
 ```java title="PackagedScenarioTest.java (excerpt)"
 --8<-- "kestrel-consumer-acceptance/src/test/java/example/consumer/PackagedScenarioTest.java:scenario-recovers"
@@ -39,19 +39,21 @@ Composition is validated before provisioning: the same Java validator rejects un
 
 ## Where your application fits
 
-Your code is supplied as a **workload**: a small piece of code that is handed the cluster's bootstrap address, drives an ordinary Kafka client (or coordinates a system your harness manages) and returns what the application saw, for example how each record ended. The workload need not be your whole application. The scenario runner implements no application-specific logic; your assertions interpret what the workload returns.
+For a portable typed actor plan, prefer a managed executor or a consumer-owned `OperationBinding`. KESTREL invokes actual operations and admits typed receipts, coordinates faults and judges the canonical assertions. You do not write a recipe interpreter, checkpoint loop or generic Kafka oracle. See [consumer workflows](../using/consumer-workflows.md).
+
+For a native Java scenario, your code is supplied as a **workload**: it receives the cluster bootstrap address, drives an ordinary Kafka client and returns what the application saw. The native assertions interpret its report. This remains useful when you need arbitrary local code that is not a portable operation plan.
 
 ```java title="PackagedScenarioTest.java (excerpt)"
 --8<-- "kestrel-consumer-acceptance/src/test/java/example/consumer/PackagedScenarioTest.java:workload"
 ```
 
-For an intervention between traffic phases, use a `WorkloadDriver.Cooperative` in Java. The workload completes its in-flight operations and stops background traffic, then calls `checkpoints.checkpoint("before-next-request")`. The scenario awaits that checkpoint, installs its next rules, and explicitly resumes it. The caller must guarantee quiescence; KESTREL cannot automatically pause an arbitrary Kafka client. For a remote workload, the equivalent arrival is `SignalWorkload.checkpoint`, and the caller waits for the named grant in `Run.resumed_workload_checkpoints`. See the [shared checkpoint contract](../../design/cooperative-workload-phases.md).
+For an intervention between traffic phases, use a native `Workload` in Java and its `context.checkpoints()`. The workload completes its in-flight operations and stops background traffic, then calls `context.checkpoints().checkpoint("before-next-request")`. The scenario awaits that checkpoint, installs its next rules, and explicitly resumes it. The caller must guarantee quiescence; KESTREL cannot automatically pause an arbitrary Kafka client. For a remote workload, the equivalent arrival is the `checkpoint_arrival` of `SignalRun`, and the caller waits for the named grant in `Run.resumed_workload_checkpoints`. See the [shared checkpoint contract](../../design/cooperative-workload-phases.md).
 
 If your test needs to drive the system under test and its assertions itself, without KESTREL running steps, use the cluster handle instead; both modes are supported ([ADR-0014](../../adr/0014-cluster-handle.md)).
 
 ## Running a scenario
 
-From JUnit 5, a scenario is run through the `Scenarios` parameter and its result becomes the test result: see the [Java quickstart](../getting-started/java.md). From another language, a scenario is a `ScenarioDefinition` message started with `CreateRun`: see the [remote quickstart](../getting-started/remote.md).
+From JUnit 5, a scenario is run through the `Scenarios` parameter and its result becomes the test result: see the [Java quickstart](../getting-started/java.md). From another language, a portable `ScenarioDefinition` is preflighted and run via `CreateManagedRun`, `CreateBoundRun` or `CreateRun`, depending on the declared execution mode. See the [remote quickstart](../getting-started/remote.md).
 
 ## Further reading
 

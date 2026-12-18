@@ -35,6 +35,9 @@ import studio.goodlabs.kafka.kestrel.bootstrap.BackendRegistry;
  * {@code --managed-executor CLASS} (repeatable) installs a locally available {@code ActorExecutorProvider} for managed
  * execution (feature {@code scenario.managed-execution.v1}); without it no provider exists and the feature is not advertised.
  * {@code --max-runs N}, {@code --max-concurrent-runs N} and {@code --max-definition-bytes N}, {@code --max-run-events N} and {@code --max-run-streams N} lower its advertised limits.
+ * {@code --binding-attach-millis N}, {@code --binding-reattach-millis N}, {@code --binding-heartbeat-millis N}, {@code --binding-miss-budget N}, {@code --binding-open-millis N},
+ * {@code --binding-cleanup-millis N} and {@code --binding-action-millis N} set the bounds of a binding session (a remote consumer's registered operations, feature
+ * {@code scenario.binding-session.v1}): how long a run waits for its consumer, how long a lost session may take to reattach, the heartbeat, and how long the consumer may take.
  */
 public final class HostMain {
 
@@ -102,6 +105,27 @@ public final class HostMain {
                 case "--max-run-streams":
                     runLimits = runLimits.withMaxStreamsPerRun(value);
                     break;
+                case "--binding-attach-millis":
+                    runLimits = runLimits.withBinding(runLimits.binding().withAttachMillis(value));
+                    break;
+                case "--binding-reattach-millis":
+                    runLimits = runLimits.withBinding(runLimits.binding().withReattachMillis(value));
+                    break;
+                case "--binding-heartbeat-millis":
+                    runLimits = runLimits.withBinding(runLimits.binding().withHeartbeat(value, runLimits.binding().missBudget()));
+                    break;
+                case "--binding-miss-budget":
+                    runLimits = runLimits.withBinding(runLimits.binding().withHeartbeat(runLimits.binding().heartbeatMillis(), value));
+                    break;
+                case "--binding-open-millis":
+                    runLimits = runLimits.withBinding(runLimits.binding().withOpenMillis(value));
+                    break;
+                case "--binding-cleanup-millis":
+                    runLimits = runLimits.withBinding(runLimits.binding().withCleanupMillis(value));
+                    break;
+                case "--binding-action-millis":
+                    runLimits = runLimits.withBinding(runLimits.binding().withActionMillis(value));
+                    break;
                 default:
                     usage("unknown option " + args[i]);
             }
@@ -151,7 +175,7 @@ public final class HostMain {
     }
 
     private static void usage(String problem) {
-        System.err.println("kestrel-host: " + problem + "\nusage: HostMain [--max-sessions N] [--max-records N] [--max-finish-events N] [--max-finish-bytes N] [--no-witnesses] [--no-faults] [--no-holds] [--no-scenarios] [--max-runs N] [--max-concurrent-runs N] [--max-definition-bytes N] [--max-run-events N] [--max-run-streams N] [--managed-executor CLASS]...");
+        System.err.println("kestrel-host: " + problem + "\nusage: HostMain [--max-sessions N] [--max-records N] [--max-finish-events N] [--max-finish-bytes N] [--no-witnesses] [--no-faults] [--no-holds] [--no-scenarios] [--max-runs N] [--max-concurrent-runs N] [--max-definition-bytes N] [--max-run-events N] [--max-run-streams N] [--binding-attach-millis N] [--binding-reattach-millis N] [--binding-heartbeat-millis N] [--binding-miss-budget N] [--binding-open-millis N] [--binding-cleanup-millis N] [--binding-action-millis N] [--managed-executor CLASS]...");
         System.exit(2);
     }
 }

@@ -15,7 +15,7 @@ a list kept by hand goes stale, so the notices of a distribution are derived fro
 ## In the distributions
 
 - **Source and binary jars** (`kestrel-core`, `kestrel-backend-kfake`, `kestrel-junit5`, `kestrel-backend-kafka`,
-  `kestrel-backend-kafka-managed`, and the sidecar's main, sources and Javadoc jars) hold KESTREL's own code and carry `LICENSE` and
+  `kestrel-backend-kafka-managed`, `kestrel-kafka-actors`, and the sidecar's main, sources and Javadoc jars) hold KESTREL's own code and carry `LICENSE` and
   `NOTICE` in `META-INF`. They bundle no third-party Java library: their dependencies are declared in the POM and resolved by the
   consumer, with their own licences.
 - **Sidecar source jar.** It includes the vendored kfake source with its `LICENSE` and `PATCHES.md` (and its `go.mod` and `go.sum`).
@@ -29,6 +29,11 @@ a list kept by hand goes stale, so the notices of a distribution are derived fro
   `META-INF/licenses/<group>-<artifact>-<version>/`, so entries with the same name in different jars do not overwrite each other. A dependency
   whose jar holds no licence text fails the build unless a reviewed licence text for it is kept in `kestrel-host/legal/`. The archive
   holds `LICENSE`, `NOTICE` and this file at its root.
+- **Go bindings module in the pin.** The pin carries the generated Go stubs of `kestrel.remote.v1` (`kestrel-remote-go-bindings`), generated from
+  KESTREL's own schema and carrying KESTREL's header. The Go binding session module (`kestrel-remote-go-binding-session`) is KESTREL's own source
+  with KESTREL's header. The module declares gRPC and protobuf in its `go.mod`; it bundles none of them.
+  `kestrel-kafka-actors` declares `kafka-clients` the same way: the jar holds KESTREL's code only (`verifyArtifactContents` fails it if it
+  contains the client), so no notice of the client is owed by the archive and the consumer's resolution brings its own.
 
 `:kestrel-dist:verifyDistribution` checks each of these.
 

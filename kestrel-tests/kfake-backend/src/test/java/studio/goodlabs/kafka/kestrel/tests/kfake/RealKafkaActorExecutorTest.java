@@ -5,6 +5,7 @@
 
 package studio.goodlabs.kafka.kestrel.tests.kfake;
 
+import studio.goodlabs.kafka.kestrel.domain.scenario.OperationRequest;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
@@ -21,7 +22,8 @@ import studio.goodlabs.kafka.kestrel.adapters.kafkaactors.KafkaActorExecutor;
 import studio.goodlabs.kafka.kestrel.api.ExecutionTarget;
 import studio.goodlabs.kafka.kestrel.application.port.out.PreflightResult;
 import studio.goodlabs.kafka.kestrel.api.Kestrel;
-import studio.goodlabs.kafka.kestrel.api.RunOptions;
+import studio.goodlabs.kafka.kestrel.api.ExecutionRequest;
+import studio.goodlabs.kafka.kestrel.api.RunPolicy;
 import studio.goodlabs.kafka.kestrel.backends.kafka.RealKafkaBackendProvider;
 import studio.goodlabs.kafka.kestrel.bootstrap.BackendRegistry;
 import studio.goodlabs.kafka.kestrel.domain.outcome.ScenarioOutcome;
@@ -42,7 +44,7 @@ class RealKafkaActorExecutorTest {
     private static final ExecutionTarget TARGET = new ExecutionTarget("kafka", Map.of("provisioner", "managed"));
 
     private static Kestrel kestrel(BackendRegistry registry) {
-        return Kestrel.builder().sharedRegistry(registry).build();
+        return Kestrel.builder().sharedRegistry(registry).actorExecutor(new studio.goodlabs.kafka.kestrel.adapters.kafkaactors.KafkaActorExecutorProvider()).build();
     }
 
     @Tag("real-kafka")
@@ -53,7 +55,7 @@ class RealKafkaActorExecutorTest {
         var backend = new RealKafkaBackendProvider().create(Map.of("provisioner", "managed"));
         for (var entry : Catalogue.list()) {
             if (entry.actorWorkload().isEmpty()) continue;
-            var blockers = executor.unsupported(entry.definition(), TARGET);
+            var blockers = executor.unsupported(OperationRequest.of(entry.definition()), TARGET);
             if (blockers.isPresent()) { lines.add(entry.id() + "	executor-refused	" + blockers.get()); continue; }
             var scenario = entry.definition().scenario();
             var preflight = backend.preflight(scenario.cluster(), scenario.requiredCapabilities());
@@ -88,9 +90,9 @@ class RealKafkaActorExecutorTest {
         try (var registry = BackendRegistry.of(List.of(new RealKafkaBackendProvider())); var kestrel = kestrel(registry)) {
             for (var id : ids) {
                 var definition = Catalogue.list().stream().filter(e -> e.id().equals(id.trim())).findFirst().orElseThrow().definition();
-                var options = new RunOptions(TARGET, RunOptions.EvidenceRetention.RETAIN_JUDGED_EVIDENCE);
-                assertThat(kestrel.scenarios().validateActors(definition, options, executor)).as("validation of %s", id).isEmpty();
-                var result = kestrel.scenarios().runActors(definition, options, executor, Duration.ofMinutes(8));
+                var request = ExecutionRequest.of(definition).on(TARGET).policy(RunPolicy.defaults().withEvidence(RunPolicy.EvidenceRetention.RETAIN_JUDGED_EVIDENCE)).managed(studio.goodlabs.kafka.kestrel.adapters.kafkaactors.KafkaActorExecutorProvider.REFERENCE);
+                assertThat(kestrel.scenarios().preflight(request).canProceed()).as("validation of %s", id).isTrue();
+                var result = kestrel.scenarios().run(request, Duration.ofMinutes(8));
                 assertThat(result.scenario().outcome()).as("real Kafka: %s", id).isInstanceOf(ScenarioOutcome.Passed.class);
                 assertThat(result.judgedEvidence()).isPresent();
             }

@@ -36,8 +36,8 @@ final class GroupInput implements AutoCloseable {
 
     boolean holdsRecord() { return consumed != null; }
 
-    /** Poll until one record arrives within {@code budget}; it must carry the expected value, or the session fails explicitly. */
-    ConsumerRecord<byte[], byte[]> consume(String expected, KafkaActorSession.Deadline budget) throws Exception {
+    /** Poll until one record arrives within {@code budget} and consume it; what it carries is the request's and the definition's to judge (never this consumer's), and a second record in the same poll is refused. */
+    ConsumerRecord<byte[], byte[]> consume(KafkaActorSession.Deadline budget) throws Exception {
         require(consumed == null, "a record is already staged in this transaction");
         while (true) {
             var records = consumer.poll(budget.remaining().compareTo(POLL_SLICE) < 0 ? budget.remaining() : POLL_SLICE);
@@ -45,8 +45,6 @@ final class GroupInput implements AutoCloseable {
             if (!iterator.hasNext()) continue;
             var record = iterator.next();
             require(!iterator.hasNext(), "more than one record was delivered to a single-record transaction");
-            var value = record.value() == null ? null : new String(record.value(), StandardCharsets.UTF_8);
-            require(expected.equals(value), "the consumed record differs from the expected input");
             consumed = new TopicPartition(record.topic(), record.partition());
             nextOffset = record.offset() + 1;
             return record;

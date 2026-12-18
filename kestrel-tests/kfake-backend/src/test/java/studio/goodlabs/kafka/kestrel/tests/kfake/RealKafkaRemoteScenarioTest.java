@@ -110,7 +110,7 @@ class RealKafkaRemoteScenarioTest {
                         ScenariosGrpc.newBlockingStub(channel).withInterceptors(MetadataUtils.newAttachHeadersInterceptor(headers));
 
                 RemoteProto.Operation created = scenarios.createRun(RemoteProto.CreateRunRequest.newBuilder()
-                        .setIdempotencyKey("real-kafka-1").setDefinition(definition)
+                        .setIdempotencyKey("real-kafka-1").setDefinition(definition).addRequiredFeatures("scenario.workload-contract.v1")
                         .setTarget(RemoteProto.ExecutionTarget.newBuilder().setBackend("kafka").putBackendOptions("provisioner", "managed"))
                         .build());
                 assertThat(created.getState()).as(created.toString()).isEqualTo(RemoteProto.OperationState.SUCCEEDED);
@@ -132,7 +132,8 @@ class RealKafkaRemoteScenarioTest {
                             .get(Duration.ofSeconds(40).toMillis(), TimeUnit.MILLISECONDS).offset();
                     assertThat(offset).as("the retry of the applied, unacknowledged write is answered with its offset").isZero();
                 }
-                scenarios.signalWorkload(RemoteProto.SignalWorkloadRequest.newBuilder().setRunId(runId).build());
+                scenarios.signalRun(RemoteProto.SignalRunRequest.newBuilder().setRunId(runId).addRequiredFeatures("scenario.signals.v1")
+                        .setBareCompletion(RemoteProto.BareCompletion.getDefaultInstance()).build());
                 RemoteProto.Run terminal = await(scenarios, runId, r -> r.getState() == RemoteProto.RunState.RUN_STATE_TERMINAL);
 
                 assertThat(terminal.getOutcome().getKind()).as(terminal.toString()).isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_PASSED);
@@ -162,7 +163,7 @@ class RealKafkaRemoteScenarioTest {
                 ScenariosGrpc.ScenariosBlockingStub scenarios =
                         ScenariosGrpc.newBlockingStub(channel).withInterceptors(MetadataUtils.newAttachHeadersInterceptor(headers));
                 RemoteProto.Operation created = scenarios.createRun(RemoteProto.CreateRunRequest.newBuilder()
-                        .setIdempotencyKey(idempotencyKey).setDefinition(builder.build())
+                        .setIdempotencyKey(idempotencyKey).setDefinition(builder.build()).addRequiredFeatures("scenario.workload-contract.v1")
                         .setTarget(RemoteProto.ExecutionTarget.newBuilder().setBackend("kafka").putBackendOptions("provisioner", "managed"))
                         .build());
                 assertThat(created.getState()).as(created.toString()).isEqualTo(RemoteProto.OperationState.SUCCEEDED);

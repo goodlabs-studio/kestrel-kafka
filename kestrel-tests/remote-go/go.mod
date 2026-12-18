@@ -3,6 +3,7 @@ module github.com/goodlabs-studio/kestrel-kafka/kestrel-tests/remote-go
 go 1.26.0
 
 require (
+	github.com/goodlabs-studio/kestrel-kafka/kestrel-tests/remote-go/bindingsession v0.0.0
 	github.com/goodlabs-studio/kestrel-kafka/kestrel-tests/remote-go/remotev1 v0.0.0
 	github.com/twmb/franz-go v1.22.3
 	github.com/twmb/franz-go/pkg/kmsg v1.15.1
@@ -28,3 +29,6 @@ tool (
 // The generated stubs are a module of their own so a consumer can depend on them without the conformance suite. Until one is
 // published (nothing is, #122) the suite resolves it from this checkout.
 replace github.com/goodlabs-studio/kestrel-kafka/kestrel-tests/remote-go/remotev1 => ./remotev1
+
+// The reusable binding session machinery (consumer binding sessions, journal, reconnection and cleanup), also a module of its own, resolved from this checkout.
+replace github.com/goodlabs-studio/kestrel-kafka/kestrel-tests/remote-go/bindingsession => ./bindingsession

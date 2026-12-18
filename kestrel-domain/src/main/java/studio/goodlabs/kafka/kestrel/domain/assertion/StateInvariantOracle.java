@@ -61,6 +61,14 @@ public final class StateInvariantOracle implements EvidenceAssertion {
         return witnesses;
     }
 
+    /** What every assertion over witnesses needs, and what each invariant needs of the backend beyond reading its witnesses. */
+    @Override
+    public java.util.Set<studio.goodlabs.kafka.kestrel.domain.capability.CapabilityRequirement> requires() {
+        var required = new java.util.LinkedHashSet<>(EvidenceAssertion.super.requires());
+        invariants.forEach(invariant -> required.addAll(invariant.capabilities()));
+        return java.util.Set.copyOf(required);
+    }
+
     @Override
     public AssertionResult evaluate(Evidence evidence) {
         List<String> violations = new ArrayList<>();
@@ -72,4 +80,11 @@ public final class StateInvariantOracle implements EvidenceAssertion {
                 ? AssertionResult.pass(name)
                 : AssertionResult.fail(name, violations.size() + " invariant(s) violated: " + violations);
     }
+
+    /** Value equality: two oracles with the same parameters make the same judgement. */
+    @Override public boolean equals(Object other) {
+        return other instanceof StateInvariantOracle that && java.util.Objects.equals(name, that.name) && java.util.Objects.equals(invariants, that.invariants) && java.util.Objects.equals(witnesses, that.witnesses);
+    }
+
+    @Override public int hashCode() { return java.util.Objects.hash(name, invariants, witnesses); }
 }

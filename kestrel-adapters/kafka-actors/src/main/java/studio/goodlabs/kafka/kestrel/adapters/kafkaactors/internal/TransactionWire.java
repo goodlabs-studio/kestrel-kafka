@@ -90,16 +90,19 @@ final class TransactionWire {
         return 0;
     }
 
+    /** The identity the last successful InitProducerId issued, as the engine receives it; it is the response's, never a judgment of it. */
+    java.util.Optional<studio.goodlabs.kafka.kestrel.domain.assertion.ActorWireReport.Response.Identity> issued() {
+        return java.util.Optional.of(new studio.goodlabs.kafka.kestrel.domain.assertion.ActorWireReport.Response.Identity(producerId, epoch));
+    }
+
     /** InitProducerId; the response identity replaces this producer's. Returns the error. */
-    int init(int version, int transactionTimeoutMillis, boolean requireNewIdentity, int timeoutMillis) throws IOException {
+    int init(int version, int transactionTimeoutMillis, int timeoutMillis) throws IOException {
         var data = new InitProducerIdRequestData().setTransactionalId(transactionalId).setTransactionTimeoutMs(transactionTimeoutMillis)
                 .setProducerId(-1).setProducerEpoch((short) -1);
         var response = coordinator.call(InitProducerIdResponse.class, ApiKeys.INIT_PRODUCER_ID, (short) version,
                 new InitProducerIdRequest.Builder(data), CLIENT, timeoutMillis);
         int error = response.data().errorCode();
         if (error == 0) {
-            if (requireNewIdentity && response.data().producerId() == producerId && response.data().producerEpoch() == epoch)
-                throw new IllegalStateException("InitProducerId did not issue a new identity");
             producerId = response.data().producerId();
             epoch = response.data().producerEpoch();
             sequence = 0;

@@ -5,6 +5,7 @@
 
 package studio.goodlabs.kafka.kestrel.adapters.kafkaactors.internal;
 
+import studio.goodlabs.kafka.kestrel.domain.identity.ActionId;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -86,7 +87,7 @@ final class ProtocolProbe {
     }
 
     /** Run both legs of {@code a} from the retained bootstrap address; the plain leg first, then the tagged leg. */
-    static ProtocolProbeReport.Receipt run(WireConnection bootstrap, int ordinal, ProtocolProbePair a, KafkaActorSession.Deadline deadline) throws Exception {
+    static ProtocolProbeReport.Receipt run(WireConnection bootstrap, ActionId ordinal, ProtocolProbePair a, KafkaActorSession.Deadline deadline) throws Exception {
         var plain = leg(bootstrap.address(), a, a.plainTopic(), false, deadline);
         var tagged = leg(bootstrap.address(), a, a.taggedTopic(), true, deadline);
         return new ProtocolProbeReport.Receipt(a.actor(), ordinal, plain, tagged);
@@ -104,7 +105,7 @@ final class ProtocolProbe {
             var topicId = route.topicId();
             var leaderAddress = route.address();
             if (identity.discover(deadline.millis()) != 0) throw new IllegalStateException("the transaction coordinator was not found for " + transactionalId);
-            if (identity.init(3, 60_000, false, deadline.millis()) != 0) throw new IllegalStateException("no producer identity was issued for " + transactionalId);
+            if (identity.init(3, 60_000, deadline.millis()) != 0) throw new IllegalStateException("no producer identity was issued for " + transactionalId);
             var enrolCodes = List.of(identity.enrol(deadline.millis()), identity.addOffsets(group, deadline.millis()));
             int broker;
             String endpoint;

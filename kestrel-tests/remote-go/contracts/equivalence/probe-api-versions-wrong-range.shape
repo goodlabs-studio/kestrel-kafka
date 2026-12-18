@@ -1,0 +1,8 @@
+experiment probe.api-versions authored
+derived hand-authored experiment held in tests
+digest sha-256:da18e8784797bb389f262d2f14227cb283bc71d79e2e9b09a2f6a74b8bf90769
+outcome FAILED
+assertion negotiated API 18 start..end false
+lane arrived:done
+lane resumed:done
+apiversions probe-versions [18:0-0]

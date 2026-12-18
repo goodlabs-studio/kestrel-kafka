@@ -1,0 +1,51 @@
+#!/bin/sh
+# -- LICENSE HEADER -------------------------------------------
+# SPDX-FileCopyrightText: 2026 GoodLabs Studio
+# SPDX-License-Identifier: Apache-2.0
+# -- END LICENSE HEADER ---------------------------------------
+
+# kestrel-host: starts the KESTREL remote host (ADR-0017, child mode) from the host distribution this file travels in.
+#
+#   kestrel-host [HostMain options...]
+#
+# The host reads one line on standard input, `sha-256:<hex>` (the digest of the principal's secret), prints
+# `kestrel-host-ready address=<host:port> instance=<id> protocol=kestrel.remote.v1` and exits when standard input ends.
+#
+# Environment:
+#   KESTREL_JAVA            the Java 17+ launcher to use (default: $JAVA_HOME/bin/java, then `java` on the PATH)
+#   KESTREL_HOST_CLASSPATH  optional extra classpath entries after lib/*.jar, in the form of the platform's native
+#                           `java -cp` (the optional managed executor and the Kafka client it needs go here, and the
+#                           provider is named with --managed-executor CLASS)
+set -eu
+
+self=$0
+while [ -h "$self" ]; do
+  target=$(readlink "$self")
+  case $target in
+    /*) self=$target ;;
+    *) self=$(dirname "$self")/$target ;;
+  esac
+done
+home=$(cd "$(dirname "$self")/.." && pwd)
+
+if [ -n "${KESTREL_JAVA:-}" ]; then
+  java=$KESTREL_JAVA
+elif [ -n "${JAVA_HOME:-}" ] && [ -x "$JAVA_HOME/bin/java" ]; then
+  java=$JAVA_HOME/bin/java
+else
+  java=java
+fi
+
+sep=:
+if command -v cygpath >/dev/null 2>&1; then
+  # Git Bash or Cygwin: the native java wants Windows-form paths and ';'.
+  home=$(cygpath -m "$home")
+  sep=';'
+fi
+
+classpath="$home/lib/*"
+if [ -n "${KESTREL_HOST_CLASSPATH:-}" ]; then
+  classpath="$classpath$sep$KESTREL_HOST_CLASSPATH"
+fi
+
+exec "$java" -cp "$classpath" studio.goodlabs.kafka.kestrel.host.HostMain "$@"

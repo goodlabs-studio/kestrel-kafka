@@ -1,0 +1,3 @@
+experiment transaction.group-coordinator-move-atomicity 9
+digest sha-256:1def3b0f3f66b8373638094dec32fde62f498ca1f8c64b403a2c25ad8f79e87b
+outcome INVALID

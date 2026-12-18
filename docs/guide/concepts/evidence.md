@@ -45,7 +45,7 @@ Besides the trace, a test can read **state witnesses** (for example committed of
 --8<-- "kestrel-consumer-acceptance/src/test/java/example/consumer/PackagedScenarioTest.java:assertion-application"
 ```
 
-A complete test combines the two: protocol evidence says what happened on the wire, application evidence says what your code made of it. See [Assertions and outcomes](outcomes.md).
+A complete test combines the three distinct sources: protocol events, actual client observations and independent state witnesses. For a typed operation plan the canonical engine admits receipts by symbolic action identity and judges the stated obligations, including mandatory readback and witness agreement where required. An honest mismatch is `Failed`, while missing required evidence is `Invalid`; neither a client claim nor a backend witness can replace the other. See [Assertions and outcomes](outcomes.md).
 
 ## Further reading
 

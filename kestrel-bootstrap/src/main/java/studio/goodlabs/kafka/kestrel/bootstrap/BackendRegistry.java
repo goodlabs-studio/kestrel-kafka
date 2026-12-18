@@ -5,6 +5,7 @@
 
 package studio.goodlabs.kafka.kestrel.bootstrap;
 
+import studio.goodlabs.kafka.kestrel.application.port.Spi;
 import studio.goodlabs.kafka.kestrel.application.port.in.ExecuteScenario;
 import studio.goodlabs.kafka.kestrel.application.port.in.StepProgress;
 import studio.goodlabs.kafka.kestrel.domain.scenario.Scenario;
@@ -91,12 +92,14 @@ public final class BackendRegistry implements AutoCloseable {
         return of(ServiceLoader.load(BackendProvider.class));
     }
 
-    /** A registry over exactly these providers. Duplicate names are rejected. */
+    /** A registry over exactly these providers. Duplicate names are rejected. A deliberate gateway into the spi level: a provider is an extension contract. */
+    @Spi
     public static BackendRegistry of(Iterable<? extends BackendProvider> found) {
         return of(found, DEFAULT_SHUTDOWN_BOUND);
     }
 
     /** As {@link #of(Iterable)}, with the bound {@link #close()} waits for work in flight. */
+    @Spi
     public static BackendRegistry of(Iterable<? extends BackendProvider> found, Duration shutdownBound) {
         return of(found, shutdownBound, TimeSource.system());
     }
@@ -130,6 +133,7 @@ public final class BackendRegistry implements AutoCloseable {
      * @throws IllegalArgumentException if no backend has that name; the message lists the available ones
      * @throws BackendError.Closed if the registry is closed
      */
+    @Spi
     public ClusterBackend create(String name, Map<String, String> config) {
         BackendProvider provider = providers.get(name);
         if (provider == null) {
@@ -269,8 +273,9 @@ public final class BackendRegistry implements AutoCloseable {
         }
     }
 
-    /** Scenario runs started through this registry are counted, so shutdown knows what to wait for. */
-    ExecuteScenario track(ExecuteScenario inner) {
+    /** Scenario runs started through this registry are counted, so shutdown knows what to wait for. For the composition root ({@code KestrelBootstrap}), which is spi. */
+    @Spi
+    public ExecuteScenario track(ExecuteScenario inner) {
         return new ExecuteScenario() {
             @Override
             public ScenarioResult run(Scenario scenario) {

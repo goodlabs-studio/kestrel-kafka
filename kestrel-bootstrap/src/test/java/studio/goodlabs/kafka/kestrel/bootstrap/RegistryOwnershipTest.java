@@ -57,6 +57,7 @@ import studio.goodlabs.kafka.kestrel.domain.outcome.ScenarioOutcome;
 import studio.goodlabs.kafka.kestrel.domain.outcome.ScenarioResult;
 import studio.goodlabs.kafka.kestrel.domain.scenario.Scenario;
 import studio.goodlabs.kafka.kestrel.domain.state.StateRequest;
+import studio.goodlabs.kafka.kestrel.api.spi.KestrelBootstrap;
 
 /**
  * The registry owns what is started through it (ADR-0014, C2), proved against a backend the test
@@ -70,6 +71,9 @@ class RegistryOwnershipTest {
 
     /** A backend whose starts can be suspended and whose closes can be made to fail. */
     private static final class ControllableBackend implements ClusterBackend {
+        /** A test double or stub states no implementation version: unknown, explicitly. */
+        @Override public java.util.Optional<String> implementationVersion() { return java.util.Optional.empty(); }
+
 
         final AtomicInteger starts = new AtomicInteger();
         final AtomicInteger closes = new AtomicInteger();

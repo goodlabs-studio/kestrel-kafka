@@ -1,0 +1,15 @@
+experiment produce.before-apply-disconnect-idempotent 5
+digest sha-256:ea741eb48033a6f672cb354b5ddf1c3342c069275d94634faf9ea801c772f2a3
+outcome FAILED
+assertion exact-log:records false
+assertion idempotent retry identity for retry-fault false
+assertion one append per acknowledged operation false
+assertion required actor reads false
+assertion required client operation outcomes false
+lane arrived:baseline
+lane resumed:baseline
+lane arrived:retried
+lane resumed:retried
+read #6 READBACK READ_UNCOMMITTED [0@0=before]
+sent #2 [0@0=before]
+sent #4 [0@failed=retried]

@@ -106,6 +106,15 @@ class ProtocolBehaviourTest {
             assertThat(log.calls).startsWith("Negotiate", "GetCapabilities").contains("StartSession", "CloseSession");
             assertThat(backend.protocolVersion()).isEqualTo(2);
             assertThat(backend.backendName()).isEqualTo("hosted-test-backend");
+            assertThat(backend.implementationVersion()).hasValue("test");
+        }
+    }
+
+    @Test
+    void aBackendThatReportsNoVersionHasNoImplementationVersionRatherThanABlankOne() {
+        HostedBackend host = new HostedBackend(new InMemoryBackend(), "hosted-test-backend", "", 1, 2);
+        try (HostedFixture fixture = new HostedFixture(host)) {
+            assertThat(fixture.connect().implementationVersion()).isEmpty();
         }
     }
 
@@ -184,6 +193,9 @@ class ProtocolBehaviourTest {
     /** A backend whose session fails every call with the given error. */
     private static ClusterBackend failingWith(java.util.function.Supplier<RuntimeException> failure) {
         return new ClusterBackend() {
+        /** A test double or stub states no implementation version: unknown, explicitly. */
+        @Override public java.util.Optional<String> implementationVersion() { return java.util.Optional.empty(); }
+
             @Override
             public studio.goodlabs.kafka.kestrel.domain.capability.BackendCapabilities capabilities() {
                 return studio.goodlabs.kafka.kestrel.domain.capability.BackendCapabilities.of(
@@ -513,6 +525,9 @@ class ProtocolBehaviourTest {
         AtomicInteger attempts = new AtomicInteger();
         AtomicInteger released = new AtomicInteger();
         ClusterBackend flaky = new ClusterBackend() {
+        /** A test double or stub states no implementation version: unknown, explicitly. */
+        @Override public java.util.Optional<String> implementationVersion() { return java.util.Optional.empty(); }
+
             private final ClusterBackend inner = new InMemoryBackend();
 
             @Override

@@ -30,12 +30,14 @@ val core = "kestrel-core"
 val backend = "kestrel-backend-kfake"
 val sidecar = "kestrel-backend-kfake-sidecar"
 val junit = "kestrel-junit5"
+// The optional managed workload executor (ADR-0008, #344): the Kafka client adapter that runs a catalogue scenario's workload.
+val kafkaActors = "kestrel-kafka-actors"
 // The real Kafka backend (ADR-0021): the backend needs no Docker; the managed provisioner is the artifact that adds a container library.
 val kafkaBackend = "kestrel-backend-kafka"
 val kafkaManaged = "kestrel-backend-kafka-managed"
-val artifactIds = listOf(core, backend, sidecar, junit, kafkaBackend, kafkaManaged)
+val artifactIds = listOf(core, backend, sidecar, junit, kafkaBackend, kafkaManaged, kafkaActors)
 val platforms = listOf("linux-amd64", "linux-arm64", "darwin-arm64", "darwin-amd64", "windows-amd64")
-val internalModules = setOf("kestrel-domain", "kestrel-application", "kestrel-bootstrap", "compatibility-registry", "kestrel-adapters", "grpc", "junit5", "kafka-real", "kafka-real-managed")
+val internalModules = setOf("kestrel-domain", "kestrel-application", "kestrel-bootstrap", "compatibility-registry", "kestrel-adapters", "grpc", "junit5", "kafka-actors", "kafka-real", "kafka-real-managed")
 
 val publishTasks = artifactIds.map { ":kestrel-dist:$it:publishAllPublicationsToStagingRepository" }
 
@@ -176,7 +178,8 @@ val verifyStagedRepository by tasks.registering {
             dependencies.filter { it in internalModules || it == "kestrel-tests" }.forEach { problems += "$id: the POM depends on the internal module $it, which is not published" }
         }
         val coreDeps = (1..50).map { i -> xpath(pom(core), "/project/dependencies/dependency[$i]/artifactId") }.takeWhile { it.isNotEmpty() }
-        if (coreDeps.isNotEmpty()) problems += "$core must depend on nothing (it is transport-free and JDK-only), but depends on $coreDeps"
+        // The definition codec (#525, O3) is the core's one use of protobuf: its runtime is the core's one dependency, and no transport is.
+        if (coreDeps != listOf("protobuf-java")) problems += "$core must depend on protobuf-java alone (the definition codec's runtime; it is transport-free otherwise), but depends on $coreDeps"
         val backendDeps = (1..50).map { i -> xpath(pom(backend), "/project/dependencies/dependency[$i]/artifactId") }.takeWhile { it.isNotEmpty() }
         if (core !in backendDeps) problems += "$backend must depend on $core, its dependencies are $backendDeps"
         // The JUnit adapter is optional and backend-independent: it needs the core and JUnit, and chooses no backend.
@@ -195,6 +198,13 @@ val verifyStagedRepository by tasks.registering {
         val managedDeps = (1..50).map { i -> xpath(pom(kafkaManaged), "/project/dependencies/dependency[$i]/artifactId") }.takeWhile { it.isNotEmpty() }
         if (kafkaBackend !in managedDeps) problems += "$kafkaManaged must depend on $kafkaBackend, its dependencies are $managedDeps"
         if (managedDeps.none { it == "testcontainers" }) problems += "$kafkaManaged must depend on testcontainers, its dependencies are $managedDeps"
+        // The managed executor needs the core and the Kafka client, declared and not bundled, and chooses no backend or transport.
+        val actorDeps = (1..50).map { i -> xpath(pom(kafkaActors), "/project/dependencies/dependency[$i]/artifactId") }.takeWhile { it.isNotEmpty() }
+        if (core !in actorDeps) problems += "$kafkaActors must depend on $core, its dependencies are $actorDeps"
+        if (actorDeps.none { it == "kafka-clients" }) problems += "$kafkaActors must depend on kafka-clients, its dependencies are $actorDeps"
+        if (actorDeps.any { it == backend || it == sidecar || it == kafkaBackend || it == kafkaManaged || it == "testcontainers" || it.contains("grpc") }) {
+            problems += "$kafkaActors must choose no backend, container library or transport, its dependencies are $actorDeps"
+        }
         fail(problems, "the staged repository is not a valid distribution")
     }
 }
@@ -245,11 +255,17 @@ val verifyArtifactContents by tasks.registering {
         // kestrel-core: the core packages only, and no transport.
         val coreJar = primaryJar(core)
         val coreEntries = entries(coreJar)
-        val coreAllowed = listOf("domain", "application", "bootstrap", "api", "adapters/compatibility").map { base + it + "/" }
+        // The definition codec's generated consumer-API messages (host/wire) belong to it; no service stub and no other host class does.
+        val coreAllowed = listOf("domain", "application", "bootstrap", "api", "adapters/compatibility", "definition", "host/wire").map { base + it + "/" }
         coreEntries.filter { it.endsWith(".class") && coreAllowed.none { p -> it.startsWith(p) } }
             .forEach { problems += "$core contains a class outside the core packages: $it" }
-        coreEntries.filter { it.contains("grpc") || it.contains("protobuf") || it.contains("/wire/") || it.contains("inmemory") }
+        coreEntries.filter { it.contains("grpc") || it.contains("Grpc") || it.contains("inmemory") }
             .forEach { problems += "$core must be transport-free and free of test doubles, but contains $it" }
+        coreEntries.filter { it.startsWith("com/google/protobuf/") }
+            .forEach { problems += "$core must not bundle the protobuf runtime (it is a declared dependency), but contains $it" }
+        coreEntries.filter { it.contains("/wire/") && !it.startsWith(base + "host/wire/") }
+            .forEach { problems += "$core holds generated wire classes outside the definition codec's messages: $it" }
+        if (coreEntries.none { it.startsWith(base + "definition/") }) problems += "$core has no definition codec"
         if (coreEntries.none { it.startsWith(base + "domain/") }) problems += "$core has no domain classes"
         if (coreEntries.none { it.startsWith(base + "bootstrap/") }) problems += "$core has no composition root"
 
@@ -268,6 +284,14 @@ val verifyArtifactContents by tasks.registering {
         if (junitEntries.none { it.startsWith(base + "adapters/junit5/") }) problems += "$junit has no adapter classes"
         if (junitEntries.none { it.endsWith("KestrelExtension.class") }) problems += "$junit has no KestrelExtension"
         junitEntries.filter { it.contains("grpc") || it.contains("protobuf") }.forEach { problems += "$junit must be transport-free, but contains $it" }
+
+        // kestrel-kafka-actors: the executor's own package only, with its provider; neither the core, a transport nor the Kafka client inside it.
+        val actorEntries = entries(primaryJar(kafkaActors))
+        actorEntries.filter { it.endsWith(".class") && !it.startsWith(base + "adapters/kafkaactors/") }
+            .forEach { problems += "$kafkaActors contains a class outside the executor adapter: $it" }
+        if (actorEntries.none { it.endsWith("/KafkaActorExecutorProvider.class") }) problems += "$kafkaActors has no executor provider"
+        actorEntries.filter { it.contains("grpc") || it.contains("protobuf") || it.startsWith("org/apache/kafka/") }
+            .forEach { problems += "$kafkaActors must neither bundle a transport nor the Kafka client, but contains $it" }
 
         // kestrel-backend-kafka: the real Kafka backend's own package, none of the core, none of the managed provisioner, no container library.
         val kafkaEntries = entries(primaryJar(kafkaBackend))
@@ -291,7 +315,7 @@ val verifyArtifactContents by tasks.registering {
 
         // The classes need no newer Java than the declared minimum (kestrel.javaRelease): a consumer on that Java loads them.
         val maxMajor = providers.gradleProperty("kestrel.javaRelease").get().toInt() + 44
-        for (id in listOf(core, backend, junit, kafkaBackend, kafkaManaged)) {
+        for (id in listOf(core, backend, junit, kafkaBackend, kafkaManaged, kafkaActors)) {
             val jar = primaryJar(id)
             java.util.zip.ZipFile(jar).use { z ->
                 z.entries().asSequence().filter { it.name.endsWith(".class") && !it.name.startsWith("META-INF/versions/") }.forEach { e ->
@@ -401,9 +425,12 @@ fun packagePatternRegex(pattern: String): Regex {
     return Regex(sb.toString())
 }
 
+/** The kinds of an entry: the three API levels (consumer, authoring, spi; ADR-0008) and internal. Whether a package is public is all this check needs of them. */
+val packageClassificationKinds = listOf("public-consumer", "public-authoring", "public-spi", "internal")
+
 fun parsePackageRules(lines: List<String>): List<PackageRule> = lines.map { it.trim() }.filter { it.isNotEmpty() && !it.startsWith("#") }.map { line ->
     val parts = line.split(Regex("\\s+"))
-    if (parts.size != 2 || parts[0] !in listOf("public", "internal")) throw GradleException("package-classification.txt: not '<public|internal> <pattern>': $line")
+    if (parts.size != 2 || parts[0] !in packageClassificationKinds) throw GradleException("package-classification.txt: not '<${packageClassificationKinds.joinToString("|")}> <pattern>': $line")
     PackageRule(parts[1], parts[0] == "internal", packagePatternRegex(parts[1]))
 }
 
@@ -464,7 +491,7 @@ val verifyPackageClassificationBites by tasks.registering {
         }
         val clean = jar("clean.jar", k + "domain/event/A.class", k + "application/port/out/B.class", k + "bootstrap/C.class",
             k + "adapters/grpc/D.class", k + "adapters/grpc/internal/launcher/E.class", k + "adapters/grpc/wire/F.class",
-            k + "application/service/G.class", "META-INF/versions/21/" + k + "domain/H.class", "META-INF/MANIFEST.MF", "module-info.class")
+            k + "application/service/G.class", "META-INF/versions/21/" + k + "domain/scenario/H.class", "META-INF/MANIFEST.MF", "module-info.class")
         val expectations = mapOf(
             "an unknown package" to (jar("unknown.jar", k + "domain/event/A.class", k + "surprise/Oops.class") to "studio.goodlabs.kafka.kestrel.surprise"),
             "a package below an exactly designated one" to (jar("below.jar", k + "bootstrap/sub/Oops.class") to "studio.goodlabs.kafka.kestrel.bootstrap.sub"),
@@ -479,7 +506,7 @@ val verifyPackageClassificationBites by tasks.registering {
             if (found.size != 1 || !found.single().contains("'${fixture.second}'")) problems += "$what was not reported as exactly '${fixture.second}': $found"
         }
         // The matcher's semantics, which the architecture tests (ArchUnit's matcher) must agree with.
-        val sample = parsePackageRules(listOf("public a.b..", "public a.c", "internal ..internal..", "internal ..x.y.."))
+        val sample = parsePackageRules(listOf("public-consumer a.b..", "public-spi a.c", "internal ..internal..", "internal ..x.y.."))
         for ((pkg, kind) in listOf("a.b" to "public", "a.b.c" to "public", "a.c" to "public", "a.c.d" to "unclassified", "a.b.internal" to "internal",
             "internal" to "internal", "a.internal.z" to "internal", "q.x.y" to "internal", "q.x.y.z" to "internal", "q.x" to "unclassified", "ab" to "unclassified")) {
             if (classifyPackage(sample, pkg) != kind) problems += "classifying '$pkg' gave ${classifyPackage(sample, pkg)}, expected $kind"
@@ -554,6 +581,24 @@ val stageHostForPin by tasks.registering(Sync::class) {
     from(project(":kestrel-host").layout.buildDirectory.file("libs/kestrel-host-$releaseVersion-all.jar")) {
         into("studio/goodlabs/kafka/kestrel/kestrel-host/$releaseVersion")
     }
+    // The generated Go bindings of kestrel.remote.v1 as the Go module they are (remotev1/go.mod), so a Go consumer takes them from the pin
+    // and neither generates them nor reads the repository (#525 S11). Committed generated sources, kept current by checkRemoteBindings.
+    from(rootProject.layout.projectDirectory.dir("kestrel-tests/remote-go/remotev1")) {
+        into("studio/goodlabs/kafka/kestrel/kestrel-remote-go-bindings/$releaseVersion/remotev1")
+    }
+    // The reusable binding session machinery (session, journal, reconnection, cleanup) as the Go module it is: version-aligned support for a Go consumer
+    // that binds its own implementation, extracted from the reference binding and kept apart from any product. Sources only (its own tests stay in the
+    // repository), and without the `replace` that points its requirement at this checkout: a consumer points it at the copy of the same pin.
+    from(rootProject.layout.projectDirectory.dir("kestrel-tests/remote-go/bindingsession")) {
+        include("go.mod", "go.sum", "README.md", "*.go")
+        exclude("*_test.go")
+        into("studio/goodlabs/kafka/kestrel/kestrel-remote-go-binding-session/$releaseVersion/bindingsession")
+        filesMatching("go.mod") { filter { line -> if (line.startsWith("replace ")) null else line } }
+    }
+    // The runnable host distribution (kestrel-host-<version>.zip) beside the host jar; it needs the staging repository, so it is built after the checks.
+    from(tasks.named("hostDistribution")) {
+        into("studio/goodlabs/kafka/kestrel/kestrel-host/$releaseVersion")
+    }
     into(hostPinDir)
 }
 
@@ -568,6 +613,33 @@ fun gitOutput(vararg args: String): String {
 val verifiedForPinning by tasks.registering {
     description = "What the pin depends on: the checks of verifyDistribution that do not consume the pin."
     dependsOn(verifyVersionCoherence, verifyPackageClassification, verifyPackageClassificationBites, verifySidecarImportGraph, verifyReproducibleSidecar, acceptConsumer, ":kestrel-host:verifyHostLegalMerge", ":kestrel-dist:kestrel-backend-kfake-sidecar:verifySidecarNoticeGateBites")
+}
+
+/**
+ * The runnable host distribution (#525, S11, 13.3 item 1): the jars of lib/ (the self-contained host jar, the core, the kfake backend and the
+ * sidecar jar of every packaged platform, all as the verified staging repository holds them), `bin/kestrel-host` and the project's legal
+ * files. Like the host jar it is not a Maven artifact and travels only in a pin; `acceptPinnedHostLauncher` launches it from the pin.
+ */
+val hostDistribution by tasks.registering(Zip::class) {
+    description = "Assembles kestrel-host-<version>.zip: lib/*.jar and bin/kestrel-host."
+    dependsOn(verifiedForPinning, ":kestrel-host:hostAllJar")
+    archiveFileName.set("kestrel-host-$releaseVersion.zip")
+    destinationDirectory.set(layout.buildDirectory.dir("host-distribution"))
+    isPreserveFileTimestamps = false
+    isReproducibleFileOrder = true
+    filePermissions { unix("rw-r--r--") }
+    dirPermissions { unix("rwxr-xr-x") }
+    into("lib") {
+        from(project(":kestrel-host").layout.buildDirectory.file("libs/kestrel-host-$releaseVersion-all.jar"))
+        // Resolved when the task runs: while the task graph is built the staging repository may not exist yet, and a missing jar is then no element, not an error.
+        for (id in listOf(core, backend)) from(java.util.concurrent.Callable { listOfNotNull(staged(id).singleOrNull { it.type == "jar" && it.suffix == "" && it.classifier == "" }?.file) }) { rename { "$id-$releaseVersion.jar" } }
+        for (p in platforms) from(java.util.concurrent.Callable { listOfNotNull(staged(sidecar).singleOrNull { it.type == "jar" && it.suffix == "" && it.classifier == p }?.file) }) { rename { "$sidecar-$releaseVersion-$p.jar" } }
+    }
+    into("bin") {
+        from(layout.projectDirectory.file("host-launcher/kestrel-host"))
+        filePermissions { unix("rwxr-xr-x") }
+    }
+    from(rootProject.layout.projectDirectory.files("LICENSE", "NOTICE", "THIRD_PARTY.md"))
 }
 
 /**
@@ -627,7 +699,8 @@ val writePinManifest by tasks.registering {
             |source.dirty=$dirty
             |java.minimum=${providers.gradleProperty("kestrel.javaRelease").get()}
             |artifacts=${artifactIds.joinToString(",")}
-            |unpublished=kestrel-host-all
+            |unpublished=kestrel-host-all,kestrel-remote-go-bindings,kestrel-remote-go-binding-session
+            |host.distribution=kestrel-host-$releaseVersion.zip
             |platforms.packaged=${packaged.joinToString(",")}
             |platforms.exercised-by-ci=linux-amd64
             |files=${sums.size}
@@ -675,14 +748,26 @@ fun tarEntryNames(archive: File): List<String> {
     val names = mutableListOf<String>()
     java.util.zip.GZIPInputStream(archive.inputStream().buffered()).use { gz ->
         val header = ByteArray(512)
+        var paxPath: String? = null // a path too long for ustar travels in a GNU long-name or pax extended header that precedes its entry
         while (true) {
             if (gz.readNBytes(header, 0, 512) < 512) break
             if (header.all { it == 0.toByte() }) break
             fun field(from: Int, len: Int) = String(header, from, len, Charsets.UTF_8).substringBefore('\u0000')
-            val prefix = field(345, 155)
-            names += (if (prefix.isEmpty()) "" else "$prefix/") + field(0, 100)
             val size = field(124, 12).trim().ifEmpty { "0" }.toLong(8)
-            var skip = (size + 511) / 512 * 512
+            val padded = (size + 511) / 512 * 512
+            if (header[156].toInt().toChar() == 'L') { // GNU long name: the path of the next entry is the data of this one
+                paxPath = String(gz.readNBytes(padded.toInt()), Charsets.UTF_8).substringBefore('\u0000')
+                continue
+            }
+            if (header[156].toInt().toChar() == 'x') {
+                val body = gz.readNBytes(padded.toInt())
+                paxPath = String(body, 0, size.toInt(), Charsets.UTF_8).lines().firstOrNull { it.substringAfter(' ').startsWith("path=") }?.substringAfter("path=")
+                continue
+            }
+            val prefix = field(345, 155)
+            names += paxPath ?: ((if (prefix.isEmpty()) "" else "$prefix/") + field(0, 100))
+            paxPath = null
+            var skip = padded
             while (skip > 0) { val n = gz.skip(skip); if (n <= 0) break; skip -= n }
         }
     }
@@ -698,6 +783,13 @@ val verifyPinLegalMetadata by tasks.registering {
         val archive = pinnedArchive.get().archiveFile.get().asFile
         val names = tarEntryNames(archive).map { it.removePrefix("./") }.toSet()
         for (f in listOf("LICENSE", "NOTICE", "THIRD_PARTY.md")) if (f !in names) problems += "${archive.name} has no $f at its root"
+        // The Go bindings module travels whole: its module file, its sums and both generated sources, each carrying the project's header.
+        val bindings = "repo/studio/goodlabs/kafka/kestrel/kestrel-remote-go-bindings/$releaseVersion/remotev1/"
+        for (f in listOf("go.mod", "go.sum", "remote.pb.go", "remote_grpc.pb.go")) if (bindings + f !in names) problems += "${archive.name} has no Go bindings file $bindings$f"
+        // The binding session support module travels whole too (sources, module file, sums and its README), and its module file carries no replace of a checkout.
+        val session = "repo/studio/goodlabs/kafka/kestrel/kestrel-remote-go-binding-session/$releaseVersion/bindingsession/"
+        for (f in listOf("go.mod", "go.sum", "README.md", "session.go", "journal.go")) if (session + f !in names) problems += "${archive.name} has no binding session file $session$f"
+        if (names.any { it.startsWith(session) && it.endsWith("_test.go") }) problems += "${archive.name} carries a test of the binding session module: only its sources travel"
         // The host jar is the one third-party-bearing Java archive of a pin: its dependencies' notices are kept per dependency.
         val hostJar = File(hostPinDir.get().asFile, "studio/goodlabs/kafka/kestrel/kestrel-host/$releaseVersion/kestrel-host-$releaseVersion-all.jar")
         if (!hostJar.isFile) {
@@ -754,8 +846,12 @@ val acceptPinnedConsumption by tasks.registering(Exec::class) {
         commandLine(
             wrapper + listOf(
                 "-p", "kestrel-consumer-acceptance", "--console=plain", "cleanTest", "test",
-                "--tests", "example.consumer.PinnedConsumptionTest", "--tests", "example.consumer.PackagedScenarioTest", "--tests", "example.consumer.PackagedLostAcknowledgementTest", "--tests", "example.consumer.PackagedCatalogueTest",
+                "--tests", "example.consumer.PinnedConsumptionTest", "--tests", "example.consumer.PackagedScenarioTest", "--tests", "example.consumer.PackagedLostAcknowledgementTest", "--tests", "example.consumer.PackagedCatalogueTest", "--tests", "example.consumer.PackagedManagedCatalogueTest", "--tests", "example.consumer.PackagedManagedQualificationTest",
+                // The consumer workflows W1 to W12 of the consolidation plan (14.1): every one of them runs from the pin, not only from the staging repository.
+                "--tests", "example.consumer.workflows.*",
                 "-Pkestrel.version=$releaseVersion",
+                // The exhaustive packaged qualification inventory runs here, from the pin, and nowhere else (acceptConsumer excludes it).
+                "-Pkestrel.qualification.packaged=true",
                 "-Pkestrel.staging=${pinDir.get().dir("consumed/repo").asFile.invariantSeparatorsPath}",
                 "-Pkestrel.pin.script=${pinScript.invariantSeparatorsPath}",
                 "-Pkestrel.pin.bash=$pinBash",
@@ -766,6 +862,26 @@ val acceptPinnedConsumption by tasks.registering(Exec::class) {
             ),
         )
     }
+    // A workflow of the pinned suite that did not run, or ran nothing, or was skipped, is a failed acceptance: the files of the
+    // workflows package are the list, so a workflow added there is held to this without an edit here.
+    doLast {
+        val sources = rootProject.file("kestrel-consumer-acceptance/src/test/java/example/consumer/workflows")
+        val results = rootProject.file("kestrel-consumer-acceptance/build/test-results/test")
+        val problems = mutableListOf<String>()
+        for (source in sources.listFiles().orEmpty().filter { it.name.endsWith("WorkflowTest.java") }.sortedBy { it.name }) {
+            val name = source.name.removeSuffix(".java")
+            val report = File(results, "TEST-example.consumer.workflows.$name.xml")
+            if (!report.isFile) {
+                problems += "$name has no result: the pinned run did not execute it"
+                continue
+            }
+            val suite = DocumentBuilderFactory.newInstance().newDocumentBuilder().parse(report)
+            if ((xpath(suite, "/testsuite/@tests").toIntOrNull() ?: 0) == 0) problems += "$name ran no test"
+            if ((xpath(suite, "/testsuite/@skipped").toIntOrNull() ?: 0) != 0) problems += "$name skipped ${xpath(suite, "/testsuite/@skipped")} test(s)"
+        }
+        if (!File(results, "TEST-example.consumer.workflows.PinnedWorkflowSuiteTest.xml").isFile) problems += "PinnedWorkflowSuiteTest has no result"
+        fail(problems, "the pinned consumer workflows were not all run")
+    }
 }
 
 /**
@@ -774,7 +890,7 @@ val acceptPinnedConsumption by tasks.registering(Exec::class) {
  * every directory that holds `go` taken off the child's PATH and the temporary directory [tmp] (emptied here) that nobody has used,
  * so the sidecar can only come from the pinned artifact.
  */
-fun Exec.pinnedHostEnvironment(tmp: File) {
+fun Exec.pinnedHostEnvironment(tmp: File, withManagedExecutor: Boolean = false) {
     val repo = pinDir.get().dir("consumed/repo").asFile
     val base = File(repo, mavenGroup.replace('.', '/'))
     // A snapshot is staged under a timestamp, so the jar is found by its shape, as the staging checks do.
@@ -793,7 +909,14 @@ fun Exec.pinnedHostEnvironment(tmp: File) {
             if (!it.isFile) throw GradleException("the verified pin carries no host jar: $it")
         },
         jar(core), jar(backend), jar(sidecar, platform),
-    )
+    ) + if (withManagedExecutor) {
+        // The documented installation of the optional managed executor (#344): its jar from the pin and the Kafka client with its own
+        // dependencies, which the executor declares and the consumer resolves from their repository. The host loads the provider the
+        // operator names with --managed-executor from this classpath, and nothing else is added.
+        listOf(jar(kafkaActors)) + pinnedKafkaClient.files
+    } else {
+        emptyList()
+    }
     tmp.deleteRecursively()
     tmp.mkdirs()
     val pathKey = System.getenv().keys.firstOrNull { it.equals("PATH", ignoreCase = true) } ?: "PATH"
@@ -807,6 +930,13 @@ fun Exec.pinnedHostEnvironment(tmp: File) {
     environment.remove("KESTREL_SIDECAR_EXECUTABLE")
 }
 
+/** The Kafka client the managed executor declares and a remote consumer resolves from their own repository (never from this build). */
+val pinnedKafkaClient by configurations.creating {
+    isCanBeConsumed = false
+    isCanBeResolved = true
+}
+dependencies { pinnedKafkaClient(libs.kafka.clients) }
+
 /** The packaged sidecar can only have been extracted from the pinned sidecar jar into the directory nobody used. */
 fun requireSidecarFromPin(tmp: File) {
     val filled = tmp.walkTopDown().any { it.isFile && it.name.startsWith("kestrel-kfake") }
@@ -816,7 +946,7 @@ fun requireSidecarFromPin(tmp: File) {
 // B1 (#54, G4): the Go suite of the shared consumer contract, run against the host from the PINNED artifacts only. The Go toolchain
 // runs the test itself and builds nothing of KESTREL.
 val acceptPinnedRemote by tasks.registering(Exec::class) {
-    description = "Runs the Go consumer-contract suite against the host launched from the verified pin."
+    description = "Runs the Go consumer-contract suite and the consumer workflows against the host launched from the verified pin."
     group = "verification"
     dependsOn(consumePin)
     workingDir = rootProject.file("kestrel-tests/remote-go")
@@ -828,7 +958,23 @@ val acceptPinnedRemote by tasks.registering(Exec::class) {
         // follow the processor count as go test's default does: starved of CPU, a producer's 30 second deadline fails a test that
         // is correct. -Pkestrel.goParallel raises it, as it does for :kestrel-tests:remote-go:goTest.
         val parallel = providers.gradleProperty("kestrel.goParallel").orElse("2").get()
-        commandLine("go", "test", "-count=1", "-parallel", parallel, "./conformance/...")
+        // The workflows run beside the contract rows: W2r and W2x bind a real franz-go product to catalogue experiments through the pin's host (#525, S7b).
+        commandLine("go", "test", "-count=1", "-parallel", parallel, "./conformance/...", "./workflows/...")
+    }
+    doLast { requireSidecarFromPin(scratch.get().asFile) }
+}
+
+// #344: the managed workload from a remote consumer's side, against a host that installs the optional executor from the pin (its jar and
+// the Kafka client on the host classpath, the provider named with --managed-executor): a catalogue scenario runs with no Go workload.
+val acceptPinnedRemoteManaged by tasks.registering(Exec::class) {
+    description = "Runs the Go managed-execution test against a host that installs the executor from the verified pin."
+    group = "verification"
+    dependsOn(consumePin)
+    workingDir = rootProject.file("kestrel-tests/remote-go")
+    val scratch = rootProject.layout.buildDirectory.dir("remote-pinned-managed")
+    doFirst {
+        pinnedHostEnvironment(scratch.get().asFile, withManagedExecutor = true)
+        commandLine("go", "test", "-count=1", "-timeout", "40m", "-tags", "managed", "-run", "TestManaged_|TestWorkflowManaged_", "-p", "1", "./conformance/", "./workflows/")
     }
     doLast { requireSidecarFromPin(scratch.get().asFile) }
 }
@@ -850,14 +996,33 @@ val acceptPinnedRemoteConsumer by tasks.registering(Exec::class) {
         val out = fixture.get().asFile
         out.deleteRecursively()
         File(out, "quickstart").mkdirs()
-        File(source, "remotev1").copyRecursively(File(out, "remotev1"))
+        File(pinDir.get().asFile, "consumed/repo/studio/goodlabs/kafka/kestrel/kestrel-remote-go-bindings/$releaseVersion/remotev1").also {
+            if (!it.isDirectory) throw GradleException("the verified pin carries no Go bindings module: $it")
+        }.copyRecursively(File(out, "remotev1"))
         File(out, "remotev1/go.mod").let { it.writeText(it.readText().replace("$kestrelModule/remotev1", "$consumerModule/remotev1")) }
+        // The binding session machinery comes from the pin as well, never from the repository: the product below imports this copy, and nothing else of
+        // the session (no stream loop, no journal) exists in the fixture. The pin carries its sources only.
+        File(pinDir.get().asFile, "consumed/repo/studio/goodlabs/kafka/kestrel/kestrel-remote-go-binding-session/$releaseVersion/bindingsession").also {
+            if (!it.isDirectory) throw GradleException("the verified pin carries no Go binding session module: $it")
+        }.copyRecursively(File(out, "bindingsession"))
+        // Only the module path is the consumer's own: the sources and the module file are otherwise the pin's.
+        for (file in File(out, "bindingsession").listFiles().orEmpty().filter { it.name == "go.mod" || it.name.endsWith(".go") }) {
+            file.writeText(file.readText().replace("$kestrelModule/remotev1", "$consumerModule/remotev1").replace("$kestrelModule/bindingsession", "$consumerModule/bindingsession"))
+        }
+        // The consumer's own product: the reference order publisher (its Kafka client and its operations), without the session machinery it no longer holds.
+        File(out, "product").mkdirs()
+        for (file in File(source, "reference-binding").listFiles().orEmpty().filter { it.name.endsWith(".go") && !it.name.endsWith("_test.go") }) {
+            File(out, "product/${file.name}").writeText(
+                file.readText().replace("$kestrelModule/remotev1", "$consumerModule/remotev1").replace("$kestrelModule/bindingsession", "$consumerModule/bindingsession"),
+            )
+        }
         for (name in listOf("cross-client.textproto", "portable-record-recovery.textproto")) {
             File(source, "contracts/$name").copyTo(File(out, "contracts/$name"))
         }
-        for (name in listOf("quickstart_test.go", "portable_recipe_test.go")) {
+        for (name in listOf("quickstart_test.go", "portable_recipe_test.go", "binding_quickstart_test.go")) {
             File(out, "quickstart/$name").writeText(
-                File(source, "quickstart/$name").readText().replace("$kestrelModule/remotev1", "$consumerModule/remotev1"),
+                File(source, "quickstart/$name").readText().replace("$kestrelModule/remotev1", "$consumerModule/remotev1")
+                    .replace("$kestrelModule/bindingsession", "$consumerModule/bindingsession").replace("$kestrelModule/reference-binding", "$consumerModule/product"),
             )
         }
         File(out, "go.mod").writeText(File(source, "go.mod").readText().replace(kestrelModule, consumerModule))
@@ -872,10 +1037,103 @@ val acceptPinnedRemoteConsumer by tasks.registering(Exec::class) {
     doLast { requireSidecarFromPin(scratch.get().asFile) }
 }
 
+/**
+ * The host distribution of the pin, launched the way a remote consumer launches it (#525, S11, 13.3 item 1): the zip is taken out of the
+ * pin the script verified, extracted, and its `bin/kestrel-host` is started with nothing but the Java launcher in the environment. It must
+ * be executable in the archive, print `kestrel-host-ready` after the credential line, and exit 0 when its standard input closes.
+ */
+val acceptPinnedHostLauncher by tasks.registering {
+    description = "Launches bin/kestrel-host from the host distribution zip of the verified pin: ready line, then a clean exit on stdin close."
+    group = "verification"
+    dependsOn(consumePin)
+    val work = layout.buildDirectory.dir("host-launcher")
+    doLast {
+        val zip = File(pinDir.get().dir("consumed/repo").asFile, "studio/goodlabs/kafka/kestrel/kestrel-host/$releaseVersion/kestrel-host-$releaseVersion.zip")
+        if (!zip.isFile) throw GradleException("the verified pin carries no host distribution: $zip")
+        val into = work.get().asFile
+        into.deleteRecursively()
+        into.mkdirs()
+        val modes = hashMapOf<String, Int>()
+        java.io.RandomAccessFile(zip, "r").use { f ->
+            // The unix mode of every entry lives in the high half of the external attributes of its central directory record.
+            val tail = ByteArray(minOf(f.length(), 70_000L).toInt())
+            f.seek(f.length() - tail.size)
+            f.readFully(tail)
+            val bb = java.nio.ByteBuffer.wrap(tail).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+            var eocd = tail.size - 22
+            while (eocd >= 0 && bb.getInt(eocd) != 0x06054b50) eocd--
+            if (eocd < 0) throw GradleException("${zip.name} has no end-of-central-directory record")
+            var at = (bb.getInt(eocd + 16).toLong() and 0xffffffffL) - (f.length() - tail.size)
+            repeat(bb.getShort(eocd + 10).toInt()) {
+                val nameLength = bb.getShort(at.toInt() + 28).toInt() and 0xffff
+                val extraLength = bb.getShort(at.toInt() + 30).toInt() and 0xffff
+                val commentLength = bb.getShort(at.toInt() + 32).toInt() and 0xffff
+                val name = String(tail, at.toInt() + 46, nameLength, Charsets.UTF_8)
+                modes[name] = bb.getInt(at.toInt() + 38) ushr 16
+                at += 46 + nameLength + extraLength + commentLength
+            }
+        }
+        val problems = mutableListOf<String>()
+        val inside = modes.keys
+        if ("bin/kestrel-host" !in inside) problems += "${zip.name} has no bin/kestrel-host"
+        else if ((modes.getValue("bin/kestrel-host") and 0b001_001_001) == 0) problems += "bin/kestrel-host is not executable in ${zip.name}"
+        for (f in listOf("LICENSE", "NOTICE", "THIRD_PARTY.md")) if (f !in inside) problems += "${zip.name} has no $f at its root"
+        val jars = inside.filter { it.startsWith("lib/") && it.endsWith(".jar") }
+        for (needed in listOf("kestrel-host-$releaseVersion-all.jar", "kestrel-core-$releaseVersion.jar", "kestrel-backend-kfake-$releaseVersion.jar")) {
+            if ("lib/$needed" !in jars) problems += "${zip.name} has no lib/$needed"
+        }
+        for (p in platforms) if (jars.none { it.contains("-$p.jar") }) problems += "${zip.name} has no sidecar jar for $p in lib/"
+        fail(problems, "the host distribution is not what the pin promises")
+        java.util.zip.ZipFile(zip).use { z ->
+            for (e in z.entries().asSequence().filter { !it.isDirectory }) {
+                val target = File(into, e.name).canonicalFile
+                if (!target.path.startsWith(into.canonicalPath + File.separator)) throw GradleException("${zip.name} has an entry outside its root: ${e.name}")
+                target.parentFile.mkdirs()
+                z.getInputStream(e).use { input -> target.outputStream().use { input.copyTo(it) } }
+            }
+        }
+        val launcher = File(into, "bin/kestrel-host")
+        val os = System.getProperty("os.name").lowercase()
+        val builder = ProcessBuilder(listOf(pinBash, launcher.invariantSeparatorsPath))
+        builder.environment().apply {
+            keys.filter { it.startsWith("KESTREL_") || it == "JAVA_HOME" }.toList().forEach { remove(it) }
+            put("KESTREL_JAVA", File(System.getProperty("java.home"), if (os.contains("win")) "bin/java.exe" else "bin/java").absolutePath)
+        }
+        val process = builder.redirectError(ProcessBuilder.Redirect.INHERIT).start()
+        val ready = java.util.concurrent.CompletableFuture<String>()
+        Thread {
+            try {
+                process.inputStream.bufferedReader().useLines { lines ->
+                    lines.forEach { line -> if (line.startsWith("kestrel-host-ready ")) ready.complete(line) }
+                }
+            } finally {
+                ready.completeExceptionally(GradleException("the launcher closed its output without printing kestrel-host-ready"))
+            }
+        }.also { it.isDaemon = true }.start()
+        try {
+            process.outputStream.write(("sha-256:" + "0".repeat(64) + "\n").toByteArray())
+            process.outputStream.flush()
+            val line = try {
+                ready.get(180, java.util.concurrent.TimeUnit.SECONDS)
+            } catch (e: Exception) {
+                throw GradleException("bin/kestrel-host did not print kestrel-host-ready: ${e.cause?.message ?: e}")
+            }
+            if (!Regex("kestrel-host-ready address=\\S+ instance=\\S+ protocol=kestrel\\.remote\\.v1").matches(line)) throw GradleException("unexpected ready line: $line")
+            process.outputStream.close()
+            if (!process.waitFor(60, java.util.concurrent.TimeUnit.SECONDS)) throw GradleException("bin/kestrel-host did not exit when its standard input closed")
+            if (process.exitValue() != 0) throw GradleException("bin/kestrel-host exited with status ${process.exitValue()} after its standard input closed")
+        } finally {
+            if (process.isAlive) process.destroyForcibly()
+        }
+    }
+}
+
 val verifyDistribution by tasks.registering {
     description = "The dry run: publish to the local staging repository and verify everything."
     group = "verification"
-    dependsOn(verifiedForPinning, verifyPinLegalMetadata, acceptPinnedConsumption, acceptPinnedRemote, acceptPinnedRemoteConsumer)
+    dependsOn(verifiedForPinning, verifyPinLegalMetadata, acceptPinnedConsumption, acceptPinnedHostLauncher, acceptPinnedRemote, acceptPinnedRemoteConsumer, acceptPinnedRemoteManaged)
+    // The final integration gate (S22): every slice of the consolidation plan has green executable evidence, or the distribution is not verified.
+    dependsOn(":kestrel-tests:simulator-conformance:verifySliceGate")
 }
 
 // ---- release inputs ------------------------------------------------------------------------------------

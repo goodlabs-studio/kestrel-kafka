@@ -4,6 +4,7 @@
 // -- END LICENSE HEADER --------------------------------------
 
 package studio.goodlabs.kafka.kestrel.domain.scenario;
+import studio.goodlabs.kafka.kestrel.domain.assertion.ActionAnswerOracle;
 
 import java.time.Duration;
 import java.util.*;
@@ -15,7 +16,7 @@ import studio.goodlabs.kafka.kestrel.domain.kafka.*;
 import studio.goodlabs.kafka.kestrel.domain.state.*;
 import static studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload.*;
 import static studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload.GroupOperation.*;
-import static studio.goodlabs.kafka.kestrel.domain.assertion.GroupMembershipOracle.Relation.*;
+import static studio.goodlabs.kafka.kestrel.domain.assertion.StateInvariant.MembershipRelation.*;
 
 /** The classic group protocol family. Each recipe owns the exact protocol choreography and
  * independent state/trace expectations; the binding only knows typed wire operations. */
@@ -30,7 +31,7 @@ final class GroupWireCatalogue {
     private static final Fragment.Parameter GROUP=Fragment.Parameter.string("group","[A-Za-z][A-Za-z0-9_-]{0,63}",Optional.of("orders-group"));
     private final String topic,group;
     private final TopicPartition partition;
-    private final List<Action> actions=new ArrayList<>();
+    private final PlanBuilder plan=new PlanBuilder();
     private final List<Step> steps=new ArrayList<>();
     private final List<Assertion> assertions=new ArrayList<>();
     private final List<Actor> actors=new ArrayList<>();
@@ -43,9 +44,9 @@ final class GroupWireCatalogue {
     }
     private Catalogue.Entry build(String id,List<Fragment.Parameter> parameters,Map<String,String> bound) {
         actors.add(Actor.producer("seed",1)); actors.add(Actor.classicGroupWire("member",group));
-        steps.add(new Step.StartWorkload()); actions.add(new Open("seed")); actions.add(new Metadata("seed"));
-        for(int i=0;i<10;i++) actions.add(new Produce("seed",List.of(new ActorWorkload.Record(new Fixed(0),"r"+i))));
-        actions.add(new Close("seed")); actions.add(new Open("member"));
+        steps.add(new Step.StartWorkload()); plan.operation(new Open("seed")); plan.operation(new Metadata("seed"));
+        for(int i=0;i<10;i++) plan.operation(new Produce("seed",List.of(new ActorWorkload.Record(new Fixed(0),"r"+i))));
+        plan.operation(new Close("seed")); plan.operation(new Open("member"));
         checkpoint("start",topology("start"));
         discover("start");
         String description;
@@ -148,38 +149,39 @@ final class GroupWireCatalogue {
                     traffic("rediscovered","done",false,List.of(8,8,9),e(8,2,"new",0),e(9,1,"new",0)); offset("baseline",3); offset("rejected-offset",3); offset("final",5); }
                 case 9 -> { fetch(7); checkpoint("done",topology("done"),committed("final"));
                     traffic("rediscovered","done",false,List.of(9),e(9,1,"new",0)); offset("final",7);
-                    actors.add(Actor.consumer("reader",group,false)); actions.add(new Open("reader")); actions.add(new AwaitValues("reader",List.of("r7","r8","r9"),45000,true)); actions.add(new Close("reader")); }
+                    actors.add(Actor.consumer("reader",group,false)); plan.operation(new Open("reader")); plan.operation(new AwaitValues("reader",List.of("r7","r8","r9"),45000)).expecting(Expect.valuesExactly(List.of("r7","r8","r9"))); plan.operation(new Close("reader")); }
                 case 13 -> { op(LEAVE,0); checkpoint("departed",topology("departed"),membership("empty"));
                     traffic("rediscovered","departed",false,List.of(13),e(13,1,"new",0));
                     join(); op(SYNC,0); op(HEARTBEAT,0); checkpoint("done",topology("done"),membership("stable"));
                     traffic("departed","done",false,List.of(11,11,14,12),e(11,2,"new",0,79),e(14,1,"new",0),e(12,1,"new",0));
-                    assertions.add(new GroupMembershipOracle(group,"before-leave",1,"",ANY,"start"));
-                    assertions.add(new GroupMembershipOracle(group,"rejected-members",1,"before-leave",SAME,""));
-                    assertions.add(new GroupMembershipOracle(group,"empty",0,"",ANY,""));
-                    assertions.add(new GroupMembershipOracle(group,"stable",1,"before-leave",DISJOINT,"departed")); }
+                    assertions.add(StateFacts.members(group,"before-leave",1,"",ANY,"start"));
+                    assertions.add(StateFacts.members(group,"rejected-members",1,"before-leave",SAME,""));
+                    assertions.add(StateFacts.members(group,"empty",0,"",ANY,""));
+                    assertions.add(StateFacts.members(group,"stable",1,"before-leave",DISJOINT,"departed")); }
                 default -> throw new IllegalStateException("unexpected recovery API");
             }
             description="Coordinator moves before classic API "+staleApi+": stale request rejected by old broker, discovery reaches backend, operation recovers on new coordinator with independent group/offset evidence.";
         }
-        actions.add(new Close("member")); steps.add(new Step.AwaitWorkload());
+        plan.operation(new Close("member")); steps.add(new Step.AwaitWorkload());
+        var compiled=plan.assertions(topic);compiled.wire().ifPresent(assertions::add);compiled.answers().ifPresent(assertions::add);
         var scenario=new Scenario(id,new ClusterSpecification(2,List.of(new TopicSpec(topic,1)),KafkaTarget.of(3,7)),Set.of(),steps,assertions,Duration.ofMinutes(4));
-        return new Catalogue.Entry(id,"1",description,scenario,parameters,bound,topic,group,List.of(),List.of(description),false,Optional.empty(),Optional.of(new ActorWorkload(topic,actors,actions)));
+        return new Catalogue.Entry(id,"1",description,scenario,parameters,bound,topic,group,List.of(description),Optional.of(plan.build(topic,actors)));
     }
     private Step.Inject fault(RuleId id,int api,int error,RequestPhase phase) {
         return new Step.Inject(new FaultRule(id,RequestSelector.ofGroup(KafkaApiKey.of(api),group,new Occurrence(1,OccurrenceScope.CLUSTER)),phase,new RuleAction.ReturnError(KafkaErrorCode.of(error))));
     }
-    private void discover(String witness) { actions.add(new GroupExchange("member",DISCOVER,0,OptionalLong.empty(),false,20000,witness)); }
+    private void discover(String witness) { plan.operation(new GroupExchange("member",DISCOVER,OptionalLong.empty(),false,20000,witness)).expecting(Expect.wireError(ActorWireReport.Kind.GROUP,0)); }
     private void join() { op(JOIN_PHASE_ONE,79); op(JOIN,0); }
-    private void op(GroupOperation op,int error) { actions.add(new GroupExchange("member",op,error,OptionalLong.empty(),false,op==JOIN_STABLE||op==SYNC_OR_REJOIN?100000:20000,"")); }
-    private void commit(long offset,boolean memberless,int error) { actions.add(new GroupExchange("member",COMMIT,error,OptionalLong.of(offset),memberless,20000,"")); }
-    private void fetch(long offset) { actions.add(new GroupExchange("member",FETCH,0,OptionalLong.of(offset),false,20000,"")); }
-    private void checkpoint(String name,Step... inside) { actions.add(new Checkpoint(name)); steps.add(new Step.AwaitWorkloadCheckpoint(name)); steps.addAll(List.of(inside)); steps.add(new Step.ResumeWorkload(name)); }
+    private void op(GroupOperation op,int error) { plan.operation(new GroupExchange("member",op,OptionalLong.empty(),false,op==JOIN_STABLE||op==SYNC_OR_REJOIN?100000:20000,"")).expecting(Expect.wireError(ActorWireReport.Kind.GROUP,error)); }
+    private void commit(long offset,boolean memberless,int error) { plan.operation(new GroupExchange("member",COMMIT,OptionalLong.of(offset),memberless,20000,"")).expecting(Expect.wireError(ActorWireReport.Kind.GROUP,error)); }
+    private void fetch(long offset) { plan.operation(new GroupExchange("member",FETCH,OptionalLong.empty(),false,20000,"")).expecting(Expect.wireAnswers(ActorWireReport.Kind.GROUP,offset)); }
+    private void checkpoint(String name,Step... inside) { plan.operation(new Checkpoint(name)); steps.add(new Step.AwaitWorkloadCheckpoint(name)); steps.addAll(List.of(inside)); steps.add(new Step.ResumeWorkload(name)); }
     private Step.Witness witness(String name,StateQuery q) { return new Step.Witness(name,new StateRequest(q,ConsistencyGuarantee.AT_LEAST_FRONTIER),Step.WitnessTiming.WHEN_REACHED); }
     private Step.Witness topology(String name) { return witness(name,new StateQuery.Topology(Set.of(topic),Set.of(group))); }
     private Step.Witness membership(String name) { return witness(name,new StateQuery.GroupState(group)); }
     private Step.Witness committed(String name) { return witness(name,new StateQuery.CommittedOffsets(group,Set.of(partition))); }
     private void offset(String name,long value) { assertions.add(new StateInvariantOracle("committed offset at "+name,List.of(new StateInvariant.CommittedOffset(name,partition,Comparison.EXACTLY,value)))); }
-    private void stable(String name,String since) { assertions.add(new GroupMembershipOracle(group,name,1,"",ANY,since)); }
+    private void stable(String name,String since) { assertions.add(StateFacts.members(group,name,1,"",ANY,since)); }
     private GroupTrafficOracle.Expected e(int api,int count,String route,Integer... errors) { return range(api,count,count,route,errors); }
     private GroupTrafficOracle.Expected range(int api,int min,int max,String route,Integer... errors) { return new GroupTrafficOracle.Expected(api,min,max,route,Set.of(errors)); }
     private void traffic(String from,String to,boolean moved,List<Integer> order,GroupTrafficOracle.Expected... expected) { assertions.add(new GroupTrafficOracle(group,from,to,List.of(expected),order,moved)); }

@@ -1,0 +1,17 @@
+experiment fetch.topic-id-application-resolved authored
+derived hand-authored experiment held in tests
+digest sha-256:bdc2107430bd78795af03ff7c576b5d43a09ad99661ab4e1a00e956b8af0f34a
+outcome PASSED
+assertion required client operation outcomes true
+assertion required wire responses true
+assertion topic-ID Fetch reader/fetch-current topology -> topology error=0 true
+assertion topic-ID Fetch reader/fetch-future-epoch topology -> topology error=75 true
+lane arrived:ready
+lane resumed:ready
+lane arrived:read
+lane resumed:read
+lane arrived:fenced
+lane resumed:fenced
+topicfetch fetch-current p0 error=0
+topicfetch fetch-future-epoch p0 error=75
+sent write [0@0=first 0@1=second 0@2=third]

@@ -1,0 +1,23 @@
+experiment fetch.retention-reset-policy 5
+digest sha-256:c7371889126a0959882147e334df0ed86dfdf5a21a4c0413df1daa2d69cb534a
+outcome FAILED
+assertion exact-log:durable true
+assertion required action answers false
+assertion required client operation outcomes true
+assertion required wire responses false
+lane arrived:seeded
+lane resumed:seeded
+wire #22 LIST_OFFSET errors=[0] offset=7
+wire #23 LIST_OFFSET errors=[0] offset=11
+sent #3 [0@0=r0]
+sent #4 [0@1=r1]
+sent #5 [0@2=r2]
+sent #6 [0@3=r3]
+sent #7 [0@4=r4]
+sent #8 [0@5=r5]
+sent #9 [0@6=r6]
+sent #10 [0@7=r7]
+sent #11 [0@8=r8]
+sent #12 [0@9=r9]
+poll #15 [0@10=r9 0@7=r6 0@8=r7 0@9=r8] errors=[]
+poll #18 [] errors=[1]

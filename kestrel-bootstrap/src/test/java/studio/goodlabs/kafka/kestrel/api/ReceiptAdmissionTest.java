@@ -14,6 +14,7 @@ class ReceiptAdmissionTest {
     @Test void coordinator(){ReceiptAdmissionCases.coordinator();}
     @Test void external(){ReceiptAdmissionCases.external();}
     @Test void epoch(){ReceiptAdmissionCases.epoch();}
+    @Test void namedTopicEpochs(){ReceiptAdmissionCases.namedTopicEpochs();}
     @Test void outstanding(){ReceiptAdmissionCases.outstanding();}
     @Test void transaction(){ReceiptAdmissionCases.transaction();}
     @Test void catalogue(){ReceiptAdmissionCases.catalogue();}

@@ -19,6 +19,10 @@ import studio.goodlabs.kafka.kestrel.domain.kafka.TopicPartition;
  * otherwise hide the loss of another. A record the client never saw acknowledged may or may not be there and
  * is not judged.
  *
+ * <p>What the workload saw acknowledged is read as {@link NoUnjustifiedDuplicatesOracle} reads what it sent: from the
+ * typed receipts of its operations when there are any (an acknowledgement without an error, identified by key and
+ * value on its topic-partition), otherwise from the untyped {@link KafkaWorkloadReport}.
+ *
  * <p>It fails closed: with no acknowledged input there is nothing to say, a partition no witness covers is
  * not decided by another, and a log read that stopped at its bound, or was read with an isolation too weak for
  * the workload's delivery promise, ends the run {@code Invalid}. A backend that cannot read the log is
@@ -31,6 +35,11 @@ public final class NoLossOracle implements EvidenceAssertion {
     public NoLossOracle(List<String> logWitnesses) {
         this.logWitnesses = List.copyOf(Objects.requireNonNull(logWitnesses, "logWitnesses"));
         LogEvidence.requirements(this.logWitnesses);
+    }
+
+    /** The log witnesses it reads, one per partition. */
+    public List<String> logWitnesses() {
+        return logWitnesses;
     }
 
     @Override
@@ -50,13 +59,14 @@ public final class NoLossOracle implements EvidenceAssertion {
 
     @Override
     public AssertionResult evaluate(Evidence evidence) {
-        KafkaWorkloadReport report = evidence.workload(KafkaWorkloadReport.class);
+        LogEvidence.Claim claim = LogEvidence.claim(evidence);
+        KafkaWorkloadReport report = claim.report();
         List<InputRecord> acknowledged = report.inputs().stream().filter(InputRecord::acknowledged).toList();
         if (acknowledged.isEmpty()) {
             throw new AssertionEvidenceException("the workload acknowledged nothing, so there is no input whose "
                     + "loss could be judged");
         }
-        Map<TopicPartition, Map<String, Integer>> log = LogEvidence.copies(evidence, logWitnesses, report.semantics());
+        Map<TopicPartition, Map<String, Integer>> log = LogEvidence.copies(evidence, logWitnesses, claim);
         LogEvidence.requireCovered(acknowledged, log);
         List<String> lost = new ArrayList<>();
         for (InputRecord input : acknowledged) {
@@ -68,4 +78,11 @@ public final class NoLossOracle implements EvidenceAssertion {
                 ? AssertionResult.pass(name())
                 : AssertionResult.fail(name(), lost.size() + " acknowledged input(s) are not in the log: " + lost);
     }
+
+    /** Value equality: two oracles with the same parameters make the same judgement. */
+    @Override public boolean equals(Object other) {
+        return other instanceof NoLossOracle that && java.util.Objects.equals(logWitnesses, that.logWitnesses);
+    }
+
+    @Override public int hashCode() { return java.util.Objects.hash(logWitnesses); }
 }

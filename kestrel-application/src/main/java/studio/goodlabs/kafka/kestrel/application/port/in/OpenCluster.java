@@ -5,6 +5,7 @@
 
 package studio.goodlabs.kafka.kestrel.application.port.in;
 
+import studio.goodlabs.kafka.kestrel.application.port.Spi;
 import studio.goodlabs.kafka.kestrel.domain.cluster.ClusterRequest;
 
 /**
@@ -12,6 +13,7 @@ import studio.goodlabs.kafka.kestrel.domain.cluster.ClusterRequest;
  * (ADR-0014). It goes through the same gate as scenario execution: Kafka compatibility, then the
  * capability preflight before anything is provisioned, then the check of the started session.
  */
+@Spi
 public interface OpenCluster {
 
     /**

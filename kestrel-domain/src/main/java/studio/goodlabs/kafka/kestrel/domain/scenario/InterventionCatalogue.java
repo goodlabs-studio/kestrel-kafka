@@ -4,8 +4,10 @@
 // -- END LICENSE HEADER --------------------------------------
 package studio.goodlabs.kafka.kestrel.domain.scenario;
 
+import studio.goodlabs.kafka.kestrel.domain.assertion.ActionAnswerOracle;
 import java.time.Duration;
 import java.util.*;
+import studio.goodlabs.kafka.kestrel.domain.identity.ActionRef;
 import studio.goodlabs.kafka.kestrel.domain.assertion.*;
 import studio.goodlabs.kafka.kestrel.domain.cluster.*;
 import studio.goodlabs.kafka.kestrel.domain.compatibility.KafkaTarget;
@@ -21,7 +23,7 @@ final class InterventionCatalogue {
     static final Set<String> IDS=Set.of(LEADER,STATIC,EXISTING,REJECTED);
     private static final Fragment.Parameter TOPIC=Fragment.Parameter.string("topic","[A-Za-z][A-Za-z0-9_-]{0,63}",Optional.of("orders"));
     private static final Fragment.Parameter GROUP=Fragment.Parameter.string("group","[A-Za-z][A-Za-z0-9_-]{0,63}",Optional.of("orders-group"));
-    private final List<Action> actions=new ArrayList<>();
+    private final PlanBuilder plan=new PlanBuilder();
     private final List<Step> steps=new ArrayList<>();
     private final List<Assertion> assertions=new ArrayList<>();
     private final List<Actor> actors=new ArrayList<>();
@@ -37,7 +39,7 @@ final class InterventionCatalogue {
         if(id.equals(LEADER)||id.equals(EXISTING)) {
             boolean trigger=id.equals(LEADER);
             steps.add(new Step.Mutate(new ClusterMutation.MoveLeader(p,new BrokerId(0))));
-            steps.add(new Step.StartWorkload()); actors.add(Actor.producer("writer",1));actions.add(new Open("writer"));actions.add(new Metadata("writer"));
+            steps.add(new Step.StartWorkload()); actors.add(Actor.producer("writer",1));plan.operation(new Open("writer"));plan.operation(new Metadata("writer"));
             write("writer","prime");
             var move=new RuleId("native-leader-move");
             if(trigger) {
@@ -48,47 +50,50 @@ final class InterventionCatalogue {
                 assertions.add(new PartitionTrafficOracle(KafkaApiKey.of(0),p,"before-trigger","before-external",1,Integer.MAX_VALUE,OptionalInt.of(0),true,Set.of(6),true));
             } else {
                 at("moved",topology("old"),new Step.Mutate(new ClusterMutation.MoveLeader(p,new BrokerId(1))),topology("new"));
-                actors.add(Actor.producer("probe",1)); actions.add(new Open("probe"));actions.add(new Metadata("probe"));actions.add(new Close("probe"));
+                actors.add(Actor.producer("probe",1)); plan.operation(new Open("probe"));plan.operation(new Metadata("probe"));plan.operation(new Close("probe"));
             }
             write("writer","after-move");
             var seen=trigger?List.of("prime","triggering","after-move"):List.of("prime","after-move");
-            actions.add(new Readback(java.util.stream.IntStream.range(0,seen.size()).mapToObj(i->new Catalogue.ExpectedRecord(0,i,null,seen.get(i))).toList()));
+            plan.operation(new Readback(studio.goodlabs.kafka.kestrel.domain.state.ReadIsolation.READ_UNCOMMITTED,ActorWorkload.ReadExtent.of(java.util.stream.IntStream.range(0,seen.size()).mapToObj(i->new Catalogue.ExpectedRecord(0,i,null,seen.get(i))).toList()))).expecting(Expect.readback(studio.goodlabs.kafka.kestrel.domain.state.ReadIsolation.READ_UNCOMMITTED,java.util.stream.IntStream.range(0,seen.size()).mapToObj(i->new Catalogue.ExpectedRecord(0,i,null,seen.get(i))).toList()));
             at("recovered",offsets("before-external"));
             if(trigger) assertions.add(new PartitionTrafficOracle(KafkaApiKey.of(0),p,"after-trigger","before-external",1,Integer.MAX_VALUE,OptionalInt.of(1),true,Set.of(0),true));
             if(trigger) { slots=List.of("external"); at("external"); write("writer","after-proxy-replacement"); }
             at("final-route",offsets("after-external"));
             if(trigger) assertions.add(new PartitionTrafficOracle(KafkaApiKey.of(0),p,"before-external","after-external",1,Integer.MAX_VALUE,OptionalInt.of(1),true,Set.of(0)));
-            actions.add(new Close("writer"));steps.add(new Step.AwaitWorkload());steps.add(finalTopology());
+            plan.operation(new Close("writer"));steps.add(new Step.AwaitWorkload());steps.add(finalTopology());
             assertions.add(new TopologyRecoveryOracle(p,Optional.empty(),"old","new","terminal"));
             log("physical",ReadIsolation.READ_UNCOMMITTED,trigger?List.of("prime","triggering","after-move","after-proxy-replacement"):List.of("prime","after-move"));
             description=trigger?"Native request-triggered leader movement and recovery; an external action after recovery must preserve routing to the new leader.":"An existing producer reaches the moved leader after independent metadata refresh.";
         } else if(id.equals(STATIC)) {
             actors.add(Actor.producer("writer",1)); actors.add(Actor.staticConsumer("member",group,group+"-instance",15000,1500));
-            steps.add(new Step.StartWorkload()); actions.add(new Open("writer"));actions.add(new Metadata("writer")); actions.add(new Open("member"));
-            write("writer","before");actions.add(new AwaitValues("member",List.of("before"),45000));
+            steps.add(new Step.StartWorkload()); plan.operation(new Open("writer"));plan.operation(new Metadata("writer")); plan.operation(new Open("member"));
+            write("writer","before");plan.operation(new AwaitValues("member",List.of("before"),45000)).expecting(Expect.valuesIncluding(List.of("before")));
             at("before-external",groupState("membership-before")); slots=List.of("external");at("external");
-            write("writer","after");actions.add(new AwaitValues("member",List.of("after"),60000));
-            at("recovered",groupState("membership-after"));actions.add(new Close("member"));actions.add(new Close("writer"));steps.add(new Step.AwaitWorkload());
-            assertions.add(new GroupMembershipOracle(group,"membership-before",1,"",GroupMembershipOracle.Relation.ANY,""));
+            write("writer","after");plan.operation(new AwaitValues("member",List.of("after"),60000)).expecting(Expect.valuesIncluding(List.of("after")));
+            at("recovered",groupState("membership-after"));plan.operation(new Close("member"));plan.operation(new Close("writer"));steps.add(new Step.AwaitWorkload());
+            assertions.add(StateFacts.members(group,"membership-before",1,"",StateInvariant.MembershipRelation.ANY,""));
             // Do not require identity reuse: replays and a replacement member ID are legal.
             log("physical",ReadIsolation.READ_UNCOMMITTED,List.of("before","after"));
             description="The same continuously polling static client consumes before and after an external intervention, within a bounded recovery interval; identity reuse is not required.";
         } else {
             var txn=topic+"-txn"; actors.add(Actor.transactionalProducer("old",txn));actors.add(Actor.transactionalProducer("fresh",txn));
-            steps.add(new Step.StartWorkload());actions.add(new Open("old"));actions.add(new Metadata("old"));actions.add(new BeginTransaction("old"));write("old","open");
+            steps.add(new Step.StartWorkload());plan.operation(new Open("old"));plan.operation(new Metadata("old"));plan.operation(new BeginTransaction("old"));write("old","open");
             var rule=new RuleId("reject-end");
             at("written",offsets("written"),new Step.Inject(new FaultRule(rule,new RequestSelector(KafkaApiKey.of(26),Optional.empty(),Optional.empty(),new Occurrence(1,OccurrenceScope.CLUSTER)),RequestPhase.BEFORE_APPLY,new RuleAction.ReturnError(KafkaErrorCode.of(48)))));
-            actions.add(new FailedCommit("old",60000));actions.add(new AbandonTransaction("old",false,1000));
+            plan.operation(new CommitAttempt("old",60000)).expecting(Expect.commitRefused());plan.operation(new AbandonTransaction("old",false,1000));
             at("rejected",offsets("rejected"));assertions.add(new TransactionRequestOracle(KafkaApiKey.of(26),txn,Optional.of(true),"written",1,Integer.MAX_VALUE,Optional.of(rule),1,"rejected"));
-            actions.add(new Open("fresh"));actions.add(new BeginTransaction("fresh"));write("fresh","retry");actions.add(new EndTransaction("fresh",false,60000,0));actions.add(new Close("fresh"));actions.add(new NoCommittedRecords(0,4000));steps.add(new Step.AwaitWorkload());
+            plan.operation(new Open("fresh"));plan.operation(new BeginTransaction("fresh"));write("fresh","retry");plan.operation(new EndTransaction("fresh",false,60000,0));plan.operation(new Close("fresh"));plan.operation(new NoCommittedRecords(0, 4000)).expecting(Expect.nothingCommitted(studio.goodlabs.kafka.kestrel.domain.identity.TopicRef.primary(),0));steps.add(new Step.AwaitWorkload());
             log("visible",ReadIsolation.READ_COMMITTED,List.of());
             description="Rejected EndTxn must not commit; a fresh producer with the same transactional ID can produce and abort, with no visible committed record.";
         }
+        var compiled=plan.assertions(topic);
+        compiled.reads().ifPresent(assertions::add);
+        compiled.answers().ifPresent(assertions::add);
         var scenario=new Scenario(id,new ClusterSpecification(2,List.of(new TopicSpec(topic,1)),KafkaTarget.of(3,7)),Set.of(),steps,assertions,Duration.ofMinutes(6));
-        return new Catalogue.Entry(id,"1",description,scenario,params,args,topic,group,List.of(),List.of(description),false,Optional.empty(),Optional.of(new ActorWorkload(topic,actors,actions,slots)));
+        return new Catalogue.Entry(id,"1",description,scenario,params,args,topic,group,List.of(description),Optional.of(plan.build(topic,actors,slots)));
     }
-    private void write(String actor,String value) {actions.add(new Produce(actor,List.of(new ActorWorkload.Record(new Fixed(0),value))));}
-    private void at(String name,Step... inside) {actions.add(new Checkpoint(name));steps.add(new Step.AwaitWorkloadCheckpoint(name));steps.addAll(List.of(inside));steps.add(new Step.ResumeWorkload(name));}
+    private void write(String actor,String value) {plan.operation(new Produce(actor,List.of(new ActorWorkload.Record(new Fixed(0),value))));}
+    private void at(String name,Step... inside) {plan.operation(new Checkpoint(name));steps.add(new Step.AwaitWorkloadCheckpoint(name));steps.addAll(List.of(inside));steps.add(new Step.ResumeWorkload(name));}
     private Step.Witness offsets(String name) {return new Step.Witness(name,new StateRequest(new StateQuery.PartitionOffsets(Set.of(p)),ConsistencyGuarantee.AT_LEAST_FRONTIER),Step.WitnessTiming.WHEN_REACHED);}
     private Step.Witness topology(String name) {return new Step.Witness(name,new StateRequest(StateQuery.Topology.ofTopics(topic),ConsistencyGuarantee.AT_LEAST_FRONTIER),Step.WitnessTiming.WHEN_REACHED);}
     private Step.Witness finalTopology() {return new Step.Witness("terminal",new StateRequest(StateQuery.Topology.ofTopics(topic),ConsistencyGuarantee.AT_LEAST_FRONTIER),Step.WitnessTiming.AFTER_WORKLOAD);}

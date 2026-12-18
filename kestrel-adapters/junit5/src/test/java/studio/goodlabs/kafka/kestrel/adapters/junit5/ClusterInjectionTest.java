@@ -21,7 +21,7 @@ import studio.goodlabs.kafka.kestrel.application.port.out.BackendError;
 import studio.goodlabs.kafka.kestrel.domain.outcome.SuitePolicy;
 
 /**
- * Given a test annotated with {@code @Kestrel}, when it declares a {@link ClusterHandle} parameter, then the extension
+ * Given a test annotated with {@code @KestrelTest}, when it declares a {@link ClusterHandle} parameter, then the extension
  * opens a cluster for that test, negotiating exactly as {@code openCluster} does, and releases it when the test ends. A
  * cluster that cannot be opened is reported as the scenario path reports it: only an opened cluster is a handle, and
  * everything else fails the test (or aborts it by an explicit policy), never passes it.
@@ -44,7 +44,7 @@ class ClusterInjectionTest {
     }
 
     @Tag("kestrel-fixture")
-    @Kestrel(backend = "inmemory-stub", brokers = 2, topics = {"orders:3", "payments"})
+    @KestrelTest(backend = "inmemory-stub", brokers = 2, topics = {"orders:3", "payments"})
     static class OpensACluster {
         @Test
         void usesTheCluster(ClusterHandle cluster) {
@@ -55,7 +55,7 @@ class ClusterInjectionTest {
     }
 
     @Tag("kestrel-fixture")
-    @Kestrel(backend = "inmemory-stub", requires = {"fault.arming"})
+    @KestrelTest(backend = "inmemory-stub", requires = {"fault.arming"})
     static class NeedsWhatTheBackendLacks {
         @Test
         void unsupported(ClusterHandle cluster) {
@@ -64,7 +64,7 @@ class ClusterInjectionTest {
     }
 
     @Tag("kestrel-fixture")
-    @Kestrel(backend = "inmemory-stub", requires = {"fault.arming"}, unsupported = SuitePolicy.UNSUPPORTED_IS_SKIP)
+    @KestrelTest(backend = "inmemory-stub", requires = {"fault.arming"}, unsupported = SuitePolicy.UNSUPPORTED_IS_SKIP)
     static class NeedsWhatTheBackendLacksAndSkipsIt {
         @Test
         void unsupported(ClusterHandle cluster) {
@@ -73,7 +73,7 @@ class ClusterInjectionTest {
     }
 
     @Tag("kestrel-fixture")
-    @Kestrel(backend = "inmemory-stub", topics = {"orders:not-a-number"})
+    @KestrelTest(backend = "inmemory-stub", topics = {"orders:not-a-number"})
     static class MalformedTopic {
         @Test
         void test(ClusterHandle cluster) {
@@ -82,7 +82,7 @@ class ClusterInjectionTest {
     }
 
     @Tag("kestrel-fixture")
-    @Kestrel(backend = "inmemory-stub")
+    @KestrelTest(backend = "inmemory-stub")
     static class TwoTestsTwoClusters {
         static final java.util.List<ClusterHandle> SEEN = new java.util.concurrent.CopyOnWriteArrayList<>();
 

@@ -4,15 +4,17 @@
 // -- END LICENSE HEADER --------------------------------------
 
 package studio.goodlabs.kafka.kestrel.domain.assertion;
+import studio.goodlabs.kafka.kestrel.domain.identity.ActionRef;
 import java.util.*;
 import studio.goodlabs.kafka.kestrel.domain.capability.*;
 import studio.goodlabs.kafka.kestrel.domain.event.*;
 import studio.goodlabs.kafka.kestrel.domain.kafka.*;
 import studio.goodlabs.kafka.kestrel.domain.state.*;
 /** Exact Produce admission and response semantics, including the absence of a response for acks=0. */
-public record WireAcksOracle(String actor,int ordinal,String before,String after,TopicPartition partition,int broker,int version,int acks,boolean unavailable) implements EvidenceAssertion {
-    public WireAcksOracle{Objects.requireNonNull(partition);if(actor.isBlank() || ordinal<1 || ordinal>256 || before.isBlank() || after.isBlank() || before.equals(after) || broker<0 || version<3 || version>8 || !Set.of(-1,0,1).contains(acks) || unavailable && acks!=1)throw new IllegalArgumentException("invalid acknowledgment window");}
-    @Override public String name(){return "exact acknowledgments "+actor+"/"+ordinal;}
+public record WireAcksOracle(String actor,ActionRef action,String before,String after,TopicPartition partition,int broker,int version,int acks,boolean unavailable) implements EvidenceAssertion, ActionReferences {
+    @Override public List<ActionRef> references(){return List.of(action);}
+    public WireAcksOracle{Objects.requireNonNull(partition);if(actor.isBlank() || before.isBlank() || after.isBlank() || before.equals(after) || broker<0 || version<3 || version>8 || !Set.of(-1,0,1).contains(acks) || unavailable && acks!=1)throw new IllegalArgumentException("invalid acknowledgment window");}
+    @Override public String name(){return "exact acknowledgments "+actor+"/"+action;}
     @Override public boolean requiresWorkload(){return true;}
     @Override public List<WitnessRequirement> witnesses(){return List.of(before,after).stream().map(n->new WitnessRequirement(n,"partition-offsets",ConsistencyGuarantee.AT_LEAST_FRONTIER)).toList();}
     @Override public Set<CapabilityRequirement> requires(){var c=new HashSet<>(EvidenceAssertion.super.requires());for(var id:List.of(ObservationCapabilities.REQUEST_OBSERVED,ObservationCapabilities.RESPONSE_WRITTEN,ObservationCapabilities.RESPONSE_ERRORS,ObservationCapabilities.PRODUCE_ACKS))c.add(new CapabilityRequirement(id));return Set.copyOf(c);}
@@ -21,7 +23,7 @@ public record WireAcksOracle(String actor,int ordinal,String before,String after
         long lo=frontier(e,before),hi=frontier(e,after);if(lo>hi || hi>e.trace().size())throw new AssertionEvidenceException("invalid acknowledgment window");
         var ref=new PartitionReference(new TopicReference.Resolved(partition.topic()),partition.partition());var matches=new ArrayList<ScenarioEvent.RequestObserved>();
         for(var ev:e.trace())if(ev instanceof ScenarioEvent.RequestObserved r && r.api().value()==0 && r.sequence()>lo && r.sequence()<=hi){if(r.partitionsTruncated() || r.partitions().stream().anyMatch(p->p.topic() instanceof TopicReference.Unresolved))throw new AssertionEvidenceException("incomplete Produce attribution");if(r.partitions().contains(ref))matches.add(r);}
-        var receipt=e.workload(WireAcksReport.class).receipt(actor,ordinal);
+        var receipt=e.workload(WireAcksReport.class).receipt(actor,action);
         if(unavailable)return matches.isEmpty() && (receipt.error().orElse(0)>0 || !receipt.transport().isEmpty())?AssertionResult.pass(name()):fail("unavailable write admitted or falsely acknowledged");
         // A Produce sent after a recovery may have been refused outright (no leader yet) and sent again on a fresh socket: every
         // earlier attempt must then carry its own answer naming exactly NOT_LEADER or LEADER_NOT_AVAILABLE for the partition, so it was

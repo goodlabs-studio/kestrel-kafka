@@ -5,30 +5,29 @@
 
 package studio.goodlabs.kafka.kestrel.tests.kfake;
 
+import studio.goodlabs.kafka.kestrel.domain.scenario.OperationRequest;
+import studio.goodlabs.kafka.kestrel.domain.identity.ActionId;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
-import java.util.stream.Stream;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
-import org.junit.jupiter.api.DynamicTest;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.TestFactory;
 import studio.goodlabs.kafka.kestrel.adapters.grpc.KfakeBackendProvider;
 import studio.goodlabs.kafka.kestrel.adapters.kafkaactors.KafkaActorExecutor;
 import studio.goodlabs.kafka.kestrel.api.ExecutionTarget;
 import studio.goodlabs.kafka.kestrel.api.Kestrel;
-import studio.goodlabs.kafka.kestrel.api.RunOptions;
+import studio.goodlabs.kafka.kestrel.api.ExecutionRequest;
+import studio.goodlabs.kafka.kestrel.api.RunPolicy;
 import studio.goodlabs.kafka.kestrel.bootstrap.BackendRegistry;
 import studio.goodlabs.kafka.kestrel.domain.outcome.ScenarioOutcome;
 import studio.goodlabs.kafka.kestrel.domain.scenario.Catalogue;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * End-to-end BDD acceptance, not a simulated client or report injection. The gate for executor admission: every plan
- * the Java native executor admits is run here against the real kfake sidecar and must pass on independent evidence, so
- * a plan cannot be advertised as executable without a real run. Refused plans are not run; their reasons are pinned by
- * the pure admission tests.
+ * End-to-end BDD acceptance, not a simulated client or report injection. Admission of the Java native executor; the gate that
+ * every plan it admits is run against the real kfake sidecar and must pass on independent evidence is ManagedQualificationTest. Refused
+ * plans are not run; their reasons are pinned by the pure admission tests.
  */
 class KafkaActorExecutorTest {
     /** One sidecar serves every run in this class; each run opens its own session on it, so plans stay isolated without a process start apiece. */
@@ -40,27 +39,20 @@ class KafkaActorExecutorTest {
 
     private static void run(String id, studio.goodlabs.kafka.kestrel.domain.scenario.PortableScenario definition) throws Exception {
         try (var registry = BackendRegistry.of(List.of(new KfakeBackendProvider()));
-                var kestrel = Kestrel.builder().sharedRegistry(registry).build()) {
+                var kestrel = Kestrel.builder().sharedRegistry(registry).actorExecutor(new studio.goodlabs.kafka.kestrel.adapters.kafkaactors.KafkaActorExecutorProvider()).build()) {
             var target = new ExecutionTarget("kfake",Map.of("address",sidecar.address()));
-            var options = new RunOptions(target,RunOptions.EvidenceRetention.RETAIN_JUDGED_EVIDENCE);
-            var executor = new KafkaActorExecutor();
-            assertThat(kestrel.scenarios().validateActors(definition,options,executor)).isEmpty();
-            var result = kestrel.scenarios().runActors(definition,options,executor,Duration.ofMinutes(5));
+            var request = ExecutionRequest.of(definition).on(target).policy(RunPolicy.defaults().withEvidence(RunPolicy.EvidenceRetention.RETAIN_JUDGED_EVIDENCE)).managed(studio.goodlabs.kafka.kestrel.adapters.kafkaactors.KafkaActorExecutorProvider.REFERENCE);
+            assertThat(kestrel.scenarios().preflight(request).canProceed()).isTrue();
+            var result = kestrel.scenarios().run(request,Duration.ofMinutes(5));
             assertThat(result.scenario().outcome()).as("actual native workload: %s",id).isInstanceOf(ScenarioOutcome.Passed.class);
             assertThat(result.judgedEvidence()).isPresent();
             assertThat(result.report()).isPresent();
         }
     }
-    /** Every admitted plan, judged by the backend's independent witnesses and oracles. */
-    @TestFactory Stream<DynamicTest> everyAdmittedPlanPasses() {
-        var executor = new KafkaActorExecutor();
-        var target = ExecutionTarget.of("kfake");
-        return AdmittedPlans.of(e -> executor.unsupported(e.definition(), target).isEmpty()).stream()
-                .map(plan -> DynamicTest.dynamicTest(plan.label(), () -> run(plan.reference().id(), plan.definition())));
-    }
+    /** Every admitted plan is run and judged in ManagedQualificationTest, which does so through the managed provider this executor is distributed with; running them here as well would only repeat that. */
 
     /**
-     * Capabilities named so that losing admission of any is visible by name. Their real runs are in everyAdmittedPlanPasses, which runs
+     * Capabilities named so that losing admission of any is visible by name. Their real runs are in ManagedQualificationTest, which runs
      * every admitted plan once; running them again here would only repeat that.*/
     @Test void heldHeadPipelineIsAdmitted() { assertAdmitted("produce.held-head-pipeline"); }
     @Test void exactWireCoordinatorDirectoryBatchesIsAdmitted() { assertAdmitted("coordinator.ordered-directory-batches"); }
@@ -89,25 +81,31 @@ class KafkaActorExecutorTest {
      */
     @Test void anAuthoredPlanQueueingSeveralRecordsBesideAHeldIdentityIsSentInOrderOnceItIsReleased() throws Exception {
         var base = Catalogue.list().stream().filter(e -> e.id().equals("transaction.init-response-loss")).findFirst().orElseThrow().definition();
-        var workload = base.actorWorkload().orElseThrow();
+        var workload = base.actorPlan().orElseThrow();
         var values = List.of("first", "second", "third");
         var partition = new studio.goodlabs.kafka.kestrel.domain.kafka.TopicPartition(workload.topic(), 0);
         var queued = values.stream().map(v -> new studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload.Record(
                 new studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload.Fixed(0), v)).toList();
-        var actions = new java.util.ArrayList<studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload.Action>();
-        for (var action : workload.actions()) {
+        var authoredPlanBuilder = new studio.goodlabs.kafka.kestrel.domain.scenario.PlanBuilder();
+        for (var action : workload.operations()) {
             if (action instanceof studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload.QueueProduce q) {
-                actions.add(new studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload.QueueProduce(q.actor(), queued));
+                authoredPlanBuilder.operation(new studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload.QueueProduce(q.actor(), queued));
             } else if (action instanceof studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload.Readback r) {
-                actions.add(new studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload.Readback(r.isolation(), java.util.stream.IntStream.range(0, values.size())
-                        .mapToObj(i -> new studio.goodlabs.kafka.kestrel.domain.scenario.Catalogue.ExpectedRecord(0, i, null, values.get(i))).toList()));
-            } else actions.add(action);
+                var expectedRecords = java.util.stream.IntStream.range(0, values.size())
+                        .mapToObj(i -> new studio.goodlabs.kafka.kestrel.domain.scenario.Catalogue.ExpectedRecord(0, i, null, values.get(i))).toList();
+                authoredPlanBuilder.operation(new studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload.Readback(r.isolation(), studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload.ReadExtent.of(expectedRecords)))
+                        .expecting(studio.goodlabs.kafka.kestrel.domain.scenario.Expect.readback(r.isolation(), expectedRecords));
+            } else authoredPlanBuilder.operation(action);
         }
         var expectedLog = java.util.stream.IntStream.range(0, values.size()).mapToObj(i -> new studio.goodlabs.kafka.kestrel.domain.state.StateValue.LogRecord(
                 i, null, values.get(i).getBytes(java.nio.charset.StandardCharsets.UTF_8))).toList();
+        var authoredPlan = authoredPlanBuilder.build(workload.topic(), workload.actors());
         var assertions = new java.util.ArrayList<studio.goodlabs.kafka.kestrel.domain.assertion.Assertion>();
         for (var assertion : base.scenario().assertions()) {
-            if (assertion instanceof studio.goodlabs.kafka.kestrel.domain.assertion.ExactLogOracle log) {
+            // the reads the authoredPlanBuilder plan declares are its own, not those of the plan it was derived from
+            if (assertion instanceof studio.goodlabs.kafka.kestrel.domain.assertion.ActorReadOracle) {
+                assertions.add(authoredPlanBuilder.assertions(workload.topic()).reads().orElseThrow());
+            } else if (assertion instanceof studio.goodlabs.kafka.kestrel.domain.assertion.ExactLogOracle log) {
                 // the three records, then the commit marker
                 assertions.add(new studio.goodlabs.kafka.kestrel.domain.assertion.ExactLogOracle(log.witness(), partition, 0, values.size() + 1, expectedLog));
             } else assertions.add(assertion);
@@ -115,8 +113,52 @@ class KafkaActorExecutorTest {
         var scenario = base.scenario();
         var authored = new studio.goodlabs.kafka.kestrel.domain.scenario.PortableScenario(new studio.goodlabs.kafka.kestrel.domain.scenario.Scenario(
                 "authored.deferred-identity-ordering", scenario.cluster(), scenario.requirements(), scenario.steps(), assertions, scenario.deadline()),
-                true, java.util.Optional.of(new studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload(workload.topic(), workload.actors(), actions)));
+                new studio.goodlabs.kafka.kestrel.domain.scenario.WorkloadContract.ActorPlan(authoredPlan));
         run("authored.deferred-identity-ordering", authored);
+    }
+
+    /**
+     * #455: the engine judges what the executor reports it read. The same plan, run for real against kfake, Fails when a managed executor
+     * would report a record the Kafka client did not receive, and is Invalid when it reports no read at all; the real executor Passes.
+     */
+    private static studio.goodlabs.kafka.kestrel.api.OperationBinding altering(java.util.function.UnaryOperator<List<studio.goodlabs.kafka.kestrel.domain.assertion.WorkloadObservations>> change) {
+        var real = new KafkaActorExecutor();
+        return new studio.goodlabs.kafka.kestrel.api.OperationBinding() {
+            @Override public Capabilities capabilities() { return real.capabilities(); }
+            @Override public studio.goodlabs.kafka.kestrel.domain.compatibility.ClientProfile clientProfile() { return real.clientProfile(); }
+            @Override public java.util.Optional<String> unsupported(OperationRequest d, ExecutionTarget t) { return real.unsupported(d, t); }
+            @Override public Session open(studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload plan, studio.goodlabs.kafka.kestrel.domain.cluster.BootstrapEndpoints endpoints, BindingContext context) throws Exception {
+                var session = real.open(plan, endpoints, context);
+                return new Session() {
+                    @Override public void execute(studio.goodlabs.kafka.kestrel.domain.identity.ActionId ordinal, studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload.Action action) throws Exception { session.execute(ordinal, action); }
+                    @Override public List<studio.goodlabs.kafka.kestrel.domain.assertion.WorkloadObservations> reports() { return change.apply(session.reports()); }
+                    @Override public void close() { session.close(); }
+                };
+            }
+        };
+    }
+
+    private static ScenarioOutcome outcomeWith(studio.goodlabs.kafka.kestrel.api.OperationBinding executor) throws Exception {
+        var definition = Catalogue.instantiate("produce.held-head-pipeline", "7", Map.of()).definition();
+        try (var registry = BackendRegistry.of(List.of(new KfakeBackendProvider()));
+                var kestrel = Kestrel.builder().sharedRegistry(registry).actorExecutor(new Installed(executor)).build()) {
+            var request = ExecutionRequest.of(definition).on(new ExecutionTarget("kfake", Map.of("address", sidecar.address())))
+                    .policy(RunPolicy.defaults().withEvidence(RunPolicy.EvidenceRetention.RETAIN_JUDGED_EVIDENCE)).managed(Installed.REF);
+            return kestrel.scenarios().run(request, Duration.ofMinutes(5)).scenario().outcome();
+        }
+    }
+
+    @Test void anExecutorThatReportsARecordTheClientDidNotReceiveFailsAndOneThatReportsNoReadIsInvalid() throws Exception {
+        var tampered = altering(reports -> reports.stream().map(r -> r instanceof studio.goodlabs.kafka.kestrel.domain.assertion.ActorReadReport reads
+                ? (studio.goodlabs.kafka.kestrel.domain.assertion.WorkloadObservations) new studio.goodlabs.kafka.kestrel.domain.assertion.ActorReadReport(reads.reads().stream()
+                        .map(read -> new studio.goodlabs.kafka.kestrel.domain.assertion.ActorReadReport.Read(read.action(), read.kind(), read.isolation(), read.elapsedMillis(),
+                                read.records().stream().map(x -> new studio.goodlabs.kafka.kestrel.domain.assertion.ActorReadReport.ObservedRecord(x.topic(), x.partition(), x.offset(), x.key(), "tampered")).toList()))
+                        .toList())
+                : r).toList());
+        assertThat(outcomeWith(tampered)).as("a wrong record is a failed read").isInstanceOf(ScenarioOutcome.Failed.class);
+        var silent = altering(reports -> reports.stream().filter(r -> !(r instanceof studio.goodlabs.kafka.kestrel.domain.assertion.ActorReadReport)).toList());
+        assertThat(outcomeWith(silent)).as("an omitted read is missing evidence").isInstanceOf(ScenarioOutcome.Invalid.class);
+        assertThat(outcomeWith(new KafkaActorExecutor())).as("what the client actually read matches").isInstanceOf(ScenarioOutcome.Passed.class);
     }
 
     /** A second client with the same static instance ID fences the first, which surfaces a non-retriable FENCED_INSTANCE_ID error from its own poll thread. */
@@ -124,6 +166,6 @@ class KafkaActorExecutorTest {
 
     private static void assertAdmitted(String id) {
         var definition = Catalogue.list().stream().filter(e -> e.id().equals(id)).findFirst().orElseThrow().definition();
-        assertThat(new KafkaActorExecutor().unsupported(definition, ExecutionTarget.of("kfake"))).isEmpty();
+        assertThat(new KafkaActorExecutor().unsupported(OperationRequest.of(definition), ExecutionTarget.of("kfake"))).isEmpty();
     }
 }

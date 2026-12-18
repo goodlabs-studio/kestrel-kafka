@@ -1,0 +1,25 @@
+experiment transaction.group-coordinator-move-atomicity 9
+digest sha-256:1def3b0f3f66b8373638094dec32fde62f498ca1f8c64b403a2c25ad8f79e87b
+outcome PASSED
+assertion group move triggered by API 28 for group-orders true
+assertion input offset commits exactly once true
+assertion required action answers true
+assertion required actor reads true
+assertion required client operation outcomes true
+assertion transaction resolution writer/#6 final-output true
+assertion transaction resolution writer/#6 first-output true
+lane arrived:arm
+lane resumed:arm
+lane arrived:decision
+lane resumed:decision
+lane arrived:decision-log
+lane resumed:decision-log
+lane arrived:final
+lane resumed:final
+read #8 READ_WINDOW READ_COMMITTED [0@0=processed-to-process]
+read #12 READ_WINDOW READ_COMMITTED [0@0=processed-to-process]
+sent #1 [0@0=to-process]
+began #3 completed=true
+processed #4 writer orders-input 0@0=to-process -> orders 0@0=processed-to-process
+resolution #6 writer produced=false commitAttempted=true committed=true commitRefused=false abortAttempted=false
+recovery #11 replacement prior=#6 skipped=true committed=false consumed=none

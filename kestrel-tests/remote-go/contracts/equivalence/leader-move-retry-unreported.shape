@@ -1,0 +1,5 @@
+experiment produce.leader-move-retry 5
+digest sha-256:658edfe2436aaea24d6c934edce29fe3547c6024445f04d890b7b325815788f2
+outcome INVALID
+lane arrived:ready
+lane resumed:ready

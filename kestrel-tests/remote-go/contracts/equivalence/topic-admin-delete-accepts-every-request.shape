@@ -1,0 +1,7 @@
+experiment admin.multi-resource-delete-topics 2
+digest sha-256:52b5b379797c9ddf88864e45c6c7002e33f52343234b3a2ece2e7ca563609f9b
+outcome FAILED
+assertion request-observed:api-20>=1 true
+assertion required action answers false
+assertion topic deleted true
+admin #2 route=NATIVE version=0 [orders:0, orders-missing:0]

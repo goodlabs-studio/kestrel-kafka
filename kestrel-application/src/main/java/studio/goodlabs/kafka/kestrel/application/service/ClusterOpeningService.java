@@ -17,6 +17,7 @@ import studio.goodlabs.kafka.kestrel.application.port.in.AwaitQuery;
 import studio.goodlabs.kafka.kestrel.application.port.in.Awaited;
 import studio.goodlabs.kafka.kestrel.application.port.in.ClusterEvents;
 import studio.goodlabs.kafka.kestrel.application.port.in.ClusterHandle;
+import studio.goodlabs.kafka.kestrel.application.port.in.ClusterSpi;
 import studio.goodlabs.kafka.kestrel.application.port.in.FinishedTrace;
 import studio.goodlabs.kafka.kestrel.application.port.in.FaultLifecycle;
 import studio.goodlabs.kafka.kestrel.application.port.in.ClusterOpening;
@@ -150,6 +151,7 @@ public final class ClusterOpeningService implements OpenCluster {
         private final ClusterSessionId id;
         private final BootstrapEndpoints endpoints;
         private final Optional<BootstrapEndpoints> witnessEndpoints;
+        private final Optional<BootstrapEndpoints> controllerEndpoints;
         private final BackendCapabilities capabilities;
         private final Optional<ClusterCompatibility> compatibility;
         private final SessionFaultLifecycle lifecycle;
@@ -234,6 +236,7 @@ public final class ClusterOpeningService implements OpenCluster {
             this.id = session.id();
             this.endpoints = session.bootstrapEndpoints();
             this.witnessEndpoints = session.witnessEndpoints();
+            this.controllerEndpoints = session.controllerEndpoints();
             this.capabilities = session.runtimeCapabilities();
             this.compatibility = session.effectiveCompatibility();
             this.lifecycle = new SessionFaultLifecycle(session, Duration.ofSeconds(10), time);
@@ -276,6 +279,11 @@ public final class ClusterOpeningService implements OpenCluster {
         }
 
         @Override
+        public Optional<BootstrapEndpoints> controllerEndpoints() {
+            return controllerEndpoints;
+        }
+
+        @Override
         public BackendCapabilities capabilities() {
             return capabilities;
         }
@@ -286,14 +294,30 @@ public final class ClusterOpeningService implements OpenCluster {
         }
 
         @Override
-        public FaultInjectionPort faults() {
-            return open().faults();
+        public FaultLifecycle faults() {
+            // The accessor of a port throws Closed once the session is gone, whoever closed it (this handle, or the registry that owns
+            // the session): asking the session for its port is the liveness check, and its answer is not used.
+            open().faults();
+            return lifecycle;
         }
 
+        /** The session's raw ports: explicit, untracked, and refused once the handle is closed. */
+        private final ClusterSpi spi = new ClusterSpi() {
+            @Override
+            public FaultInjectionPort rawFaults() {
+                return open().faults();
+            }
+
+            @Override
+            public ClusterSession session() {
+                return open();
+            }
+        };
+
         @Override
-        public FaultLifecycle faultLifecycle() {
+        public ClusterSpi spi() {
             open();
-            return lifecycle;
+            return spi;
         }
 
         /**

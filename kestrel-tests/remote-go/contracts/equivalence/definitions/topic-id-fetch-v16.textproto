@@ -1,0 +1,276 @@
+schema_version: 1
+name: "authored.topic-id-fetch-v16"
+cluster {
+  brokers: 1
+  topics {
+    name: "orders"
+    partitions: 1
+  }
+  kafka_release {
+    major: 3
+    minor: 7
+  }
+}
+steps {
+  start_workload {
+  }
+}
+steps {
+  await_workload_checkpoint {
+    name: "ready"
+  }
+}
+steps {
+  witness {
+    name: "topology"
+    timing: WITNESS_TIMING_WHEN_REACHED
+    query {
+      topology {
+        topics: "orders"
+      }
+    }
+    minimum: STATE_GUARANTEE_AT_LEAST_FRONTIER
+  }
+}
+steps {
+  witness {
+    name: "start"
+    timing: WITNESS_TIMING_WHEN_REACHED
+    query {
+      partition_offsets {
+        partitions {
+          topic: "orders"
+        }
+      }
+    }
+    minimum: STATE_GUARANTEE_AT_LEAST_FRONTIER
+  }
+}
+steps {
+  resume_workload {
+    name: "ready"
+  }
+}
+steps {
+  await_workload_checkpoint {
+    name: "read"
+  }
+}
+steps {
+  witness {
+    name: "read"
+    timing: WITNESS_TIMING_WHEN_REACHED
+    query {
+      partition_offsets {
+        partitions {
+          topic: "orders"
+        }
+      }
+    }
+    minimum: STATE_GUARANTEE_AT_LEAST_FRONTIER
+  }
+}
+steps {
+  resume_workload {
+    name: "read"
+  }
+}
+steps {
+  await_workload_checkpoint {
+    name: "fenced"
+  }
+}
+steps {
+  witness {
+    name: "fenced"
+    timing: WITNESS_TIMING_WHEN_REACHED
+    query {
+      partition_offsets {
+        partitions {
+          topic: "orders"
+        }
+      }
+    }
+    minimum: STATE_GUARANTEE_AT_LEAST_FRONTIER
+  }
+}
+steps {
+  resume_workload {
+    name: "fenced"
+  }
+}
+steps {
+  await_workload {
+  }
+}
+assertions {
+  topic_id_fetch {
+    actor: "reader"
+    partition {
+      topic: "orders"
+    }
+    source: "topology"
+    current: "topology"
+    before: "start"
+    after: "read"
+    error_code: 0
+    action {
+      id: "fetch-current"
+    }
+  }
+}
+assertions {
+  topic_id_fetch {
+    actor: "reader"
+    partition {
+      topic: "orders"
+    }
+    source: "topology"
+    current: "topology"
+    before: "read"
+    after: "fenced"
+    error_code: 75
+    action {
+      id: "fetch-future-epoch"
+    }
+  }
+}
+assertions {
+  actor_wire {
+    responses {
+      kind: ACTOR_WIRE_KIND_PARTITION_READ
+      match: ACTOR_WIRE_MATCH_EXACT
+      error_codes: 0
+      action {
+        id: "fetch-current"
+      }
+    }
+    responses {
+      kind: ACTOR_WIRE_KIND_PARTITION_READ
+      match: ACTOR_WIRE_MATCH_EXACT
+      error_codes: 75
+      action {
+        id: "fetch-future-epoch"
+      }
+    }
+  }
+}
+assertions {
+  client_operation {
+    operations {
+      action {
+        id: "write"
+      }
+      outcome: CLIENT_OPERATION_OUTCOME_ACKNOWLEDGED
+    }
+  }
+}
+deadline_millis: 180000
+workload {
+  actor_plan {
+    topic: "orders"
+    actors {
+      id: "writer"
+      role: WORKLOAD_ACTOR_ROLE_PRODUCER
+      max_inflight: 1
+    }
+    actors {
+      id: "reader"
+      role: WORKLOAD_ACTOR_ROLE_WIRE
+    }
+    actions {
+      open {
+        actor: "writer"
+      }
+      id: "open-writer"
+    }
+    actions {
+      produce {
+        actor: "writer"
+        records {
+          partition {
+            fixed: 0
+          }
+          value: "first"
+        }
+        records {
+          partition {
+            fixed: 0
+          }
+          value: "second"
+        }
+        records {
+          partition {
+            fixed: 0
+          }
+          value: "third"
+        }
+        timeout_millis: 30000
+      }
+      id: "write"
+    }
+    actions {
+      close {
+        actor: "writer"
+      }
+      id: "close-writer"
+    }
+    actions {
+      open {
+        actor: "reader"
+      }
+      id: "open-reader"
+    }
+    actions {
+      wire_connect {
+        actor: "reader"
+        timeout_millis: 10000
+      }
+      id: "connect-reader"
+    }
+    actions {
+      checkpoint {
+        name: "ready"
+      }
+      id: "#6"
+    }
+    actions {
+      wire_partition_read {
+        actor: "reader"
+        operation: PARTITION_READ_OPERATION_FETCH
+        version: 16
+        current_epoch: -1
+        timeout_millis: 10000
+      }
+      id: "fetch-current"
+    }
+    actions {
+      checkpoint {
+        name: "read"
+      }
+      id: "#8"
+    }
+    actions {
+      wire_partition_read {
+        actor: "reader"
+        operation: PARTITION_READ_OPERATION_FETCH
+        version: 16
+        current_epoch: 1000000
+        timeout_millis: 10000
+      }
+      id: "fetch-future-epoch"
+    }
+    actions {
+      checkpoint {
+        name: "fenced"
+      }
+      id: "#10"
+    }
+    actions {
+      close {
+        actor: "reader"
+      }
+      id: "close-reader"
+    }
+  }
+}

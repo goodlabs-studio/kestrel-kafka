@@ -57,6 +57,8 @@ dependencies {
     implementation("studio.goodlabs.kafka.kestrel:kestrel-core:$kestrelVersion")
     testImplementation("studio.goodlabs.kafka.kestrel:kestrel-junit5:$kestrelVersion")
     implementation("studio.goodlabs.kafka.kestrel:kestrel-backend-kfake:$kestrelVersion")
+    // To run a catalogue scenario without writing its workload, the optional managed executor; the Kafka client below is its runtime.
+    implementation("studio.goodlabs.kafka.kestrel:kestrel-kafka-actors:$kestrelVersion")
     runtimeOnly("studio.goodlabs.kafka.kestrel:kestrel-backend-kfake-sidecar:$kestrelVersion:$platform")
 
     // The example application uses an ordinary Kafka client, unmodified.
@@ -77,7 +79,10 @@ tasks.withType<JavaCompile>().configureEach {
 }
 
 tasks.withType<Test>().configureEach {
-    useJUnitPlatform()
+    // The exhaustive packaged qualification inventory (#344) is run once, from the pin (:kestrel-dist:acceptPinnedConsumption passes
+    // -Pkestrel.qualification.packaged=true); the plain run keeps the representative smoke tests and does not run it a second time.
+    val packagedQualification = providers.gradleProperty("kestrel.qualification.packaged").map { it != "false" }.getOrElse(false)
+    useJUnitPlatform { if (!packagedQualification) excludeTags("packaged-qualification") }
 }
 // --8<-- [end:consumer-tasks]
 
@@ -98,6 +103,10 @@ tasks.test {
         exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
         showStandardStreams = false
     }
+    // The qualification report of the packaged inventory, generated evidence for the gate (#344); removed first so a stale one is never read.
+    val qualificationReport = layout.buildDirectory.file("qualification/pinned.tsv").get().asFile
+    systemProperty("kestrel.qualification.report", qualificationReport.absolutePath)
+    doFirst { qualificationReport.delete() }
     // Opening a cluster launches a process and runs a client against it.
     systemProperty("kestrel.acceptance.version", kestrelVersion)
 

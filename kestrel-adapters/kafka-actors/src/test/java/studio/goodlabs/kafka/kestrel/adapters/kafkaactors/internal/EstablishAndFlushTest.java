@@ -71,4 +71,49 @@ class EstablishAndFlushTest {
                 .isInstanceOf(TimeoutException.class);
         assertThat(events).containsExactly("init", "begin", "send only");
     }
+
+    /**
+     * Init and begin succeed, then dispatching fails part way (#525, S23): the begin is a success, the first record was sent, the one whose dispatch threw failed and the
+     * one after it was never attempted. The flush keeps the failed and the unattempted records held, in order, so none of the accounting is lost.
+     */
+    @Test void aDispatchFailureAfterASuccessfulInitAndBeginKeepsTheBeginAndAccountsForEveryRecord() throws Exception {
+        var established = new java.util.concurrent.atomic.AtomicBoolean();
+        var queue = held("A", "B", "C");
+        var steps = new KafkaActorSession.IdentitySteps() {
+            @Override public void initTransactions() { events.add("init"); }
+            @Override public void beginTransaction() { events.add("begin"); established.set(true); }
+        };
+        var refusal = new org.apache.kafka.common.KafkaException("dispatch refused");
+        assertThatThrownBy(() -> KafkaActorSession.establishAndFlush(steps, queue, budget(), item -> {
+            if (item.equals("B")) throw refusal;
+            events.add("send " + item);
+        })).isSameAs(refusal);
+        assertThat(events).as("A was sent, B threw, C was never attempted").containsExactly("init", "begin", "send A");
+        assertThat(established).as("the begin completed: it is not a failed begin").isTrue();
+        var unsent = queue.abandon();
+        assertThat(unsent).as("B and C are still held, in order").containsExactly("B", "C");
+        assertThat(KafkaActorSession.unsentErrors(established.get(), unsent.size(), refusal))
+                .containsExactly("org.apache.kafka.common.KafkaException", "org.apache.kafka.common.KafkaException");
+        assertThat(KafkaActorSession.unsentAttempted(established.get(), 0)).as("B's dispatch threw: it was attempted").isTrue();
+        assertThat(KafkaActorSession.unsentAttempted(established.get(), 1)).as("C was never attempted").isFalse();
+    }
+
+    @Test void aFailedInitOrBeginLeavesEveryQueuedRecordUnattemptedAndTheBeginFailed() {
+        var established = new java.util.concurrent.atomic.AtomicBoolean();
+        var queue = held("A", "B");
+        var refusal = new org.apache.kafka.common.KafkaException("init refused");
+        var steps = new KafkaActorSession.IdentitySteps() {
+            @Override public void initTransactions() { events.add("init"); throw refusal; }
+            @Override public void beginTransaction() { events.add("begin"); established.set(true); }
+        };
+        assertThatThrownBy(() -> KafkaActorSession.establishAndFlush(steps, queue, budget(), item -> events.add("send " + item))).isSameAs(refusal);
+        assertThat(established).isFalse();
+        assertThat(events).containsExactly("init");
+        var unsent = queue.abandon();
+        assertThat(unsent).containsExactly("A", "B");
+        assertThat(KafkaActorSession.unsentErrors(established.get(), unsent.size(), refusal))
+                .containsExactly("org.apache.kafka.common.KafkaException", "org.apache.kafka.common.KafkaException");
+        assertThat(KafkaActorSession.unsentAttempted(established.get(), 0)).as("no record was ever attempted").isFalse();
+        assertThat(KafkaActorSession.unsentAttempted(established.get(), 1)).isFalse();
+    }
 }

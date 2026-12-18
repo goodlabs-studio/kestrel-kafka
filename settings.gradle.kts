@@ -8,6 +8,7 @@ rootProject.name = "kestrel-kafka"
 include(
     ":kestrel-domain",
     ":kestrel-application",
+    ":kestrel-definition",
     ":kestrel-bootstrap",
     ":kestrel-host",
     ":kestrel-adapters:compatibility-registry",
@@ -20,6 +21,7 @@ include(
     ":kestrel-dist:kestrel-backend-kafka",
     ":kestrel-dist:kestrel-backend-kafka-managed",
     ":kestrel-dist:kestrel-junit5",
+    ":kestrel-dist:kestrel-kafka-actors",
     ":kestrel-dist:kestrel-backend-kfake-sidecar",
     ":kestrel-backends:inmemory-stub",
     ":kestrel-backends:kfake",

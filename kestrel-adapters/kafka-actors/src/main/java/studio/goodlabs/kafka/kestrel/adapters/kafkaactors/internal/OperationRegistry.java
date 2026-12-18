@@ -5,6 +5,7 @@
 
 package studio.goodlabs.kafka.kestrel.adapters.kafkaactors.internal;
 
+import studio.goodlabs.kafka.kestrel.domain.identity.ActionId;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -32,10 +33,10 @@ final class OperationRegistry {
     /** An owned operation; {@code op} is present when its result can be awaited. */
     record Entry(Managed managed, AsyncOperation<?> op, int timeoutMillis) {}
 
-    private final Map<Integer, Entry> owned = new LinkedHashMap<>();
+    private final Map<ActionId, Entry> owned = new LinkedHashMap<>();
 
     /** Register an operation that has not been started. Registration fails, leaving the operation unstarted, if the action already owns one. */
-    <T> AsyncOperation<T> register(int ordinal, AsyncOperation<T> op, int timeoutMillis) {
+    <T> AsyncOperation<T> register(ActionId ordinal, AsyncOperation<T> op, int timeoutMillis) {
         if (op.started()) throw new IllegalStateException("an operation must be registered before it is started");
         if (owned.putIfAbsent(ordinal, new Entry(op, op, timeoutMillis)) != null)
             throw new IllegalStateException("an operation is already outstanding at action " + ordinal);
@@ -43,20 +44,20 @@ final class OperationRegistry {
     }
 
     /** Own, then start: the worker never exists outside the registry. */
-    <T> AsyncOperation<T> launch(int ordinal, String owner, String name, Callable<T> work, Runnable unblock, int timeoutMillis) {
+    <T> AsyncOperation<T> launch(ActionId ordinal, String owner, String name, Callable<T> work, Runnable unblock, int timeoutMillis) {
         return register(ordinal, new AsyncOperation<>(owner, name, work, unblock), timeoutMillis).start();
     }
 
     /** Track an operation that cannot be awaited, only cleaned up. */
-    void register(int ordinal, Managed managed) {
+    void register(ActionId ordinal, Managed managed) {
         if (owned.putIfAbsent(ordinal, new Entry(managed, null, 0)) != null)
             throw new IllegalStateException("an operation is already outstanding at action " + ordinal);
     }
 
-    Entry get(int ordinal) { return owned.get(ordinal); }
+    Entry get(ActionId ordinal) { return owned.get(ordinal); }
 
     /** Stop owning an operation the caller has awaited; it must have terminated, which is enforced here rather than assumed. */
-    void release(int ordinal) {
+    void release(ActionId ordinal) {
         var entry = owned.get(ordinal);
         if (entry == null) return;
         if (!entry.managed().terminated())

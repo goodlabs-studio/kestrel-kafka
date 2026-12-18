@@ -12,16 +12,19 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.OptionalLong;
 import java.util.Set;
 import java.util.concurrent.Flow;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.Condition;
 import java.util.concurrent.locks.ReentrantLock;
+import studio.goodlabs.kafka.kestrel.application.port.in.ConnectionRuleHandle;
 import studio.goodlabs.kafka.kestrel.application.port.in.FaultHandle;
 import studio.goodlabs.kafka.kestrel.application.port.in.FaultLifecycle;
 import studio.goodlabs.kafka.kestrel.application.port.in.FaultState;
 import studio.goodlabs.kafka.kestrel.application.port.in.FaultWait;
+import studio.goodlabs.kafka.kestrel.application.port.in.HoldHandle;
 import studio.goodlabs.kafka.kestrel.application.port.out.ArmedRule;
 import studio.goodlabs.kafka.kestrel.application.port.out.BackendError;
 import studio.goodlabs.kafka.kestrel.application.port.out.ClusterSession;
@@ -32,6 +35,8 @@ import studio.goodlabs.kafka.kestrel.domain.capability.ObservationCapabilities;
 import studio.goodlabs.kafka.kestrel.domain.event.HoldId;
 import studio.goodlabs.kafka.kestrel.domain.event.HoldOutcome;
 import studio.goodlabs.kafka.kestrel.domain.event.ScenarioEvent;
+import studio.goodlabs.kafka.kestrel.domain.event.RequestId;
+import studio.goodlabs.kafka.kestrel.domain.fault.ConnectionRule;
 import studio.goodlabs.kafka.kestrel.domain.fault.FaultRule;
 import studio.goodlabs.kafka.kestrel.domain.fault.RuleAction;
 import studio.goodlabs.kafka.kestrel.domain.fault.RuleId;
@@ -52,13 +57,15 @@ public final class SessionFaultLifecycle implements FaultLifecycle {
     private final Duration resetWait;
     private final Object ledger = new Object();
     private final Map<RuleId, Handle> live = new LinkedHashMap<>();
+    /** The connection rules armed through this lifecycle and not disarmed: the other family of the one rule-id namespace. */
+    private final Map<RuleId, ConnHandle> connections = new LinkedHashMap<>();
     /** Arms in flight, each with its ticket, so disarmAll waits for these arms and not for later ones. */
-    private final Map<RuleId, Long> arming = new LinkedHashMap<>();
+    private final Map<RuleId, Ticket> arming = new LinkedHashMap<>();
     /**
      * Rules a failed arm could not disarm: still active on the backend or, after an arm that threw, possibly
      * active (effect-unknown), so still reported until a disarm that returns reconciles them.
      */
-    private final Map<RuleId, String> stranded = new LinkedHashMap<>();
+    private final Map<RuleId, Stranded> stranded = new LinkedHashMap<>();
     private long tickets;
     private final TimeSource time;
     /** The rule ids this lifecycle has armed and had acknowledged, ever: an id seen here before has an earlier arming. */
@@ -82,50 +89,100 @@ public final class SessionFaultLifecycle implements FaultLifecycle {
     @Override
     public FaultHandle arm(FaultRule rule) {
         Objects.requireNonNull(rule, "rule");
+        return armTracked(rule.id(), Family.REQUEST, () -> session.faults().arm(rule),
+                (armed, first) -> new Handle(rule, armed, first));
+    }
+
+    @Override
+    public ConnectionRuleHandle arm(ConnectionRule rule) {
+        Objects.requireNonNull(rule, "rule");
+        return armTracked(rule.id(), Family.CONNECTION, () -> session.faults().armConnection(rule),
+                (armed, first) -> new ConnHandle(rule, armed));
+    }
+
+    /** One armed rule of either family: what the ledger needs of it, whatever it is. */
+    private interface Tracked {
+        RuleId id();
+
+        void subscribe();
+
+        void stopListening();
+
+        void disarm();
+    }
+
+    /** The two families of rules that share the ledger and the rule-id namespace. */
+    private enum Family {
+        REQUEST,
+        CONNECTION;
+
+        boolean in(Scope scope) {
+            return scope == Scope.ALL || scope == (this == REQUEST ? Scope.REQUEST_RULES : Scope.CONNECTION_RULES);
+        }
+    }
+
+    /** An arm in flight: its ticket and the family it arms. */
+    private record Ticket(long number, Family family) {}
+
+    /** A rule a failed arm or disarm left possibly active: why, and of which family. */
+    private record Stranded(Family family, String reason) {}
+
+    /**
+     * The one arm flow of both families: the id is reserved against the whole namespace, the backend is asked, the handle is
+     * created and registered in its family's ledger. A failure at any point after the backend was asked rolls the rule back (a
+     * disarm by id; what cannot be disarmed stays stranded in the ledger), and the original failure is what is thrown.
+     */
+    private <H extends Tracked> H armTracked(
+            RuleId id, Family family, java.util.function.Supplier<ArmedRule> backendArm,
+            java.util.function.BiFunction<ArmedRule, Boolean, H> create) {
         long ticket;
         synchronized (ledger) {
-            if (live.containsKey(rule.id()) || stranded.containsKey(rule.id()) || arming.containsKey(rule.id())) {
-                throw new IllegalStateException("rule " + rule.id() + " is already armed through this lifecycle");
+            if (live.containsKey(id) || connections.containsKey(id) || stranded.containsKey(id) || arming.containsKey(id)) {
+                throw new IllegalStateException("rule " + id + " is already armed through this lifecycle");
             }
             ticket = ++tickets;
-            arming.put(rule.id(), ticket);
+            arming.put(id, new Ticket(ticket, family));
         }
-        Handle handle = null;
+        H handle = null;
         try {
             ArmedRule armed;
             try {
-                armed = session.faults().arm(rule);
+                armed = backendArm.get();
             } catch (RuntimeException | Error e) {
                 // An arm that throws is effect-unknown: the backend may have installed the rule before the failure
                 // (a transport failure or a timeout says nothing about the install). Disarm by the id the caller
                 // supplied; what cannot be disarmed stays in the ledger as potentially residual.
-                abandon(rule.id(), null, null, e);
+                abandon(id, family, null, null, e);
                 throw e;
             }
             try {
-                if (armed == null || !rule.id().equals(armed.id())) {
+                if (armed == null || !id.equals(armed.id())) {
                     throw new BackendError.TransportFailure(
-                            "armed rule " + rule.id() + " and the backend acknowledged "
+                            "armed rule " + id + " and the backend acknowledged "
                                     + (armed == null ? "nothing" : armed.id()),
                             null);
                 }
                 boolean first;
                 synchronized (ledger) {
-                    first = everArmed.add(rule.id());
+                    first = everArmed.add(id);
                 }
-                handle = new Handle(rule, armed, first);
+                handle = create.apply(armed, first);
                 synchronized (ledger) {
-                    live.put(rule.id(), handle);
+                    if (family == Family.REQUEST) {
+                        live.put(id, (Handle) handle);
+                    } else {
+                        connections.put(id, (ConnHandle) handle);
+                    }
                 }
                 handle.subscribe();
                 return handle;
             } catch (RuntimeException | Error e) {
-                abandon(rule.id(), armed == null ? null : armed.id(), handle, e);
+                abandon(id, family, armed == null ? null : armed.id(), handle, e);
                 throw e;
             }
         } finally {
             synchronized (ledger) {
-                arming.remove(rule.id(), ticket);
+                arming.remove(id, new Ticket(ticket, family));
                 ledger.notifyAll();
             }
         }
@@ -141,9 +198,10 @@ public final class SessionFaultLifecycle implements FaultLifecycle {
      * disarmed is kept in the ledger as stranded, so {@link #armed()} and {@link #disarmAll()} still report it,
      * and the failure of the cleanup is attached to the original failure, which is what the caller sees.
      */
-    private void abandon(RuleId rule, RuleId acknowledged, Handle handle, Throwable original) {
+    private void abandon(RuleId rule, Family family, RuleId acknowledged, Tracked handle, Throwable original) {
         synchronized (ledger) {
             live.remove(rule);
+            connections.remove(rule);
         }
         if (handle != null) {
             try {
@@ -163,17 +221,28 @@ public final class SessionFaultLifecycle implements FaultLifecycle {
             } catch (RuntimeException | Error e) {
                 original.addSuppressed(e);
                 synchronized (ledger) {
-                    stranded.put(id, e.getClass().getSimpleName() + ": " + e.getMessage());
+                    stranded.put(id, new Stranded(family, e.getClass().getSimpleName() + ": " + e.getMessage()));
                 }
             }
         }
     }
 
     @Override
-    public List<RuleId> armed() {
+    public List<RuleId> armed(Scope scope) {
+        Objects.requireNonNull(scope, "scope");
         synchronized (ledger) {
-            List<RuleId> ids = new ArrayList<>(live.keySet());
-            ids.addAll(stranded.keySet());
+            List<RuleId> ids = new ArrayList<>();
+            if (Family.REQUEST.in(scope)) {
+                ids.addAll(live.keySet());
+            }
+            if (Family.CONNECTION.in(scope)) {
+                ids.addAll(connections.keySet());
+            }
+            stranded.forEach((id, why) -> {
+                if (why.family().in(scope)) {
+                    ids.add(id);
+                }
+            });
             return List.copyOf(ids);
         }
     }
@@ -184,24 +253,38 @@ public final class SessionFaultLifecycle implements FaultLifecycle {
      * as residual, and never silently missed. An arm that begins after disarmAll began is after it.
      */
     @Override
-    public DisarmReport disarmAll() {
+    public DisarmReport disarmAll(Scope scope) {
+        Objects.requireNonNull(scope, "scope");
         Map<RuleId, String> residual = new LinkedHashMap<>();
-        Map<RuleId, Long> inFlight;
+        Map<RuleId, Ticket> inFlight = new LinkedHashMap<>();
         synchronized (ledger) {
-            inFlight = new LinkedHashMap<>(arming);
+            arming.forEach((id, ticket) -> {
+                if (ticket.family().in(scope)) {
+                    inFlight.put(id, ticket);
+                }
+            });
         }
         if (!inFlight.isEmpty()) {
             awaitArms(inFlight, residual);
         }
-        List<Handle> handles;
-        Map<RuleId, String> leftovers;
+        List<Tracked> handles = new ArrayList<>();
+        Map<RuleId, Stranded> leftovers = new LinkedHashMap<>();
         synchronized (ledger) {
-            handles = new ArrayList<>(live.values());
-            leftovers = new LinkedHashMap<>(stranded);
+            if (Family.REQUEST.in(scope)) {
+                handles.addAll(live.values());
+            }
+            if (Family.CONNECTION.in(scope)) {
+                handles.addAll(connections.values());
+            }
+            stranded.forEach((id, why) -> {
+                if (why.family().in(scope)) {
+                    leftovers.put(id, why);
+                }
+            });
         }
         List<RuleId> disarmed = new ArrayList<>();
         for (int i = handles.size() - 1; i >= 0; i--) {
-            Handle handle = handles.get(i);
+            Tracked handle = handles.get(i);
             try {
                 handle.disarm();
                 disarmed.add(handle.id());
@@ -224,7 +307,7 @@ public final class SessionFaultLifecycle implements FaultLifecycle {
     }
 
     /** Waits for the arms that were in flight, bounded; those still in flight afterwards go to {@code residual}. */
-    private void awaitArms(Map<RuleId, Long> inFlight, Map<RuleId, String> residual) {
+    private void awaitArms(Map<RuleId, Ticket> inFlight, Map<RuleId, String> residual) {
         long limit;
         try {
             limit = Math.addExact(time.nanoTime(), resetWait.toNanos());
@@ -255,7 +338,260 @@ public final class SessionFaultLifecycle implements FaultLifecycle {
         }
     }
 
-    private final class Handle implements FaultHandle, Flow.Subscriber<ScenarioEvent> {
+    @Override
+    public Optional<HoldHandle> awaitHeld(FaultHandle rule, Duration bound) {
+        Objects.requireNonNull(rule, "rule");
+        Objects.requireNonNull(bound, "bound");
+        if (!(rule instanceof Handle handle) || handle.owner() != this) {
+            throw new IllegalArgumentException("a hold is awaited through a handle this lifecycle armed");
+        }
+        return handle.awaitHeld(bound);
+    }
+
+    /**
+     * The handle of one connection rule. It reads the session's events from the cursor arming returned, like a {@link Handle}, but
+     * a connection rule has no match and no application: the only evidence it leaves is a {@code ConnectionClosed(REFUSED)} caused
+     * by its own arming. State is the ledger's knowledge, never a count of connections acted on.
+     */
+    private final class ConnHandle implements ConnectionRuleHandle, Tracked, Flow.Subscriber<ScenarioEvent> {
+        private final ConnectionRule rule;
+        private final OptionalLong cursor;
+        private final boolean refuses;
+        private final ReentrantLock operation = new ReentrantLock();
+        private final ReentrantLock lock = new ReentrantLock();
+        private final Condition changed = lock.newCondition();
+        private studio.goodlabs.kafka.kestrel.domain.event.EventId armedEvent;
+        private ScenarioEvent firstRefused;
+        private long expected;
+        private int consumed;
+        private Flow.Subscription subscription;
+        private Throwable failure;
+        private OptionalLong failureRequested = OptionalLong.empty();
+        private boolean streamCompleted;
+        private boolean released;
+
+        ConnHandle(ConnectionRule rule, ArmedRule armed) {
+            this.rule = rule;
+            this.refuses = rule.action() instanceof ConnectionRule.ConnectionAction.Refuse;
+            this.cursor = armed.replayCursor();
+            this.expected = cursor.orElse(0);
+        }
+
+        @Override
+        public void subscribe() {
+            if (cursor.isPresent()) {
+                session.observations().events(ReplayPosition.from(cursor.getAsLong())).subscribe(this);
+            }
+        }
+
+        @Override
+        public RuleId id() {
+            return rule.id();
+        }
+
+        @Override
+        public ConnectionRule rule() {
+            return rule;
+        }
+
+        @Override
+        public OptionalLong replayCursor() {
+            return cursor;
+        }
+
+        @Override
+        public State state() {
+            lock.lock();
+            try {
+                return released ? State.DISARMED : State.ARMED;
+            } finally {
+                lock.unlock();
+            }
+        }
+
+        @Override
+        public FaultWait waitRefused(Duration timeout) {
+            Objects.requireNonNull(timeout, "timeout");
+            if (timeout.isZero() || timeout.isNegative()) {
+                throw new IllegalArgumentException("a wait needs a positive bound: " + timeout);
+            }
+            if (!refuses) {
+                throw new IllegalStateException("rule " + rule.id() + " is not a refuse rule, whose evidence is a refused connection: a stall, a "
+                        + "stop-reading or a blackhole records nothing when it acts, so waiting for it would read silence as absence");
+            }
+            if (cursor.isEmpty()) {
+                throw new BackendError.CapabilityMissing(
+                        Set.of(CoreCapabilities.OBSERVATION),
+                        "rule " + rule.id() + " was armed without a replay cursor: the session offers no observation, so a refusal cannot be awaited");
+            }
+            if (!session.runtimeCapabilities().supports(ObservationCapabilities.CONNECTION_CLOSED)) {
+                throw new BackendError.CapabilityMissing(
+                        Set.of(ObservationCapabilities.CONNECTION_CLOSED),
+                        "the session does not record " + ObservationCapabilities.CONNECTION_CLOSED + ", so waiting for a refusal by rule "
+                                + rule.id() + " could never succeed");
+            }
+            long limit;
+            try {
+                limit = Math.addExact(time.nanoTime(), timeout.toNanos());
+            } catch (ArithmeticException tooLong) {
+                limit = Long.MAX_VALUE;
+            }
+            lock.lock();
+            try {
+                while (true) {
+                    if (firstRefused != null) {
+                        return new FaultWait.Fired(firstRefused);
+                    }
+                    if (failure != null) {
+                        return new FaultWait.ObservationFailed(
+                                failure,
+                                failureRequested,
+                                failure instanceof BackendError.ObservationLost lost
+                                        ? OptionalLong.of(lost.oldestRetained())
+                                        : OptionalLong.empty());
+                    }
+                    if (released || streamCompleted) {
+                        return new FaultWait.Released();
+                    }
+                    long remaining = limit - time.nanoTime();
+                    if (remaining <= 0) {
+                        return new FaultWait.TimedOut(timeout, 0);
+                    }
+                    try {
+                        time.awaitUntil(lock, changed, limit);
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                        return new FaultWait.Interrupted();
+                    }
+                }
+            } finally {
+                lock.unlock();
+            }
+        }
+
+        @Override
+        public void disarm() {
+            operation.lock();
+            try {
+                lock.lock();
+                try {
+                    if (released) {
+                        return;
+                    }
+                } finally {
+                    lock.unlock();
+                }
+                Disarming.toAbsence(session.faults(), rule.id());
+                synchronized (ledger) {
+                    connections.remove(rule.id(), this);
+                }
+                stopListening();
+            } finally {
+                operation.unlock();
+            }
+        }
+
+        @Override
+        public void stopListening() {
+            Flow.Subscription toCancel;
+            lock.lock();
+            try {
+                released = true;
+                toCancel = subscription;
+                changed.signalAll();
+            } finally {
+                lock.unlock();
+            }
+            if (toCancel != null) {
+                toCancel.cancel();
+            }
+        }
+
+        @Override
+        public void onSubscribe(Flow.Subscription s) {
+            boolean cancel;
+            lock.lock();
+            try {
+                subscription = s;
+                cancel = released;
+            } finally {
+                lock.unlock();
+            }
+            if (cancel) {
+                s.cancel();
+            } else {
+                s.request(BATCH);
+            }
+        }
+
+        @Override
+        public void onNext(ScenarioEvent event) {
+            boolean more = false;
+            Flow.Subscription toCancel = null;
+            lock.lock();
+            try {
+                if (released || failure != null || streamCompleted) {
+                    return;
+                }
+                if (event.sequence() != expected) {
+                    failure = new IllegalStateException("the observation stream is not gap-free: expected sequence "
+                            + expected + " but received " + event.sequence());
+                    failureRequested = OptionalLong.of(expected);
+                    toCancel = subscription;
+                } else {
+                    expected++;
+                    more = ++consumed % (BATCH / 2) == 0;
+                    if (event instanceof ScenarioEvent.RuleArmed armedNow && armedNow.ruleId().equals(rule.id())
+                            && armedNow.sequence() == cursor.orElse(-1)) {
+                        armedEvent = armedNow.eventId();
+                    } else if (event instanceof ScenarioEvent.ConnectionClosed closed
+                            && closed.reason() == studio.goodlabs.kafka.kestrel.domain.event.ConnectionCloseReason.REFUSED
+                            && armedEvent != null
+                            && closed.causedBy().map(armedEvent::equals).orElse(false)
+                            && firstRefused == null) {
+                        firstRefused = event;
+                    }
+                }
+                changed.signalAll();
+            } finally {
+                lock.unlock();
+            }
+            if (toCancel != null) {
+                toCancel.cancel();
+            } else if (more) {
+                subscription.request(BATCH / 2);
+            }
+        }
+
+        @Override
+        public void onError(Throwable error) {
+            lock.lock();
+            try {
+                if (failure == null) {
+                    failure = error;
+                    failureRequested = error instanceof BackendError.ObservationLost lost
+                            ? OptionalLong.of(lost.requested())
+                            : OptionalLong.of(expected);
+                }
+                changed.signalAll();
+            } finally {
+                lock.unlock();
+            }
+        }
+
+        @Override
+        public void onComplete() {
+            lock.lock();
+            try {
+                streamCompleted = true;
+                changed.signalAll();
+            } finally {
+                lock.unlock();
+            }
+        }
+    }
+
+    private final class Handle implements FaultHandle, Tracked, Flow.Subscriber<ScenarioEvent> {
         private final RuleId id;
         private final boolean acts;
         private final boolean requestHold;
@@ -269,6 +605,11 @@ public final class SessionFaultLifecycle implements FaultLifecycle {
         private final java.util.Set<studio.goodlabs.kafka.kestrel.domain.event.EventId> appliedEvents = new java.util.HashSet<>();
         private final ReentrantLock operation = new ReentrantLock();
         private ScenarioEvent firstResolved;
+        /** The first ResponseWithheld of this arming: the moment a response hold exists. */
+        private ScenarioEvent firstWithheld;
+        /** The terminal resolution recorded for each request this arming held, and the hold id the trace named for it. */
+        private final Map<RequestId, ScenarioEvent> resolvedByRequest = new java.util.HashMap<>();
+        private final Map<RequestId, HoldId> holdIds = new java.util.HashMap<>();
         private final OptionalLong cursor;
         private final ReentrantLock lock = new ReentrantLock();
         private final Condition changed = lock.newCondition();
@@ -299,7 +640,8 @@ public final class SessionFaultLifecycle implements FaultLifecycle {
             this.expected = cursor.orElse(0);
         }
 
-        void subscribe() {
+        @Override
+        public void subscribe() {
             if (cursor.isPresent()) {
                 session.observations().events(ReplayPosition.from(cursor.getAsLong())).subscribe(this);
             }
@@ -427,18 +769,91 @@ public final class SessionFaultLifecycle implements FaultLifecycle {
         private enum Wanted {
             MATCH,
             APPLIED,
-            RESOLVED
+            RESOLVED,
+            /** A hold exists: the application of a request hold, the withholding of a response. */
+            HELD,
+            /** The terminal resolution of one request's hold. */
+            RESOLVED_REQUEST
+        }
+
+        private SessionFaultLifecycle owner() {
+            return SessionFaultLifecycle.this;
+        }
+
+        /** Waits until the rule has made a hold; empty when none was observed in time (never a proof of absence). */
+        Optional<HoldHandle> awaitHeld(Duration bound) {
+            requireHold();
+            if (await(bound, Wanted.HELD, null) instanceof FaultWait.Fired fired) {
+                RequestId request = fired.event() instanceof ScenarioEvent.ResponseWithheld withheld
+                        ? withheld.requestId()
+                        : ((ScenarioEvent.FaultApplied) fired.event()).requestId();
+                return Optional.of(new Hold(request));
+            }
+            return Optional.empty();
+        }
+
+        private Optional<HoldId> holdIdOf(RequestId request) {
+            lock.lock();
+            try {
+                return Optional.ofNullable(holdIds.get(request));
+            } finally {
+                lock.unlock();
+            }
+        }
+
+        /** One hold of this arming, identified by the request it holds. */
+        private final class Hold implements HoldHandle {
+            private final RequestId request;
+
+            Hold(RequestId request) {
+                this.request = request;
+            }
+
+            @Override
+            public RuleId rule() {
+                return id;
+            }
+
+            @Override
+            public RequestId request() {
+                return request;
+            }
+
+            @Override
+            public Optional<HoldId> holdId() {
+                return holdIdOf(request);
+            }
+
+            @Override
+            public HoldOutcome release() {
+                return Handle.this.release().stream()
+                        .filter(outcome -> outcome.request().equals(request))
+                        .findFirst()
+                        .orElseThrow(() -> new BackendError.NotFound(
+                                "the release of rule " + id + " established no outcome for the hold of request " + request));
+            }
+
+            @Override
+            public FaultWait waitResolved(Duration timeout) {
+                return await(timeout, Wanted.RESOLVED_REQUEST, request);
+            }
         }
 
         private FaultWait await(Duration timeout, Wanted wanted) {
+            return await(timeout, wanted, null);
+        }
+
+        private FaultWait await(Duration timeout, Wanted wanted, RequestId request) {
             Objects.requireNonNull(timeout, "timeout");
             if (timeout.isZero() || timeout.isNegative()) {
                 throw new IllegalArgumentException("a wait needs a positive bound: " + timeout);
             }
             requireObservation();
-            requireEvent(wanted == Wanted.RESOLVED
+            requireEvent(wanted == Wanted.RESOLVED || wanted == Wanted.RESOLVED_REQUEST
                     ? (requestHold ? ObservationCapabilities.REQUEST_HOLD_RESOLVED : ObservationCapabilities.RESPONSE_RELEASED)
-                    : wanted == Wanted.APPLIED ? ObservationCapabilities.FAULT_APPLIED : ObservationCapabilities.RULE_MATCHED);
+                    : wanted == Wanted.HELD
+                            ? (requestHold ? ObservationCapabilities.FAULT_APPLIED : ObservationCapabilities.RESPONSE_WITHHELD)
+                            : wanted == Wanted.APPLIED ? ObservationCapabilities.FAULT_APPLIED : ObservationCapabilities.RULE_MATCHED);
             long limit;
             try {
                 limit = Math.addExact(time.nanoTime(), timeout.toNanos());
@@ -448,9 +863,13 @@ public final class SessionFaultLifecycle implements FaultLifecycle {
             lock.lock();
             try {
                 while (true) {
-                    ScenarioEvent event = wanted == Wanted.RESOLVED
-                            ? firstResolved
-                            : wanted == Wanted.APPLIED ? firstApplied : firstMatch;
+                    ScenarioEvent event = switch (wanted) {
+                        case RESOLVED -> firstResolved;
+                        case RESOLVED_REQUEST -> resolvedByRequest.get(request);
+                        case HELD -> requestHold ? firstApplied : firstWithheld;
+                        case APPLIED -> firstApplied;
+                        case MATCH -> firstMatch;
+                    };
                     if (event != null) {
                         return new FaultWait.Fired(event);
                     }
@@ -505,7 +924,8 @@ public final class SessionFaultLifecycle implements FaultLifecycle {
         }
 
         /** Marks the handle released and cancels its subscription. */
-        void stopListening() {
+        @Override
+        public void stopListening() {
             Flow.Subscription toCancel;
             lock.lock();
             try {
@@ -571,6 +991,8 @@ public final class SessionFaultLifecycle implements FaultLifecycle {
                     } else if (event instanceof ScenarioEvent.RequestHoldResolved resolved
                             && ours(resolved.ruleId(), resolved.arming())
                             && resolved.causedBy().map(appliedEvents::contains).orElse(false)) {
+                        holdIds.putIfAbsent(resolved.requestId(), resolved.holdId());
+                        resolvedByRequest.putIfAbsent(resolved.requestId(), event);
                         if (firstResolved == null) {
                             firstResolved = event;
                         }
@@ -578,7 +1000,12 @@ public final class SessionFaultLifecycle implements FaultLifecycle {
                             && ours(withheld.ruleId(), withheld.arming())
                             && withheld.causedBy().map(appliedEvents::contains).orElse(false)) {
                         withheldHolds.add(withheld.holdId());
+                        holdIds.putIfAbsent(withheld.requestId(), withheld.holdId());
+                        if (firstWithheld == null) {
+                            firstWithheld = event;
+                        }
                     } else if (event instanceof ScenarioEvent.ResponseReleased freed && withheldHolds.contains(freed.holdId())) {
+                        resolvedByRequest.putIfAbsent(freed.requestId(), event);
                         if (firstResolved == null) {
                             firstResolved = event;
                         }

@@ -229,6 +229,16 @@ public final class KfakeBackendProvider implements BackendProvider {
             return backend().capabilities();
         }
 
+        /** The sidecar's own version, from the negotiation; unknown (empty) when the sidecar cannot be reached, which the run itself reports. */
+        @Override
+        public java.util.Optional<String> implementationVersion() {
+            try {
+                return backend().implementationVersion();
+            } catch (BackendError unreachable) {
+                return java.util.Optional.empty();
+            }
+        }
+
         @Override
         public CompatibilityResolution resolveCompatibility(
                 ClusterSpecification spec, Set<CompatibilityRequirement> brokerRequirements) {

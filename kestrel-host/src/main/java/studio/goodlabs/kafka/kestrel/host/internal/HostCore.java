@@ -5,6 +5,9 @@
 
 package studio.goodlabs.kafka.kestrel.host.internal;
 
+import studio.goodlabs.kafka.kestrel.definition.ScenarioFeatureRequirements;
+import studio.goodlabs.kafka.kestrel.definition.internal.DefinitionEncoder;
+
 import com.google.protobuf.ByteString;
 import io.grpc.StatusRuntimeException;
 import java.time.Duration;
@@ -13,6 +16,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
@@ -29,7 +33,7 @@ import studio.goodlabs.kafka.kestrel.application.port.in.FinishedTrace;
 import studio.goodlabs.kafka.kestrel.application.port.out.BackendError;
 import studio.goodlabs.kafka.kestrel.application.port.out.ReplayPosition;
 import studio.goodlabs.kafka.kestrel.bootstrap.BackendRegistry;
-import studio.goodlabs.kafka.kestrel.bootstrap.KestrelBootstrap;
+import studio.goodlabs.kafka.kestrel.api.spi.KestrelBootstrap;
 import studio.goodlabs.kafka.kestrel.domain.capability.CapabilityId;
 import studio.goodlabs.kafka.kestrel.domain.cluster.BrokerEndpoints;
 import studio.goodlabs.kafka.kestrel.domain.cluster.ClusterRequest;
@@ -107,9 +111,11 @@ public final class HostCore {
             "fault.selector.pending.v1", "fault.patch.keep-bytes.v1");
     /** What a host that serves the fault API adds for connection rules (ADR-0017): the family and each action kind. */
     static final List<String> CONNECTION_FEATURES = java.util.stream.Stream.concat(
-            java.util.stream.Stream.of("fault.connection.v1"), RemoteConnectionRules.ACTION_FEATURES.stream()).toList();
+            java.util.stream.Stream.of("fault.connection.v1", "fault.disarm-scope.v1"), RemoteConnectionRules.ACTION_FEATURES.stream()).toList();
     /** Security options on session creation (ADR-0017): TLS, SASL and ACLs, with write-only secrets. */
     static final String FEATURE_SESSION_SECURITY = "session.security.v1";
+    /** The scope of a disarm-all (#525 S8): the family of rules a call covers. */
+    static final String FEATURE_DISARM_SCOPE = "fault.disarm-scope.v1";
     static final String FEATURE_HOLD = "fault.hold.v1";
     static final String FEATURE_HOLD_REQUEST = "fault.action.hold-request.v1";
     static final String FEATURE_WITHHOLD_RESPONSE = "fault.action.withhold-response.v1";
@@ -119,7 +125,7 @@ public final class HostCore {
     /** What a host that serves scenario runs adds (D9): the service, its definition schema version 1 and its outcomes. */
     static final String FEATURE_CATALOGUE_DESCRIPTORS = "scenario.catalogue.descriptors.v1";
     static final String FEATURE_SCENARIO = "scenario.v1";
-    static final String FEATURE_MANAGED = "scenario.managed-execution.v1";
+    static final String FEATURE_MANAGED = studio.goodlabs.kafka.kestrel.definition.ScenarioFeatureRequirements.MANAGED_EXECUTION;
     static final String FEATURE_COMPOSE = "scenario.additive-composition.v1";
     static final String FEATURE_MUTATION_RESULTS = "cluster.mutation.results.v1";
     private final studio.goodlabs.kafka.kestrel.api.ManagedExecutorRegistry managed;
@@ -130,9 +136,19 @@ public final class HostCore {
     static final String FEATURE_COMPOSITION = "scenario.composition.v1";
     /** The run's own event stream, its replay and the evidence reference (D9-08, D9-09, D9-10). */
     static final String FEATURE_RUN_EVENTS = "scenario.events.v1";
+    /** Run synchronization (#525): the run events {@code endpoints_published}, {@code completion_accepted} and {@code intervention_recorded}, and {@code await_resume_millis} on a checkpoint arrival. */
+    static final String FEATURE_RUN_SYNC = "scenario.run-sync.v1";
+    /** SignalRun, the discriminated signal that replaced SignalWorkload. */
+    static final String FEATURE_SIGNALS = "scenario.signals.v1";
+    /** PreflightRun, the structured read-only preflight that replaced ValidateManagedRun. */
+    static final String FEATURE_PREFLIGHT = "scenario.preflight.v1";
+    /** CreateBoundRun and OpenBindingSession: a run executed by the consumer's own registered operations, invoked by the host (#525, S7b). */
+    static final String FEATURE_BINDING_SESSION = BindingDeclarations.FEATURE;
+    /** The controller endpoint of the target, handed to a binding that declared it (BindingOpen.controller_bootstrap_servers; #525, S21). */
+    static final String FEATURE_BINDING_CONTROLLER_ENDPOINT = BindingDeclarations.CONTROLLER_FEATURE;
     /** Variants selected on compatibility, runtime premises and the client profile (D8-15). */
     static final String FEATURE_VARIANTS = "scenario.variants.v1";
-    static final String FEATURE_STATED_REQUIREMENTS = "scenario.stated-requirements.v1";
+    static final String FEATURE_STATED_REQUIREMENTS = studio.goodlabs.kafka.kestrel.definition.ScenarioFeatureRequirements.STATED_REQUIREMENTS;
     /** The provenance every run states of its definition (D8-19). */
     static final String FEATURE_PROVENANCE = "scenario.provenance.v1";
     /** Cluster mutation steps (D8-11). */
@@ -147,7 +163,17 @@ public final class HostCore {
     static final String FEATURE_ASSERT_TRANSACTION_VISIBILITY = "scenario.assert.transaction-visibility.v1";
     /** The report of a terminal run (D7-18, #205; before #205 the evidence export, scenario.export.v1). */
     static final String FEATURE_REPORT = "scenario.report.v1";
-    static final int PROTOCOL_MINOR = 1;
+    /** Every definition carries its workload as the WorkloadContract union (#525, S5; the old flag and plan fields are reserved). */
+    static final String FEATURE_WORKLOAD_CONTRACT = studio.goodlabs.kafka.kestrel.definition.ScenarioFeatureRequirements.WORKLOAD_CONTRACT;
+    /** A typed plan's actions have stable ids and every reference to one is an ActionRef (#525, S5; the ordinal fields are reserved). */
+    static final String FEATURE_ACTION_IDS = studio.goodlabs.kafka.kestrel.definition.ScenarioFeatureRequirements.ACTION_IDS;
+    /** A definition declares insertion slots, and a composition inserts actions under them (#525, S6). */
+    static final String FEATURE_INSERTION_SLOTS = studio.goodlabs.kafka.kestrel.definition.ScenarioFeatureRequirements.INSERTION_SLOTS;
+    /** A definition records its lineage, and a request derives a definition (#525, S6). */
+    static final String FEATURE_DERIVATION = studio.goodlabs.kafka.kestrel.definition.ScenarioFeatureRequirements.DERIVATION;
+    /** A request derives a definition with extra cluster topics (#525, S23b). */
+    static final String FEATURE_DERIVATION_TOPICS = studio.goodlabs.kafka.kestrel.definition.ScenarioFeatureRequirements.DERIVATION_TOPICS;
+    static final int PROTOCOL_MINOR = 2;
 
     private final String instanceId = UUID.randomUUID().toString();
     private final BackendRegistry registry;
@@ -159,6 +185,8 @@ public final class HostCore {
     private final RunLimits runLimits;
     /** The scenario runs this host serves (D9), or null for a host without them. */
     private final HostRuns runs;
+    /** The Java facade over this host's registry and provider allowlist, which answers every preflight so the two surfaces judge alike. Never starts a run here. */
+    private final studio.goodlabs.kafka.kestrel.api.Kestrel judge;
     private final Object lock = new Object();
     private final Map<String, OperationRecord> creations = new LinkedHashMap<>();
     private final Map<String, HostSession> sessions = new LinkedHashMap<>();
@@ -185,6 +213,7 @@ public final class HostCore {
         this.holds = faults && holds;
         this.runLimits = Objects.requireNonNull(runLimits, "runLimits");
         this.runs = scenarios ? new HostRuns(registry, runLimits, this.holds, managed) : null;
+        this.judge = scenarios ? studio.goodlabs.kafka.kestrel.api.Kestrel.builder().sharedRegistry(registry).managedExecutors(managed).build() : null;
     }
 
     /** Whether this host serves scenario runs (D9). A host that does not is exactly the surface before them. */
@@ -229,6 +258,13 @@ public final class HostCore {
             all.add(FEATURE_WORKLOAD_CHECKPOINT);
             all.add(FEATURE_COMPOSITION);
             all.add(FEATURE_RUN_EVENTS);
+            all.add(FEATURE_RUN_SYNC);
+            all.add(FEATURE_SIGNALS);
+            all.add(FEATURE_PREFLIGHT);
+            all.add(FEATURE_BINDING_SESSION);
+            all.add(FEATURE_BINDING_CONTROLLER_ENDPOINT);
+            all.add(FEATURE_WORKLOAD_CONTRACT);
+            all.add(FEATURE_ACTION_IDS);
             all.add(FEATURE_VARIANTS);
             all.add(FEATURE_STATED_REQUIREMENTS);
             all.add(FEATURE_PROVENANCE);
@@ -239,7 +275,6 @@ public final class HostCore {
             all.add(FEATURE_ASSERT_GROUP_RECOVERY);
             all.add(FEATURE_ASSERT_TRANSACTION_VISIBILITY);
             all.add(FEATURE_REPORT);
-            all.add("scenario.catalogue.v1");
             all.add("scenario.catalogue.workload.v2");
             all.add("scenario.catalogue.workload.v3");
             all.add("scenario.actor-workload.v1");
@@ -291,6 +326,7 @@ public final class HostCore {
             all.add("scenario.coordinator-discovery.v1");
             all.add("scenario.group-coordinator-binding.v1");
             all.add("scenario.batch-offset-fetch.v1");
+            all.add("scenario.partitioned-offsets.v1");
             all.add("scenario.transaction-coordinator-placement.v1");
             all.add("scenario.transaction-coordinator.v1");
             all.add("scenario.multi-topic-readback.v1");
@@ -314,10 +350,15 @@ public final class HostCore {
             all.add("scenario.producer-outcomes.v1");
             all.add("scenario.await-hold.v1");
             all.add("scenario.assert.group-churn.v1");
-            all.add("scenario.assert.partition-window.v1");
+            all.add("scenario.assert.partition-count.v1");
+            all.add("scenario.assert.count-range.v1");
+            all.add("scenario.assert.response-error-count.v1");
             all.add("scenario.catalogue.instantiate.v1");
             all.add(FEATURE_CATALOGUE_DESCRIPTORS);
             all.add(FEATURE_COMPOSE);
+            all.add(FEATURE_INSERTION_SLOTS);
+            all.add(FEATURE_DERIVATION);
+            all.add(FEATURE_DERIVATION_TOPICS);
             // Advertised only when this host actually has a locally installed provider to run on.
             if (!managed.descriptors().isEmpty()) all.add(FEATURE_MANAGED);
             all.add("scenario.definition-features.v1");
@@ -325,15 +366,18 @@ public final class HostCore {
             all.add("scenario.assert.retry-identity.v1");
             all.add("scenario.assert.retry-identity.v2");
             all.add("scenario.assert.exact-log.v1");
+            all.add(ActorReadReports.FEATURE);
+            all.add(ClientOperationReports.FEATURE);
+            all.add(ClientOperationReports.TRANSACTION_FEATURE);
+            all.add(studio.goodlabs.kafka.kestrel.definition.ScenarioFeatureRequirements.TOPIC_ADDRESSING);
+            all.add(studio.goodlabs.kafka.kestrel.definition.ScenarioFeatureRequirements.STATE_INVARIANTS);
+            all.add(studio.goodlabs.kafka.kestrel.definition.ScenarioFeatureRequirements.EXACT_WIRE_VERSIONS);
+            all.add(ActorWireReports.FEATURE);
+            all.add(studio.goodlabs.kafka.kestrel.definition.ScenarioFeatureRequirements.ACTION_ANSWERS);
             all.add("scenario.assert.offset-commit-retry.v1");
             all.add("scenario.assert.topology-recovery.v1");
         }
         return List.copyOf(all);
-    }
-
-    /** Whether this host serves holds (C2b). A host that does not is the fault surface before them. */
-    public boolean holds() {
-        return holds;
     }
 
     private static io.grpc.StatusRuntimeException noHolds() {
@@ -1014,7 +1058,7 @@ public final class HostCore {
                     requireCapabilities(session, rule);
                     List<RuleId> armed;
                     try {
-                        armed = session.handle().faultLifecycle().armed();
+                        armed = session.handle().faults().armed();
                     } catch (BackendError.Closed closed) {
                         throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_SESSION_ENDED, "the session has ended");
                     }
@@ -1024,7 +1068,7 @@ public final class HostCore {
                     }
                 },
                 () -> {
-                    FaultHandle handle = session.handle().faultLifecycle().arm(rule);
+                    FaultHandle handle = session.handle().faults().arm(rule);
                     synchronized (session) {
                         session.faults().put(id, handle);
                         if (rule.action() instanceof RuleAction.HoldRequest || rule.action() instanceof RuleAction.WithholdResponse) {
@@ -1055,8 +1099,27 @@ public final class HostCore {
 
     public RemoteProto.Operation disarmAll(HostSession session, RemoteProto.DisarmAllFaultsRequest request) {
         String key = request.getIdempotencyKey();
-        return mutate(session, key, Fingerprint.ofDisarmAll(session.id()), null, false, () -> {}, () -> {
-            FaultLifecycle.DisarmReport report = session.handle().faultLifecycle().disarmAll();
+        FaultLifecycle.Scope scope = scopeOf(request.getScope());
+        if (scope != FaultLifecycle.Scope.REQUEST_RULES) {
+            // A scope beyond the request rules is a feature of its own: a caller that names one must have required it, so an older
+            // host never reads the field as "request rules only" and reports that nothing is armed.
+            if (!request.getRequiredFeaturesList().contains(FEATURE_DISARM_SCOPE)) {
+                throw RemoteErrors.unsupportedFeatures(List.of(FEATURE_DISARM_SCOPE));
+            }
+            if (!faults) {
+                throw RemoteErrors.unsupportedFeatures(List.of("fault.connection.v1"));
+            }
+        }
+        return mutate(session, key, Fingerprint.ofDisarmAll(session.id(), scope), null, false, () -> {}, () -> {
+            FaultLifecycle.DisarmReport report = session.handle().faults().disarmAll(scope);
+            synchronized (session) {
+                for (RuleId disarmed : report.disarmed()) {
+                    HostSession.ConnectionEntry entry = session.connectionRules().get(disarmed.value());
+                    if (entry != null) {
+                        entry.disarmed(true);
+                    }
+                }
+            }
             RemoteProto.DisarmAllFaultsResult.Builder result = RemoteProto.DisarmAllFaultsResult.newBuilder();
             report.disarmed().forEach(id -> result.addDisarmed(id.value()));
             new TreeMap<>(report.residual().entrySet().stream()
@@ -1065,6 +1128,22 @@ public final class HostCore {
             return RemoteProto.Operation.newBuilder().setIdempotencyKey(key)
                     .setState(RemoteProto.OperationState.SUCCEEDED).setDisarmAllFaults(result);
         });
+    }
+
+    /** The scope a disarm-all names: not set is the request rules, as the call was before it had one; an unknown value is refused. */
+    private static FaultLifecycle.Scope scopeOf(RemoteProto.FaultScope wire) {
+        switch (wire) {
+            case FAULT_SCOPE_UNSPECIFIED:
+            case FAULT_SCOPE_REQUEST_RULES:
+                return FaultLifecycle.Scope.REQUEST_RULES;
+            case FAULT_SCOPE_CONNECTION_RULES:
+                return FaultLifecycle.Scope.CONNECTION_RULES;
+            case FAULT_SCOPE_ALL:
+                return FaultLifecycle.Scope.ALL;
+            default:
+                throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT,
+                        "a disarm-all names the family it covers (request rules, connection rules or all), got " + wire);
+        }
     }
 
     /**
@@ -1214,7 +1293,7 @@ public final class HostCore {
         requireOpen(session);
         RemoteProto.ListFaultsResponse.Builder list = RemoteProto.ListFaultsResponse.newBuilder();
         try {
-            session.handle().faultLifecycle().armed().forEach(id -> list.addArmedRuleIds(id.value()));
+            session.handle().faults().armed(FaultLifecycle.Scope.REQUEST_RULES).forEach(id -> list.addArmedRuleIds(id.value()));
         } catch (BackendError e) {
             throw RemoteErrors.refusal(RemoteErrors.detail(e));
         }
@@ -1279,7 +1358,7 @@ public final class HostCore {
                     requireCapabilities(session, rule);
                     List<RuleId> armed;
                     try {
-                        armed = session.handle().faultLifecycle().armed();
+                        armed = session.handle().faults().armed();
                     } catch (BackendError.Closed closed) {
                         throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_SESSION_ENDED, "the session has ended");
                     }
@@ -1289,9 +1368,9 @@ public final class HostCore {
                     }
                 },
                 () -> {
-                    studio.goodlabs.kafka.kestrel.application.port.out.ArmedRule armed = session.handle().faults().armConnection(rule);
+                    studio.goodlabs.kafka.kestrel.application.port.in.ConnectionRuleHandle armed = session.handle().faults().arm(rule);
                     synchronized (session) {
-                        session.connectionRules().put(id, new HostSession.ConnectionEntry(rule, armed.replayCursor()));
+                        session.connectionRules().put(id, new HostSession.ConnectionEntry(rule, armed.replayCursor(), armed));
                     }
                     RemoteProto.ArmConnectionRuleResult.Builder result = RemoteProto.ArmConnectionRuleResult.newBuilder().setRuleId(id);
                     if (armed.replayCursor().isPresent()) {
@@ -1384,9 +1463,13 @@ public final class HostCore {
         return mutate(session, key, Fingerprint.ofDisarmConnection(session.id(), ruleId), ruleId, true,
                 () -> connectionEntry(session, ruleId, true),
                 () -> {
-                    session.handle().faults().disarm(new RuleId(ruleId));
+                    HostSession.ConnectionEntry entry;
                     synchronized (session) {
-                        session.connectionRules().get(ruleId).disarmed(true);
+                        entry = session.connectionRules().get(ruleId);
+                    }
+                    entry.handle().disarm();
+                    synchronized (session) {
+                        entry.disarmed(true);
                     }
                     return RemoteProto.Operation.newBuilder().setIdempotencyKey(key)
                             .setState(RemoteProto.OperationState.SUCCEEDED)
@@ -1644,7 +1727,7 @@ public final class HostCore {
 
     private AdmittedScenario admitScenario(RemoteProto.ScenarioDefinition definition, List<String> declared) {
         RemoteScenarios.Plan plan = plan(definition);
-        List<String> required = ScenarioFeatureRequirements.of(plan.scenario(), plan.actorWorkload());
+        List<String> required = ScenarioFeatureRequirements.of(plan.definition());
         List<String> missing = ScenarioFeatureRequirements.missing(required, declared);
         if (!missing.isEmpty()) throw RemoteErrors.undeclaredScenarioFeatures(missing);
         return new AdmittedScenario(plan, required);
@@ -1669,20 +1752,38 @@ public final class HostCore {
      * and the response says which base digest it was made from. The output has a new name and inherits no catalogue revision.
      */
     public RemoteProto.ComposeScenarioResponse composeScenario(RemoteProto.ComposeScenarioRequest request) {
+        // Exactly one kind of composition per request, and a request that needs a feature must list it: a host never reads a request
+        // for less than it states.
+        if (request.hasExtension() == request.hasDerive()) {
+            throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT,
+                    "a composition request states exactly one of an additive extension and a derivation");
+        }
+        var needed = new java.util.TreeSet<String>();
+        if (request.hasDerive()) needed.add(FEATURE_DERIVATION);
+        if (request.hasExtension() && request.getExtension().getSlotInsertionsCount() > 0) needed.add(FEATURE_INSERTION_SLOTS);
+        if (request.hasDerive() && request.getDerive().getExtraTopicsCount() > 0) needed.add(FEATURE_DERIVATION_TOPICS);
+        var undeclared = ScenarioFeatureRequirements.missing(List.copyOf(needed), request.getRequiredFeaturesList());
+        if (!undeclared.isEmpty()) throw RemoteErrors.undeclaredScenarioFeatures(undeclared);
         var base = admitScenario(request.getBase(), request.getRequiredFeaturesList());
-        var extension = RemoteScenarios.toExtension(request.getExtension(), holds);
         final studio.goodlabs.kafka.kestrel.domain.scenario.PortableScenario composed;
         try {
-            composed = studio.goodlabs.kafka.kestrel.application.service.ScenarioValidation.compose(base.plan().definition(), extension);
+            if (request.hasDerive()) {
+                var derivation = RemoteScenarios.toDerivation(base.plan().definition(), Optional.empty(), request.getDerive(), holds);
+                composed = studio.goodlabs.kafka.kestrel.application.service.ScenarioComposition.derive(derivation, base.plan().provenance().getDigest());
+            } else {
+                var extension = RemoteScenarios.toExtension(request.getExtension(), holds);
+                composed = studio.goodlabs.kafka.kestrel.application.service.ScenarioComposition.extend(base.plan().definition(), extension,
+                        base.plan().provenance().getDigest());
+            }
         } catch (IllegalArgumentException refused) {
             throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT, refused.getMessage());
         }
         final RemoteProto.ScenarioDefinition encoded;
         try {
-            encoded = RemoteCatalogue.authored(composed);
+            encoded = DefinitionEncoder.authored(composed);
             // Lossless by construction and by check: the encoding decodes, and encodes again to exactly itself.
             var decoded = RemoteScenarios.toPlan(encoded, holds);
-            if (!RemoteCatalogue.authored(decoded.definition()).equals(encoded))
+            if (!DefinitionEncoder.authored(decoded.definition()).equals(encoded))
                 throw new IllegalArgumentException("the composed definition does not survive its own encoding");
         } catch (IllegalArgumentException cannot) {
             throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED, "the composed definition cannot be encoded losslessly: " + cannot.getMessage());
@@ -1730,44 +1831,75 @@ public final class HostCore {
         return RemoteScenarios.toTarget(has, target, registry.names());
     }
 
-    private studio.goodlabs.kafka.kestrel.api.RunOptions managedOptions(RemoteScenarios.Target target) {
-        return new studio.goodlabs.kafka.kestrel.api.RunOptions(new studio.goodlabs.kafka.kestrel.api.ExecutionTarget(
-                target.backend(), target.options(), java.util.Optional.of(target.endpoints()), target.security()));
+    private studio.goodlabs.kafka.kestrel.api.ExecutionTarget managedOptions(RemoteScenarios.Target target) {
+        return new studio.goodlabs.kafka.kestrel.api.ExecutionTarget(
+                target.backend(), target.options(), java.util.Optional.of(target.endpoints()), target.security());
     }
 
     /**
-     * Pure preflight of the complete plan against an exact installed provider, through the same admission the Java API uses. No
-     * client or backend session is opened and nothing is recorded. Ready is admission only: not a verdict, not backend
-     * qualification. An invalid definition or target is INVALID_ARGUMENT, an unknown provider NOT_FOUND, and a well-formed plan
-     * the provider cannot execute is an UNSUPPORTED result at the PREFLIGHT stage.
+     * The structured, read-only preflight of a run (rpc PreflightRun, feature {@code scenario.preflight.v1}), which replaced
+     * ValidateManagedRun. It decodes the definition as ValidateScenario does and puts the request to the same Java admission the Java
+     * facade answers with ({@code Kestrel.ScenarioAccess#preflight}), so the two surfaces cannot judge differently: at target depth
+     * (a {@code target} was sent) the actual backend registry and the backend's own static answer are asked, and no cluster is
+     * ever opened or run started or recorded. A definition that cannot be decoded is INVALID_ARGUMENT, an unknown provider
+     * NOT_FOUND, an unlisted extension UNSUPPORTED; everything the host would end as Invalid, Unsupported or Inapplicable is a
+     * normal REFUSED response. ESTABLISHED is admission only: never a verdict, never backend qualification.
      */
-    public RemoteProto.ValidateManagedRunResponse validateManagedRun(RemoteProto.ValidateManagedRunRequest request) {
-        var reference = managedReference(request.getExecutor());
-        var descriptor = managedDescriptor(reference);
+    public RemoteProto.PreflightRunResponse preflightRun(RemoteProto.PreflightRunRequest request) {
+        if (!request.getRequiredFeaturesList().contains(FEATURE_PREFLIGHT)) throw RemoteErrors.unsupportedFeatures(List.of(FEATURE_PREFLIGHT));
+        if (request.getBindingCase() == RemoteProto.PreflightRunRequest.BindingCase.BINDING_NOT_SET) {
+            throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT,
+                    "a binding is required: name none, a managed executor or the external lane (there is no default lane)");
+        }
         var admitted = admitScenario(request.getDefinition(), request.getRequiredFeaturesList());
-        var target = managedTarget(request.hasTarget(), request.getTarget());
-        final studio.goodlabs.kafka.kestrel.api.ActorExecutor executor;
-        try { executor = managed.create(reference); }
+        var definition = admitted.plan().definition();
+        var depth = request.hasTarget() ? studio.goodlabs.kafka.kestrel.api.Preflight.Depth.TARGET : studio.goodlabs.kafka.kestrel.api.Preflight.Depth.STRUCTURAL;
+        // A target that names a backend the registry does not know is not a malformed request: the registry's answer is the TARGET part.
+        var target = request.hasTarget()
+                ? managedOptions(RemoteScenarios.decodeTarget(true, request.getTarget()))
+                : studio.goodlabs.kafka.kestrel.api.ExecutionTarget.of("(no target sent)");
+        var draft = studio.goodlabs.kafka.kestrel.api.ExecutionRequest.of(definition).on(target);
+        final studio.goodlabs.kafka.kestrel.api.ExecutionRequest judged;
+        BindingDeclarations.Decoded declaration = null;
+        switch (request.getBindingCase()) {
+            case NONE -> judged = draft.unbound();
+            case MANAGED_EXECUTOR -> {
+                var reference = managedReference(request.getManagedExecutor());
+                managedDescriptor(reference);
+                judged = draft.managed(reference);
+            }
+            case EXTERNAL -> judged = draft.external(new studio.goodlabs.kafka.kestrel.api.ExternalWorkloadBinding(
+                    definition.scenario().compatibility().client(),
+                    ActorReports.externalBinding(request.getExternal(), definition.actorPlan().isPresent())));
+            case REMOTE_BINDING -> {
+                // The consumer's registered operations are judged by the one admission of an in-process binding: nothing here is a second judgement.
+                declaration = BindingDeclarations.decode(request.getRemoteBinding());
+                var legacy = BindingDeclarations.untypedRefusal(definition);
+                if (legacy.isPresent()) {
+                    // A definition with no typed actor plan has no remote binding: Unsupported at PREFLIGHT, whatever the consumer declared.
+                    return RemotePreflight.toWire(RemotePreflight.untypedBinding(depth, admitted.plan().provenance().getDigest(),
+                            (studio.goodlabs.kafka.kestrel.domain.outcome.ScenarioOutcome.Unsupported) legacy.get()), inspectionOf(admitted), FEATURE_BINDING_SESSION);
+                }
+                judged = draft.operations(declaration.declared(), declaration.interventions().toArray(new studio.goodlabs.kafka.kestrel.domain.scenario.ActorBinding.Intervention[0]));
+            }
+            default -> throw new IllegalStateException("unreachable: the binding is set");
+        }
+        studio.goodlabs.kafka.kestrel.api.Preflight preflight;
+        try {
+            // The structural judgement first, which asks nothing of any backend: a plan this host cannot export is refused here, and the target is not asked.
+            preflight = judge.scenarios().preflight(judged, studio.goodlabs.kafka.kestrel.api.Preflight.Depth.STRUCTURAL);
+            if (depth == studio.goodlabs.kafka.kestrel.api.Preflight.Depth.TARGET) preflight = judge.scenarios().preflight(judged, depth);
+        }
         catch (IllegalStateException mismatch) {
             throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_INFRASTRUCTURE, mismatch.getMessage());
         }
-        var refusal = ManagedCompletions.admit(admitted.plan().definition(), managedOptions(target), executor);
-        if (refusal.isPresent()) {
-            if (refusal.get() instanceof studio.goodlabs.kafka.kestrel.domain.outcome.ScenarioOutcome.Unsupported unsupported) {
-                var wire = RemoteProto.Unsupported.newBuilder().setDetail(unsupported.detail())
-                        .setStage(RemoteProto.UnsupportedStage.valueOf("UNSUPPORTED_STAGE_" + unsupported.stage().name()));
-                unsupported.missing().stream().map(c -> c.value()).sorted().forEach(wire::addMissingCapabilityIds);
-                return RemoteProto.ValidateManagedRunResponse.newBuilder().setUnsupported(wire).build();
-            }
-            if (refusal.get() instanceof studio.goodlabs.kafka.kestrel.domain.outcome.ScenarioOutcome.Invalid invalid)
-                throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT, invalid.detail());
-            throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_INFRASTRUCTURE, "managed preflight returned an unexpected outcome");
-        }
-        var inspection = RemoteProto.ValidateScenarioResponse.newBuilder()
+        return RemotePreflight.toWire(preflight, inspectionOf(admitted), declaration == null ? null : FEATURE_BINDING_SESSION);
+    }
+
+    private static RemoteProto.ValidateScenarioResponse inspectionOf(AdmittedScenario admitted) {
+        return RemoteProto.ValidateScenarioResponse.newBuilder()
                 .addAllRequiredCapabilityIds(admitted.plan().requiredCapabilityIds()).addAllVariants(admitted.plan().variantCapabilities())
-                .setDefinitionDigest(admitted.plan().provenance().getDigest()).addAllRequiredFeatureIds(admitted.requiredFeatures());
-        return RemoteProto.ValidateManagedRunResponse.newBuilder().setReady(RemoteProto.ManagedRunReady.newBuilder()
-                .setInspection(inspection).setExecutor(RemoteScenarios.managedExecutor(descriptor))).build();
+                .setDefinitionDigest(admitted.plan().provenance().getDigest()).addAllRequiredFeatureIds(admitted.requiredFeatures()).build();
     }
 
     /**
@@ -1785,7 +1917,7 @@ public final class HostCore {
         var descriptor = managedDescriptor(reference);
         var admitted = admitScenario(request.getDefinition(), request.getRequiredFeaturesList());
         var target = managedTarget(request.hasTarget(), request.getTarget());
-        final studio.goodlabs.kafka.kestrel.api.ActorExecutor executor;
+        final studio.goodlabs.kafka.kestrel.api.OperationBinding executor;
         try { executor = managed.create(reference); }
         catch (IllegalStateException mismatch) {
             throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_INFRASTRUCTURE, mismatch.getMessage());
@@ -1794,6 +1926,73 @@ public final class HostCore {
         if (refusal.isPresent() && refusal.get() instanceof studio.goodlabs.kafka.kestrel.domain.outcome.ScenarioOutcome.Invalid invalid)
             throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT, invalid.detail());
         return runs.create(request.getIdempotencyKey(), RemoteScenarios.launchManaged(request, admitted.plan(), target, descriptor));
+    }
+
+    /**
+     * Creates a run executed by the consumer's own registered operations, once per key, on the same run lifecycle as CreateRun and CreateManagedRun and
+     * in the same key space. A separate operation, so an older host cannot ignore the lane and start another. The request identity includes the lane and the
+     * digest of the declaration. A declaration that contradicts the definition (intervention choices that are not its checkpoints) or a definition that
+     * cannot be decoded is refused before any record exists; a definition with no typed plan, or a plan the declaration cannot perform, becomes a terminal
+     * UNSUPPORTED run at PREFLIGHT with nothing provisioned. The run waits AWAITING_BINDING until its consumer attaches through OpenBindingSession.
+     */
+    public RemoteProto.Operation createBoundRun(RemoteProto.CreateBoundRunRequest request) {
+        if (request.getIdempotencyKey().isBlank()) {
+            throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT, "an idempotency key is required");
+        }
+        if (!request.hasBinding()) {
+            throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT, "a binding declaration is required: name the operations the consumer performs");
+        }
+        var admitted = admitScenario(request.getDefinition(), request.getRequiredFeaturesList());
+        var target = managedTarget(request.hasTarget(), request.getTarget());
+        var declaration = BindingDeclarations.decode(request.getBinding());
+        var refusal = BindingDeclarations.admit(admitted.plan().definition(), managedOptions(target), declaration);
+        if (refusal.isPresent() && refusal.get() instanceof studio.goodlabs.kafka.kestrel.domain.outcome.ScenarioOutcome.Invalid invalid)
+            throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT, invalid.detail());
+        return runs.create(request.getIdempotencyKey(), RemoteScenarios.launchBound(request, admitted.plan(), target, declaration));
+    }
+
+    /**
+     * The stream a consumer opens to serve its bound run (rpc OpenBindingSession). The caller is the principal; the first message must be Attach, which is
+     * checked here (the host instance, the features, the run and its owner, the declaration digest) before the run's session lane sees anything, and every
+     * later message is the lane's. Returns the observer of the consumer's messages.
+     */
+    public io.grpc.stub.StreamObserver<RemoteProto.BindingClientMessage> openBindingSession(byte[] secret, io.grpc.stub.StreamObserver<RemoteProto.BindingHostMessage> out) {
+        authenticatePrincipal(secret);
+        if (runs == null) throw RemoteErrors.unsupportedFeatures(List.of(FEATURE_SCENARIO));
+        var stream = "stream-" + UUID.randomUUID();
+        return new io.grpc.stub.StreamObserver<>() {
+            private io.grpc.stub.StreamObserver<RemoteProto.BindingClientMessage> bound;
+
+            @Override public void onNext(RemoteProto.BindingClientMessage message) {
+                try {
+                    if (bound == null) {
+                        if (message.getBodyCase() != RemoteProto.BindingClientMessage.BodyCase.ATTACH) {
+                            throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT, "the first message of a binding session is Attach");
+                        }
+                        var attach = message.getAttach();
+                        checkInstance(attach.getHostInstanceId());
+                        var features = new ArrayList<>(attach.getRequiredFeaturesList());
+                        if (!features.contains(FEATURE_BINDING_SESSION)) features.add(FEATURE_BINDING_SESSION);
+                        checkFeatures(features);
+                        var session = runs.boundSession(attach.getRunId());
+                        if (!session.declaration().digest().equals(attach.getDeclarationDigest())) {
+                            throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT, "the declaration digest is not the one the run was admitted with");
+                        }
+                        bound = session.observer(stream, out);
+                        session.attach(stream, message.getEpoch(), attach);
+                    } else {
+                        bound.onNext(message);
+                    }
+                } catch (StatusRuntimeException refused) {
+                    try { out.onError(refused); } catch (RuntimeException ended) { /* the stream is already over */ }
+                    if (bound != null) bound.onError(refused);
+                }
+            }
+
+            @Override public void onError(Throwable lost) { if (bound != null) bound.onError(lost); }
+
+            @Override public void onCompleted() { if (bound != null) bound.onCompleted(); else out.onCompleted(); }
+        };
     }
 
     public RemoteProto.Operation createRun(RemoteProto.CreateRunRequest request) {
@@ -1832,17 +2031,64 @@ public final class HostCore {
         runs.stream(request.getRunId(), request.hasAfterSequence() ? java.util.OptionalLong.of(request.getAfterSequence()) : java.util.OptionalLong.empty(), call);
     }
 
-    public RemoteProto.Run signalWorkload(String runId, String barrier, String checkpoint, RemoteProto.WorkloadReport report) {
-        return runs.signal(runId, barrier, checkpoint, report, null, null);
+    /**
+     * A claim of the external workload about its own traffic (rpc SignalRun, feature {@code scenario.signals.v1}), which replaced
+     * SignalWorkload. The signal is a discriminated oneof: exactly one variant, and none is INVALID_ARGUMENT, never "finished". Each
+     * variant is decoded into the one run lane (the legality of each in the run is that lane's, unchanged), and the response says
+     * whether this call changed the run (ADMITTED) or the run already stood as the signal says (REPLAYED).
+     */
+    public RemoteProto.SignalRunResponse signalRun(RemoteProto.SignalRunRequest request) {
+        var features = request.getRequiredFeaturesList();
+        if (!features.contains(FEATURE_SIGNALS)) throw RemoteErrors.unsupportedFeatures(List.of(FEATURE_SIGNALS));
+        String barrier = "";
+        String checkpoint = null;
+        RemoteProto.WorkloadReport report = null;
+        RemoteProto.ActorCompletionReport actors = null;
+        RemoteProto.InterventionReceipt receipt = null;
+        long awaitMillis = 0;
+        switch (request.getSignalCase()) {
+            case BARRIER -> {
+                barrier = request.getBarrier().getName();
+                if (barrier.isEmpty()) throw invalidSignal("a barrier signal names the barrier");
+            }
+            case CHECKPOINT_ARRIVAL -> {
+                var arrival = request.getCheckpointArrival();
+                checkpoint = arrival.getName();
+                if (checkpoint.isEmpty()) throw invalidSignal("a checkpoint arrival names the checkpoint");
+                if (arrival.hasReceipt()) {
+                    if (!features.contains(ActorReports.FEATURE)) throw RemoteErrors.unsupportedFeatures(List.of(ActorReports.FEATURE));
+                    receipt = arrival.getReceipt();
+                }
+                awaitMillis = Integer.toUnsignedLong(arrival.getAwaitResumeMillis());
+                if (awaitMillis > limits.maxAwaitMillis()) {
+                    throw invalidSignal("await_resume_millis " + awaitMillis + " is over the host's limit of " + limits.maxAwaitMillis());
+                }
+            }
+            case UNTYPED_COMPLETION -> {
+                var untyped = request.getUntypedCompletion();
+                report = untyped.getReport();
+                if (!untyped.hasReport() || report.getSemantics() == RemoteProto.DeliverySemantics.DELIVERY_SEMANTICS_UNSPECIFIED
+                        && report.getRecordsCount() == 0) {
+                    throw invalidSignal("an untyped completion reports at least one record; a workload that reports nothing signals bare_completion");
+                }
+            }
+            case ACTOR_COMPLETION -> {
+                if (!features.contains(ActorReports.FEATURE)) throw RemoteErrors.unsupportedFeatures(List.of(ActorReports.FEATURE));
+                if (!request.getActorCompletion().hasReport()) throw invalidSignal("an actor completion carries its report");
+                actors = request.getActorCompletion().getReport();
+            }
+            case BARE_COMPLETION -> { /* the final claim with nothing reported */ }
+            case SIGNAL_NOT_SET -> throw invalidSignal("exactly one signal is required: none is never \"the workload has finished\"");
+            default -> throw invalidSignal("unknown signal");
+        }
+        var signalled = runs.signal(request.getRunId(), barrier, checkpoint, report, actors, receipt, awaitMillis);
+        return RemoteProto.SignalRunResponse.newBuilder().setRun(signalled.run()).setResumeWait(signalled.resumeWait())
+                .setDisposition(signalled.admitted() ? RemoteProto.SignalDisposition.SIGNAL_DISPOSITION_ADMITTED
+                        : RemoteProto.SignalDisposition.SIGNAL_DISPOSITION_REPLAYED).build();
     }
 
-    public RemoteProto.Run signalWorkload(RemoteProto.SignalWorkloadRequest request) {
-        if ((request.hasActorReport() || request.hasInterventionReceipt()) && !request.getRequiredFeaturesList().contains(ActorReports.FEATURE)) {
-            throw RemoteErrors.unsupportedFeatures(List.of(ActorReports.FEATURE));
-        }
-        return runs.signal(request.getRunId(), request.getBarrier(), request.hasCheckpoint() ? request.getCheckpoint() : null,
-                request.hasReport() ? request.getReport() : null, request.hasActorReport() ? request.getActorReport() : null,
-                request.hasInterventionReceipt() ? request.getInterventionReceipt() : null);
+    private static StatusRuntimeException invalidSignal(String hint) {
+        return RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT, hint);
     }
 
     public RemoteProto.Run cancelRun(String runId) {

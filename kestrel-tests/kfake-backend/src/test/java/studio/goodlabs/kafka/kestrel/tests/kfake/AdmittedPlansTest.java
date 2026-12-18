@@ -21,27 +21,27 @@ class AdmittedPlansTest {
 
     private static Catalogue.Entry atRevision(Catalogue.Entry from, String revision) {
         return new Catalogue.Entry(from.id(), revision, from.description(), from.definition(), from.parameters(), from.arguments(), from.topic(),
-                from.group(), from.phases(), from.instructions(), from.nonIdempotentProducer(), from.maxClientTarget());
+                from.group(), from.instructions());
     }
 
     @Test void everyAdmittedRevisionOfOneIdIsSelectedWithItsOwnDefinition() {
-        var second = Catalogue.instantiate(ID, "2", Map.of());
-        var third = atRevision(Catalogue.instantiate(ID, "2", Map.of("topic", "another-topic")), "3");
+        var second = Catalogue.instantiate(ID, "6", Map.of());
+        var third = atRevision(Catalogue.instantiate(ID, "6", Map.of("topic", "another-topic")), "7");
         assertThat(third.definition()).as("the two revisions are different definitions").isNotEqualTo(second.definition());
 
         var plans = AdmittedPlans.of(List.of(second, third), e -> true);
 
-        assertThat(plans).extracting(AdmittedPlans.Plan::label).containsExactly(ID + "@2", ID + "@3");
+        assertThat(plans).extracting(AdmittedPlans.Plan::label).containsExactly(ID + "@6", ID + "@7");
         assertThat(plans.get(0).definition()).isEqualTo(second.definition());
         assertThat(plans.get(1).definition()).isEqualTo(third.definition());
         assertThat(plans.get(0).definition()).isNotEqualTo(plans.get(1).definition());
     }
 
     @Test void aRevisionTheExecutorDoesNotAdmitIsNotSelectedAndItsSiblingIs() {
-        var second = Catalogue.instantiate(ID, "2", Map.of());
-        var third = atRevision(Catalogue.instantiate(ID, "2", Map.of("topic", "another-topic")), "3");
-        var plans = AdmittedPlans.of(List.of(second, third), e -> e.revision().equals("3"));
-        assertThat(plans).extracting(AdmittedPlans.Plan::label).containsExactly(ID + "@3");
+        var second = Catalogue.instantiate(ID, "6", Map.of());
+        var third = atRevision(Catalogue.instantiate(ID, "6", Map.of("topic", "another-topic")), "7");
+        var plans = AdmittedPlans.of(List.of(second, third), e -> e.revision().equals("7"));
+        assertThat(plans).extracting(AdmittedPlans.Plan::label).containsExactly(ID + "@7");
     }
 
     @Test void theRealCatalogueYieldsOnePlanPerRegisteredActorRevisionAndNeverCollapsesAnId() {

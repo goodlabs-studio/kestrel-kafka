@@ -5,6 +5,7 @@
 
 package studio.goodlabs.kafka.kestrel.adapters.kafkaactors.internal;
 
+import studio.goodlabs.kafka.kestrel.domain.identity.ActionId;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -55,7 +56,7 @@ final class WireOperations {
      * the broker itself advertised in Metadata (v12), never supplied by the plan; the share key is the v6 wire key built from it,
      * with key type 2, and the group lookup is the ordinary v4 request. Nothing is retried or reinterpreted.
      */
-    static studio.goodlabs.kafka.kestrel.domain.assertion.ShareCoordinatorReport.Receipt shareCoordinator(WireConnection wire, int ordinal,
+    static studio.goodlabs.kafka.kestrel.domain.assertion.ShareCoordinatorReport.Receipt shareCoordinator(WireConnection wire, ActionId ordinal,
             studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload.ShareCoordinatorLookup a) throws IOException {
         var key = a.key();
         var topic = metadataOf(wire, key.topic(), 12, false, a.timeoutMillis()).data().topics().stream()
@@ -82,7 +83,7 @@ final class WireOperations {
     }
 
     /** One exact named Metadata request and its response as typed observations. */
-    static ProtocolExchangeReport.Metadata metadata(WireConnection wire, int ordinal, WireMetadata a) throws IOException {
+    static ProtocolExchangeReport.Metadata metadata(WireConnection wire, ActionId ordinal, WireMetadata a) throws IOException {
         var response = metadataOf(wire, a.topic(), a.version(), a.allowAutoCreation(), a.timeoutMillis());
         var topic = response.data().topics().stream().filter(t -> a.topic().equals(t.name())).findFirst()
                 .orElseThrow(() -> new IllegalStateException("Metadata response does not name " + a.topic()));
@@ -235,8 +236,21 @@ final class WireOperations {
         return errors;
     }
 
+    /**
+     * A leader epoch the plan states is sent or the exchange is refused: the Kafka serializer drops an ignorable field that a version does
+     * not have, which would send a different request from the one the plan states. The version itself is never judged here (the target
+     * decides which versions exist, at preflight); this is only the field's own first version.
+     */
+    private static void requireEpochField(String request, int version, int firstVersionWithEpoch, boolean epochStated) {
+        if (epochStated && version < firstVersionWithEpoch) {
+            throw new IllegalStateException(request + " version " + version + " has no leader epoch (it starts at version " + firstVersionWithEpoch
+                    + "): the epoch the plan states would be dropped from the request, so the exchange is refused instead");
+        }
+    }
+
     /** One exact ListOffsets request; returns the partition error and offset. */
     static long[] listOffset(WireConnection wire, String topic, int partition, int version, long timestamp, int epoch, int timeoutMillis) throws IOException {
+        requireEpochField("ListOffsets", version, 4, epoch >= 0);
         var builder = ListOffsetsRequest.Builder.forConsumer(true, IsolationLevel.READ_UNCOMMITTED)
                 .setTargetTimes(List.of(new ListOffsetsTopic().setName(topic).setPartitions(List.of(
                         new ListOffsetsPartition().setPartitionIndex(partition).setTimestamp(timestamp).setCurrentLeaderEpoch(epoch)))));
@@ -249,6 +263,7 @@ final class WireOperations {
 
     /** One exact Fetch (name-addressed, versions up to 12) from offset zero; returns the partition error. */
     static int fetch(WireConnection wire, String topic, WirePartitionRead a) throws IOException {
+        requireEpochField("Fetch", a.version(), 9, a.currentEpoch() >= 0);
         var part = new FetchRequest.PartitionData(Uuid.ZERO_UUID, 0L, -1L, 1024 * 1024,
                 a.currentEpoch() < 0 ? Optional.empty() : Optional.of(a.currentEpoch()));
         var builder = FetchRequest.Builder.forConsumer((short) a.version(), 500, 1, Map.of(new TopicPartition(topic, a.partition()), part));

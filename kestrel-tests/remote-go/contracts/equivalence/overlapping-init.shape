@@ -1,0 +1,36 @@
+experiment transaction.overlapping-init-fencing 6
+digest sha-256:fb9812ba57efcd92fec8bff11197974e3aec83bb11c7568be91e501957d912a4
+outcome PASSED
+assertion complete log values at final-log true
+assertion complete log values at first-log true
+assertion held initialization and retired identity fencing txn-orders true
+assertion required actor reads true
+assertion required wire responses true
+lane arrived:armed
+lane resumed:armed
+lane arrived:held
+lane resumed:held
+lane arrived:new-init
+lane resumed:new-init
+lane arrived:first-commit
+lane resumed:first-commit
+lane arrived:release
+lane resumed:release
+lane arrived:late
+lane resumed:late
+lane arrived:probed
+lane resumed:probed
+lane arrived:final
+lane resumed:final
+init #16 old start=#6 error=0 issued=true
+init #9 newer start=#8 error=0 issued=true
+superseded #18 old codes=[90, 47, 90]
+wire #11 TRANSACTION errors=[0] offset=none
+wire #12 TRANSACTION errors=[0] offset=none
+wire #13 TRANSACTION errors=[0] offset=none
+wire #2 TRANSACTION errors=[0] offset=none
+wire #20 TRANSACTION errors=[0] offset=none
+wire #21 TRANSACTION errors=[0] offset=none
+wire #22 TRANSACTION errors=[0] offset=none
+wire #4 TRANSACTION errors=[0] offset=none
+read #25 READ_WINDOW READ_COMMITTED [0@0=newer-owner 0@2=newer-still-owner]

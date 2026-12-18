@@ -4,6 +4,7 @@
 // -- END LICENSE HEADER --------------------------------------
 package studio.goodlabs.kafka.kestrel.domain.scenario;
 
+import studio.goodlabs.kafka.kestrel.domain.assertion.ActionAnswerOracle;
 import java.time.Duration;
 import java.util.*;
 import studio.goodlabs.kafka.kestrel.domain.assertion.*;
@@ -34,15 +35,21 @@ final class LiveGroupCatalogue {
         int error=switch(id) {case REBALANCE->27; case GENERATION->22; case MEMBER->25; default->throw new IllegalArgumentException("unknown membership recipe");};
         var rule=new RuleId("membership-error");
         var fault=new FaultRule(rule, new RequestSelector(KafkaApiKey.of(12),Optional.empty(),Optional.empty(),Optional.of(group),new Occurrence(1,OccurrenceScope.CLUSTER)),RequestPhase.BEFORE_APPLY,new RuleAction.ReturnError(KafkaErrorCode.of(error)));
-        var actions=List.<Action>of(new Open("writer"),new Metadata("writer"),new Produce("writer",List.of(new ActorWorkload.Record(new Fixed(0),"before"))),new Open("member"),new AwaitValues("member",List.of("before"),45000,true),new Checkpoint("armed"),new Produce("writer",List.of(new ActorWorkload.Record(new Fixed(0),"after"))),new AwaitValues("member",List.of("after"),60000),new Checkpoint("recovered"),new Close("member"),new Close("writer"));
+        var plan=new PlanBuilder();
+        plan.operation(new Open("writer"));plan.operation(new Metadata("writer"));plan.operation(new Produce("writer",List.of(new ActorWorkload.Record(new Fixed(0),"before"))));plan.operation(new Open("member"));
+        plan.operation(new AwaitValues("member",List.of("before"),45000)).expecting(Expect.valuesExactly(List.of("before")));plan.operation(new Checkpoint("armed"));
+        plan.operation(new Produce("writer",List.of(new ActorWorkload.Record(new Fixed(0),"after"))));plan.operation(new AwaitValues("member",List.of("after"),60000)).expecting(Expect.valuesIncluding(List.of("after")));
+        plan.operation(new Checkpoint("recovered"));plan.operation(new Close("member"));plan.operation(new Close("writer"));
         var steps=List.<Step>of(new Step.StartWorkload(),new Step.AwaitWorkloadCheckpoint("armed",Step.CheckpointMode.LIVE_CONTROL_LANE),topology(topic,group,"before"),new Step.Inject(fault),new Step.AwaitFaultApplied(rule,Duration.ofSeconds(30)),new Step.ResumeWorkload("armed"),new Step.AwaitWorkloadCheckpoint("recovered",Step.CheckpointMode.LIVE_CONTROL_LANE),topology(topic,group,"after"),new Step.ResumeWorkload("recovered"),new Step.AwaitWorkload());
         var expectations=new ArrayList<GroupTrafficOracle.Expected>();
         for(int api:List.of(8,9,10,11,12,13,14)) expectations.add(new GroupTrafficOracle.Expected(api,api==12?1:0,api==10?0:Integer.MAX_VALUE,Set.of(8,11,12,14).contains(api)?"before":"",Set.of()));
-        var assertions=List.<Assertion>of(new FaultAppliedAssertion(rule,1),new GroupTrafficOracle(group,"before","after",expectations,List.of(),false));
+        // the member consumes the first value exactly, and the second among others
+        var assertions=List.<Assertion>of(new FaultAppliedAssertion(rule,1),new GroupTrafficOracle(group,"before","after",expectations,List.of(),false),
+                plan.assertions(topic).answers().orElseThrow());
         String description="An established native consumer receives one scoped Heartbeat membership error "+error+", then consumes the next record within 60 seconds without group coordinator rediscovery or rerouting; replays are permitted."
                 +(timed?" Revision 2 states the member's session timeout (10 s) and heartbeat interval (3 s) so that the rejoin after the error does not wait for the client's 45 s default session timeout; the injected error, the recovery and every traffic bound of revision 1 are unchanged.":"");
         var scenario=new Scenario(id,new ClusterSpecification(2,List.of(new TopicSpec(topic,1)),KafkaTarget.of(3,7)),Set.of(),steps,assertions,Duration.ofMinutes(4));
-        return new Catalogue.Entry(id,revision,description,scenario,params,bound,topic,group,List.of(),List.of(description),false,Optional.empty(),Optional.of(new ActorWorkload(topic,List.of(Actor.producer("writer",1),timed?Actor.timedConsumer("member",group,MEMBER_SESSION_MILLIS,MEMBER_HEARTBEAT_MILLIS):Actor.consumer("member",group,false)),actions)));
+        return new Catalogue.Entry(id,revision,description,scenario,params,bound,topic,group,List.of(description),Optional.of(plan.build(topic,List.of(Actor.producer("writer",1),timed?Actor.timedConsumer("member",group,MEMBER_SESSION_MILLIS,MEMBER_HEARTBEAT_MILLIS):Actor.consumer("member",group,false)))));
     }
     private static Step.Witness topology(String topic,String group,String name) {return new Step.Witness(name,new StateRequest(new StateQuery.Topology(Set.of(topic),Set.of(group)),ConsistencyGuarantee.AT_LEAST_FRONTIER),Step.WitnessTiming.WHEN_REACHED);}
 }

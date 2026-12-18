@@ -5,6 +5,10 @@
 
 package studio.goodlabs.kafka.kestrel.host.internal;
 
+import studio.goodlabs.kafka.kestrel.definition.internal.StateQueryCodec;
+
+import studio.goodlabs.kafka.kestrel.definition.internal.ActorWorkloadCodec;
+
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
@@ -21,11 +25,11 @@ import studio.goodlabs.kafka.kestrel.domain.assertion.KeyedLogOracle;
 import studio.goodlabs.kafka.kestrel.domain.assertion.AssertionResult;
 import studio.goodlabs.kafka.kestrel.domain.assertion.Comparison;
 import studio.goodlabs.kafka.kestrel.domain.assertion.KafkaWorkloadReport;
+import studio.goodlabs.kafka.kestrel.domain.assertion.WorkloadObservations;
 import studio.goodlabs.kafka.kestrel.domain.assertion.CountOracle;
 import studio.goodlabs.kafka.kestrel.domain.assertion.FaultApplicationWindowOracle;
 import studio.goodlabs.kafka.kestrel.domain.assertion.EvidenceAssertion;
 import studio.goodlabs.kafka.kestrel.domain.assertion.FaultEffectivenessOracle;
-import studio.goodlabs.kafka.kestrel.domain.assertion.NeverObservedOracle;
 import studio.goodlabs.kafka.kestrel.domain.assertion.NoLossOracle;
 import studio.goodlabs.kafka.kestrel.domain.assertion.NoUnjustifiedDuplicatesOracle;
 import studio.goodlabs.kafka.kestrel.domain.assertion.ObservedOrderOracle;
@@ -38,11 +42,8 @@ import studio.goodlabs.kafka.kestrel.domain.assertion.GroupRecoveryOracle;
 import studio.goodlabs.kafka.kestrel.domain.assertion.GroupChurnOracle;
 import studio.goodlabs.kafka.kestrel.domain.assertion.LogValuesOracle;
 import studio.goodlabs.kafka.kestrel.domain.assertion.GroupTrafficOracle;
-import studio.goodlabs.kafka.kestrel.domain.assertion.GroupMembershipOracle;
 import studio.goodlabs.kafka.kestrel.domain.assertion.GroupBindingOracle;
-import studio.goodlabs.kafka.kestrel.domain.assertion.CoordinatorPlacementOracle;
 import studio.goodlabs.kafka.kestrel.domain.assertion.TransactionRequestOracle;
-import studio.goodlabs.kafka.kestrel.domain.assertion.PartitionRequestWindowOracle;
 import studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation;
 import studio.goodlabs.kafka.kestrel.domain.cluster.TopicSpec;
 import studio.goodlabs.kafka.kestrel.domain.kafka.BrokerId;
@@ -74,6 +75,7 @@ import studio.goodlabs.kafka.kestrel.domain.scenario.Steps;
 import studio.goodlabs.kafka.kestrel.domain.state.StateQuery;
 import studio.goodlabs.kafka.kestrel.domain.state.StateRequest;
 import studio.goodlabs.kafka.kestrel.domain.scenario.Step;
+import static studio.goodlabs.kafka.kestrel.definition.internal.MutationCodec.partitionOf;
 import studio.goodlabs.kafka.kestrel.host.wire.RemoteProto;
 
 /**
@@ -99,9 +101,9 @@ final class RemoteScenarios {
             boolean readsReport) {
 
         Scenario scenario() { return definition.scenario(); }
-        boolean externalWorkload() { return definition.externalWorkload(); }
+        boolean externalWorkload() { return definition.hasWorkload(); }
 
-        Optional<ActorWorkload> actorWorkload() { return definition.actorWorkload(); }
+        Optional<ActorWorkload> actorWorkload() { return definition.actorPlan(); }
 
         /** What the selected variant required of the backend. */
         List<String> capabilitiesOf(String variant) {
@@ -125,17 +127,24 @@ final class RemoteScenarios {
 
     /** A plan bound to a target: the effective scenario (the definition's with the target's cluster settings) and the creation identity. */
     record Launch(Plan plan, Target target, Scenario scenario, String fingerprint, boolean retainEvidence, RemoteProto.ActorBinding actorBinding, RemoteProto.ActorWorkload actorWorkload, String bindingDigest,
-            Optional<studio.goodlabs.kafka.kestrel.api.ActorExecutorProvider.Descriptor> managed) {
+            Optional<studio.goodlabs.kafka.kestrel.api.ActorExecutorProvider.Descriptor> managed, Optional<BindingDeclarations.Decoded> bound) {
 
         Launch(Plan plan, Target target, Scenario scenario, String fingerprint, boolean retainEvidence, RemoteProto.ActorBinding actorBinding, RemoteProto.ActorWorkload actorWorkload, String bindingDigest) {
-            this(plan, target, scenario, fingerprint, retainEvidence, actorBinding, actorWorkload, bindingDigest, Optional.empty());
+            this(plan, target, scenario, fingerprint, retainEvidence, actorBinding, actorWorkload, bindingDigest, Optional.empty(), Optional.empty());
+        }
+
+        Launch(Plan plan, Target target, Scenario scenario, String fingerprint, boolean retainEvidence, RemoteProto.ActorBinding actorBinding, RemoteProto.ActorWorkload actorWorkload, String bindingDigest,
+                Optional<studio.goodlabs.kafka.kestrel.api.ActorExecutorProvider.Descriptor> managed) {
+            this(plan, target, scenario, fingerprint, retainEvidence, actorBinding, actorWorkload, bindingDigest, managed, Optional.empty());
         }
 
         RemoteProto.ExecutionProvenance provenance() {
-            // The Java ports do not report the backend implementation's version, and the host never invents one.
+            // The backend's version is known only once the run has created its backend: HostRuns.Run adds it. The host never invents one.
             var wire = RemoteProto.ExecutionProvenance.newBuilder().setBackend(target.backend());
             // Fixed at admission and present only on a managed run; the profile is a declaration, not wire evidence.
             managed.ifPresent(descriptor -> wire.setManagedExecutor(managedExecutor(descriptor)));
+            // Fixed at admission and present only on a bound run: what the consumer declared (its name and version are its own words).
+            bound.ifPresent(declaration -> wire.setBinding(declaration.provenance()));
             return wire.build();
         }
     }
@@ -162,15 +171,24 @@ final class RemoteScenarios {
     }
 
     static Target toTarget(boolean present, RemoteProto.ExecutionTarget target, Set<String> backends) {
+        var decoded = decodeTarget(present, target);
+        if (!backends.contains(decoded.backend())) {
+            throw invalid("no backend named '" + decoded.backend() + "'; available: " + backends);
+        }
+        return decoded;
+    }
+
+    /**
+     * The target as sent, well formed but not looked up: whether the registry knows the backend is the answer of the registry, which a
+     * preflight at target depth asks and reports as a refusal of the target part rather than refusing the request.
+     */
+    static Target decodeTarget(boolean present, RemoteProto.ExecutionTarget target) {
         if (!present) {
             throw invalid("the execution target is required: it names the backend the definition runs on (a definition never does)");
         }
         RemoteProto.ExecutionTarget wire = target;
         if (wire.getBackend().isBlank()) {
             throw invalid("the execution target names no backend");
-        }
-        if (!backends.contains(wire.getBackend())) {
-            throw invalid("no backend named '" + wire.getBackend() + "'; available: " + backends);
         }
         try {
             studio.goodlabs.kafka.kestrel.domain.cluster.BrokerEndpoints endpoints = HostCore.endpoints(wire.getEndpoints());
@@ -206,7 +224,7 @@ final class RemoteScenarios {
         String baseFingerprint = Fingerprint.ofRunCreation(request.getDefinition(), request.getTarget(), retain);
         String bindingDigest = binding == null ? "" : Fingerprint.ofActorBinding(binding);
         return new Launch(plan, target, effective, binding == null ? baseFingerprint : baseFingerprint + ":" + bindingDigest,
-                retain, binding, request.getDefinition().getActorWorkload(), bindingDigest);
+                retain, binding, request.getDefinition().getWorkload().getActorPlan(), bindingDigest);
     }
 
     /**
@@ -221,8 +239,21 @@ final class RemoteScenarios {
         var base = launchWithoutBinding(asRun, plan, target);
         String fingerprint = base.fingerprint() + ":managed:" + descriptor.reference().id().length() + ":" + descriptor.reference().id()
                 + "@" + descriptor.reference().revision();
-        return new Launch(plan, target, base.scenario(), fingerprint, base.retainEvidence(), null, request.getDefinition().getActorWorkload(), "",
+        return new Launch(plan, target, base.scenario(), fingerprint, base.retainEvidence(), null, request.getDefinition().getWorkload().getActorPlan(), "",
                 Optional.of(descriptor));
+    }
+
+    /**
+     * Binds a plan to a target for a run whose operations a remote consumer performs through a binding session. There is no external actor
+     * binding and no provider: the consumer is the client and the host invokes it. The request identity extends the creation identity with the
+     * lane and the digest of the declaration, so a replay on another lane, or with another declaration, is a conflict and never a second run.
+     */
+    static Launch launchBound(RemoteProto.CreateBoundRunRequest request, Plan plan, Target target, BindingDeclarations.Decoded declaration) {
+        var asRun = RemoteProto.CreateRunRequest.newBuilder().setIdempotencyKey(request.getIdempotencyKey())
+                .setDefinition(request.getDefinition()).setTarget(request.getTarget()).setEvidencePolicy(request.getEvidencePolicy()).build();
+        var base = launchWithoutBinding(asRun, plan, target);
+        return new Launch(plan, target, base.scenario(), base.fingerprint() + ":bound:" + declaration.digest(), base.retainEvidence(), null,
+                request.getDefinition().getWorkload().getActorPlan(), declaration.digest(), Optional.empty(), Optional.of(declaration));
     }
 
     private static Launch launchWithoutBinding(RemoteProto.CreateRunRequest request, Plan plan, Target target) {
@@ -230,7 +261,8 @@ final class RemoteScenarios {
         try {
             var cluster = plan.scenario().cluster().withEndpoints(target.endpoints());
             if (target.security().isPresent()) cluster = cluster.withSecurity(target.security().get());
-            effective = plan.definition().bindTarget(cluster);
+            // a run whose operations a managed executor or a consumer's binding performs also states the capabilities its plan needs of the target (the one function of the Java facade)
+            effective = studio.goodlabs.kafka.kestrel.api.ManagedActorExecution.bindTarget(plan.definition(), cluster);
         } catch (IllegalArgumentException | NullPointerException bad) {
             throw invalid("the execution target is not valid with the definition's cluster: " + bad.getMessage());
         }
@@ -238,7 +270,7 @@ final class RemoteScenarios {
         if (policy == RemoteProto.RunEvidencePolicy.UNRECOGNIZED) throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT, "unknown evidence policy");
         boolean retain = policy == RemoteProto.RunEvidencePolicy.RUN_EVIDENCE_POLICY_RETAIN_TERMINAL;
         return new Launch(plan, target, effective, Fingerprint.ofRunCreation(request.getDefinition(), request.getTarget(), retain), retain, null,
-                request.getDefinition().getActorWorkload(), "");
+                request.getDefinition().getWorkload().getActorPlan(), "");
     }
 
     /**
@@ -293,7 +325,7 @@ final class RemoteScenarios {
             List<Fragment.Parameter> declared = parameters(definition.getParametersList());
             UnaryOperator<String> binding = Fragment.binding(declared, definition.getArgumentsMap());
             declared.forEach(parameter -> bound.put(parameter.name(), binding.apply("${" + parameter.name() + "}")));
-            Decoder decoder = new Decoder(definition.getExternalWorkload(), holds, fragments(definition, holds), binding);
+            Decoder decoder = new Decoder(declaresWorkload(definition), holds, fragments(definition, holds), binding);
             if (definition.getVariantsCount() > 0 && definition.getStepsCount() > 0) {
                 throw invalid("a definition with variants takes its steps from the selected variant: state no steps of its own");
             }
@@ -301,10 +333,10 @@ final class RemoteScenarios {
             for (int i = 0; i < definition.getAssertionsCount(); i++) {
                 assertions.add(assertion(i + 1, definition.getAssertions(i), binding));
             }
-            if (definition.hasActorWorkload()) {
-                if (!definition.getExternalWorkload() || definition.getVariantsCount()!=0 || definition.getFragmentsCount()!=0)
+            if (definition.getWorkload().hasActorPlan()) {
+                if (definition.getVariantsCount()!=0 || definition.getFragmentsCount()!=0)
                     throw invalid("actor workload v1 requires a concrete external scenario without variants or fragments");
-                var actorWorkload=RemoteActorWorkloads.decode(definition.getActorWorkload());
+                var actorWorkload=ActorWorkloadCodec.decode(definition.getWorkload().getActorPlan());
                 declaredActorWorkload = Optional.of(actorWorkload);
             }
             for (RemoteProto.VariantSpec variant : definition.getVariantsList()) {
@@ -316,7 +348,7 @@ final class RemoteScenarios {
                 }
                 variants.add(new ScenarioVariant(variant.getName(), requirements(where, variant.getApplicabilityList()), variantSteps, premises));
             }
-            if (definition.hasClient() && !definition.getExternalWorkload()) {
+            if (definition.hasClient() && !declaresWorkload(definition)) {
                 throw invalid("a client profile describes the external workload's client, and the run has no external workload");
             }
             ClientProfile client = definition.hasClient()
@@ -340,7 +372,9 @@ final class RemoteScenarios {
         }
         PortableScenario portable;
         try {
-            portable = new PortableScenario(scenario, definition.getExternalWorkload(), declaredActorWorkload);
+            portable = new PortableScenario(scenario, declaredActorWorkload.<studio.goodlabs.kafka.kestrel.domain.scenario.WorkloadContract>map(studio.goodlabs.kafka.kestrel.domain.scenario.WorkloadContract.ActorPlan::new)
+                    .orElseGet(() -> declaresWorkload(definition) ? new studio.goodlabs.kafka.kestrel.domain.scenario.WorkloadContract.Untyped() : new studio.goodlabs.kafka.kestrel.domain.scenario.WorkloadContract.None()),
+                    slots(definition.getInsertionSlotsList()), lineage(definition));
         } catch (IllegalArgumentException | NullPointerException bad) {
             throw invalid("the definition is not valid: " + bad.getMessage());
         }
@@ -356,12 +390,59 @@ final class RemoteScenarios {
         }
         Set<String> union = new java.util.TreeSet<>(ids(inspection.union()));
         String digest = Fingerprint.ofDefinition(definition);
-        RemoteProto.DefinitionProvenance provenance = RemoteProto.DefinitionProvenance.newBuilder()
+        var provenance = RemoteProto.DefinitionProvenance.newBuilder()
                 .setDigest("sha-256:" + digest).setSchemaVersion(definition.getSchemaVersion()).setName(definition.getName())
-                .setRevision(definition.getRevision()).putAllParameters(bound).addAllRequiredCapabilityIds(union).build();
+                .setRevision(definition.getRevision()).putAllParameters(bound).addAllRequiredCapabilityIds(union);
+        if (definition.hasLineage()) provenance.setDerivedFromDigest(definition.getLineage().getBaseDigest()).setLineageKind(definition.getLineage().getKind());
+        var provenanceMessage = provenance.build();
         return new Plan(
-                portable, digest, portable.externalBarriers(), provenance, variantCapabilities,
+                portable, digest, portable.externalBarriers(), provenanceMessage, variantCapabilities,
                 assertions.stream().anyMatch(a -> a instanceof EvidenceAssertion evidence && evidence.requiresWorkload()));
+    }
+
+    /** The insertion slots a definition declares, each anchored at the id of an action or at a checkpoint. */
+    static List<studio.goodlabs.kafka.kestrel.domain.scenario.InsertionSlot> slots(List<RemoteProto.InsertionSlot> wire) {
+        var slots = new ArrayList<studio.goodlabs.kafka.kestrel.domain.scenario.InsertionSlot>();
+        for (var slot : wire) slots.add(slot(slot));
+        return slots;
+    }
+
+    static studio.goodlabs.kafka.kestrel.domain.scenario.InsertionSlot slot(RemoteProto.InsertionSlot slot) {
+        var covers = new studio.goodlabs.kafka.kestrel.domain.scenario.Footprint(
+                new java.util.TreeSet<>(slot.getCovers().getApiKeysList()), new java.util.TreeSet<>(slot.getCovers().getTopicsList()),
+                new java.util.TreeSet<>(slot.getCovers().getPartitionsList()), slot.getCovers().getUsesExistingClient(),
+                slot.getCovers().getOpensConnection(), slot.getCovers().getConsumesTime());
+        switch (slot.getAnchorCase()) {
+            case ACTION:
+                var anchor = slot.getAction();
+                return new studio.goodlabs.kafka.kestrel.domain.scenario.InsertionSlot(slot.getId(),
+                        new studio.goodlabs.kafka.kestrel.domain.scenario.InsertionSlot.ActionAnchor(
+                                studio.goodlabs.kafka.kestrel.definition.internal.ActionRefs.decode(anchor.getAction()), position(anchor.getPosition())),
+                        covers, slot.getFixture());
+            case CHECKPOINT:
+                return studio.goodlabs.kafka.kestrel.domain.scenario.InsertionSlot.atCheckpoint(slot.getId(),
+                        studio.goodlabs.kafka.kestrel.domain.identity.CheckpointRef.of(slot.getCheckpoint()), covers, slot.getFixture());
+            default:
+                throw new IllegalArgumentException("an insertion slot states no anchor");
+        }
+    }
+
+    static studio.goodlabs.kafka.kestrel.domain.scenario.ScenarioExtension.Position position(RemoteProto.InsertionPosition wire) {
+        switch (wire) {
+            case INSERTION_POSITION_BEFORE: return studio.goodlabs.kafka.kestrel.domain.scenario.ScenarioExtension.Position.BEFORE;
+            case INSERTION_POSITION_AFTER: return studio.goodlabs.kafka.kestrel.domain.scenario.ScenarioExtension.Position.AFTER;
+            default: throw new IllegalArgumentException("an insertion states no position");
+        }
+    }
+
+    static Optional<studio.goodlabs.kafka.kestrel.domain.scenario.Lineage> lineage(RemoteProto.ScenarioDefinition definition) {
+        if (!definition.hasLineage()) return Optional.empty();
+        var wire = definition.getLineage();
+        switch (wire.getKind()) {
+            case LINEAGE_KIND_EXTENSION: return Optional.of(studio.goodlabs.kafka.kestrel.domain.scenario.Lineage.extending(wire.getBaseDigest()));
+            case LINEAGE_KIND_DERIVATION: return Optional.of(studio.goodlabs.kafka.kestrel.domain.scenario.Lineage.derivedFrom(wire.getBaseDigest()));
+            default: throw new IllegalArgumentException("a lineage states neither an extension nor a derivation");
+        }
     }
 
     /**
@@ -374,14 +455,66 @@ final class RemoteScenarios {
             Decoder decoder = new Decoder(true, holds, Map.of(), asWritten);
             var checkpoints = new ArrayList<studio.goodlabs.kafka.kestrel.domain.scenario.ScenarioExtension.Checkpoint>();
             for (var checkpoint : wire.getCheckpointsList()) {
-                checkpoints.add(new studio.goodlabs.kafka.kestrel.domain.scenario.ScenarioExtension.Checkpoint(checkpoint.getCheckpoint(),
+                checkpoints.add(new studio.goodlabs.kafka.kestrel.domain.scenario.ScenarioExtension.Checkpoint(studio.goodlabs.kafka.kestrel.domain.identity.CheckpointRef.of(checkpoint.getCheckpoint()),
                         decoder.steps(checkpoint.getBeforeResumeList(), "extension step", 0, false), checkpoint.getDeclareIntervention()));
             }
             var assertions = new ArrayList<Assertion>();
             for (int i = 0; i < wire.getAssertionsCount(); i++) assertions.add(assertion(i + 1, wire.getAssertions(i), asWritten));
-            return new studio.goodlabs.kafka.kestrel.domain.scenario.ScenarioExtension(wire.getName(), checkpoints, assertions);
+            var slotInsertions = new ArrayList<studio.goodlabs.kafka.kestrel.domain.scenario.ScenarioExtension.SlotInsertion>();
+            for (var insertion : wire.getSlotInsertionsList()) {
+                slotInsertions.add(new studio.goodlabs.kafka.kestrel.domain.scenario.ScenarioExtension.SlotInsertion(insertion.getSlot(), plannedActions(insertion.getActionsList())));
+            }
+            return new studio.goodlabs.kafka.kestrel.domain.scenario.ScenarioExtension(wire.getName(), checkpoints, slotInsertions, assertions);
         } catch (IllegalArgumentException | NullPointerException bad) {
             throw invalid("the extension is not valid: " + bad.getMessage());
+        }
+    }
+
+    /**
+     * Inserted actions are always in the id form (each has a name), whatever form the base plan is in, so the plan an insertion
+     * builds can be encoded canonically. The anchor is a reference in either form: it names an id of the base plan.
+     */
+    static List<studio.goodlabs.kafka.kestrel.domain.scenario.ScenarioExtension.ActionInsertion> insertions(List<RemoteProto.ActionInsertion> wire) {
+        var all = new ArrayList<studio.goodlabs.kafka.kestrel.domain.scenario.ScenarioExtension.ActionInsertion>();
+        for (var insertion : wire) {
+            all.add(new studio.goodlabs.kafka.kestrel.domain.scenario.ScenarioExtension.ActionInsertion(
+                    new studio.goodlabs.kafka.kestrel.domain.identity.ActionRef(studio.goodlabs.kafka.kestrel.definition.internal.ActionRefs.idOf(insertion.getAnchor())),
+                    position(insertion.getPosition()), plannedActions(insertion.getActionsList())));
+        }
+        return all;
+    }
+
+    private static List<studio.goodlabs.kafka.kestrel.domain.scenario.PlannedAction> plannedActions(List<RemoteProto.ActorAction> wire) {
+        var planned = new ArrayList<studio.goodlabs.kafka.kestrel.domain.scenario.PlannedAction>();
+        for (var action : wire) {
+            if (action.getId().isEmpty()) throw new IllegalArgumentException("an inserted action has an id: it is named, never positional");
+            planned.add(new studio.goodlabs.kafka.kestrel.domain.scenario.PlannedAction(
+                    studio.goodlabs.kafka.kestrel.domain.identity.ActionId.parse(action.getId()), ActorWorkloadCodec.action(action)));
+        }
+        return planned;
+    }
+
+    /** Decodes a wire derivation of {@code base}: the same step, action and assertion decoders as a definition. */
+    static studio.goodlabs.kafka.kestrel.domain.scenario.Derivation toDerivation(PortableScenario base,
+            Optional<studio.goodlabs.kafka.kestrel.domain.scenario.Catalogue.Entry> origin, RemoteProto.DeriveScenario wire, boolean holds) {
+        try {
+            UnaryOperator<String> asWritten = text -> text;
+            Decoder decoder = new Decoder(true, holds, Map.of(), asWritten);
+            var checkpoints = new ArrayList<studio.goodlabs.kafka.kestrel.domain.scenario.ScenarioExtension.Checkpoint>();
+            for (var checkpoint : wire.getCheckpointsList()) {
+                checkpoints.add(new studio.goodlabs.kafka.kestrel.domain.scenario.ScenarioExtension.Checkpoint(
+                        studio.goodlabs.kafka.kestrel.domain.identity.CheckpointRef.of(checkpoint.getCheckpoint()),
+                        decoder.steps(checkpoint.getBeforeResumeList(), "derivation step", 0, false), checkpoint.getDeclareIntervention()));
+            }
+            var assertions = new ArrayList<Assertion>();
+            for (int i = 0; i < wire.getAssertionsCount(); i++) assertions.add(assertion(i + 1, wire.getAssertions(i), asWritten));
+            var slots = new ArrayList<studio.goodlabs.kafka.kestrel.domain.scenario.InsertionSlot>();
+            for (var slot : wire.getInsertionSlotsList()) slots.add(slot(slot));
+            return new studio.goodlabs.kafka.kestrel.domain.scenario.Derivation(base, origin, wire.getName(), checkpoints, insertions(wire.getActionsList()),
+                    assertions, new java.util.TreeSet<>(wire.getRestatedAssertionsList()), wire.getRestateAllAssertions(), slots,
+                    wire.getExtraTopicsList().stream().map(topic -> new TopicSpec(topic.getName(), topic.getPartitions(), topic.getConfigsMap())).toList());
+        } catch (IllegalArgumentException | NullPointerException bad) {
+            throw invalid("the derivation is not valid: " + bad.getMessage());
         }
     }
 
@@ -491,10 +624,19 @@ final class RemoteScenarios {
         return parameters;
     }
 
+    /** True when the definition declares a workload, typed or not. An unset union is refused: it must never read as "no workload". */
+    static boolean declaresWorkload(RemoteProto.ScenarioDefinition definition) {
+        return switch (definition.getWorkload().getKindCase()) {
+            case NONE -> false;
+            case UNTYPED, ACTOR_PLAN -> true;
+            case KIND_NOT_SET -> throw invalid("the definition states no workload: use none, untyped or an actor plan");
+        };
+    }
+
     private static Map<String, Fragment> fragments(RemoteProto.ScenarioDefinition definition, boolean holds) {
         Map<String, Fragment> fragments = new java.util.LinkedHashMap<>();
         // A fragment's own steps may not invoke one (no recursion) and are decoded as written: ${...} stays text until an invocation.
-        Decoder inside = new Decoder(definition.getExternalWorkload(), holds, Map.of(), text -> text);
+        Decoder inside = new Decoder(declaresWorkload(definition), holds, Map.of(), text -> text);
         for (RemoteProto.FragmentDecl decl : definition.getFragmentsList()) {
             if (fragments.containsKey(decl.getName())) {
                 throw invalid("fragment " + decl.getName() + " is declared twice");
@@ -556,7 +698,7 @@ final class RemoteScenarios {
                         throw invalid(label + " must state its rule");
                     }
                     return List.of(new Step.Inject(RemoteFaults.toDomain(wire.getArm().getRule(), holds)));
-                case PLACE_GROUP_AWAY_FROM_SHARE: return List.of(new Step.PlaceGroupAwayFromShare(RemoteWitnesses.shareKey(wire.getPlaceGroupAwayFromShare())));
+                case PLACE_GROUP_AWAY_FROM_SHARE: return List.of(new Step.PlaceGroupAwayFromShare(StateQueryCodec.shareKey(wire.getPlaceGroupAwayFromShare())));
                 case PLACE_TRANSACTION_COORDINATOR:
                     var transactionPlace=wire.getPlaceTransactionCoordinator();if(!transactionPlace.hasBroker())throw invalid(label+" must state a placement broker");return List.of(new Step.PlaceTransactionCoordinator(transactionPlace.getTransactionalId(),transactionPlace.getBroker()));
                 case PLACE_GROUP_COORDINATOR:
@@ -701,6 +843,11 @@ final class RemoteScenarios {
         }
     }
 
+    /** A reference of an assertion; the form of every reference of the definition was checked against the plan's before the assertion is read. */
+    private static studio.goodlabs.kafka.kestrel.domain.identity.ActionRef ref(RemoteProto.ActionRef wire) {
+        return new studio.goodlabs.kafka.kestrel.domain.identity.ActionRef(studio.goodlabs.kafka.kestrel.definition.internal.ActionRefs.idOf(wire));
+    }
+
     private static Assertion assertion(int number, RemoteProto.ScenarioAssertion wire, UnaryOperator<String> binding) {
         try {
             switch (wire.getKindCase()) {
@@ -741,16 +888,16 @@ final class RemoteScenarios {
                     if (!count.hasExpected()) {
                         throw new IllegalArgumentException("expected must be stated (0 is a real claim, so not set is not 0)");
                     }
-                    return new CountOracle(requiredApi(count.hasApiKey(), count.getApiKey()), target,
+                    CountOracle counted = new CountOracle(requiredApi(count.hasApiKey(), count.getApiKey()), target,
                             comparison(count.getComparison().name(), count.getComparison() == RemoteProto.CountComparison.COUNT_COMPARISON_AT_LEAST,
                                     count.getComparison() == RemoteProto.CountComparison.COUNT_COMPARISON_AT_MOST,
                                     count.getComparison() == RemoteProto.CountComparison.COUNT_COMPARISON_EXACTLY),
                             count.getExpected(),binding.apply(count.getAfterWitness()),binding.apply(count.getThroughWitness()),binding.apply(count.getNamedTopic()));
-                }
-                case NEVER_OBSERVED: {
-                    RemoteProto.NeverObservedAssertion never = wire.getNeverObserved();
-                    return new NeverObservedOracle(requiredApi(never.hasApiKey(), never.getApiKey()),
-                            never.hasErrorCode() ? Optional.of(KafkaErrorCode.of(never.getErrorCode())) : Optional.empty());
+                    // each further dimension is a claim of its own and is stated only when used; the oracle refuses the combinations that mean nothing
+                    if (count.hasAtMost()) counted = counted.andAtMost(count.getAtMost());
+                    if (count.hasPartition()) counted = counted.onPartition(partitionOf(true, count.getPartition(), binding));
+                    if (count.hasErrorCode()) counted = counted.reportingError(KafkaErrorCode.of(count.getErrorCode()));
+                    return counted;
                 }
                 case OBSERVED_ORDER: {
                     List<KafkaApiKey> order = new ArrayList<>();
@@ -807,10 +954,18 @@ final class RemoteScenarios {
                             new studio.goodlabs.kafka.kestrel.domain.state.StateValue.LogRecord(record.getOffset(),
                                     record.hasKey() ? record.getKey().toByteArray() : null,
                                     record.hasValue() ? record.getValue().toByteArray() : null)).toList();
-                    return new studio.goodlabs.kafka.kestrel.domain.assertion.ExactLogOracle(binding.apply(exact.getWitness()),
+                    return new studio.goodlabs.kafka.kestrel.domain.assertion.ExactLogOracle(studio.goodlabs.kafka.kestrel.domain.identity.WitnessRef.log(binding.apply(exact.getWitness())),
                             partitionOf(exact.hasPartition(), exact.getPartition(), binding), exact.getExpectedStart(),
                             exact.getExpectedEnd(), records);
                 }
+                case ACTOR_READ:
+                    return ActorReadReports.oracle(wire.getActorRead());
+                case CLIENT_OPERATION:
+                    return studio.goodlabs.kafka.kestrel.definition.internal.AssertionWireCodec.clientOperationOracle(wire.getClientOperation());
+                case ACTOR_WIRE:
+                    return ActorWireReports.oracle(wire.getActorWire());
+                case ACTION_ANSWER:
+                    return studio.goodlabs.kafka.kestrel.definition.internal.AssertionWireCodec.actionAnswerOracle(wire.getActionAnswer());
                 case NO_LOSS:
                     return new NoLossOracle(names(wire.getNoLoss().getLogWitnessesList(), binding));
                 case NO_UNJUSTIFIED_DUPLICATES:
@@ -826,7 +981,7 @@ final class RemoteScenarios {
                     var a=wire.getRequestApiAllowlist();return new studio.goodlabs.kafka.kestrel.domain.assertion.RequestApiAllowlistOracle(binding.apply(a.getAfterWitness()),binding.apply(a.getThroughWitness()),a.getAllowedApiKeysList().stream().map(studio.goodlabs.kafka.kestrel.domain.kafka.KafkaApiKey::of).toList());
                 }
                 case METADATA_TOPOLOGY: {
-                    var m=wire.getMetadataTopology();return new studio.goodlabs.kafka.kestrel.domain.assertion.MetadataTopologyOracle(binding.apply(m.getActor()),m.getActionOrdinal(),binding.apply(m.getTopic()),binding.apply(m.getWitness()));
+                    var m=wire.getMetadataTopology();return new studio.goodlabs.kafka.kestrel.domain.assertion.MetadataTopologyOracle(binding.apply(m.getActor()),ref(m.getAction()),binding.apply(m.getTopic()),binding.apply(m.getWitness()));
                 }
                 case LOG_VALUES: {
                     var l=wire.getLogValues(); return new LogValuesOracle(binding.apply(l.getWitness()),partitionOf(l.hasPartition(),l.getPartition(),binding),l.getRequiredList().stream().map(binding).toList(),l.getOptionalValuesList().stream().map(binding).collect(java.util.stream.Collectors.toSet()),l.getUnorderedRequired());
@@ -843,11 +998,6 @@ final class RemoteScenarios {
                     }
                     return new GroupTrafficOracle(binding.apply(g.getGroup()),binding.apply(g.getFrom()),binding.apply(g.getTo()),expectations,g.getOrderList(),g.getCoordinatorChanged(),g.getJoinBeforeSync());
                 }
-                case GROUP_MEMBERSHIP: {
-                    var g=wire.getGroupMembership();
-                    if(!g.hasCount() || g.getRelation()==RemoteProto.MembershipRelation.MEMBERSHIP_RELATION_UNSPECIFIED || g.getRelation()==RemoteProto.MembershipRelation.UNRECOGNIZED) throw new IllegalArgumentException("missing membership expectation");
-                    return new GroupMembershipOracle(binding.apply(g.getGroup()),binding.apply(g.getWitness()),g.getCount(),binding.apply(g.getPrevious()),GroupMembershipOracle.Relation.valueOf(g.getRelation().name().substring("MEMBERSHIP_RELATION_".length())),binding.apply(g.getHeartbeatAfter()));
-                }
                 case TRANSACTION_REQUEST: {
                     var c=wire.getTransactionRequest();
                     if(!c.hasMinimum() || !c.hasMaximum()) throw new IllegalArgumentException("transaction request needs both bounds");
@@ -859,17 +1009,15 @@ final class RemoteScenarios {
                     var x=wire.getCompressionRetry(); if(!x.hasOldBroker()) throw new IllegalArgumentException("missing old broker");
                     return new studio.goodlabs.kafka.kestrel.domain.assertion.CompressionRetryOracle(partitionOf(x.hasPartition(),x.getPartition(),binding),binding.apply(x.getBefore()),binding.apply(x.getAfter()),x.getCodec(),x.getOldBroker());
                 }
-                case BATCH_OFFSET_FETCH: {var x=wire.getBatchOffsetFetch();if(!x.hasBroker())throw new IllegalArgumentException("missing batch broker");return new studio.goodlabs.kafka.kestrel.domain.assertion.BatchOffsetFetchOracle(binding.apply(x.getActor()),x.getOrdinal(),partitionOf(x.hasPartition(),x.getPartition(),binding),x.getBroker(),binding.apply(x.getBefore()),binding.apply(x.getAfter()),x.getGroupsList().stream().map(RemoteActorWorkloads::groupOffset).map(g->new studio.goodlabs.kafka.kestrel.domain.kafka.GroupOffsetResult(binding.apply(g.group()),g.error(),g.offset())).toList(),x.hasFaultRuleId()?Optional.of(new RuleId(binding.apply(x.getFaultRuleId()))):Optional.empty(),x.hasPreviousWindow()?Optional.of(binding.apply(x.getPreviousWindow())):Optional.empty());}
-                case TRANSACTION_PLACEMENT: {var x=wire.getTransactionPlacement();if(!x.hasBroker())throw new IllegalArgumentException("missing transaction placement broker");return new studio.goodlabs.kafka.kestrel.domain.assertion.TransactionPlacementOracle(binding.apply(x.getTransactionalId()),x.getBroker(),binding.apply(x.getBefore()),binding.apply(x.getAfter()));}
-                case GROUP_PLACEMENT: {var x=wire.getGroupPlacement();if(!x.hasBroker())throw new IllegalArgumentException("missing group placement broker");return new CoordinatorPlacementOracle(binding.apply(x.getGroup()),x.getBroker(),binding.apply(x.getBefore()),binding.apply(x.getAfter()));}
-                case GROUP_BINDING: {var x=wire.getGroupBinding();if(!x.hasBroker())throw new IllegalArgumentException("missing group binding broker");return new GroupBindingOracle(binding.apply(x.getActor()),x.getOrdinal(),binding.apply(x.getLookupActor()),x.getLookupOrdinal(),binding.apply(x.getGroup()),x.getBroker(),binding.apply(x.getBefore()),binding.apply(x.getAfter()));}
+                case PARTITIONED_OFFSET: {var x=wire.getPartitionedOffset();return new studio.goodlabs.kafka.kestrel.domain.assertion.PartitionedOffsetOracle(binding.apply(x.getActor()),ref(x.getAction()),x.getExpectedList().stream().map(ActorWorkloadCodec::partitionOffset).toList());}
+                case BATCH_OFFSET_FETCH: {var x=wire.getBatchOffsetFetch();if(!x.hasBroker())throw new IllegalArgumentException("missing batch broker");return new studio.goodlabs.kafka.kestrel.domain.assertion.BatchOffsetFetchOracle(binding.apply(x.getActor()),ref(x.getAction()),partitionOf(x.hasPartition(),x.getPartition(),binding),x.getBroker(),binding.apply(x.getBefore()),binding.apply(x.getAfter()),x.getGroupsList().stream().map(ActorWorkloadCodec::groupOffset).map(g->new studio.goodlabs.kafka.kestrel.domain.kafka.GroupOffsetResult(binding.apply(g.group()),g.error(),g.offset())).toList(),x.hasFaultRuleId()?Optional.of(new RuleId(binding.apply(x.getFaultRuleId()))):Optional.empty(),x.hasPreviousWindow()?Optional.of(binding.apply(x.getPreviousWindow())):Optional.empty());}
+                case GROUP_BINDING: {var x=wire.getGroupBinding();if(!x.hasBroker())throw new IllegalArgumentException("missing group binding broker");return new GroupBindingOracle(binding.apply(x.getActor()),ref(x.getAction()),binding.apply(x.getLookupActor()),ref(x.getLookup()),binding.apply(x.getGroup()),x.getBroker(),binding.apply(x.getBefore()),binding.apply(x.getAfter()));}
                 case COORDINATOR_LOOKUP: {
-                    var x=wire.getCoordinatorLookup();return new studio.goodlabs.kafka.kestrel.domain.assertion.CoordinatorLookupOracle(binding.apply(x.getActor()),x.getActionOrdinal(),binding.apply(x.getBefore()),binding.apply(x.getAfter()),RemoteActorWorkloads.coordinatorKind(x.getKind()),x.getVersion(),RemoteActorWorkloads.coordinatorKeys(x.getKeysList()).stream().map(k->new studio.goodlabs.kafka.kestrel.domain.kafka.CoordinatorKey(binding.apply(k.key()),k.expectedError())).toList(),x.hasFaultRuleId()?Optional.of(new RuleId(binding.apply(x.getFaultRuleId()))):Optional.empty());
+                    var x=wire.getCoordinatorLookup();return new studio.goodlabs.kafka.kestrel.domain.assertion.CoordinatorLookupOracle(binding.apply(x.getActor()),ref(x.getAction()),binding.apply(x.getBefore()),binding.apply(x.getAfter()),ActorWorkloadCodec.coordinatorKind(x.getKind()),x.getVersion(),ActorWorkloadCodec.coordinatorKeys(x.getKeysList()).stream().map(k->new studio.goodlabs.kafka.kestrel.domain.kafka.CoordinatorKey(binding.apply(k.key()),k.expectedError())).toList(),x.hasFaultRuleId()?Optional.of(new RuleId(binding.apply(x.getFaultRuleId()))):Optional.empty());
                 }
                 case COORDINATOR_INIT: {
-                    var x=wire.getCoordinatorInit();if(!x.hasExpectedError())throw new IllegalArgumentException("missing InitProducerID expected error");return new studio.goodlabs.kafka.kestrel.domain.assertion.CoordinatorInitOracle(binding.apply(x.getActor()),x.getActionOrdinal(),binding.apply(x.getBefore()),binding.apply(x.getAfter()),x.getLookupOrdinal(),binding.apply(x.getKey()),RemoteActorWorkloads.coordinatorRoute(x.getRoute()),x.getExpectedError());
+                    var x=wire.getCoordinatorInit();if(!x.hasExpectedError())throw new IllegalArgumentException("missing InitProducerID expected error");return new studio.goodlabs.kafka.kestrel.domain.assertion.CoordinatorInitOracle(binding.apply(x.getActor()),ref(x.getAction()),binding.apply(x.getBefore()),binding.apply(x.getAfter()),ref(x.getLookup()),binding.apply(x.getKey()),ActorWorkloadCodec.coordinatorRoute(x.getRoute()),x.getExpectedError());
                 }
-                case COORDINATOR_MOVED: {var x=wire.getCoordinatorMoved();return new studio.goodlabs.kafka.kestrel.domain.assertion.CoordinatorMovedOracle(binding.apply(x.getTransactionalId()),binding.apply(x.getBefore()),binding.apply(x.getAfter()));}
                 case TRANSACTION_COORDINATOR_RECOVERY: {
                     var x=wire.getTransactionCoordinatorRecovery();
                     return new studio.goodlabs.kafka.kestrel.domain.assertion.TransactionCoordinatorRecoveryOracle(binding.apply(x.getTransactionalId()),binding.apply(x.getBefore()),binding.apply(x.getMoved()),binding.apply(x.getAfter()),new RuleId(binding.apply(x.getRuleId())));
@@ -878,31 +1026,30 @@ final class RemoteScenarios {
                     var x=wire.getCoordinatorRoute();
                     return new studio.goodlabs.kafka.kestrel.domain.assertion.CoordinatorRouteOracle(binding.apply(x.getKey()),x.getTransactional(),binding.apply(x.getTopology()),binding.apply(x.getFrom()),binding.apply(x.getTo()),Set.copyOf(x.getApisList()));
                 }
-                case CONTROLLER_CREATE: {var x=wire.getControllerCreate();if(!x.hasReceiving()||!x.hasNativeController())throw new IllegalArgumentException("missing controller route");return new studio.goodlabs.kafka.kestrel.domain.assertion.ControllerCreateOracle(binding.apply(x.getActor()),x.getOrdinal(),binding.apply(x.getBefore()),binding.apply(x.getAfter()),x.getReceiving(),x.getNativeController());}
-                case NEGOTIATED_VERSIONS: {var x=wire.getNegotiatedVersions();return new studio.goodlabs.kafka.kestrel.domain.assertion.NegotiatedVersionsOracle(binding.apply(x.getActor()),x.getOrdinal(),binding.apply(x.getBefore()),binding.apply(x.getAfter()),x.getApi(),x.getMinimumHighest());}
+                case CONTROLLER_CREATE: {var x=wire.getControllerCreate();if(!x.hasReceiving()||!x.hasNativeController())throw new IllegalArgumentException("missing controller route");return new studio.goodlabs.kafka.kestrel.domain.assertion.ControllerCreateOracle(binding.apply(x.getActor()),ref(x.getAction()),binding.apply(x.getBefore()),binding.apply(x.getAfter()),x.getReceiving(),x.getNativeController());}
+                case NEGOTIATED_VERSIONS: {var x=wire.getNegotiatedVersions();return new studio.goodlabs.kafka.kestrel.domain.assertion.NegotiatedVersionsOracle(binding.apply(x.getActor()),ref(x.getAction()),binding.apply(x.getBefore()),binding.apply(x.getAfter()),x.getApi(),x.getMinimumHighest());}
                 case METADATA_PIPELINE: {var x=wire.getMetadataPipeline();return new studio.goodlabs.kafka.kestrel.domain.assertion.MetadataPipelineOracle(new RuleId(binding.apply(x.getRuleId())),binding.apply(x.getHead()),x.hasBystander()?Optional.of(binding.apply(x.getBystander())):Optional.empty());}
-                case MEMBER_REQUEST: {var x=wire.getMemberRequest();if(!x.hasErrorCode())throw new IllegalArgumentException("missing member error expectation");return new studio.goodlabs.kafka.kestrel.domain.assertion.MemberRequestOracle(binding.apply(x.getGroup()),binding.apply(x.getActor()),x.getOrdinal(),x.getApi(),x.getErrorCode(),binding.apply(x.getBefore()),binding.apply(x.getAfter()),binding.apply(x.getMemberWitness()),binding.apply(x.getGenerationWitness()),binding.apply(x.getJoinedWitness()));}
-                case HELD_MEMBER_RESPONSE: {var x=wire.getHeldMemberResponse();if(!x.hasReplacement())throw new IllegalArgumentException("missing replacement expectation");return new studio.goodlabs.kafka.kestrel.domain.assertion.HeldMemberResponseOracle(binding.apply(x.getGroup()),new RuleId(binding.apply(x.getRuleId())),binding.apply(x.getActor()),x.getOrdinal(),x.getApi(),binding.apply(x.getRemover()),x.getRemovalOrdinal(),binding.apply(x.getBefore()),binding.apply(x.getHeld()),binding.apply(x.getRemoved()),binding.apply(x.getReleaseAfter()),binding.apply(x.getAfter()),x.getReplacement());}
-                case PROTOCOL_PROBE: {var x=wire.getProtocolProbe();if(!x.hasExchange())throw invalid("missing protocol pair");return new studio.goodlabs.kafka.kestrel.domain.assertion.ProtocolProbeOracle(ProtocolProbeReports.decode(x.getExchange()).expectation(),x.getOrdinal());}
-                case SCOPED_TOPIC: {var x=wire.getScopedTopic();var expected=new TreeMap<String,Integer>();for(var e:ScopedTopicReports.verdicts(x.getExpectedList()).entrySet())if(expected.put(binding.apply(e.getKey()),e.getValue())!=null)throw invalid("duplicate bound topic");return new studio.goodlabs.kafka.kestrel.domain.assertion.ScopedTopicOracle(binding.apply(x.getActor()),x.getOrdinal(),expected);}
-                case SHARE_COORDINATOR: {var x=wire.getShareCoordinator();if(!x.hasKey())throw invalid("missing share key");var key=RemoteWitnesses.shareKey(x.getKey());return new studio.goodlabs.kafka.kestrel.domain.assertion.ShareCoordinatorOracle(binding.apply(x.getActor()),x.getOrdinal(),new studio.goodlabs.kafka.kestrel.domain.kafka.ShareCoordinatorKey(binding.apply(key.group()),binding.apply(key.topic()),key.partition()),binding.apply(x.getBefore()),binding.apply(x.getAfter()));}
-                case OVERLAPPING_INIT: {var x=wire.getOverlappingInit();return new studio.goodlabs.kafka.kestrel.domain.assertion.OverlappingInitOracle(new RuleId(binding.apply(x.getRule())),binding.apply(x.getTransactionalId()),partitionOf(x.hasPartition(),x.getPartition(),binding),binding.apply(x.getOldActor()),x.getOldOrdinal(),binding.apply(x.getNewActor()),x.getNewOrdinal(),x.getProbeOrdinal(),binding.apply(x.getHeld()),binding.apply(x.getInitialized()),binding.apply(x.getCommitted()),binding.apply(x.getLate()),binding.apply(x.getProbed()),binding.apply(x.getEnd()),binding.apply(x.getOldState()),binding.apply(x.getNewState()));}
-                case DEPARTED_COMMIT: {var x=wire.getDepartedCommit();return new studio.goodlabs.kafka.kestrel.domain.assertion.DepartedCommitOracle(new RuleId(binding.apply(x.getHeldRule())),new RuleId(binding.apply(x.getRejectRule())),binding.apply(x.getOldActor()),x.getDepartedOrdinal(),binding.apply(x.getFreshActor()),x.getFetchAOrdinal(),x.getFetchBOrdinal(),x.getRejectOrdinal(),binding.apply(x.getGroupA()),binding.apply(x.getGroupB()),partitionOf(x.hasPartition(),x.getPartition(),binding),x.getCommitted(),binding.apply(x.getHeldWitness()),binding.apply(x.getFinalA()),binding.apply(x.getFinalB()));}
-                case TOPIC_ID_FETCH: {var x=wire.getTopicIdFetch();if(!x.hasErrorCode())throw new IllegalArgumentException("missing Fetch code");return new studio.goodlabs.kafka.kestrel.domain.assertion.TopicIdFetchOracle(binding.apply(x.getActor()),x.getOrdinal(),partitionOf(x.hasPartition(),x.getPartition(),binding),binding.apply(x.getSource()),binding.apply(x.getCurrent()),binding.apply(x.getBefore()),binding.apply(x.getAfter()),x.getErrorCode(),x.hasHighWatermark()?OptionalLong.of(x.getHighWatermark()):OptionalLong.empty(),x.getRequireRecords(),x.getRequiredToken());}
-                case RAW_DISCONNECT: {var x=wire.getRawDisconnect();if(!x.hasResponseError())throw new IllegalArgumentException("missing raw response error");return new studio.goodlabs.kafka.kestrel.domain.assertion.RawDisconnectOracle(new RuleId(binding.apply(x.getRuleId())),binding.apply(x.getActor()),x.getOrdinal(),partitionOf(x.hasPartition(),x.getPartition(),binding),binding.apply(x.getBefore()),binding.apply(x.getCompleted()),binding.apply(x.getAfter()),x.getResponseError(),x.getTimeoutMillis());}
-                case WIRE_ACKS: {var x=wire.getWireAcks();if(!x.hasBroker() || !x.hasAcks() || !x.hasUnavailable())throw new IllegalArgumentException("missing exact acknowledgment assertion policy");return new studio.goodlabs.kafka.kestrel.domain.assertion.WireAcksOracle(binding.apply(x.getActor()),x.getOrdinal(),binding.apply(x.getBefore()),binding.apply(x.getAfter()),partitionOf(x.hasPartition(),x.getPartition(),binding),x.getBroker(),x.getVersion(),x.getAcks(),x.getUnavailable());}
-                case TRANSACTION_RESOLUTION: {var x=wire.getTransactionResolution();var logs=x.getLogsList().stream().map(l->new studio.goodlabs.kafka.kestrel.domain.assertion.TransactionResolutionOracle.Log(binding.apply(l.getWitness()),partitionOf(l.hasPartition(),l.getPartition(),binding),l.getCommittedList(),l.getUncommittedList())).toList();var o=x.getOffset();return new studio.goodlabs.kafka.kestrel.domain.assertion.TransactionResolutionOracle(binding.apply(x.getActor()),x.getOrdinal(),logs,x.hasOffset()?Optional.of(new studio.goodlabs.kafka.kestrel.domain.assertion.TransactionResolutionOracle.Offset(binding.apply(o.getWitness()),binding.apply(o.getGroup()),partitionOf(o.hasPartition(),o.getPartition(),binding),o.getCommittedOffset())):Optional.empty());}
+                case MEMBER_REQUEST: {var x=wire.getMemberRequest();if(!x.hasErrorCode())throw new IllegalArgumentException("missing member error expectation");return new studio.goodlabs.kafka.kestrel.domain.assertion.MemberRequestOracle(binding.apply(x.getGroup()),binding.apply(x.getActor()),ref(x.getAction()),x.getApi(),x.getErrorCode(),binding.apply(x.getBefore()),binding.apply(x.getAfter()),binding.apply(x.getMemberWitness()),binding.apply(x.getGenerationWitness()),binding.apply(x.getJoinedWitness()));}
+                case HELD_MEMBER_RESPONSE: {var x=wire.getHeldMemberResponse();if(!x.hasReplacement())throw new IllegalArgumentException("missing replacement expectation");return new studio.goodlabs.kafka.kestrel.domain.assertion.HeldMemberResponseOracle(binding.apply(x.getGroup()),new RuleId(binding.apply(x.getRuleId())),binding.apply(x.getActor()),ref(x.getAction()),x.getApi(),binding.apply(x.getRemover()),ref(x.getRemoval()),binding.apply(x.getBefore()),binding.apply(x.getHeld()),binding.apply(x.getRemoved()),binding.apply(x.getReleaseAfter()),binding.apply(x.getAfter()),x.getReplacement());}
+                case PROTOCOL_PROBE: {var x=wire.getProtocolProbe();if(!x.hasExchange())throw invalid("missing protocol pair");return new studio.goodlabs.kafka.kestrel.domain.assertion.ProtocolProbeOracle(studio.goodlabs.kafka.kestrel.definition.internal.ProtocolProbeCodec.decode(x.getExchange()).expectation(),ref(x.getAction()));}
+                case SCOPED_TOPIC: {var x=wire.getScopedTopic();var expected=new TreeMap<String,Integer>();for(var e:ScopedTopicReports.verdicts(x.getExpectedList()).entrySet())if(expected.put(binding.apply(e.getKey()),e.getValue())!=null)throw invalid("duplicate bound topic");return new studio.goodlabs.kafka.kestrel.domain.assertion.ScopedTopicOracle(binding.apply(x.getActor()),ref(x.getAction()),expected);}
+                case SHARE_COORDINATOR: {var x=wire.getShareCoordinator();if(!x.hasKey())throw invalid("missing share key");var key=StateQueryCodec.shareKey(x.getKey());return new studio.goodlabs.kafka.kestrel.domain.assertion.ShareCoordinatorOracle(binding.apply(x.getActor()),ref(x.getAction()),new studio.goodlabs.kafka.kestrel.domain.kafka.ShareCoordinatorKey(binding.apply(key.group()),binding.apply(key.topic()),key.partition()),binding.apply(x.getBefore()),binding.apply(x.getAfter()));}
+                case OVERLAPPING_INIT: {var x=wire.getOverlappingInit();return new studio.goodlabs.kafka.kestrel.domain.assertion.OverlappingInitOracle(new RuleId(binding.apply(x.getRule())),binding.apply(x.getTransactionalId()),partitionOf(x.hasPartition(),x.getPartition(),binding),binding.apply(x.getOldActor()),ref(x.getOld()),binding.apply(x.getNewActor()),ref(x.getNew()),ref(x.getProbe()),binding.apply(x.getHeld()),binding.apply(x.getInitialized()),binding.apply(x.getCommitted()),binding.apply(x.getLate()),binding.apply(x.getProbed()),binding.apply(x.getEnd()),binding.apply(x.getOldState()),binding.apply(x.getNewState()));}
+                case DEPARTED_COMMIT: {var x=wire.getDepartedCommit();return new studio.goodlabs.kafka.kestrel.domain.assertion.DepartedCommitOracle(new RuleId(binding.apply(x.getHeldRule())),new RuleId(binding.apply(x.getRejectRule())),binding.apply(x.getOldActor()),ref(x.getDeparted()),binding.apply(x.getFreshActor()),ref(x.getFetchA()),ref(x.getFetchB()),ref(x.getReject()),binding.apply(x.getGroupA()),binding.apply(x.getGroupB()),partitionOf(x.hasPartition(),x.getPartition(),binding),x.getCommitted(),binding.apply(x.getHeldWitness()),binding.apply(x.getFinalA()),binding.apply(x.getFinalB()));}
+                case TOPIC_ID_FETCH: {var x=wire.getTopicIdFetch();if(!x.hasErrorCode())throw new IllegalArgumentException("missing Fetch code");return new studio.goodlabs.kafka.kestrel.domain.assertion.TopicIdFetchOracle(binding.apply(x.getActor()),ref(x.getAction()),partitionOf(x.hasPartition(),x.getPartition(),binding),binding.apply(x.getSource()),binding.apply(x.getCurrent()),binding.apply(x.getBefore()),binding.apply(x.getAfter()),x.getErrorCode(),x.hasHighWatermark()?OptionalLong.of(x.getHighWatermark()):OptionalLong.empty(),x.getRequireRecords(),x.getRequiredToken());}
+                case RAW_DISCONNECT: {var x=wire.getRawDisconnect();if(!x.hasResponseError())throw new IllegalArgumentException("missing raw response error");return new studio.goodlabs.kafka.kestrel.domain.assertion.RawDisconnectOracle(new RuleId(binding.apply(x.getRuleId())),binding.apply(x.getActor()),ref(x.getAction()),partitionOf(x.hasPartition(),x.getPartition(),binding),binding.apply(x.getBefore()),binding.apply(x.getCompleted()),binding.apply(x.getAfter()),x.getResponseError(),x.getTimeoutMillis());}
+                case WIRE_ACKS: {var x=wire.getWireAcks();if(!x.hasBroker() || !x.hasAcks() || !x.hasUnavailable())throw new IllegalArgumentException("missing exact acknowledgment assertion policy");return new studio.goodlabs.kafka.kestrel.domain.assertion.WireAcksOracle(binding.apply(x.getActor()),ref(x.getAction()),binding.apply(x.getBefore()),binding.apply(x.getAfter()),partitionOf(x.hasPartition(),x.getPartition(),binding),x.getBroker(),x.getVersion(),x.getAcks(),x.getUnavailable());}
+                case TRANSACTION_RESOLUTION: {var x=wire.getTransactionResolution();var logs=x.getLogsList().stream().map(l->new studio.goodlabs.kafka.kestrel.domain.assertion.TransactionResolutionOracle.Log(binding.apply(l.getWitness()),ref(l.getRead()),partitionOf(l.hasPartition(),l.getPartition(),binding),l.getCommittedList(),l.getUncommittedList())).toList();var o=x.getOffset();return new studio.goodlabs.kafka.kestrel.domain.assertion.TransactionResolutionOracle(binding.apply(x.getActor()),ref(x.getAction()),logs,x.hasOffset()?Optional.of(new studio.goodlabs.kafka.kestrel.domain.assertion.TransactionResolutionOracle.Offset(binding.apply(o.getWitness()),binding.apply(o.getGroup()),partitionOf(o.hasPartition(),o.getPartition(),binding),o.getCommittedOffset())):Optional.empty());}
                 case GROUP_MOVE_TRIGGER: {var x=wire.getGroupMoveTrigger();return new studio.goodlabs.kafka.kestrel.domain.assertion.GroupMoveTriggerOracle(binding.apply(x.getGroup()),x.getApi(),binding.apply(x.getBefore()),binding.apply(x.getAfter()),new RuleId(binding.apply(x.getRuleId())));}
-                case TRANSACTION_CLOSED: {var x=wire.getTransactionClosed();return new studio.goodlabs.kafka.kestrel.domain.assertion.TransactionClosedOracle(binding.apply(x.getWitness()),binding.apply(x.getTransactionalId()));}
                 case APPLIED_RESPONSE: {var x=wire.getAppliedResponse();if(!x.hasBroker() || !x.hasApiKey())throw new IllegalArgumentException("missing applied-response fields");return new studio.goodlabs.kafka.kestrel.domain.assertion.AppliedResponseOracle(new RuleId(binding.apply(x.getRuleId())),KafkaApiKey.of(x.getApiKey()),partitionOf(x.hasPartition(),x.getPartition(),binding),binding.apply(x.getBefore()),binding.apply(x.getAfter()),x.getBroker(),x.hasVersion()?OptionalInt.of(x.getVersion()):OptionalInt.empty());}
-                case BATCH_PRODUCE: {var x=wire.getBatchProduce();if(!x.hasBroker() || !x.hasAcks() || x.getPartitionsCount()!=new java.util.HashSet<>(x.getPartitionsList()).size())throw new IllegalArgumentException("missing or duplicate batch assertion fields");return new studio.goodlabs.kafka.kestrel.domain.assertion.BatchProduceOracle(binding.apply(x.getActor()),x.getOrdinal(),binding.apply(x.getBefore()),binding.apply(x.getAfter()),x.getBroker(),x.getVersion(),x.getAcks(),x.getPartitionsList().stream().map(p->partitionOf(true,p,binding)).collect(java.util.stream.Collectors.toSet()));}
-                case KEYED_LOG: {var x=wire.getKeyedLog();return new KeyedLogOracle(binding.apply(x.getActor()),x.getProduceOrdinalsList(),binding.apply(x.getTopic()),x.getLogWitnessesList().stream().map(binding).toList());}
+                case BATCH_PRODUCE: {var x=wire.getBatchProduce();if(!x.hasBroker() || !x.hasAcks() || x.getPartitionsCount()!=new java.util.HashSet<>(x.getPartitionsList()).size())throw new IllegalArgumentException("missing or duplicate batch assertion fields");return new studio.goodlabs.kafka.kestrel.domain.assertion.BatchProduceOracle(binding.apply(x.getActor()),ref(x.getAction()),binding.apply(x.getBefore()),binding.apply(x.getAfter()),x.getBroker(),x.getVersion(),x.getAcks(),x.getPartitionsList().stream().map(p->partitionOf(true,p,binding)).collect(java.util.stream.Collectors.toSet()));}
+                case KEYED_LOG: {var x=wire.getKeyedLog();return new KeyedLogOracle(binding.apply(x.getActor()),x.getProduceList().stream().map(RemoteScenarios::ref).toList(),binding.apply(x.getTopic()),x.getLogWitnessesList().stream().map(binding).toList());}
                 case BROKER_LIFECYCLE: {var x=wire.getBrokerLifecycle();if(!x.hasChangedBroker() || !x.hasOldLeader() || !x.hasNewLeader())throw new IllegalArgumentException("missing broker lifecycle identities");var kind=switch(x.getKind()){case KIND_ADD->studio.goodlabs.kafka.kestrel.domain.assertion.BrokerLifecycleOracle.Kind.ADD;case KIND_REPLACE->studio.goodlabs.kafka.kestrel.domain.assertion.BrokerLifecycleOracle.Kind.REPLACE;case KIND_RETIRE->studio.goodlabs.kafka.kestrel.domain.assertion.BrokerLifecycleOracle.Kind.RETIRE;default->throw new IllegalArgumentException("missing broker lifecycle kind");};return new studio.goodlabs.kafka.kestrel.domain.assertion.BrokerLifecycleOracle(partitionOf(x.hasPartition(),x.getPartition(),binding),x.getChangedBroker(),x.getOldLeader(),x.getNewLeader(),kind,binding.apply(x.getBefore()),binding.apply(x.getAbsent()),binding.apply(x.getReady()),binding.apply(x.getRecovered()),binding.apply(x.getTerminal()));}
                 case CONNECTION_REJECTION: {var x=wire.getConnectionRejection();if(!x.hasBroker())throw new IllegalArgumentException("missing rejection broker");return new studio.goodlabs.kafka.kestrel.domain.assertion.ConnectionRejectionOracle(binding.apply(x.getBefore()),binding.apply(x.getAfter()),x.getBroker(),x.getMinimum());}
                 case FAULT_RESULT: {var x=wire.getFaultResult();if(!x.hasApiKey())throw new IllegalArgumentException("missing fault result API");var phase=switch(x.getPhase()){case REQUEST_PHASE_BEFORE_APPLY -> studio.goodlabs.kafka.kestrel.domain.fault.RequestPhase.BEFORE_APPLY;case REQUEST_PHASE_AFTER_APPLY_BEFORE_RESPONSE -> studio.goodlabs.kafka.kestrel.domain.fault.RequestPhase.AFTER_APPLY_BEFORE_RESPONSE;case REQUEST_PHASE_BEFORE_SEND -> studio.goodlabs.kafka.kestrel.domain.fault.RequestPhase.BEFORE_SEND;default -> throw new IllegalArgumentException("missing fault result phase");};return new studio.goodlabs.kafka.kestrel.domain.assertion.FaultResultOracle(new RuleId(binding.apply(x.getRuleId())),KafkaApiKey.of(x.getApiKey()),phase,x.hasPartition()?Optional.of(partitionOf(true,x.getPartition(),binding)):Optional.empty(),x.hasErrorCode()?OptionalInt.of(x.getErrorCode()):OptionalInt.empty());}
                 case GROUP_RESPONSE: {var x=wire.getGroupResponse();if(!x.hasErrorCode())throw new IllegalArgumentException("missing group response error code");return new studio.goodlabs.kafka.kestrel.domain.assertion.GroupResponseOracle(binding.apply(x.getGroup()),binding.apply(x.getBefore()),binding.apply(x.getAfter()),binding.apply(x.getRoute()),x.getApisList(),x.getErrorCode(),x.getForbiddenAfterList());}
                 case GROUP_OUTAGE: {var x=wire.getGroupOutage();return new studio.goodlabs.kafka.kestrel.domain.assertion.GroupOutageOracle(binding.apply(x.getGroup()),binding.apply(x.getBefore()),binding.apply(x.getExpired()),binding.apply(x.getRoute()));}
-                case LEADER_EPOCH_HISTORY: {var x=wire.getLeaderEpochHistory();if(!x.hasBroker())throw new IllegalArgumentException("missing epoch broker");return new studio.goodlabs.kafka.kestrel.domain.assertion.LeaderEpochHistoryOracle(binding.apply(x.getActor()),partitionOf(x.hasPartition(),x.getPartition(),binding),x.getBeforeOrdinal(),x.getAfterOrdinal(),binding.apply(x.getBefore()),binding.apply(x.getAfter()),binding.apply(x.getThrough()),x.getBroker(),x.getRequests());}
+                case LEADER_EPOCH_HISTORY: {var x=wire.getLeaderEpochHistory();if(!x.hasBroker())throw new IllegalArgumentException("missing epoch broker");return new studio.goodlabs.kafka.kestrel.domain.assertion.LeaderEpochHistoryOracle(binding.apply(x.getActor()),partitionOf(x.hasPartition(),x.getPartition(),binding),ref(x.getBeforeRef()),ref(x.getAfterRef()),binding.apply(x.getBefore()),binding.apply(x.getAfter()),binding.apply(x.getThrough()),x.getBroker(),x.getRequests());}
                 case FETCH_FORGOTTEN: {var x=wire.getFetchForgotten();if(!x.hasBroker())throw new IllegalArgumentException("missing Fetch broker");return new studio.goodlabs.kafka.kestrel.domain.assertion.FetchForgottenOracle(partitionOf(x.hasPartition(),x.getPartition(),binding),x.getBroker(),binding.apply(x.getBefore()),binding.apply(x.getAfter()),x.getMinimumForgotten());}
                 case FETCH_SESSION_MOVE: {var x=wire.getFetchSessionMove();if(!x.hasOldBroker() || !x.hasNewBroker())throw new IllegalArgumentException("missing Fetch broker");return new studio.goodlabs.kafka.kestrel.domain.assertion.FetchSessionMoveOracle(partitionOf(x.hasPartition(),x.getPartition(),binding),x.getOldBroker(),x.getNewBroker(),binding.apply(x.getBefore()),binding.apply(x.getAfter()),binding.apply(x.getThrough()),new RuleId(binding.apply(x.getRuleId())));}
                 case FETCH_LEADER_TRANSITION: {
@@ -911,7 +1058,7 @@ final class RemoteScenarios {
                 }
                 case NATIVE_PRODUCER_IDENTITY: {
                     var x=wire.getNativeProducerIdentity();
-                    return new studio.goodlabs.kafka.kestrel.domain.assertion.NativeProducerIdentityOracle(partitionOf(x.hasPartition(),x.getPartition(),binding),binding.apply(x.getTransactionalId()),binding.apply(x.getActor()),x.getActionOrdinal(),binding.apply(x.getBefore()),binding.apply(x.getAfter()),x.getBatchCount());
+                    return new studio.goodlabs.kafka.kestrel.domain.assertion.NativeProducerIdentityOracle(partitionOf(x.hasPartition(),x.getPartition(),binding),binding.apply(x.getTransactionalId()),binding.apply(x.getActor()),ref(x.getAction()),binding.apply(x.getBefore()),binding.apply(x.getAfter()),x.getBatchCount());
                 }
                 case FETCH_SESSION_WINDOWS: {
                     var x=wire.getFetchSessionWindows();if(!x.hasBroker())throw new IllegalArgumentException("missing Fetch lifetimes broker");
@@ -932,12 +1079,6 @@ final class RemoteScenarios {
                 case PRODUCER_REINITIALIZATION: {
                     var x=wire.getProducerReinitialization();
                     return new studio.goodlabs.kafka.kestrel.domain.assertion.ProducerReinitializationOracle(partitionOf(x.hasPartition(),x.getPartition(),binding),new RuleId(binding.apply(x.getRuleId())),binding.apply(x.getBefore()),binding.apply(x.getAfter()),x.getMaxAttempts(),x.getCold());
-                }
-                case PARTITION_REQUEST_WINDOW: {
-                    var c=wire.getPartitionRequestWindow();
-                    if(!c.hasMinimum() || !c.hasMaximum()) throw new IllegalArgumentException("request window needs both bounds");
-                    return new PartitionRequestWindowOracle(requiredApi(c.hasApiKey(),c.getApiKey()),partitionOf(c.hasPartition(),c.getPartition(),binding),
-                            binding.apply(c.getBefore()),binding.apply(c.getAfter()),c.getMinimum(),c.getMaximum());
                 }
                 case GROUP_RECOVERY: {
                     RemoteProto.GroupRecoveryAssertion group = wire.getGroupRecovery();
@@ -1003,15 +1144,6 @@ final class RemoteScenarios {
                 wire == RemoteProto.StateComparison.STATE_COMPARISON_AT_MOST, wire == RemoteProto.StateComparison.STATE_COMPARISON_EXACTLY);
     }
 
-    private static TopicPartition partitionOf(boolean set, RemoteProto.TopicPartitionRef ref, UnaryOperator<String> binding) {
-        if (!set) {
-            throw new IllegalArgumentException("the invariant must name its partition");
-        }
-        if (ref.getPartition() < 0) {
-            throw new IllegalArgumentException("partition index out of range: " + Integer.toUnsignedString(ref.getPartition()));
-        }
-        return new TopicPartition(binding.apply(ref.getTopic()), ref.getPartition());
-    }
 
     private static StateInvariant invariant(RemoteProto.StateInvariantSpec spec, UnaryOperator<String> binding) {
         switch (spec.getKindCase()) {
@@ -1051,6 +1183,31 @@ final class RemoteScenarios {
                 return new StateInvariant.OffsetsNeverRegressed(binding.apply(regressed.getBefore()), binding.apply(regressed.getAfter()),
                         partitionOf(regressed.hasPartition(), regressed.getPartition(), binding));
             }
+            case COORDINATOR_IS: {
+                var x = spec.getCoordinatorIs();
+                if (!x.hasBroker()) throw new IllegalArgumentException("a coordinator invariant states its broker (0 is a real claim, so not set is not 0)");
+                return new StateInvariant.CoordinatorIs(studio.goodlabs.kafka.kestrel.definition.internal.ActorWorkloadCodec.coordinatorKind(x.getKind()), binding.apply(x.getKey()), x.getBroker(),
+                        x.getWitnessesList().stream().map(binding).toList());
+            }
+            case COORDINATOR_CHANGED: {
+                var x = spec.getCoordinatorChanged();
+                return new StateInvariant.CoordinatorChanged(studio.goodlabs.kafka.kestrel.definition.internal.ActorWorkloadCodec.coordinatorKind(x.getKind()), binding.apply(x.getKey()),
+                        binding.apply(x.getBefore()), binding.apply(x.getAfter()));
+            }
+            case TRANSACTION_RESOLVED: {
+                var x = spec.getTransactionResolved();
+                if (x.getResolution() == RemoteProto.TransactionResolution.TRANSACTION_RESOLUTION_UNSPECIFIED || x.getResolution() == RemoteProto.TransactionResolution.UNRECOGNIZED)
+                    throw new IllegalArgumentException("a resolved transaction states how it was resolved (closed, aborted or committed)");
+                return new StateInvariant.TransactionResolved(binding.apply(x.getWitness()), binding.apply(x.getTransactionalId()),
+                        StateInvariant.TransactionResolution.valueOf(x.getResolution().name().substring("TRANSACTION_RESOLUTION_".length())));
+            }
+            case GROUP_MEMBERS: {
+                var x = spec.getGroupMembers();
+                if (!x.hasCount() || x.getRelation() == RemoteProto.MembershipRelation.MEMBERSHIP_RELATION_UNSPECIFIED || x.getRelation() == RemoteProto.MembershipRelation.UNRECOGNIZED)
+                    throw new IllegalArgumentException("missing membership expectation");
+                return new StateInvariant.GroupMembers(binding.apply(x.getGroup()), binding.apply(x.getWitness()), x.getCount(), binding.apply(x.getPrevious()),
+                        StateInvariant.MembershipRelation.valueOf(x.getRelation().name().substring("MEMBERSHIP_RELATION_".length())), binding.apply(x.getHeartbeatAfter()));
+            }
             default:
                 throw new IllegalArgumentException("an invariant states no kind");
         }
@@ -1062,6 +1219,7 @@ final class RemoteScenarios {
         return mutation(label, wire, false);
     }
 
+
     /**
      * The mutation a step states. A step that carries a secret (a SCRAM password, a TLS private key) is decoded only when {@code secrets}
      * is true, which is the direct {@code ExecuteMutation} call: a portable scenario definition never carries one (#205), and the text of
@@ -1069,183 +1227,9 @@ final class RemoteScenarios {
      */
     static ClusterMutation mutation(String label, RemoteProto.MutateStep wire, boolean secrets) {
         try {
-            switch (wire.getMutationCase()) {
-                case CREATE_TOPIC: {
-                    RemoteProto.CreateTopicMutation create = wire.getCreateTopic();
-                    if (!create.hasTopic()) {
-                        throw new IllegalArgumentException("it must state the topic");
-                    }
-                    RemoteProto.TopicSpec topic = create.getTopic();
-                    return new ClusterMutation.CreateTopic(new TopicSpec(topic.getName(), topic.getPartitions(), topic.getConfigsMap()));
-                }
-                case DELETE_TOPIC:
-                    return new ClusterMutation.DeleteTopic(wire.getDeleteTopic().getTopic());
-                case EXPAND_PARTITIONS: {
-                    RemoteProto.ExpandPartitionsMutation expand = wire.getExpandPartitions();
-                    if (!expand.hasPartitions()) {
-                        throw new IllegalArgumentException("partitions must be stated");
-                    }
-                    return new ClusterMutation.ExpandPartitions(expand.getTopic(), expand.getPartitions());
-                }
-                case ADD_BROKER:
-                    return new ClusterMutation.AddBroker(
-                            wire.getAddBroker().hasBrokerId() ? java.util.OptionalInt.of(wire.getAddBroker().getBrokerId()) : java.util.OptionalInt.empty(),
-                            wire.getAddBroker().getNewEndpoint());
-                case REMOVE_BROKER:
-                    if (!wire.getRemoveBroker().hasBrokerId()) {
-                        throw new IllegalArgumentException("broker_id must be stated");
-                    }
-                    return new ClusterMutation.RemoveBroker(new BrokerId(wire.getRemoveBroker().getBrokerId()));
-                case MOVE_LEADER: {
-                    RemoteProto.MoveLeaderMutation move = wire.getMoveLeader();
-                    if (!move.hasNewLeader()) {
-                        throw new IllegalArgumentException("new_leader must be stated");
-                    }
-                    return new ClusterMutation.MoveLeader(partitionOf(move.hasPartition(), move.getPartition(), text -> text), new BrokerId(move.getNewLeader()));
-                }
-                case ADVANCE_LOG_START: {
-                    RemoteProto.AdvanceLogStartMutation advance = wire.getAdvanceLogStart();
-                    if (!advance.hasOffset()) {
-                        throw new IllegalArgumentException("offset must be stated (0 is a real claim, so not set is not 0)");
-                    }
-                    return new ClusterMutation.AdvanceLogStart(partitionOf(advance.hasPartition(), advance.getPartition(), text -> text), advance.getOffset());
-                }
-                case REHASH_COORDINATORS:
-                    return new ClusterMutation.RehashCoordinators();
-                case SET_FOLLOWERS: {
-                    RemoteProto.SetFollowersMutation set = wire.getSetFollowers();
-                    return new ClusterMutation.SetFollowers(
-                            partitionOf(set.hasPartition(), set.getPartition(), text -> text),
-                            set.getFollowerIdsList().stream().map(BrokerId::new).toList());
-                }
-                case COMPACT_LOGS:
-                    return new ClusterMutation.CompactLogs();
-                case ACQUIRE_RESPONSE_SNAPSHOT: {
-                    RemoteProto.AcquireResponseSnapshotMutation acquire = wire.getAcquireResponseSnapshot();
-                    if (!acquire.hasSnapshot() || acquire.getSnapshot().isBlank()) {
-                        throw new IllegalArgumentException("a snapshot must be named");
-                    }
-                    switch (acquire.getSourceCase()) {
-                        case METADATA:
-                            if (!acquire.getMetadata().hasTopic() || acquire.getMetadata().getTopic().isBlank()) {
-                                throw new IllegalArgumentException("the topic of a Metadata snapshot must be stated");
-                            }
-                            return new ClusterMutation.AcquireResponseSnapshot(acquire.getSnapshot(),
-                                    new ClusterMutation.AcquireResponseSnapshot.Source.MetadataOf(acquire.getMetadata().getTopic()));
-                        case COORDINATOR:
-                            if (!acquire.getCoordinator().hasGroup() || acquire.getCoordinator().getGroup().isBlank()) {
-                                throw new IllegalArgumentException("the group of a FindCoordinator snapshot must be stated");
-                            }
-                            return new ClusterMutation.AcquireResponseSnapshot(acquire.getSnapshot(),
-                                    new ClusterMutation.AcquireResponseSnapshot.Source.CoordinatorOf(acquire.getCoordinator().getGroup()));
-                        default:
-                            throw new IllegalArgumentException("a snapshot names the answer it keeps: a Metadata answer or a FindCoordinator answer");
-                    }
-                }
-                case CHANGE_SCRAM_CREDENTIAL: {
-                    if (!secrets) {
-                        throw new IllegalArgumentException(
-                                "a scenario definition carries no secret: a credential change is made through ExecuteMutation, not in a definition");
-                    }
-                    RemoteProto.ChangeScramCredentialMutation change = wire.getChangeScramCredential();
-                    if (!change.hasMechanism() || !change.hasUser() || !change.hasPassword()) {
-                        throw new IllegalArgumentException("mechanism, user and password must be stated");
-                    }
-                    return new ClusterMutation.ChangeScramCredential(
-                            RemoteSecurity.mechanism(change.getMechanism()), change.getUser(), change.getPassword());
-                }
-                case REPLACE_TLS_CERTIFICATE: {
-                    if (!secrets) {
-                        throw new IllegalArgumentException(
-                                "a scenario definition carries no secret: a certificate is replaced through ExecuteMutation, not in a definition");
-                    }
-                    RemoteProto.ReplaceTlsCertificateMutation swap = wire.getReplaceTlsCertificate();
-                    if (!swap.hasCertificateChainPem() || !swap.hasPrivateKeyPem()) {
-                        throw new IllegalArgumentException("the certificate chain and the private key must be stated");
-                    }
-                    return new ClusterMutation.ReplaceTlsCertificate(swap.getCertificateChainPem(), swap.getPrivateKeyPem());
-                }
-                case SET_CONTROLLER_FORWARDING: {
-                    if (!wire.getSetControllerForwarding().hasEnabled()) {
-                        throw new IllegalArgumentException("enabled must be stated (not set is not off)");
-                    }
-                    return new ClusterMutation.SetControllerForwarding(wire.getSetControllerForwarding().getEnabled());
-                }
-                case SET_CONTROLLER: {
-                    if (!wire.getSetController().hasBrokerId()) {
-                        throw new IllegalArgumentException("broker_id must be stated (0 is a real broker, so not set is not 0)");
-                    }
-                    return new ClusterMutation.SetController(new BrokerId(wire.getSetController().getBrokerId()));
-                }
-                case SET_ADVERTISED_HOST: {
-                    RemoteProto.SetAdvertisedHostMutation set = wire.getSetAdvertisedHost();
-                    if (!set.hasBrokerId()) {
-                        throw new IllegalArgumentException("broker_id must be stated (0 is a real broker, so not set is not 0)");
-                    }
-                    if (set.hasHost() && set.getHost().isBlank()) {
-                        throw new IllegalArgumentException("host must not be empty (not set restores the advertised host)");
-                    }
-                    return new ClusterMutation.SetAdvertisedHost(
-                            new BrokerId(set.getBrokerId()), set.hasHost() ? java.util.Optional.of(set.getHost()) : java.util.Optional.empty());
-                }
-                case SET_API_VERSION_CEILING: {
-                    RemoteProto.SetApiVersionCeilingMutation set = wire.getSetApiVersionCeiling();
-                    if (!set.hasApiKey()) {
-                        throw new IllegalArgumentException("api_key must be stated (0 is a real API key, so not set is not 0)");
-                    }
-                    return new ClusterMutation.SetApiVersionCeiling(
-                            set.hasBrokerId() ? java.util.Optional.of(new BrokerId(set.getBrokerId())) : java.util.Optional.empty(),
-                            studio.goodlabs.kafka.kestrel.domain.kafka.KafkaApiKey.of(set.getApiKey()),
-                            set.hasMaxVersion() ? java.util.OptionalInt.of(set.getMaxVersion()) : java.util.OptionalInt.empty());
-                }
-                case SET_BROKER_AVAILABILITY: {
-                    RemoteProto.SetBrokerAvailabilityMutation set = wire.getSetBrokerAvailability();
-                    if (!set.hasBrokerId()) {
-                        throw new IllegalArgumentException("broker_id must be stated");
-                    }
-                    studio.goodlabs.kafka.kestrel.domain.cluster.BrokerAvailability availability;
-                    switch (set.getAvailability()) {
-                        case BROKER_AVAILABILITY_AVAILABLE:
-                            availability = studio.goodlabs.kafka.kestrel.domain.cluster.BrokerAvailability.AVAILABLE;
-                            break;
-                        case BROKER_AVAILABILITY_UNAVAILABLE:
-                            availability = studio.goodlabs.kafka.kestrel.domain.cluster.BrokerAvailability.UNAVAILABLE;
-                            break;
-                        case BROKER_AVAILABILITY_CRASHED:
-                            availability = studio.goodlabs.kafka.kestrel.domain.cluster.BrokerAvailability.CRASHED;
-                            break;
-                        default:
-                            throw new IllegalArgumentException("availability must state AVAILABLE, UNAVAILABLE or CRASHED (got "
-                                    + set.getAvailability() + ")");
-                    }
-                    return new ClusterMutation.SetBrokerAvailability(new BrokerId(set.getBrokerId()), availability);
-                }
-                case MOVE_GROUP_COORDINATOR: {
-                    RemoteProto.MoveGroupCoordinatorMutation move = wire.getMoveGroupCoordinator();
-                    if (!move.hasGroup() || move.getGroup().isBlank()) {
-                        throw new IllegalArgumentException("group must be stated");
-                    }
-                    return new ClusterMutation.MoveGroupCoordinator(move.getGroup(),
-                            move.hasBrokerId() ? java.util.Optional.of(new BrokerId(move.getBrokerId())) : java.util.Optional.empty());
-                }
-                case MOVE_TRANSACTION_COORDINATOR: {
-                    RemoteProto.MoveTransactionCoordinatorMutation move = wire.getMoveTransactionCoordinator();
-                    if (!move.hasTransactionalId() || move.getTransactionalId().isBlank()) {
-                        throw new IllegalArgumentException("transactional_id must be stated");
-                    }
-                    return new ClusterMutation.MoveTransactionCoordinator(move.getTransactionalId(),
-                            move.hasBrokerId() ? java.util.Optional.of(new BrokerId(move.getBrokerId())) : java.util.Optional.empty());
-                }
-                case CLOSE_BROKER_CONNECTIONS:
-                    if (!wire.getCloseBrokerConnections().hasBrokerId()) {
-                        throw new IllegalArgumentException("broker_id must be stated");
-                    }
-                    return new ClusterMutation.CloseBrokerConnections(new BrokerId(wire.getCloseBrokerConnections().getBrokerId()));
-                default:
-                    throw new IllegalArgumentException("it states no mutation kind");
-            }
-        } catch (IllegalArgumentException | NullPointerException bad) {
-            throw invalid(label + ": " + bad.getMessage());
+            return studio.goodlabs.kafka.kestrel.definition.internal.MutationCodec.decode(label, wire, secrets);
+        } catch (IllegalArgumentException bad) {
+            throw invalid(bad.getMessage());
         }
     }
 
@@ -1342,8 +1326,15 @@ final class RemoteScenarios {
         return wire.build();
     }
 
-    /** The domain's report of the workload, or {@code INVALID_ARGUMENT} for one that does not state a complete claim. */
-    static KafkaWorkloadReport report(RemoteProto.WorkloadReport wire) {
+    /**
+     * The domain's observations of the workload, or {@code INVALID_ARGUMENT} for a report that does not state a complete claim.
+     * It is the sent records the workload reports (a typed plan's reads are reported through its actor completion).
+     */
+    static WorkloadObservations report(RemoteProto.WorkloadReport wire) {
+        return sentRecords(wire);
+    }
+
+    private static KafkaWorkloadReport sentRecords(RemoteProto.WorkloadReport wire) {
         try {
             KafkaWorkloadReport.DeliverySemantics semantics;
             switch (wire.getSemantics()) {

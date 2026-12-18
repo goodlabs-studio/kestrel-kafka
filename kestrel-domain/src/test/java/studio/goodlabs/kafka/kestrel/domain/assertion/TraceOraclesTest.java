@@ -199,8 +199,8 @@ class TraceOraclesTest {
     void anApiNeverRequestedIsProvedAbsentOnACompleteTrace() {
         Trace trace = new Trace().request("r1", PRODUCE, 0).response("r1", 1, NONE, NONE);
 
-        assertThat(new NeverObservedOracle(FETCH, Optional.empty()).evaluate(trace.evidence()).passed()).isTrue();
-        assertThat(new NeverObservedOracle(PRODUCE, Optional.empty()).evaluate(trace.evidence()).passed()).isFalse();
+        assertThat(CountOracle.never(FETCH).evaluate(trace.evidence()).passed()).isTrue();
+        assertThat(CountOracle.never(PRODUCE).evaluate(trace.evidence()).passed()).isFalse();
     }
 
     @Test
@@ -208,8 +208,8 @@ class TraceOraclesTest {
         Trace clean = new Trace().request("r1", PRODUCE, 0).response("r1", 1, NONE, NONE);
         Trace errored = new Trace().request("r1", PRODUCE, 0).response("r1", 1, NONE, TIMED_OUT);
 
-        assertThat(new NeverObservedOracle(PRODUCE, Optional.of(TIMED_OUT)).evaluate(clean.evidence()).passed()).isTrue();
-        assertThat(new NeverObservedOracle(PRODUCE, Optional.of(TIMED_OUT)).evaluate(errored.evidence()).passed())
+        assertThat(CountOracle.neverReporting(PRODUCE, TIMED_OUT).evaluate(clean.evidence()).passed()).isTrue();
+        assertThat(CountOracle.neverReporting(PRODUCE, TIMED_OUT).evaluate(errored.evidence()).passed())
                 .as("the code is reported for a partition, not at the top level").isFalse();
     }
 
@@ -217,7 +217,7 @@ class TraceOraclesTest {
     void aResponseWithUnreportedErrorsProvesNothingAboutTheAbsenceOfAnError() {
         Trace trace = new Trace().request("r1", PRODUCE, 0).unreportedResponse("r1", 1);
 
-        assertThatThrownBy(() -> new NeverObservedOracle(PRODUCE, Optional.of(TIMED_OUT)).evaluate(trace.evidence()))
+        assertThatThrownBy(() -> CountOracle.neverReporting(PRODUCE, TIMED_OUT).evaluate(trace.evidence()))
                 .isInstanceOf(AssertionEvidenceException.class);
     }
 
@@ -226,9 +226,9 @@ class TraceOraclesTest {
         Trace hidden = new Trace().request("r1", PRODUCE, 0).response("r1", 1, NONE, true, NONE);
         Trace shown = new Trace().request("r1", PRODUCE, 0).response("r1", 1, NONE, true, TIMED_OUT);
 
-        assertThatThrownBy(() -> new NeverObservedOracle(PRODUCE, Optional.of(TIMED_OUT)).evaluate(hidden.evidence()))
+        assertThatThrownBy(() -> CountOracle.neverReporting(PRODUCE, TIMED_OUT).evaluate(hidden.evidence()))
                 .isInstanceOf(AssertionEvidenceException.class);
-        assertThat(new NeverObservedOracle(PRODUCE, Optional.of(TIMED_OUT)).evaluate(shown.evidence()).passed())
+        assertThat(CountOracle.neverReporting(PRODUCE, TIMED_OUT).evaluate(shown.evidence()).passed())
                 .as("what is shown is enough to fail, even though the list is cut").isFalse();
     }
 

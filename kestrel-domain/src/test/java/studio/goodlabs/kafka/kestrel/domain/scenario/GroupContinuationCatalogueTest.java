@@ -13,9 +13,9 @@ import static org.junit.jupiter.api.Assertions.*;
 class GroupContinuationCatalogueTest {
     @Test void commitRecoveryUsesOneNativeCommitAndTwoScopedRefusals() {
         for (String id : List.of("consumer.commit-coordinator-loading", "consumer.commit-unavailable-isolation")) {
-            var entry=Catalogue.instantiate(id,"1",Map.of("topic","t","group","g"));
+            var entry=Catalogue.instantiate(id,id.endsWith("isolation")?"3":"4",Map.of("topic","t","group","g"));
             var plan=entry.actorWorkload().orElseThrow();
-            var commit=plan.actions().stream().filter(ActorWorkload.CommitConsumed.class::isInstance).map(ActorWorkload.CommitConsumed.class::cast).toList();
+            var commit=plan.operations().stream().filter(ActorWorkload.CommitConsumed.class::isInstance).map(ActorWorkload.CommitConsumed.class::cast).toList();
             assertEquals(1,commit.size());
             assertEquals("member",commit.get(0).actor());
             assertEquals(id.endsWith("isolation")?30000:40000,commit.get(0).timeoutMillis());
@@ -32,7 +32,7 @@ class GroupContinuationCatalogueTest {
         }
     }
     @Test void membershipErrorsPrecedeAnActualCoordinatorMove() {
-        var entry=Catalogue.instantiate("consumer.membership-errors-then-move","1",Map.of("topic","t","group","g"));
+        var entry=Catalogue.instantiate("consumer.membership-errors-then-move","4",Map.of("topic","t","group","g"));
         var rules=entry.scenario().steps().stream().filter(Step.Inject.class::isInstance).map(Step.Inject.class::cast).map(Step.Inject::rule).toList();
         assertEquals(3,rules.size());
         assertEquals(27,((RuleAction.ReturnError)rules.get(0).action()).error().value());

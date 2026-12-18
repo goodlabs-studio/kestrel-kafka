@@ -55,6 +55,14 @@ import studio.goodlabs.kafka.kestrel.domain.state.StateSnapshot;
  * event was delivered, as the port promises. A double for the host's semantics, not a simulator.
  */
 final class ScriptedBackend implements ClusterBackend, BackendProvider {
+    /** The implementation version this double reports: unknown (empty) unless a test says what it is. */
+    volatile java.util.Optional<String> implementationVersion = java.util.Optional.empty();
+
+    @Override
+    public java.util.Optional<String> implementationVersion() {
+        return implementationVersion;
+    }
+
 
     /**
      * The time this backend stamps its events with. Nothing the host does or a test asserts reads a stamp, so a fixed clock makes
@@ -154,6 +162,8 @@ final class ScriptedBackend implements ClusterBackend, BackendProvider {
     volatile boolean connectionFaultsAdvertised;
     /** Whether the backend advertises {@link #SECURITY}; set before a session opens. */
     volatile boolean securityAdvertised;
+    /** Whether the backend advertises that it records the responses it writes and the errors they report, which a count of responses reads; set before a session opens. */
+    volatile boolean responsesAdvertised;
     /** The specification of every session this backend started, in order: what the host handed it, secrets included (a test double). */
     final List<ClusterSpecification> specifications = new java.util.concurrent.CopyOnWriteArrayList<>();
 
@@ -218,8 +228,12 @@ final class ScriptedBackend implements ClusterBackend, BackendProvider {
             new java.util.concurrent.CopyOnWriteArrayList<>();
     /** Whether the backend advertises state inspection and the partition-offsets witness, which a scenario's witness step needs. */
     volatile boolean statesAdvertised;
+    /** Whether the backend also advertises the log witness (a complete read of a partition's log), which the oracles that judge a log need. */
+    volatile boolean logsAdvertised;
     /** The address of a listener no fault can reach, when the backend has one: empty is a backend with a single, interposed listener. */
     volatile java.util.List<String> witnessAddresses = java.util.List.of();
+    /** The address of the controller, reachable without passing through the target's listener, when the backend presents one (the backend then advertises the capability); empty presents none. */
+    volatile java.util.List<String> controllerAddresses = java.util.List.of();
     /** Capability ids to leave out of what the backend advertises, to show a backend that lacks them. */
     volatile Set<String> notAdvertised = Set.of();
     /** How a session answers a state read; null leaves state inspection unadvertised (the port refuses, never answers). */
@@ -236,12 +250,18 @@ final class ScriptedBackend implements ClusterBackend, BackendProvider {
         if (!compatibilityPresented) {
             return ClusterBackend.super.resolveCompatibility(spec, brokerRequirements);
         }
-        return new studio.goodlabs.kafka.kestrel.application.port.out.CompatibilityResolution.Presents(presented(spec));
+        return new studio.goodlabs.kafka.kestrel.application.port.out.CompatibilityResolution.Presents(presented(spec, promisedApis));
     }
 
-    private static studio.goodlabs.kafka.kestrel.domain.compatibility.ClusterCompatibility presented(ClusterSpecification spec) {
+    /** The API version ranges the backend promises before it starts (none: the release alone, as a real broker does until it runs). */
+    volatile Map<studio.goodlabs.kafka.kestrel.domain.kafka.KafkaApiKey, studio.goodlabs.kafka.kestrel.domain.compatibility.ApiVersionRange> promisedApis = Map.of();
+    /** The API version ranges the started session reports as its effective profile. */
+    volatile Map<studio.goodlabs.kafka.kestrel.domain.kafka.KafkaApiKey, studio.goodlabs.kafka.kestrel.domain.compatibility.ApiVersionRange> effectiveApis = Map.of();
+
+    private static studio.goodlabs.kafka.kestrel.domain.compatibility.ClusterCompatibility presented(ClusterSpecification spec,
+            Map<studio.goodlabs.kafka.kestrel.domain.kafka.KafkaApiKey, studio.goodlabs.kafka.kestrel.domain.compatibility.ApiVersionRange> apis) {
         return studio.goodlabs.kafka.kestrel.domain.compatibility.ClusterCompatibility.uniform(spec.brokers(),
-                studio.goodlabs.kafka.kestrel.domain.compatibility.CompatibilityProfile.ofRelease(spec.target().release()));
+                new studio.goodlabs.kafka.kestrel.domain.compatibility.CompatibilityProfile(spec.target().release(), apis, Map.of()));
     }
 
     private final String name;
@@ -271,11 +291,12 @@ final class ScriptedBackend implements ClusterBackend, BackendProvider {
     @Override
     public BackendCapabilities capabilities() {
         if (!faultsAdvertised && !holdsAdvertised && !statesAdvertised && !mutationsAdvertised && !connectionFaultsAdvertised
-                && !securityAdvertised) {
+                && !securityAdvertised && !responsesAdvertised && controllerAddresses.isEmpty()) {
             return new BackendCapabilities(ADVERTISED);
         }
         Set<CapabilityId> all = new java.util.TreeSet<>(java.util.Comparator.comparing(CapabilityId::value));
         all.addAll(ADVERTISED);
+        if (!controllerAddresses.isEmpty()) all.add(CoreCapabilities.CONTROLLER_ENDPOINT);
         if (mutationsAdvertised) {
             all.add(CoreCapabilities.CLUSTER_MUTATION);
             all.add(new CapabilityId("cluster.mutation.create-topic"));
@@ -308,10 +329,17 @@ final class ScriptedBackend implements ClusterBackend, BackendProvider {
             all.add(new CapabilityId("state.read.partition-offsets"));
             all.add(new CapabilityId("state.read.group-state"));
             all.add(new CapabilityId("state.read.topology"));
+            all.add(new CapabilityId("state.read.transaction-state"));
+            all.add(new CapabilityId("state.field.topology.transaction-coordinator"));
             all.add(new CapabilityId("state.guarantee.at-least-frontier"));
             all.add(new CapabilityId("state.field.partition-offsets.last-stable-offset"));
         }
+        if (logsAdvertised) all.add(new CapabilityId("state.read.log"));
         all.addAll(FAULTS);
+        if (responsesAdvertised) {
+            all.add(ObservationCapabilities.RESPONSE_WRITTEN);
+            all.add(ObservationCapabilities.RESPONSE_ERRORS);
+        }
         if (holdsAdvertised) {
             all.addAll(HOLDS);
         }
@@ -349,7 +377,7 @@ final class ScriptedBackend implements ClusterBackend, BackendProvider {
         specifications.add(spec);
         Session session = new Session("scripted-" + (sessions.size() + 1));
         if (compatibilityPresented) {
-            session.compatibility = Optional.of(presented(spec));
+            session.compatibility = Optional.of(presented(spec, effectiveApis));
         }
         sessions.add(session);
         return session;
@@ -642,6 +670,46 @@ final class ScriptedBackend implements ClusterBackend, BackendProvider {
             }
         }
 
+        /** One request of {@code api} that names the partitions (the attribution is complete unless {@code truncated}); the id it is answered by is returned. */
+        String requestNaming(int api, List<studio.goodlabs.kafka.kestrel.domain.event.PartitionReference> partitions, boolean truncated) {
+            synchronized (lock) {
+                long seq = log.size() + 1;
+                String id = "r" + (++requests);
+                log.add(new ScenarioEvent.RequestObserved(
+                        new EventId("e" + seq), seq, clock.instant(), new RequestId(id), KafkaApiKey.of(api), (short) 9, 1, partitions, truncated,
+                        Optional.empty(), Optional.empty(), Optional.empty(), java.util.OptionalInt.empty(), false, Optional.empty()));
+                lock.notifyAll();
+                return id;
+            }
+        }
+
+        /** The response to a request that reports its errors: the top-level code and one code per partition entity, the list cut when {@code truncated}. */
+        void response(String request, int top, boolean truncated, studio.goodlabs.kafka.kestrel.domain.event.PartitionReference partition, int... entityCodes) {
+            synchronized (lock) {
+                long seq = log.size() + 1;
+                List<studio.goodlabs.kafka.kestrel.domain.event.ResponseErrors.EntityError> entities = new ArrayList<>();
+                for (int code : entityCodes) {
+                    entities.add(new studio.goodlabs.kafka.kestrel.domain.event.ResponseErrors.EntityError(
+                            new studio.goodlabs.kafka.kestrel.domain.event.ResponseErrors.Entity.Partition(partition),
+                            studio.goodlabs.kafka.kestrel.domain.kafka.KafkaErrorCode.of(code)));
+                }
+                var topLevel = Optional.of(studio.goodlabs.kafka.kestrel.domain.kafka.KafkaErrorCode.of(top));
+                log.add(new ScenarioEvent.ResponseWritten(new EventId("e" + seq), seq, clock.instant(), new RequestId(request), topLevel,
+                        Optional.of(new studio.goodlabs.kafka.kestrel.domain.event.ResponseErrors(topLevel, entities, truncated)), Optional.of(new EventId("e1"))));
+                lock.notifyAll();
+            }
+        }
+
+        /** The response to a request whose errors the backend did not report at all. */
+        void responseUnreported(String request) {
+            synchronized (lock) {
+                long seq = log.size() + 1;
+                log.add(new ScenarioEvent.ResponseWritten(new EventId("e" + seq), seq, clock.instant(), new RequestId(request), Optional.empty(), Optional.empty(),
+                        Optional.of(new EventId("e1"))));
+                lock.notifyAll();
+            }
+        }
+
         /** One request that also carries a producer identity, so a typed field is present on exactly this event. */
         void requestWithProducer() {
             record(true);
@@ -715,6 +783,12 @@ final class ScriptedBackend implements ClusterBackend, BackendProvider {
         public java.util.Optional<BootstrapEndpoints> witnessEndpoints() {
             java.util.List<String> witness = ScriptedBackend.this.witnessAddresses;
             return witness.isEmpty() ? java.util.Optional.empty() : java.util.Optional.of(new BootstrapEndpoints(witness));
+        }
+
+        @Override
+        public java.util.Optional<BootstrapEndpoints> controllerEndpoints() {
+            java.util.List<String> controller = ScriptedBackend.this.controllerAddresses;
+            return controller.isEmpty() ? java.util.Optional.empty() : java.util.Optional.of(new BootstrapEndpoints(controller));
         }
 
         @Override

@@ -17,7 +17,8 @@ import studio.goodlabs.kafka.kestrel.adapters.grpc.KfakeBackendProvider;
 import studio.goodlabs.kafka.kestrel.adapters.kafkaactors.KafkaActorExecutor;
 import studio.goodlabs.kafka.kestrel.api.ExecutionTarget;
 import studio.goodlabs.kafka.kestrel.api.Kestrel;
-import studio.goodlabs.kafka.kestrel.api.RunOptions;
+import studio.goodlabs.kafka.kestrel.api.ExecutionRequest;
+import studio.goodlabs.kafka.kestrel.api.RunPolicy;
 import studio.goodlabs.kafka.kestrel.bootstrap.BackendRegistry;
 import studio.goodlabs.kafka.kestrel.domain.assertion.Evidence;
 import studio.goodlabs.kafka.kestrel.domain.assertion.WireAcksOracle;
@@ -36,13 +37,13 @@ import static org.assertj.core.api.Assertions.assertThat;
  */
 class AcknowledgmentModesEvidenceTest {
     @Test void aDelayedResponseToTheAcksZeroWriteFailsTheOracleOnTheEvidenceOfARealRevisionTwoRun() throws Exception {
-        var definition = Catalogue.instantiate("produce.acknowledgment-modes", "2", Map.of()).definition();
+        var definition = Catalogue.instantiate("produce.acknowledgment-modes", "6", Map.of()).definition();
         try (var sidecar = new SidecarProcess(0);
                 var registry = BackendRegistry.of(List.of(new KfakeBackendProvider()));
-                var kestrel = Kestrel.builder().sharedRegistry(registry).build()) {
+                var kestrel = Kestrel.builder().sharedRegistry(registry).actorExecutor(new studio.goodlabs.kafka.kestrel.adapters.kafkaactors.KafkaActorExecutorProvider()).build()) {
             var target = new ExecutionTarget("kfake", Map.of("address", sidecar.address()));
-            var options = new RunOptions(target, RunOptions.EvidenceRetention.RETAIN_JUDGED_EVIDENCE);
-            var result = kestrel.scenarios().runActors(definition, options, new KafkaActorExecutor(), Duration.ofMinutes(5));
+            var execution = ExecutionRequest.of(definition).on(target).policy(RunPolicy.defaults().withEvidence(RunPolicy.EvidenceRetention.RETAIN_JUDGED_EVIDENCE)).managed(studio.goodlabs.kafka.kestrel.adapters.kafkaactors.KafkaActorExecutorProvider.REFERENCE);
+            var result = kestrel.scenarios().run(execution, Duration.ofMinutes(5));
             assertThat(result.scenario().outcome()).isInstanceOf(ScenarioOutcome.Passed.class);
             Evidence evidence = result.judgedEvidence().orElseThrow();
 

@@ -855,10 +855,11 @@ type FaultsClient interface {
 	ArmFault(ctx context.Context, in *ArmFaultRequest, opts ...grpc.CallOption) (*Operation, error)
 	// Removes one rule the host armed. A mutation. Idempotent once it has succeeded.
 	DisarmFault(ctx context.Context, in *DisarmFaultRequest, opts ...grpc.CallOption) (*Operation, error)
-	// Removes every REQUEST rule armed through this service, continuing past failures. A mutation; its result is the report.
-	// It covers request rules only: a connection rule (ArmConnectionRule) is in a ledger of its own, is NOT disarmed by this
-	// call and stays armed until DisarmConnectionRule or the end of the session, so a clean report speaks for request rules
-	// and never for connection rules (owner decision of 2026-11-22: the separate ledger is retained provisionally).
+	// Removes every rule of the family `scope` names that was armed through this service, continuing past failures. A mutation;
+	// its result is the report. Without a scope it covers request rules only: a connection rule (ArmConnectionRule) is in a ledger
+	// of its own and is NOT disarmed by an unscoped call (owner decision of 2026-11-22: the separate ledger is retained
+	// provisionally), so a clean report speaks for the family it covered and never for another. Naming FAULT_SCOPE_CONNECTION_RULES
+	// or FAULT_SCOPE_ALL needs `fault.disarm-scope.v1`.
 	DisarmAllFaults(ctx context.Context, in *DisarmAllFaultsRequest, opts ...grpc.CallOption) (*Operation, error)
 	// A bounded wait on one rule, replayed from the cursor arming returned, so an event that preceded the call is found. A read.
 	WaitFault(ctx context.Context, in *WaitFaultRequest, opts ...grpc.CallOption) (*WaitFaultResponse, error)
@@ -1025,10 +1026,11 @@ type FaultsServer interface {
 	ArmFault(context.Context, *ArmFaultRequest) (*Operation, error)
 	// Removes one rule the host armed. A mutation. Idempotent once it has succeeded.
 	DisarmFault(context.Context, *DisarmFaultRequest) (*Operation, error)
-	// Removes every REQUEST rule armed through this service, continuing past failures. A mutation; its result is the report.
-	// It covers request rules only: a connection rule (ArmConnectionRule) is in a ledger of its own, is NOT disarmed by this
-	// call and stays armed until DisarmConnectionRule or the end of the session, so a clean report speaks for request rules
-	// and never for connection rules (owner decision of 2026-11-22: the separate ledger is retained provisionally).
+	// Removes every rule of the family `scope` names that was armed through this service, continuing past failures. A mutation;
+	// its result is the report. Without a scope it covers request rules only: a connection rule (ArmConnectionRule) is in a ledger
+	// of its own and is NOT disarmed by an unscoped call (owner decision of 2026-11-22: the separate ledger is retained
+	// provisionally), so a clean report speaks for the family it covered and never for another. Naming FAULT_SCOPE_CONNECTION_RULES
+	// or FAULT_SCOPE_ALL needs `fault.disarm-scope.v1`.
 	DisarmAllFaults(context.Context, *DisarmAllFaultsRequest) (*Operation, error)
 	// A bounded wait on one rule, replayed from the cursor arming returned, so an event that preceded the call is found. A read.
 	WaitFault(context.Context, *WaitFaultRequest) (*WaitFaultResponse, error)
@@ -1559,10 +1561,8 @@ var Cluster_ServiceDesc = grpc.ServiceDesc{
 }
 
 const (
-	Catalogue_ListScenarios_FullMethodName              = "/kestrel.remote.v1.Catalogue/ListScenarios"
 	Catalogue_ListScenarioDescriptors_FullMethodName    = "/kestrel.remote.v1.Catalogue/ListScenarioDescriptors"
 	Catalogue_DescribeScenarioDescriptor_FullMethodName = "/kestrel.remote.v1.Catalogue/DescribeScenarioDescriptor"
-	Catalogue_DescribeScenario_FullMethodName           = "/kestrel.remote.v1.Catalogue/DescribeScenario"
 	Catalogue_InstantiateScenario_FullMethodName        = "/kestrel.remote.v1.Catalogue/InstantiateScenario"
 )
 
@@ -1570,30 +1570,25 @@ const (
 //
 // For semantics around ctx use and closing/ending streaming RPCs, please refer to https://pkg.go.dev/google.golang.org/grpc/?tab=doc#ClientConn.NewStream.
 //
-// Read-only, host-owned portable recipes. No resource is allocated by these calls.
-// Feature scenario.catalogue.v1. Exact revisions only; definitions use the ordinary run API.
-// The built-in scenario catalogue (docs/design/remote-catalogue.md; feature scenario.catalogue.v1, advertised only when the
-// Scenarios service is served). Every call is an authenticated read by the principal: it takes no idempotency key, keeps no
-// record, provisions nothing and is safe to repeat. An entry is an exact, immutable (id, revision); the set is bounded and static,
-// with no runtime registration, and a revision is a label, never an order or a range (`latest` and an empty revision are not
-// revisions). Unknown id or revision is NOT_FOUND. Normal host-instance, feature and credential refusals apply.
+// Read-only, host-owned portable recipes, in one vocabulary: unbound descriptors, and instantiation of an exact revision. No resource
+// is allocated by these calls (docs/design/remote-catalogue.md). Every call is an authenticated read by the principal: it takes no
+// idempotency key, keeps no record, provisions nothing and is safe to repeat. An entry is an exact, immutable (id, revision); the
+// set is bounded and static, with no runtime registration, and a revision is a label, never an order or a range (`latest` and an
+// empty revision are not revisions). Unknown id or revision is NOT_FOUND. Normal host-instance, feature and credential refusals
+// apply. ListScenarios and DescribeScenario, which bound every entry with its defaults (unbounded) and left out, rather than
+// refused, an entry whose features the request did not list, were removed with their feature scenario.catalogue.v1 (#525, S10).
 type CatalogueClient interface {
-	// The entries this request declares features for: an entry whose `required_feature_ids` are not all listed in this request's
-	// `required_features` is left out, not refused, so a client that lists none sees only the entries that need none. Listing
-	// the host's `supported_features` (GetCapabilities) shows every entry the host serves.
-	ListScenarios(ctx context.Context, in *ListScenariosRequest, opts ...grpc.CallOption) (*ListScenariosResponse, error)
-	// PROPOSED, feature scenario.catalogue.descriptors.v1. Metadata for exact revisions, not bound defaults or support claims.
+	// Feature scenario.catalogue.descriptors.v1. Metadata for exact revisions, not bound defaults or support claims.
 	// A complete, deterministic snapshot of every registered revision, sorted by id then revision, with no filtering by
 	// capability, hold or feature. A snapshot over 2 MiB is RESOURCE_EXHAUSTED, never truncated.
 	ListScenarioDescriptors(ctx context.Context, in *ListScenarioDescriptorsRequest, opts ...grpc.CallOption) (*ListScenarioDescriptorsResponse, error)
-	// PROPOSED, feature scenario.catalogue.descriptors.v1. One exact reference; a blank id or revision is NOT_FOUND.
+	// Feature scenario.catalogue.descriptors.v1. One exact reference; a blank id or revision is NOT_FOUND.
 	DescribeScenarioDescriptor(ctx context.Context, in *DescribeScenarioRequest, opts ...grpc.CallOption) (*CatalogueDescriptor, error)
-	// The entry with its parameters bound to their defaults. The same declaration of required features as ValidateScenario:
-	// the request must list every one of the entry's `required_feature_ids`, or it is refused UNSUPPORTED naming the missing ones.
-	DescribeScenario(ctx context.Context, in *DescribeScenarioRequest, opts ...grpc.CallOption) (*CatalogueScenario, error)
-	// Validate recipe arguments and return a concrete definition and matching workload, without provisioning.
+	// Validate recipe arguments and return a concrete definition and matching workload, without provisioning. With no arguments every
+	// parameter takes its declared default.
 	// An argument that is missing and has no default, one that is not a declared parameter and one that breaks its constraint are
-	// INVALID_ARGUMENT. The same declaration of required features as DescribeScenario applies. Nothing is created: the result is a
+	// INVALID_ARGUMENT. The same declaration of required features as ValidateScenario applies: the request must list every one of the
+	// entry's `required_feature_ids`, or it is refused UNSUPPORTED naming the missing ones. Nothing is created: the result is a
 	// value to keep or to pass unchanged to Scenarios.CreateRun with an execution target.
 	InstantiateScenario(ctx context.Context, in *InstantiateScenarioRequest, opts ...grpc.CallOption) (*CatalogueScenario, error)
 }
@@ -1604,16 +1599,6 @@ type catalogueClient struct {
 
 func NewCatalogueClient(cc grpc.ClientConnInterface) CatalogueClient {
 	return &catalogueClient{cc}
-}
-
-func (c *catalogueClient) ListScenarios(ctx context.Context, in *ListScenariosRequest, opts ...grpc.CallOption) (*ListScenariosResponse, error) {
-	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
-	out := new(ListScenariosResponse)
-	err := c.cc.Invoke(ctx, Catalogue_ListScenarios_FullMethodName, in, out, cOpts...)
-	if err != nil {
-		return nil, err
-	}
-	return out, nil
 }
 
 func (c *catalogueClient) ListScenarioDescriptors(ctx context.Context, in *ListScenarioDescriptorsRequest, opts ...grpc.CallOption) (*ListScenarioDescriptorsResponse, error) {
@@ -1636,16 +1621,6 @@ func (c *catalogueClient) DescribeScenarioDescriptor(ctx context.Context, in *De
 	return out, nil
 }
 
-func (c *catalogueClient) DescribeScenario(ctx context.Context, in *DescribeScenarioRequest, opts ...grpc.CallOption) (*CatalogueScenario, error) {
-	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
-	out := new(CatalogueScenario)
-	err := c.cc.Invoke(ctx, Catalogue_DescribeScenario_FullMethodName, in, out, cOpts...)
-	if err != nil {
-		return nil, err
-	}
-	return out, nil
-}
-
 func (c *catalogueClient) InstantiateScenario(ctx context.Context, in *InstantiateScenarioRequest, opts ...grpc.CallOption) (*CatalogueScenario, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(CatalogueScenario)
@@ -1660,30 +1635,25 @@ func (c *catalogueClient) InstantiateScenario(ctx context.Context, in *Instantia
 // All implementations must embed UnimplementedCatalogueServer
 // for forward compatibility.
 //
-// Read-only, host-owned portable recipes. No resource is allocated by these calls.
-// Feature scenario.catalogue.v1. Exact revisions only; definitions use the ordinary run API.
-// The built-in scenario catalogue (docs/design/remote-catalogue.md; feature scenario.catalogue.v1, advertised only when the
-// Scenarios service is served). Every call is an authenticated read by the principal: it takes no idempotency key, keeps no
-// record, provisions nothing and is safe to repeat. An entry is an exact, immutable (id, revision); the set is bounded and static,
-// with no runtime registration, and a revision is a label, never an order or a range (`latest` and an empty revision are not
-// revisions). Unknown id or revision is NOT_FOUND. Normal host-instance, feature and credential refusals apply.
+// Read-only, host-owned portable recipes, in one vocabulary: unbound descriptors, and instantiation of an exact revision. No resource
+// is allocated by these calls (docs/design/remote-catalogue.md). Every call is an authenticated read by the principal: it takes no
+// idempotency key, keeps no record, provisions nothing and is safe to repeat. An entry is an exact, immutable (id, revision); the
+// set is bounded and static, with no runtime registration, and a revision is a label, never an order or a range (`latest` and an
+// empty revision are not revisions). Unknown id or revision is NOT_FOUND. Normal host-instance, feature and credential refusals
+// apply. ListScenarios and DescribeScenario, which bound every entry with its defaults (unbounded) and left out, rather than
+// refused, an entry whose features the request did not list, were removed with their feature scenario.catalogue.v1 (#525, S10).
 type CatalogueServer interface {
-	// The entries this request declares features for: an entry whose `required_feature_ids` are not all listed in this request's
-	// `required_features` is left out, not refused, so a client that lists none sees only the entries that need none. Listing
-	// the host's `supported_features` (GetCapabilities) shows every entry the host serves.
-	ListScenarios(context.Context, *ListScenariosRequest) (*ListScenariosResponse, error)
-	// PROPOSED, feature scenario.catalogue.descriptors.v1. Metadata for exact revisions, not bound defaults or support claims.
+	// Feature scenario.catalogue.descriptors.v1. Metadata for exact revisions, not bound defaults or support claims.
 	// A complete, deterministic snapshot of every registered revision, sorted by id then revision, with no filtering by
 	// capability, hold or feature. A snapshot over 2 MiB is RESOURCE_EXHAUSTED, never truncated.
 	ListScenarioDescriptors(context.Context, *ListScenarioDescriptorsRequest) (*ListScenarioDescriptorsResponse, error)
-	// PROPOSED, feature scenario.catalogue.descriptors.v1. One exact reference; a blank id or revision is NOT_FOUND.
+	// Feature scenario.catalogue.descriptors.v1. One exact reference; a blank id or revision is NOT_FOUND.
 	DescribeScenarioDescriptor(context.Context, *DescribeScenarioRequest) (*CatalogueDescriptor, error)
-	// The entry with its parameters bound to their defaults. The same declaration of required features as ValidateScenario:
-	// the request must list every one of the entry's `required_feature_ids`, or it is refused UNSUPPORTED naming the missing ones.
-	DescribeScenario(context.Context, *DescribeScenarioRequest) (*CatalogueScenario, error)
-	// Validate recipe arguments and return a concrete definition and matching workload, without provisioning.
+	// Validate recipe arguments and return a concrete definition and matching workload, without provisioning. With no arguments every
+	// parameter takes its declared default.
 	// An argument that is missing and has no default, one that is not a declared parameter and one that breaks its constraint are
-	// INVALID_ARGUMENT. The same declaration of required features as DescribeScenario applies. Nothing is created: the result is a
+	// INVALID_ARGUMENT. The same declaration of required features as ValidateScenario applies: the request must list every one of the
+	// entry's `required_feature_ids`, or it is refused UNSUPPORTED naming the missing ones. Nothing is created: the result is a
 	// value to keep or to pass unchanged to Scenarios.CreateRun with an execution target.
 	InstantiateScenario(context.Context, *InstantiateScenarioRequest) (*CatalogueScenario, error)
 	mustEmbedUnimplementedCatalogueServer()
@@ -1696,17 +1666,11 @@ type CatalogueServer interface {
 // pointer dereference when methods are called.
 type UnimplementedCatalogueServer struct{}
 
-func (UnimplementedCatalogueServer) ListScenarios(context.Context, *ListScenariosRequest) (*ListScenariosResponse, error) {
-	return nil, status.Errorf(codes.Unimplemented, "method ListScenarios not implemented")
-}
 func (UnimplementedCatalogueServer) ListScenarioDescriptors(context.Context, *ListScenarioDescriptorsRequest) (*ListScenarioDescriptorsResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method ListScenarioDescriptors not implemented")
 }
 func (UnimplementedCatalogueServer) DescribeScenarioDescriptor(context.Context, *DescribeScenarioRequest) (*CatalogueDescriptor, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method DescribeScenarioDescriptor not implemented")
-}
-func (UnimplementedCatalogueServer) DescribeScenario(context.Context, *DescribeScenarioRequest) (*CatalogueScenario, error) {
-	return nil, status.Errorf(codes.Unimplemented, "method DescribeScenario not implemented")
 }
 func (UnimplementedCatalogueServer) InstantiateScenario(context.Context, *InstantiateScenarioRequest) (*CatalogueScenario, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method InstantiateScenario not implemented")
@@ -1730,24 +1694,6 @@ func RegisterCatalogueServer(s grpc.ServiceRegistrar, srv CatalogueServer) {
 		t.testEmbeddedByValue()
 	}
 	s.RegisterService(&Catalogue_ServiceDesc, srv)
-}
-
-func _Catalogue_ListScenarios_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
-	in := new(ListScenariosRequest)
-	if err := dec(in); err != nil {
-		return nil, err
-	}
-	if interceptor == nil {
-		return srv.(CatalogueServer).ListScenarios(ctx, in)
-	}
-	info := &grpc.UnaryServerInfo{
-		Server:     srv,
-		FullMethod: Catalogue_ListScenarios_FullMethodName,
-	}
-	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
-		return srv.(CatalogueServer).ListScenarios(ctx, req.(*ListScenariosRequest))
-	}
-	return interceptor(ctx, in, info, handler)
 }
 
 func _Catalogue_ListScenarioDescriptors_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
@@ -1786,24 +1732,6 @@ func _Catalogue_DescribeScenarioDescriptor_Handler(srv interface{}, ctx context.
 	return interceptor(ctx, in, info, handler)
 }
 
-func _Catalogue_DescribeScenario_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
-	in := new(DescribeScenarioRequest)
-	if err := dec(in); err != nil {
-		return nil, err
-	}
-	if interceptor == nil {
-		return srv.(CatalogueServer).DescribeScenario(ctx, in)
-	}
-	info := &grpc.UnaryServerInfo{
-		Server:     srv,
-		FullMethod: Catalogue_DescribeScenario_FullMethodName,
-	}
-	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
-		return srv.(CatalogueServer).DescribeScenario(ctx, req.(*DescribeScenarioRequest))
-	}
-	return interceptor(ctx, in, info, handler)
-}
-
 func _Catalogue_InstantiateScenario_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(InstantiateScenarioRequest)
 	if err := dec(in); err != nil {
@@ -1830,20 +1758,12 @@ var Catalogue_ServiceDesc = grpc.ServiceDesc{
 	HandlerType: (*CatalogueServer)(nil),
 	Methods: []grpc.MethodDesc{
 		{
-			MethodName: "ListScenarios",
-			Handler:    _Catalogue_ListScenarios_Handler,
-		},
-		{
 			MethodName: "ListScenarioDescriptors",
 			Handler:    _Catalogue_ListScenarioDescriptors_Handler,
 		},
 		{
 			MethodName: "DescribeScenarioDescriptor",
 			Handler:    _Catalogue_DescribeScenarioDescriptor_Handler,
-		},
-		{
-			MethodName: "DescribeScenario",
-			Handler:    _Catalogue_DescribeScenario_Handler,
 		},
 		{
 			MethodName: "InstantiateScenario",
@@ -1858,11 +1778,13 @@ const (
 	Scenarios_ValidateScenario_FullMethodName     = "/kestrel.remote.v1.Scenarios/ValidateScenario"
 	Scenarios_ComposeScenario_FullMethodName      = "/kestrel.remote.v1.Scenarios/ComposeScenario"
 	Scenarios_ListManagedExecutors_FullMethodName = "/kestrel.remote.v1.Scenarios/ListManagedExecutors"
-	Scenarios_ValidateManagedRun_FullMethodName   = "/kestrel.remote.v1.Scenarios/ValidateManagedRun"
+	Scenarios_PreflightRun_FullMethodName         = "/kestrel.remote.v1.Scenarios/PreflightRun"
 	Scenarios_CreateManagedRun_FullMethodName     = "/kestrel.remote.v1.Scenarios/CreateManagedRun"
+	Scenarios_CreateBoundRun_FullMethodName       = "/kestrel.remote.v1.Scenarios/CreateBoundRun"
+	Scenarios_OpenBindingSession_FullMethodName   = "/kestrel.remote.v1.Scenarios/OpenBindingSession"
 	Scenarios_CreateRun_FullMethodName            = "/kestrel.remote.v1.Scenarios/CreateRun"
 	Scenarios_GetRun_FullMethodName               = "/kestrel.remote.v1.Scenarios/GetRun"
-	Scenarios_SignalWorkload_FullMethodName       = "/kestrel.remote.v1.Scenarios/SignalWorkload"
+	Scenarios_SignalRun_FullMethodName            = "/kestrel.remote.v1.Scenarios/SignalRun"
 	Scenarios_CancelRun_FullMethodName            = "/kestrel.remote.v1.Scenarios/CancelRun"
 	Scenarios_StreamRunEvents_FullMethodName      = "/kestrel.remote.v1.Scenarios/StreamRunEvents"
 	Scenarios_ExportRunReport_FullMethodName      = "/kestrel.remote.v1.Scenarios/ExportRunReport"
@@ -1884,13 +1806,41 @@ type ScenariosClient interface {
 	// extension the definition needs, which the response names in `required_feature_ids`; one that is not listed is refused
 	// UNSUPPORTED naming it, so list them from a first answer or from the catalogue entry. The same check applies to CreateRun.
 	ValidateScenario(ctx context.Context, in *ValidateScenarioRequest, opts ...grpc.CallOption) (*ValidateScenarioResponse, error)
-	// PROPOSED, feature scenario.additive-composition.v1. Pure composition and validation of a new authored definition.
+	// Feature scenario.additive-composition.v1. Pure composition and validation of a new authored definition: an additive extension
+	// (neutral insertions under declared slots) or, with scenario.derivation.v1, a derived definition with recorded lineage.
 	ComposeScenario(ctx context.Context, in *ComposeScenarioRequest, opts ...grpc.CallOption) (*ComposeScenarioResponse, error)
 	// PROPOSED, feature scenario.managed-execution.v1. Registration is local to the host; these are consumer operations only.
 	ListManagedExecutors(ctx context.Context, in *ListManagedExecutorsRequest, opts ...grpc.CallOption) (*ListManagedExecutorsResponse, error)
-	ValidateManagedRun(ctx context.Context, in *ValidateManagedRunRequest, opts ...grpc.CallOption) (*ValidateManagedRunResponse, error)
+	// Read-only structured preflight (feature scenario.preflight.v1; #525, S4), replacing ValidateManagedRun: what can be said about a run
+	// BEFORE it is created, per part (DEFINITION, BINDING, EXECUTOR, TARGET), each ESTABLISHED, REFUSED or UNDETERMINABLE. It starts nothing,
+	// records nothing and opens no cluster. It is never a token, never proof that the run will pass and never qualification:
+	// ESTABLISHED means only that no refusal is known at the depth checked, and CreateRun / CreateManagedRun repeat every check and trust
+	// nothing a preflight said. The binding is one of the lanes (`none`, `managed_executor`, `external`); because this call has no effect,
+	// it is safe for it to carry a lane `oneof` (an old host answers UNIMPLEMENTED, never a different lane's answer).
+	//
+	// The depth is chosen by the request: with a `target` the host asks the ACTUAL backend registry and the backend's own static
+	// answer (DEPTH_TARGET: is the backend registered, does it accept the options, can it present the Kafka release the definition
+	// needs, does it support every capability, fault and state read the definition requires; this may start the backend's sidecar
+	// but never opens a cluster), without one only the definition, binding and executor are judged (DEPTH_STRUCTURAL, no I/O). The
+	// same question is asked by the Java Kestrel.ScenarioAccess.preflight, which this call and it answer identically.
+	// A definition that cannot be decoded is INVALID_ARGUMENT as ValidateScenario answers it, an unknown executor is NOT_FOUND, an
+	// unlisted extension is UNSUPPORTED; a well-formed request the host would end as Invalid, Unsupported or Inapplicable is a normal
+	// response with status REFUSED.
+	PreflightRun(ctx context.Context, in *PreflightRunRequest, opts ...grpc.CallOption) (*PreflightRunResponse, error)
 	// Separate RPC deliberately: an old host must not ignore a new managed binding and start a different execution mode.
 	CreateManagedRun(ctx context.Context, in *CreateManagedRunRequest, opts ...grpc.CallOption) (*Operation, error)
+	// The third creation RPC, one per lane (#525, S7b; feature scenario.binding-session.v1): the run is executed by the CONSUMER's own implementation,
+	// which KESTREL invokes operation by operation over OpenBindingSession, so the host engine owns the sequence, the synchronization, the faults and the
+	// verdict and the consumer owns only the operations it registered in `binding`. A separate RPC for the reason CreateManagedRun is: an old host must
+	// never read a new lane as another, so it answers UNIMPLEMENTED. The run-creation key space is the one CreateRun and CreateManagedRun share (a key used
+	// on another lane is KEY_REUSED_WITH_DIFFERENT_REQUEST). The run is admitted AWAITING_BINDING and provisions nothing until the session attaches; a binding
+	// that does not attach within the host's attach bound ends INFRASTRUCTURE_ERROR. A definition with no typed actor plan (legacy phase recipes, untyped
+	// external) or a plan the declaration cannot perform is a terminal UNSUPPORTED run at PREFLIGHT with nothing provisioned; a declaration that contradicts
+	// the definition (intervention choices that are not the definition's checkpoints) is INVALID_ARGUMENT before any record.
+	CreateBoundRun(ctx context.Context, in *CreateBoundRunRequest, opts ...grpc.CallOption) (*Operation, error)
+	// The one stream by which the host invokes the operations a bound run's consumer registered (feature scenario.binding-session.v1). The consumer opens it, sends
+	// Attach first, and then serves what the host sends; see BindingClientMessage for the whole protocol. It carries no verdict: the outcome is Run.outcome.
+	OpenBindingSession(ctx context.Context, opts ...grpc.CallOption) (grpc.BidiStreamingClient[BindingClientMessage, BindingHostMessage], error)
 	// A mutation: principal-scoped key, retained record, result create_run. Validates fully before anything exists.
 	//
 	// The operation SUCCEEDS as soon as the run exists and stays SUCCEEDED whatever the run later ends as: a run that ends FAILED,
@@ -1912,15 +1862,15 @@ type ScenariosClient interface {
 	// so NOT_FOUND for an id this host issued does not mean the run expired; after a host restart no run of the earlier instance
 	// exists.
 	GetRun(ctx context.Context, in *GetRunRequest, opts ...grpc.CallOption) (*Run, error)
-	// The external workload says it has finished driving traffic. A synchronization claim made by the caller, never evidence
-	// of backend state; idempotent by state. Refused if the run has no external workload.
-	// A signal has no idempotency key: it is idempotent by state, and a repeat is answered with the run as it stands. It is one of
-	// three kinds: the final signal (`barrier`, `checkpoint` and the checkpoint-only fields empty), a named barrier, or the
-	// arrival at a named checkpoint (the request fields say which fields may accompany which). A final signal is refused before the
-	// run has published its workload endpoints; barrier signals may be given earlier. A signal for a run with no external workload,
-	// for a managed run, for a barrier the definition does not await, or with a combination of fields the request forbids is
-	// INVALID_ARGUMENT. A TERMINAL run is returned unchanged, and signals are refused once cancellation has been admitted.
-	SignalWorkload(ctx context.Context, in *SignalWorkloadRequest, opts ...grpc.CallOption) (*Run, error)
+	// A claim of the external workload about its own traffic (feature scenario.signals.v1; #525, S4), replacing SignalWorkload: never evidence
+	// of backend state. The signal is a discriminated `oneof`: EXACTLY ONE variant is set, and a request with none is INVALID_ARGUMENT,
+	// never "the workload has finished" (the old flat request read an empty one that way, and an old host would have done so for a new
+	// client). It is a new RPC name for that reason: an old host answers UNIMPLEMENTED and can never misread it.
+	// A signal has no idempotency key; it is idempotent by state, and the response says whether this call changed the run (ADMITTED)
+	// or the run already stood as the signal says (REPLAYED), so a client that lost a response replays it and learns which. The
+	// variants and their legal combinations are on SignalRunRequest. A signal for a managed run or a run with no external workload is
+	// INVALID_ARGUMENT, a TERMINAL run is returned unchanged, and signals are refused once cancellation has been admitted.
+	SignalRun(ctx context.Context, in *SignalRunRequest, opts ...grpc.CallOption) (*SignalRunResponse, error)
 	// Cancels a run that is not terminal; idempotent by state. A run that is already terminal is returned unchanged with its
 	// recorded outcome (cancelling never rewrites a result).
 	// The call waits up to 15 seconds for the run to end and returns the Run as it stands: if it is not yet TERMINAL, the cancellation
@@ -1945,6 +1895,9 @@ type ScenariosClient interface {
 	// such an end resume with the last sequence processed as `after_sequence`, or read the outcome with GetRun, which is
 	// authoritative. A slow reader is flow controlled, never buffered without bound. Cancelling the stream does not affect the run
 	// (CancelRun does).
+	// This stream is the one primitive for waiting on a run (feature `scenario.run-sync.v1` for the bodies `endpoints_published`,
+	// `completion_accepted` and `intervention_recorded`): a consumer reads from the first event until the body it waits for or the terminal
+	// one, which also ends a wait that can no longer succeed, and never polls GetRun. There is no separate wait RPC.
 	StreamRunEvents(ctx context.Context, in *StreamRunEventsRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[RunEvent], error)
 	// A read of a TERMINAL run's REPORT as one deterministic document (D7-18, #205; feature `scenario.report.v1`; before
 	// #205 `ExportRunEvidence`, feature `scenario.export.v1`, schema `kestrel.evidence.v1`). A report is a SUMMARY of how the run
@@ -2009,10 +1962,10 @@ func (c *scenariosClient) ListManagedExecutors(ctx context.Context, in *ListMana
 	return out, nil
 }
 
-func (c *scenariosClient) ValidateManagedRun(ctx context.Context, in *ValidateManagedRunRequest, opts ...grpc.CallOption) (*ValidateManagedRunResponse, error) {
+func (c *scenariosClient) PreflightRun(ctx context.Context, in *PreflightRunRequest, opts ...grpc.CallOption) (*PreflightRunResponse, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
-	out := new(ValidateManagedRunResponse)
-	err := c.cc.Invoke(ctx, Scenarios_ValidateManagedRun_FullMethodName, in, out, cOpts...)
+	out := new(PreflightRunResponse)
+	err := c.cc.Invoke(ctx, Scenarios_PreflightRun_FullMethodName, in, out, cOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -2028,6 +1981,29 @@ func (c *scenariosClient) CreateManagedRun(ctx context.Context, in *CreateManage
 	}
 	return out, nil
 }
+
+func (c *scenariosClient) CreateBoundRun(ctx context.Context, in *CreateBoundRunRequest, opts ...grpc.CallOption) (*Operation, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(Operation)
+	err := c.cc.Invoke(ctx, Scenarios_CreateBoundRun_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *scenariosClient) OpenBindingSession(ctx context.Context, opts ...grpc.CallOption) (grpc.BidiStreamingClient[BindingClientMessage, BindingHostMessage], error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	stream, err := c.cc.NewStream(ctx, &Scenarios_ServiceDesc.Streams[0], Scenarios_OpenBindingSession_FullMethodName, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	x := &grpc.GenericClientStream[BindingClientMessage, BindingHostMessage]{ClientStream: stream}
+	return x, nil
+}
+
+// This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
+type Scenarios_OpenBindingSessionClient = grpc.BidiStreamingClient[BindingClientMessage, BindingHostMessage]
 
 func (c *scenariosClient) CreateRun(ctx context.Context, in *CreateRunRequest, opts ...grpc.CallOption) (*Operation, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
@@ -2049,10 +2025,10 @@ func (c *scenariosClient) GetRun(ctx context.Context, in *GetRunRequest, opts ..
 	return out, nil
 }
 
-func (c *scenariosClient) SignalWorkload(ctx context.Context, in *SignalWorkloadRequest, opts ...grpc.CallOption) (*Run, error) {
+func (c *scenariosClient) SignalRun(ctx context.Context, in *SignalRunRequest, opts ...grpc.CallOption) (*SignalRunResponse, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
-	out := new(Run)
-	err := c.cc.Invoke(ctx, Scenarios_SignalWorkload_FullMethodName, in, out, cOpts...)
+	out := new(SignalRunResponse)
+	err := c.cc.Invoke(ctx, Scenarios_SignalRun_FullMethodName, in, out, cOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -2071,7 +2047,7 @@ func (c *scenariosClient) CancelRun(ctx context.Context, in *CancelRunRequest, o
 
 func (c *scenariosClient) StreamRunEvents(ctx context.Context, in *StreamRunEventsRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[RunEvent], error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
-	stream, err := c.cc.NewStream(ctx, &Scenarios_ServiceDesc.Streams[0], Scenarios_StreamRunEvents_FullMethodName, cOpts...)
+	stream, err := c.cc.NewStream(ctx, &Scenarios_ServiceDesc.Streams[1], Scenarios_StreamRunEvents_FullMethodName, cOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -2123,13 +2099,41 @@ type ScenariosServer interface {
 	// extension the definition needs, which the response names in `required_feature_ids`; one that is not listed is refused
 	// UNSUPPORTED naming it, so list them from a first answer or from the catalogue entry. The same check applies to CreateRun.
 	ValidateScenario(context.Context, *ValidateScenarioRequest) (*ValidateScenarioResponse, error)
-	// PROPOSED, feature scenario.additive-composition.v1. Pure composition and validation of a new authored definition.
+	// Feature scenario.additive-composition.v1. Pure composition and validation of a new authored definition: an additive extension
+	// (neutral insertions under declared slots) or, with scenario.derivation.v1, a derived definition with recorded lineage.
 	ComposeScenario(context.Context, *ComposeScenarioRequest) (*ComposeScenarioResponse, error)
 	// PROPOSED, feature scenario.managed-execution.v1. Registration is local to the host; these are consumer operations only.
 	ListManagedExecutors(context.Context, *ListManagedExecutorsRequest) (*ListManagedExecutorsResponse, error)
-	ValidateManagedRun(context.Context, *ValidateManagedRunRequest) (*ValidateManagedRunResponse, error)
+	// Read-only structured preflight (feature scenario.preflight.v1; #525, S4), replacing ValidateManagedRun: what can be said about a run
+	// BEFORE it is created, per part (DEFINITION, BINDING, EXECUTOR, TARGET), each ESTABLISHED, REFUSED or UNDETERMINABLE. It starts nothing,
+	// records nothing and opens no cluster. It is never a token, never proof that the run will pass and never qualification:
+	// ESTABLISHED means only that no refusal is known at the depth checked, and CreateRun / CreateManagedRun repeat every check and trust
+	// nothing a preflight said. The binding is one of the lanes (`none`, `managed_executor`, `external`); because this call has no effect,
+	// it is safe for it to carry a lane `oneof` (an old host answers UNIMPLEMENTED, never a different lane's answer).
+	//
+	// The depth is chosen by the request: with a `target` the host asks the ACTUAL backend registry and the backend's own static
+	// answer (DEPTH_TARGET: is the backend registered, does it accept the options, can it present the Kafka release the definition
+	// needs, does it support every capability, fault and state read the definition requires; this may start the backend's sidecar
+	// but never opens a cluster), without one only the definition, binding and executor are judged (DEPTH_STRUCTURAL, no I/O). The
+	// same question is asked by the Java Kestrel.ScenarioAccess.preflight, which this call and it answer identically.
+	// A definition that cannot be decoded is INVALID_ARGUMENT as ValidateScenario answers it, an unknown executor is NOT_FOUND, an
+	// unlisted extension is UNSUPPORTED; a well-formed request the host would end as Invalid, Unsupported or Inapplicable is a normal
+	// response with status REFUSED.
+	PreflightRun(context.Context, *PreflightRunRequest) (*PreflightRunResponse, error)
 	// Separate RPC deliberately: an old host must not ignore a new managed binding and start a different execution mode.
 	CreateManagedRun(context.Context, *CreateManagedRunRequest) (*Operation, error)
+	// The third creation RPC, one per lane (#525, S7b; feature scenario.binding-session.v1): the run is executed by the CONSUMER's own implementation,
+	// which KESTREL invokes operation by operation over OpenBindingSession, so the host engine owns the sequence, the synchronization, the faults and the
+	// verdict and the consumer owns only the operations it registered in `binding`. A separate RPC for the reason CreateManagedRun is: an old host must
+	// never read a new lane as another, so it answers UNIMPLEMENTED. The run-creation key space is the one CreateRun and CreateManagedRun share (a key used
+	// on another lane is KEY_REUSED_WITH_DIFFERENT_REQUEST). The run is admitted AWAITING_BINDING and provisions nothing until the session attaches; a binding
+	// that does not attach within the host's attach bound ends INFRASTRUCTURE_ERROR. A definition with no typed actor plan (legacy phase recipes, untyped
+	// external) or a plan the declaration cannot perform is a terminal UNSUPPORTED run at PREFLIGHT with nothing provisioned; a declaration that contradicts
+	// the definition (intervention choices that are not the definition's checkpoints) is INVALID_ARGUMENT before any record.
+	CreateBoundRun(context.Context, *CreateBoundRunRequest) (*Operation, error)
+	// The one stream by which the host invokes the operations a bound run's consumer registered (feature scenario.binding-session.v1). The consumer opens it, sends
+	// Attach first, and then serves what the host sends; see BindingClientMessage for the whole protocol. It carries no verdict: the outcome is Run.outcome.
+	OpenBindingSession(grpc.BidiStreamingServer[BindingClientMessage, BindingHostMessage]) error
 	// A mutation: principal-scoped key, retained record, result create_run. Validates fully before anything exists.
 	//
 	// The operation SUCCEEDS as soon as the run exists and stays SUCCEEDED whatever the run later ends as: a run that ends FAILED,
@@ -2151,15 +2155,15 @@ type ScenariosServer interface {
 	// so NOT_FOUND for an id this host issued does not mean the run expired; after a host restart no run of the earlier instance
 	// exists.
 	GetRun(context.Context, *GetRunRequest) (*Run, error)
-	// The external workload says it has finished driving traffic. A synchronization claim made by the caller, never evidence
-	// of backend state; idempotent by state. Refused if the run has no external workload.
-	// A signal has no idempotency key: it is idempotent by state, and a repeat is answered with the run as it stands. It is one of
-	// three kinds: the final signal (`barrier`, `checkpoint` and the checkpoint-only fields empty), a named barrier, or the
-	// arrival at a named checkpoint (the request fields say which fields may accompany which). A final signal is refused before the
-	// run has published its workload endpoints; barrier signals may be given earlier. A signal for a run with no external workload,
-	// for a managed run, for a barrier the definition does not await, or with a combination of fields the request forbids is
-	// INVALID_ARGUMENT. A TERMINAL run is returned unchanged, and signals are refused once cancellation has been admitted.
-	SignalWorkload(context.Context, *SignalWorkloadRequest) (*Run, error)
+	// A claim of the external workload about its own traffic (feature scenario.signals.v1; #525, S4), replacing SignalWorkload: never evidence
+	// of backend state. The signal is a discriminated `oneof`: EXACTLY ONE variant is set, and a request with none is INVALID_ARGUMENT,
+	// never "the workload has finished" (the old flat request read an empty one that way, and an old host would have done so for a new
+	// client). It is a new RPC name for that reason: an old host answers UNIMPLEMENTED and can never misread it.
+	// A signal has no idempotency key; it is idempotent by state, and the response says whether this call changed the run (ADMITTED)
+	// or the run already stood as the signal says (REPLAYED), so a client that lost a response replays it and learns which. The
+	// variants and their legal combinations are on SignalRunRequest. A signal for a managed run or a run with no external workload is
+	// INVALID_ARGUMENT, a TERMINAL run is returned unchanged, and signals are refused once cancellation has been admitted.
+	SignalRun(context.Context, *SignalRunRequest) (*SignalRunResponse, error)
 	// Cancels a run that is not terminal; idempotent by state. A run that is already terminal is returned unchanged with its
 	// recorded outcome (cancelling never rewrites a result).
 	// The call waits up to 15 seconds for the run to end and returns the Run as it stands: if it is not yet TERMINAL, the cancellation
@@ -2184,6 +2188,9 @@ type ScenariosServer interface {
 	// such an end resume with the last sequence processed as `after_sequence`, or read the outcome with GetRun, which is
 	// authoritative. A slow reader is flow controlled, never buffered without bound. Cancelling the stream does not affect the run
 	// (CancelRun does).
+	// This stream is the one primitive for waiting on a run (feature `scenario.run-sync.v1` for the bodies `endpoints_published`,
+	// `completion_accepted` and `intervention_recorded`): a consumer reads from the first event until the body it waits for or the terminal
+	// one, which also ends a wait that can no longer succeed, and never polls GetRun. There is no separate wait RPC.
 	StreamRunEvents(*StreamRunEventsRequest, grpc.ServerStreamingServer[RunEvent]) error
 	// A read of a TERMINAL run's REPORT as one deterministic document (D7-18, #205; feature `scenario.report.v1`; before
 	// #205 `ExportRunEvidence`, feature `scenario.export.v1`, schema `kestrel.evidence.v1`). A report is a SUMMARY of how the run
@@ -2227,11 +2234,17 @@ func (UnimplementedScenariosServer) ComposeScenario(context.Context, *ComposeSce
 func (UnimplementedScenariosServer) ListManagedExecutors(context.Context, *ListManagedExecutorsRequest) (*ListManagedExecutorsResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method ListManagedExecutors not implemented")
 }
-func (UnimplementedScenariosServer) ValidateManagedRun(context.Context, *ValidateManagedRunRequest) (*ValidateManagedRunResponse, error) {
-	return nil, status.Errorf(codes.Unimplemented, "method ValidateManagedRun not implemented")
+func (UnimplementedScenariosServer) PreflightRun(context.Context, *PreflightRunRequest) (*PreflightRunResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method PreflightRun not implemented")
 }
 func (UnimplementedScenariosServer) CreateManagedRun(context.Context, *CreateManagedRunRequest) (*Operation, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method CreateManagedRun not implemented")
+}
+func (UnimplementedScenariosServer) CreateBoundRun(context.Context, *CreateBoundRunRequest) (*Operation, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method CreateBoundRun not implemented")
+}
+func (UnimplementedScenariosServer) OpenBindingSession(grpc.BidiStreamingServer[BindingClientMessage, BindingHostMessage]) error {
+	return status.Errorf(codes.Unimplemented, "method OpenBindingSession not implemented")
 }
 func (UnimplementedScenariosServer) CreateRun(context.Context, *CreateRunRequest) (*Operation, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method CreateRun not implemented")
@@ -2239,8 +2252,8 @@ func (UnimplementedScenariosServer) CreateRun(context.Context, *CreateRunRequest
 func (UnimplementedScenariosServer) GetRun(context.Context, *GetRunRequest) (*Run, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method GetRun not implemented")
 }
-func (UnimplementedScenariosServer) SignalWorkload(context.Context, *SignalWorkloadRequest) (*Run, error) {
-	return nil, status.Errorf(codes.Unimplemented, "method SignalWorkload not implemented")
+func (UnimplementedScenariosServer) SignalRun(context.Context, *SignalRunRequest) (*SignalRunResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method SignalRun not implemented")
 }
 func (UnimplementedScenariosServer) CancelRun(context.Context, *CancelRunRequest) (*Run, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method CancelRun not implemented")
@@ -2329,20 +2342,20 @@ func _Scenarios_ListManagedExecutors_Handler(srv interface{}, ctx context.Contex
 	return interceptor(ctx, in, info, handler)
 }
 
-func _Scenarios_ValidateManagedRun_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
-	in := new(ValidateManagedRunRequest)
+func _Scenarios_PreflightRun_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(PreflightRunRequest)
 	if err := dec(in); err != nil {
 		return nil, err
 	}
 	if interceptor == nil {
-		return srv.(ScenariosServer).ValidateManagedRun(ctx, in)
+		return srv.(ScenariosServer).PreflightRun(ctx, in)
 	}
 	info := &grpc.UnaryServerInfo{
 		Server:     srv,
-		FullMethod: Scenarios_ValidateManagedRun_FullMethodName,
+		FullMethod: Scenarios_PreflightRun_FullMethodName,
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
-		return srv.(ScenariosServer).ValidateManagedRun(ctx, req.(*ValidateManagedRunRequest))
+		return srv.(ScenariosServer).PreflightRun(ctx, req.(*PreflightRunRequest))
 	}
 	return interceptor(ctx, in, info, handler)
 }
@@ -2364,6 +2377,31 @@ func _Scenarios_CreateManagedRun_Handler(srv interface{}, ctx context.Context, d
 	}
 	return interceptor(ctx, in, info, handler)
 }
+
+func _Scenarios_CreateBoundRun_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(CreateBoundRunRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(ScenariosServer).CreateBoundRun(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: Scenarios_CreateBoundRun_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(ScenariosServer).CreateBoundRun(ctx, req.(*CreateBoundRunRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _Scenarios_OpenBindingSession_Handler(srv interface{}, stream grpc.ServerStream) error {
+	return srv.(ScenariosServer).OpenBindingSession(&grpc.GenericServerStream[BindingClientMessage, BindingHostMessage]{ServerStream: stream})
+}
+
+// This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
+type Scenarios_OpenBindingSessionServer = grpc.BidiStreamingServer[BindingClientMessage, BindingHostMessage]
 
 func _Scenarios_CreateRun_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(CreateRunRequest)
@@ -2401,20 +2439,20 @@ func _Scenarios_GetRun_Handler(srv interface{}, ctx context.Context, dec func(in
 	return interceptor(ctx, in, info, handler)
 }
 
-func _Scenarios_SignalWorkload_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
-	in := new(SignalWorkloadRequest)
+func _Scenarios_SignalRun_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(SignalRunRequest)
 	if err := dec(in); err != nil {
 		return nil, err
 	}
 	if interceptor == nil {
-		return srv.(ScenariosServer).SignalWorkload(ctx, in)
+		return srv.(ScenariosServer).SignalRun(ctx, in)
 	}
 	info := &grpc.UnaryServerInfo{
 		Server:     srv,
-		FullMethod: Scenarios_SignalWorkload_FullMethodName,
+		FullMethod: Scenarios_SignalRun_FullMethodName,
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
-		return srv.(ScenariosServer).SignalWorkload(ctx, req.(*SignalWorkloadRequest))
+		return srv.(ScenariosServer).SignalRun(ctx, req.(*SignalRunRequest))
 	}
 	return interceptor(ctx, in, info, handler)
 }
@@ -2504,12 +2542,16 @@ var Scenarios_ServiceDesc = grpc.ServiceDesc{
 			Handler:    _Scenarios_ListManagedExecutors_Handler,
 		},
 		{
-			MethodName: "ValidateManagedRun",
-			Handler:    _Scenarios_ValidateManagedRun_Handler,
+			MethodName: "PreflightRun",
+			Handler:    _Scenarios_PreflightRun_Handler,
 		},
 		{
 			MethodName: "CreateManagedRun",
 			Handler:    _Scenarios_CreateManagedRun_Handler,
+		},
+		{
+			MethodName: "CreateBoundRun",
+			Handler:    _Scenarios_CreateBoundRun_Handler,
 		},
 		{
 			MethodName: "CreateRun",
@@ -2520,8 +2562,8 @@ var Scenarios_ServiceDesc = grpc.ServiceDesc{
 			Handler:    _Scenarios_GetRun_Handler,
 		},
 		{
-			MethodName: "SignalWorkload",
-			Handler:    _Scenarios_SignalWorkload_Handler,
+			MethodName: "SignalRun",
+			Handler:    _Scenarios_SignalRun_Handler,
 		},
 		{
 			MethodName: "CancelRun",
@@ -2537,6 +2579,12 @@ var Scenarios_ServiceDesc = grpc.ServiceDesc{
 		},
 	},
 	Streams: []grpc.StreamDesc{
+		{
+			StreamName:    "OpenBindingSession",
+			Handler:       _Scenarios_OpenBindingSession_Handler,
+			ServerStreams: true,
+			ClientStreams: true,
+		},
 		{
 			StreamName:    "StreamRunEvents",
 			Handler:       _Scenarios_StreamRunEvents_Handler,

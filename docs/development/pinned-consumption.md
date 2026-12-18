@@ -12,6 +12,9 @@ How a consumer's CI obtains KESTREL by a **version and a SHA-256**, with the sam
     - `kestrel-junit5`
     - `kestrel-backend-kafka`
     - `kestrel-backend-kafka-managed`
+    - `kestrel-kafka-actors`
+- The archive also carries the **Go bindings module** of `kestrel.remote.v1` (`repo/studio/goodlabs/kafka/kestrel/kestrel-remote-go-bindings/<version>/remotev1`, with its `go.mod` and `go.sum`): the generated stubs of the schema of that very version, so a Go consumer takes them from the pin instead of generating them. Like the host it is staged beside the Maven publications, is not a Maven artifact and is not published to a module proxy (the manifest says `unpublished=kestrel-host-all,kestrel-remote-go-bindings,kestrel-remote-go-binding-session`); a consumer resolves it with a `replace` to the extracted directory.
+- The archive also carries the **Go binding session module** (`repo/studio/goodlabs/kafka/kestrel/kestrel-remote-go-binding-session/<version>/bindingsession`, sources, `go.mod`, `go.sum` and a README): the reusable session machinery of a Go consumer that binds its own implementation (stream and handshake, journal and delivery acknowledgement, reconnection at a higher epoch and fencing, reconciliation of a repeated invocation, cancellation and cleanup), without any product. It is version-aligned with the host and the bindings of the same pin, unpublished, and not a Go SDK; the consumer supplies its operations and resolves the module, and its `remotev1` requirement, with a `replace` to the pin's copies.
 - The archive also carries the **packaged remote host**, a self-contained jar. It is part of the distribution but is **not a Maven artifact**: it is staged beside the Maven publications, not published as one, and it is not independently published to Maven Central (see [Starting the remote host](#starting-the-remote-host)).
 - The manifest records the version, the **source revision** the artifacts were built from, the Java minimum, the platforms packaged, the platforms KESTREL's CI exercises (`linux-amd64` only), and the number of files. `PIN-FILES.sha256` holds the SHA-256 of every file.
 - A **development pin** can be produced independently of a release (see [Producing a development pin](#producing-a-development-pin)). Producing one creates no tag and no GitHub Release, and it is not signed. **Official GitHub Releases include the pinned archive as a release asset**, in the same format. A consumer can pin either a development distribution or a released distribution by recording its version and SHA-256. Do not describe a development pin as a release.
@@ -56,11 +59,65 @@ The sidecar is then verified a second time by the launcher against the checksum 
 How consumption is verified:
 
 - **A consumer** verifies by consuming: the script above is the verification, and a changed archive fails before anything is used. A consumer that wants a second opinion compares `source.revision` in `PIN-MANIFEST.properties` with the commit it expects.
-- **KESTREL** verifies with `:kestrel-dist:acceptPinnedConsumption` (part of `verifyDistribution`, so of CI's `dist` job): it consumes the freshly built archive with the script, runs `PackagedScenarioTest` from the verified repository only, with no Go on the `PATH`, and runs `PinnedConsumptionTest`, which feeds the script a corrupted archive, a truncated one, the wrong pin, a missing archive, a substituted artifact inside an archive that matches its own pin, an extra file, a missing platform jar, a platform the archive does not cover, a wrong version, a SNAPSHOT, a `JAVA_HOME` with no Java, a Java older than the minimum and a Java whose version cannot be read. Each must fail with its reason and leave nothing unpacked.
+- **KESTREL** verifies with `:kestrel-dist:acceptPinnedConsumption` (part of `verifyDistribution`, so of CI's `dist` job): it consumes the freshly built archive with the script, runs `PackagedScenarioTest` from the verified repository only, runs every consumer workflow of the plan (the `workflows` package of the acceptance project: reuse, bind, external lane, author, intervene, compose, async, cancel, preflight refusal, missing observations, imperative control and JUnit; a workflow that did not run, ran no test or was skipped fails the task), with no Go on the `PATH`, runs `PackagedManagedQualificationTest` (only here: the plain `acceptConsumer` run excludes it by its `packaged-qualification` tag and keeps the representative `PackagedManagedCatalogueTest`), a generated inventory of every registered catalogue revision that declares an actor plan, run with the distributed managed provider and the packaged sidecar (an admitted revision must `Pass`; a refused one must be refused at preflight with its blocker named; the inventory lists no revisions and counts nothing, see [managed actors](../guide/using/managed-actors.md)), and runs `PinnedConsumptionTest`, which feeds the script a corrupted archive, a truncated one, the wrong pin, a missing archive, a substituted artifact inside an archive that matches its own pin, an extra file, a missing platform jar, a platform the archive does not cover, a wrong version, a SNAPSHOT, a `JAVA_HOME` with no Java, a Java older than the minimum and a Java whose version cannot be read. Each must fail with its reason and leave nothing unpacked.
+
+## Managed qualification report and regression gate
+
+The managed qualification inventories (the source one, `ManagedQualificationTest`, and the packaged one run by `acceptPinnedConsumption`) each write a
+tab-separated report, in a deterministic order, with one record per registered catalogue revision: id, revision, provider reference, backend,
+admission status (`admitted` or `refused-at-preflight`), source-verification status (`verified`, `unverified` or `not-assessed`), the result of the run
+in that lane (`passed` or `not-qualified`; artifact qualification in the pinned lane), the blocker text verbatim and the lane (`source` or `pinned`). The
+three statuses are separate fields and none is derived from another: the source lane takes the source status from the operation kinds whose contract tests
+(`@SourceVerifies`, in `kestrel-adapters/kafka-actors`) passed in the same build, which `:kestrel-adapters:kafka-actors:sourceVerification` records and the source
+inventory depends on; the pinned lane sees only artifacts and writes `not-assessed`. They are written to `kestrel-tests/kfake-backend/build/qualification/source.tsv` and
+`kestrel-consumer-acceptance/build/qualification/pinned.tsv`. They are generated evidence of one run: never committed, not a support matrix.
+
+`:kestrel-tests:simulator-conformance:compareQualification` reads them (it runs no inventory) and fails when
+
+- the source and the pinned lane disagree on any revision (admission, result, blocker, provider or backend), or one lane lacks a revision the other has;
+- an admitted revision in the source lane is not source-verified (the operation kind of its plan that has no passing contract test is the cause), the
+  source lane assessed no source verification at all, or the pinned lane claims one;
+- compared with a baseline report, a revision that passed there is refused, not qualified or absent now, unless a justification names it (reduced
+  admission must be justified).
+
+A revision that newly passes is reported as an improvement and a justification that matches no regression as unused; neither fails. Parameters:
+
+```text
+./gradlew :kestrel-tests:simulator-conformance:compareQualification \
+    '-Pkestrel.qualification.pinned=<pinned.tsv>' \
+    '-Pkestrel.qualification.baseline=<the report of a previous build>' \
+    '-Pkestrel.qualification.justifications=<file>'
+```
+
+`kestrel.qualification.source` defaults to the source report of the checkout. A justification file has one `<id>@<revision> <reason>` line per
+revision (`#` starts a comment; the reason is required). CI's `qualification-gate` job runs it on every build: it downloads the two lane artifacts,
+takes as the baseline the source report artifact of the last successful `build` workflow run on `main` (without one, for instance on the first run
+or after the artifact expired, it compares the lanes only and says so) and reads justifications from `.github/qualification-justifications.txt`, so a
+justified reduction is a reviewed line in the pull request that makes it. To compare against a build of your own, download its
+`managed-qualification-source` artifact and pass it as the baseline.
+
+The S22 final acceptance comparison uses the **pre-consolidation historical baseline** preserved from [#525](https://github.com/goodlabs-studio/kestrel-kafka/issues/525#issuecomment-7625051059): the original eight-field TSV (no `source` column) is kept under `kestrel-tests/simulator-conformance/src/test/resources/qualification/pre-consolidation-source.8field.tsv` and converted by `HistoricalQualificationBaseline` to the current nine-field form with `source=not-assessed` (never inferred from admission or from a pass). The converted file is committed at `.github/qualification/pre-consolidation-baseline.tsv`. `:kestrel-tests:simulator-conformance:compareQualification` defaults to that baseline and to `.github/qualification-justifications.txt` when the Gradle properties are omitted; for S22 both the source and the pinned reports of the final tip must be supplied so the regression gate covers artifact qualification, not only the source inventory.
+
+## The final integration gate
+
+`:kestrel-tests:simulator-conformance:verifySliceGate` (part of `verifyDistribution`) is the executable gate of the final integration slice (S22 of the
+[consolidation design](../design/consumer-api-consolidation.md#15-ordered-implementation-plan-cohesive-bdd-slices)). It lists nothing: the **required slices** are
+the rows of the plan table of that design (without the gate's own row and the documentation row that is carried alongside every slice, which it names in a
+note); the **evidence** of a slice is the test classes that declare it with a JUnit tag, `@Tag("slice:S13")`, one tag to a line on the class; and **green** is
+read from the JUnit results the build produced. The gate fails, by slice name, when
+
+- a slice of the plan has no test that declares it (the negative control: remove the evidence of a slice and the gate names that slice);
+- a declared test class has no result (it did not run) or is not green (no test, a failure, an error or a skipped test);
+- a tag names a slice the plan does not hold, so a mark can neither outlive its slice nor be misspelt into silence.
+
+It depends on the `test` tasks of the modules that own tagged tests, found from their sources, and on `acceptPinnedConsumption` for the tests that run from
+the pin, so running it runs those tests (or reuses their recorded results). It establishes that the declared evidence exists and passed; that the declared
+tests are enough for a slice's done-criteria remains a review judgement. A new test that is the evidence of a slice carries the tag of the slice in the same
+change, and a slice added to the plan is required with no edit to the gate. `SliceGateTest` holds the controls, including one over the real plan.
 
 ## Starting the remote host
 
-The pin carries the remote host as one **self-contained jar** under `repo/studio/goodlabs/kafka/kestrel/kestrel-host/<version>/kestrel-host-<version>-all.jar` (its own classes and its third-party runtime dependencies, with the KESTREL modules left out). Both development pins and released pinned archives include it. It is the packaged **host assembly**, not a Maven artifact that is published or resolved as a dependency: it is staged beside the staging repository, so no release step publishes it to Maven Central or verifies it as a Maven publication, and the manifest says `unpublished=kestrel-host-all`. A consumer that is not a JVM project starts the host as a child process:
+The pin carries the remote host as one **self-contained jar** under `repo/studio/goodlabs/kafka/kestrel/kestrel-host/<version>/kestrel-host-<version>-all.jar` (its own classes and its third-party runtime dependencies, with the KESTREL modules left out). Both development pins and released pinned archives include it. It is the packaged **host assembly**, not a Maven artifact that is published or resolved as a dependency: it is staged beside the staging repository, so no release step publishes it to Maven Central or verifies it as a Maven publication, and the manifest says `unpublished=kestrel-host-all,kestrel-remote-go-bindings,kestrel-remote-go-binding-session`. A consumer that is not a JVM project starts the host as a child process:
 
 ```text
 java -cp kestrel-host-<v>-all.jar:kestrel-core-<v>.jar:kestrel-backend-kfake-<v>.jar:kestrel-backend-kfake-sidecar-<v>-<platform>.jar \
@@ -68,6 +125,26 @@ java -cp kestrel-host-<v>-all.jar:kestrel-core-<v>.jar:kestrel-backend-kfake-<v>
 ```
 
 (on Windows, use Windows-form paths such as `D:/...` separated by `;`; Git Bash paths such as `/d/...` are not understood by the native `java`) writes `sha-256:<hexadecimal SHA-256 digest of its secret>` on the host's standard input, reads the `kestrel-host-ready` line from its standard output, and dials the printed address with generated gRPC bindings. When the host's standard input closes, it releases what it owns and exits. `:kestrel-dist:acceptPinnedRemote` (part of `verifyDistribution`) does exactly that with the Go suite of `kestrel-tests/remote-go`, from the verified pin only, with every directory holding `go` taken off the host's PATH and a temporary directory nobody used, so the packaged sidecar can only have been extracted from the pinned artifact.
+
+### The host distribution and its launcher
+
+The same directory holds `kestrel-host-<version>.zip`, the runnable form of the host: `lib/*.jar` (the self-contained host jar, `kestrel-core`, the kfake backend and the sidecar jar of every packaged platform), `bin/kestrel-host`, and the project's `LICENSE`, `NOTICE` and `THIRD_PARTY.md`. The manifest names it (`host.distribution=kestrel-host-<version>.zip`) and `PIN-FILES.sha256` carries its checksum like every other file of the pin. Like the host jar it is not a Maven artifact and is not published on its own.
+
+```text
+unzip kestrel-host-<version>.zip -d kestrel-host
+printf 'sha-256:<hex of sha-256 of your secret>\n' | KESTREL_JAVA=/path/to/java kestrel-host/bin/kestrel-host
+```
+
+`bin/kestrel-host` is a POSIX shell script (on Windows run it with Git Bash or WSL, or use the `java -cp` command above). It uses `KESTREL_JAVA`, else `$JAVA_HOME/bin/java`, else `java`, puts `lib/*` on the classpath and passes its arguments to `HostMain` unchanged (`--no-scenarios`, the limits, `--managed-executor CLASS`). It prints `kestrel-host-ready ...` once the credential line has been read and exits 0 when its standard input closes.
+
+To install the optional managed executor, put its jar from the pin's `repo/` (`kestrel-kafka-actors-<version>.jar`) and the Kafka client with its dependencies (which you resolve from your own repository) on `KESTREL_HOST_CLASSPATH`, in the form your platform's `java -cp` uses, and name the provider:
+
+```text
+KESTREL_HOST_CLASSPATH=/path/kestrel-kafka-actors-<version>.jar:/path/kafka-clients-<v>.jar:... \
+  kestrel-host/bin/kestrel-host --managed-executor studio.goodlabs.kafka.kestrel.adapters.kafkaactors.KafkaActorExecutorProvider
+```
+
+`:kestrel-dist:acceptPinnedHostLauncher` (part of `verifyDistribution`) extracts the zip from the verified pin, checks that the launcher is executable and the legal files are present, starts `bin/kestrel-host`, requires the `kestrel-host-ready` line and requires a clean exit when standard input closes.
 
 ## Updating a pin
 

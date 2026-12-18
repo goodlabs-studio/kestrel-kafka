@@ -1,0 +1,12 @@
+experiment metadata.topic-incarnation 5
+digest sha-256:9a501f99527d4c6a964735fa9a4b59bd62500f8caebe96245e03a79a3afc3282
+outcome INVALID
+lane arrived:old-ready
+lane resumed:old-ready
+lane arrived:old-end
+lane resumed:old-end
+lane intervention:old-pointer
+lane arrived:old-pointer
+lane resumed:old-pointer
+lane arrived:new-ready
+lane resumed:new-ready

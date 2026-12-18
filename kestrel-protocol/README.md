@@ -2,7 +2,7 @@
 
 The language-neutral control-plane schema (Protocol Buffers / gRPC) that lets the Java core talk to a backend running in another process, such as the Go kfake sidecar. Version 1 is `src/main/proto/kestrel/control/v1/control.proto`; the rationale and what each message is derived from are in [ADR-0010](../docs/adr/0010-control-protocol.md).
 
-This module holds the schema only. It has no build of its own: `kestrel-adapters/grpc` compiles it for Java (Gradle fetches pinned `protoc` and `protoc-gen-grpc-java`) and `kestrel-backends/kfake` compiles it for Go (`generateGoWire`: the same `protoc`, with the Go plugins pinned in `go.mod`). Nothing is installed locally and no generated source is checked in.
+This module holds the schema only. It has no build of its own: for the consumer API (`kestrel/remote`) `kestrel-definition` compiles the messages for Java (shared by the host and the Java engine, #525) and `kestrel-host` adds the gRPC service stubs; `kestrel-adapters/grpc` compiles the control schema for Java (Gradle fetches pinned `protoc` and `protoc-gen-grpc-java`) and `kestrel-backends/kfake` compiles it for Go (`generateGoWire`: the same `protoc`, with the Go plugins pinned in `go.mod`). Nothing is installed locally and no generated source is checked in.
 
 ## Rules (enforced)
 

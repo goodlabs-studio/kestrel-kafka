@@ -1,0 +1,4 @@
+experiment transaction.commit-attempt-refused authored
+derived hand-authored experiment held in tests
+digest sha-256:b8b7214ef73d0b3d583467929bacee350cbce002e03f2c5b6ae4aa35ce16894f
+outcome INVALID

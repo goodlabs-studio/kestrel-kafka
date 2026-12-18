@@ -5,13 +5,15 @@
 
 package studio.goodlabs.kafka.kestrel.host.internal;
 
+import studio.goodlabs.kafka.kestrel.definition.internal.ActionRefs;
+import studio.goodlabs.kafka.kestrel.definition.internal.StateQueryCodec;
+
 import static studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.*;
 
 import java.util.LinkedHashMap;
 import java.util.Map;
 import studio.goodlabs.kafka.kestrel.domain.assertion.ControlLaneReport;
 import studio.goodlabs.kafka.kestrel.domain.assertion.CoordinatorDiscoveryReport;
-import studio.goodlabs.kafka.kestrel.domain.assertion.NamedLogReadReport;
 import studio.goodlabs.kafka.kestrel.domain.assertion.NativeConsumerReport;
 import studio.goodlabs.kafka.kestrel.domain.assertion.ProducerOutcomeReport;
 import studio.goodlabs.kafka.kestrel.domain.assertion.ProtocolExchangeReport;
@@ -28,63 +30,17 @@ final class ManagedCompletions {
     private ManagedCompletions() {}
 
     /**
-     * Managed admission as the remote host applies it: the shared canonical preflight, then the host's own limit. A plan whose
-     * completion this host cannot export is refused {@code Unsupported} at {@code PREFLIGHT}, before anything is provisioned,
-     * rather than run to a completion the encoder would then refuse. The canonical receipt contract is not narrowed: Java
-     * embedding still admits the wider vocabulary.
+     * Managed admission as the remote host applies it: the shared canonical preflight. Every receipt family has a wire form here, so the host
+     * refuses no plan for the completion it would have to export.
      */
     static java.util.Optional<studio.goodlabs.kafka.kestrel.domain.outcome.ScenarioOutcome> admit(
             studio.goodlabs.kafka.kestrel.domain.scenario.PortableScenario definition,
-            studio.goodlabs.kafka.kestrel.api.RunOptions options, studio.goodlabs.kafka.kestrel.api.ActorExecutor executor) {
-        var refusal = studio.goodlabs.kafka.kestrel.api.ManagedActorExecution.validate(definition, options, executor);
-        if (refusal.isPresent()) return refusal;
-        var plan = definition.actorWorkload().orElseThrow();
-        var unexportable = plan.actions().stream().filter(action -> !exportable(action)).map(a -> a.getClass().getSimpleName()).distinct().sorted().toList();
-        if (unexportable.isEmpty()) return java.util.Optional.empty();
-        return java.util.Optional.of(new studio.goodlabs.kafka.kestrel.domain.outcome.ScenarioOutcome.Unsupported(java.util.Set.of(),
-                studio.goodlabs.kafka.kestrel.domain.outcome.UnsupportedStage.PREFLIGHT,
-                "this host cannot export the completion receipts of " + unexportable + "; managed execution over the remote API is refused before provisioning"));
-    }
-
-    /** The actions whose receipts {@link #encode} carries completely, or that have none; every other action is refused. */
-    static boolean exportable(ActorWorkload.Action action) {
-        return action instanceof ActorWorkload.Open || action instanceof ActorWorkload.Close || action instanceof ActorWorkload.Checkpoint
-                || action instanceof ActorWorkload.WireConnect
-                // opening a client yields no receipt
-                || action instanceof ActorWorkload.OpenDirectConsumer || action instanceof ActorWorkload.OpenDiscovery
-                // ordinal-only in the canonical contract: no receipt is required of them beyond the completed ordinal
-                || action instanceof ActorWorkload.GroupExchange || action instanceof ActorWorkload.TransactionExchange
-                || action instanceof ActorWorkload.WireProduce || action instanceof ActorWorkload.WireListOffset
-                || action instanceof ActorWorkload.Produce || action instanceof ActorWorkload.Metadata || action instanceof ActorWorkload.SeedRecord
-                || action instanceof ActorWorkload.BeginTransaction || action instanceof ActorWorkload.EndTransaction
-                || action instanceof ActorWorkload.NoCommittedRecords || action instanceof ActorWorkload.EstablishRouting
-                || action instanceof ActorWorkload.WaitInterval || action instanceof ActorWorkload.Readback || action instanceof ActorWorkload.ReadTopics
-                || action instanceof ActorWorkload.ReadValuesWindow || action instanceof ActorWorkload.AbandonTransaction
-                // receipts the encoder carries
-                || action instanceof ActorWorkload.QueueProduce || action instanceof ActorWorkload.AwaitAcks || action instanceof ActorWorkload.NoAcks
-                || action instanceof ActorWorkload.ProduceAttempt
-                || action instanceof ActorWorkload.PollRecords || action instanceof ActorWorkload.NativeListOffset
-                || action instanceof ActorWorkload.LookupCoordinator || action instanceof ActorWorkload.StartTransactionInit || action instanceof ActorWorkload.AwaitTransactionInit || action instanceof ActorWorkload.ProbeSupersededTransaction || action instanceof ActorWorkload.ObserveProducerIdentity || action instanceof ActorWorkload.ResolveTransaction || action instanceof ActorWorkload.SettleTransaction || action instanceof ActorWorkload.RecoverTransaction || action instanceof ActorWorkload.StageTransactionalOffset || action instanceof ActorWorkload.StableOffsetFetch || action instanceof ActorWorkload.BatchOffsetFetch || action instanceof ActorWorkload.InitAtCoordinator || action instanceof ActorWorkload.BindGroupCoordinator
-                // group-member control-lane snapshots, a refused commit, exact Metadata and native administration
-                || action instanceof ActorWorkload.AwaitAssignment || action instanceof ActorWorkload.AwaitValues
-                || action instanceof ActorWorkload.BindPartition || action instanceof ActorWorkload.CheckRevocations
-                || action instanceof ActorWorkload.FailedCommit || action instanceof ActorWorkload.CommitConsumed
-                || action instanceof ActorWorkload.CheckConsumerErrors
-                || action instanceof ActorWorkload.ProcessOne || action instanceof ActorWorkload.ShareCoordinatorLookup || action instanceof ActorWorkload.ProtocolProbePair
-                || action instanceof ActorWorkload.OpenRawProducer || action instanceof ActorWorkload.StartRawProduce
-                || action instanceof ActorWorkload.AwaitRawProduce || action instanceof ActorWorkload.CheckRawConnection
-                || action instanceof ActorWorkload.OpenGroupConsumer || action instanceof ActorWorkload.CommitRecord
-                || action instanceof ActorWorkload.CaptureLeaderEpoch || action instanceof ActorWorkload.EpochEndOffset || action instanceof ActorWorkload.MetadataPipeline || action instanceof ActorWorkload.MemberRequest || action instanceof ActorWorkload.AwaitMemberRequest
-                || action instanceof ActorWorkload.WireMetadata m && !m.retryFreshTransport()
-                || action instanceof ActorWorkload.TopicAdmin t && t.route() == ActorWorkload.AdminRoute.NATIVE
-                || action instanceof ActorWorkload.CreateTopics || action instanceof ActorWorkload.EstablishRouting
-                || action instanceof ActorWorkload.WireInitProducerId || action instanceof ActorWorkload.WireBatchProduce || action instanceof ActorWorkload.WireAcksProduce
-                // name-addressed Fetch and ListOffsets carry no receipt; Fetch v13 and later is topic-ID addressed
-                || action instanceof ActorWorkload.WirePartitionRead r && r.version() < 13;
+            studio.goodlabs.kafka.kestrel.api.ExecutionTarget target, studio.goodlabs.kafka.kestrel.api.OperationBinding executor) {
+        return studio.goodlabs.kafka.kestrel.api.ManagedActorExecution.validate(definition, target, executor);
     }
 
     static ActorCompletionReport encode(ActorWorkload plan, ActorReportContract.Completion completion) {
-        var report = ActorCompletionReport.newBuilder().addAllCompletedActions(completion.completedActions());
+        var report = ActorCompletionReport.newBuilder().addAllCompleted(completion.completedActions().stream().map(id -> ActionRefs.encode(id)).toList());
         Map<String, ActorObservation.Builder> actors = new LinkedHashMap<>();
         for (var id : completion.actors()) actors.put(id, ActorObservation.newBuilder().setActor(id));
         for (var claim : completion.reports()) {
@@ -92,28 +48,28 @@ final class ManagedCompletions {
                 for (var receipt : control.receipts()) report.addControlReceipts(control(receipt));
             } else if (claim instanceof ProducerOutcomeReport outcomes) {
                 for (var receipt : outcomes.receipts()) {
-                    if (receipt instanceof ProducerOutcomeReport.FailedCommit refused) {
-                        var wire = ActorFailedCommitObservation.newBuilder().setActionOrdinal(refused.ordinal()).setError(refused.error())
+                    if (receipt instanceof ProducerOutcomeReport.CommitAttempt refused) {
+                        var wire = ActorCommitAttemptObservation.newBuilder().setAction(ActionRefs.encode(refused.action())).setError(refused.error())
                                 .setReturnedBeforeDeadline(refused.returnedBeforeDeadline());
                         refused.kafkaCode().ifPresent(wire::setKafkaErrorCode);
-                        actor(actors, refused.actor()).addFailedCommits(wire);
+                        actor(actors, refused.actor()).addCommitAttempts(wire);
                         continue;
                     }
                     if (receipt instanceof ProducerOutcomeReport.StagedOffset staged) {
-                        actor(actors, staged.actor()).addStagedOffsets(ActorStagedOffsetObservation.newBuilder().setActionOrdinal(staged.ordinal())
+                        actor(actors, staged.actor()).addStagedOffsets(ActorStagedOffsetObservation.newBuilder().setAction(ActionRefs.encode(staged.action()))
                                 .setGroupActor(staged.groupActor()).setProducerId(staged.producerId()).setProducerEpoch(staged.producerEpoch())
                                 .setAddOffsetsError(staged.addOffsetsError()).setTxnOffsetCommitError(staged.txnOffsetCommitError()));
                         continue;
                     }
                     if (receipt instanceof ProducerOutcomeReport.StableOffset stable) {
-                        var wire = ActorStableOffsetObservation.newBuilder().setActionOrdinal(stable.ordinal()).setTopError(stable.topError())
+                        var wire = ActorStableOffsetObservation.newBuilder().setAction(ActionRefs.encode(stable.action())).setTopError(stable.topError())
                                 .setPartitionError(stable.partitionError()).setAttempts(stable.attempts());
                         stable.offset().ifPresent(wire::setOffset);
                         actor(actors, stable.actor()).addStableOffsets(wire);
                         continue;
                     }
                     if (!(receipt instanceof ProducerOutcomeReport.Attempt attempt)) throw unsupported(receipt);
-                    var wire = ActorProduceAttemptObservation.newBuilder().setActionOrdinal(attempt.ordinal()).setTopic(attempt.topic())
+                    var wire = ActorProduceAttemptObservation.newBuilder().setAction(ActionRefs.encode(attempt.action())).setTopic(attempt.topic())
                             .setPartition(attempt.partition()).setSucceeded(attempt.succeeded()).setError(attempt.error())
                             .setNativeCallback(attempt.nativeCallback());
                     attempt.kafkaCode().ifPresent(wire::setKafkaErrorCode);
@@ -122,21 +78,21 @@ final class ManagedCompletions {
             } else if (claim instanceof NativeConsumerReport consumer) {
                 for (var receipt : consumer.receipts()) {
                     if (receipt instanceof NativeConsumerReport.Poll poll) {
-                        var wire = ActorNativePollObservation.newBuilder().setActionOrdinal(poll.ordinal()).addAllErrors(poll.errors())
+                        var wire = ActorNativePollObservation.newBuilder().setAction(ActionRefs.encode(poll.action())).addAllErrors(poll.errors())
                                 .addAllKafkaErrorCodes(poll.kafkaCodes());
                         for (var r : poll.records()) wire.addRecords(ActorRecordObservation.newBuilder().setPartition(r.partition())
                                 .setOffset(r.offset()).setValue(r.value()));
                         actor(actors, poll.actor()).addNativePolls(wire);
                     } else if (receipt instanceof NativeConsumerReport.ListOffset list) {
                         actor(actors, list.actor()).addNativeListOffsets(ActorListOffsetObservation.newBuilder()
-                                .setActionOrdinal(list.ordinal()).setPartition(list.partition()).setOffset(list.offset()));
+                                .setAction(ActionRefs.encode(list.action())).setTopic(list.topic()).setPartition(list.partition()).setOffset(list.offset()));
                     } else if (receipt instanceof NativeConsumerReport.Commit commit) {
-                        actor(actors, commit.actor()).addCompletedNativeCommits(commit.ordinal());
+                        actor(actors, commit.actor()).addCompletedCommit(ActionRefs.encode(commit.action()));
                     } else if (receipt instanceof NativeConsumerReport.SelectedCommit selected) {
                         actor(actors, selected.actor()).addCommittedRecords(ActorCommittedRecordObservation.newBuilder()
-                                .setActionOrdinal(selected.ordinal()).setPartition(selected.partition()).setOffset(selected.offset()));
+                                .setAction(ActionRefs.encode(selected.action())).setPartition(selected.partition()).setOffset(selected.offset()));
                     } else if (receipt instanceof NativeConsumerReport.Errors errors) {
-                        var wire = ActorConsumerErrorObservation.newBuilder().setActionOrdinal(errors.ordinal());
+                        var wire = ActorConsumerErrorObservation.newBuilder().setAction(ActionRefs.encode(errors.action()));
                         for (var e : errors.errors()) {
                             var error = ActorConsumerError.newBuilder().setMessage(e.message());
                             e.kafkaCode().ifPresent(error::setKafkaCode);
@@ -144,14 +100,29 @@ final class ManagedCompletions {
                             wire.addErrors(error);
                         }
                         actor(actors, errors.actor()).addConsumerErrors(wire);
+                    } else if (receipt instanceof NativeConsumerReport.TopicPoll poll) {
+                        var wire = ActorTopicPollObservation.newBuilder().setAction(ActionRefs.encode(poll.action())).addAllErrors(poll.errors());
+                        for (var r : poll.records()) wire.addRecords(TopicOffsetValue.newBuilder().setTopic(r.topic()).setPartition(r.partition()).setOffset(r.offset()).setValue(r.value()));
+                        actor(actors, poll.actor()).addTopicPolls(wire);
+                    } else if (receipt instanceof NativeConsumerReport.Window window) {
+                        actor(actors, window.actor()).addPollWindows(ActorPollWindowObservation.newBuilder().setStart(ActionRefs.encode(window.start()))
+                                .setJoin(ActionRefs.encode(window.action())).setElapsedMillis(window.elapsedMillis()).setPolls(window.polls()));
+                    } else if (receipt instanceof NativeConsumerReport.FetchStart start) {
+                        actor(actors, start.actor()).addFetchStarts(ActorFetchStartObservation.newBuilder().setAction(ActionRefs.encode(start.action()))
+                                .setWritten(start.written()).setPollCalls(start.pollCalls()));
+                    } else if (receipt instanceof NativeConsumerReport.Reset reset) {
+                        actor(actors, reset.actor()).addResetPolls(ActorResetPollObservation.newBuilder().setAction(ActionRefs.encode(reset.action()))
+                                .setSocketsReset(reset.socketsReset()).setPollPending(reset.pollPending()).setJoined(reset.joined()));
+                    } else if (receipt instanceof NativeConsumerReport.Discovery discovery) {
+                        var wire = ActorDiscoveryObservation.newBuilder().setAction(ActionRefs.encode(discovery.action())).setMetadataReads(discovery.metadataReads());
+                        discovery.pendingProduce().ifPresent(wire::setPendingProduce);
+                        actor(actors, discovery.actor()).addDiscovery(wire);
                     } else throw unsupported(receipt);
                 }
-                // The terminal observation the typed error receipts must agree with, by actor.
-                consumer.terminalErrors().forEach((id, messages) -> actor(actors, id).addAllErrors(messages));
             } else if (claim instanceof ProtocolExchangeReport exchanges) {
                 for (var receipt : exchanges.receipts()) {
                     if (receipt instanceof ProtocolExchangeReport.Metadata metadata) {
-                        var wire = ActorWireMetadataObservation.newBuilder().setActionOrdinal(metadata.ordinal()).setTopic(metadata.topic())
+                        var wire = ActorWireMetadataObservation.newBuilder().setAction(ActionRefs.encode(metadata.action())).setTopic(metadata.topic())
                                 .setTopicError(metadata.error()).addAllBrokers(metadata.brokers()).setTopicId(metadata.topicId());
                         metadata.transportAttempts().ifPresent(wire::setTransportAttempts);
                         for (var p : metadata.partitions()) wire.addPartitions(MetadataPartitionObservation.newBuilder().setPartition(p.partition())
@@ -159,17 +130,20 @@ final class ManagedCompletions {
                         actor(actors, metadata.actor()).addWireMetadata(wire);
                     } else if (receipt instanceof ProtocolExchangeReport.InitIdentity identity) {
                         actor(actors, identity.actor()).addProducerIdentities(ActorProducerIdentity.newBuilder().setProducerId(identity.producerId())
-                                .setProducerEpoch(identity.producerEpoch()).setVersion(identity.version()));
+                                .setProducerEpoch(identity.producerEpoch()).setVersion(identity.version()).setAction(ActionRefs.encode(identity.action())));
                     } else if (receipt instanceof ProtocolExchangeReport.Pipeline pipeline) {
                         var wire = studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.ActorMetadataPipelineObservation.newBuilder()
-                                .setActionOrdinal(pipeline.ordinal()).addAllSentCorrelations(pipeline.sent());
+                                .setAction(ActionRefs.encode(pipeline.action())).addAllSentCorrelations(pipeline.sent());
                         for (var r : pipeline.responses()) wire.addResponses(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.PipelineResponse.newBuilder()
                                 .setCorrelation(r.correlation()).setTopic(r.topic()));
                         pipeline.quiet().ifPresent(wire::setQuiet);
                         actor(actors, pipeline.actor()).addMetadataPipelines(wire);
                     } else if (receipt instanceof ProtocolExchangeReport.Admin admin) {
-                        if (admin.route() != ProtocolExchangeReport.Route.NATIVE) throw unsupported(receipt);
-                        var wire = ActorTopicAdminObservation.newBuilder().setActionOrdinal(admin.ordinal());
+                        var wire = ActorTopicAdminObservation.newBuilder().setAction(ActionRefs.encode(admin.action())).setRoute(switch (admin.route()) {
+                            case NATIVE -> AdminRoute.ADMIN_ROUTE_UNSPECIFIED;
+                            case CONTROLLER -> AdminRoute.ADMIN_ROUTE_CONTROLLER;
+                            case DIRECT_CONTROLLER -> AdminRoute.ADMIN_ROUTE_DIRECT_CONTROLLER;
+                        });
                         for (var v : admin.verdicts()) {
                             var verdict = ActorTopicVerdict.newBuilder().setTopic(v.topic()).setErrorCode(v.error());
                             v.configValue().ifPresent(verdict::setConfigValue);
@@ -177,24 +151,29 @@ final class ManagedCompletions {
                         }
                         admin.version().ifPresent(wire::setWireVersion);
                         actor(actors, admin.actor()).addTopicAdminObservations(wire);
+                    } else if (receipt instanceof ProtocolExchangeReport.Throttle throttle) {
+                        actor(actors, throttle.actor()).addThrottleProbes(ActorThrottleObservation.newBuilder().setAction(ActionRefs.encode(throttle.action())).setMillis(throttle.millis()));
+                    } else if (receipt instanceof ProtocolExchangeReport.TimedProduce timed) {
+                        actor(actors, timed.actor()).addTimedProduces(ActorTimedProduceObservation.newBuilder().setAction(ActionRefs.encode(timed.action()))
+                                .setElapsedNanos(timed.elapsedNanos()).setOffset(timed.offset()).addAllObservedThrottles(timed.observedThrottles()));
                     } else throw unsupported(receipt);
                 }
             } else if (claim instanceof studio.goodlabs.kafka.kestrel.domain.assertion.LeaderEpochReport epochs) {
                 for (var c : epochs.captures()) actor(actors, c.actor()).addLeaderEpochs(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.ActorLeaderEpochCapture.newBuilder()
-                        .setActionOrdinal(c.ordinal()).setPartition(c.partition()).setBroker(c.broker()).setEpoch(c.epoch()).setTopicId(c.topicId()));
+                        .setAction(ActionRefs.encode(c.action())).setTopic(c.topic()).setPartition(c.partition()).setBroker(c.broker()).setEpoch(c.epoch()).setTopicId(c.topicId()));
                 for (var q : epochs.queries()) actor(actors, q.actor()).addEpochEndOffsets(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.ActorEpochEndOffsetObservation.newBuilder()
-                        .setActionOrdinal(q.ordinal()).setCurrentEpoch(q.currentEpoch()).setRequestedEpoch(q.requestedEpoch())
+                        .setAction(ActionRefs.encode(q.action())).setCurrentEpoch(q.currentEpoch()).setRequestedEpoch(q.requestedEpoch())
                         .setSelected(epochResult(q.selected())).setDirect(epochResult(q.direct())));
             } else if (claim instanceof studio.goodlabs.kafka.kestrel.domain.assertion.OutstandingRequestReport outstanding) {
                 for (var raw : outstanding.raw()) {
-                    var wire = ActorRawProduceReceipt.newBuilder().setStartOrdinal(raw.ordinal()).setPeerClosed(raw.peerClosed())
+                    var wire = ActorRawProduceReceipt.newBuilder().setStart(ActionRefs.encode(raw.action())).setPeerClosed(raw.peerClosed())
                             .setDisconnectsBefore(raw.before()).setDisconnectsObserved(raw.observed()).setDisconnectsAfter(raw.after())
                             .setElapsedMillis(raw.elapsedMillis());
                     raw.responseError().ifPresent(wire::setResponseError);
                     actor(actors, raw.actor()).addRawProduceReceipts(wire);
                 }
                 for (var member : outstanding.members()) {
-                    var wire = ActorMemberReceipt.newBuilder().setStartOrdinal(member.ordinal()).setMember(member.member()).setErrorCode(member.error())
+                    var wire = ActorMemberReceipt.newBuilder().setStart(ActionRefs.encode(member.action())).setMember(member.member()).setErrorCode(member.error())
                             .setJoinedMember(member.joinedMember());
                     member.generation().ifPresent(wire::setGeneration);
                     member.joinedGeneration().ifPresent(wire::setJoinedGeneration);
@@ -202,32 +181,41 @@ final class ManagedCompletions {
                 }
             } else if (claim instanceof studio.goodlabs.kafka.kestrel.domain.assertion.WireAcksReport acks) {
                 for (var receipt : acks.receipts()) {
-                    var wire = ActorWireAcksObservation.newBuilder().setActionOrdinal(receipt.ordinal()).setSent(receipt.sent()).setTransport(receipt.transport());
+                    var wire = ActorWireAcksObservation.newBuilder().setAction(ActionRefs.encode(receipt.action())).setSent(receipt.sent()).setTransport(receipt.transport());
                     receipt.error().ifPresent(wire::setErrorCode);
                     actor(actors, receipt.actor()).addWireAcks(wire);
                 }
             } else if (claim instanceof studio.goodlabs.kafka.kestrel.domain.assertion.OverlappingInitReport overlap) {
                 for (var i : overlap.inits()) {
-                    var wire = ActorTransactionInitReceipt.newBuilder().setActionOrdinal(i.ordinal()).setStartOrdinal(i.startOrdinal()).setErrorCode(i.error());
+                    var wire = ActorTransactionInitReceipt.newBuilder().setAction(ActionRefs.encode(i.action())).setStart(ActionRefs.encode(i.start())).setErrorCode(i.error());
                     i.producerId().ifPresent(wire::setProducerId);
                     i.epoch().ifPresent(wire::setEpoch);
                     actor(actors, i.actor()).addTransactionInitReceipts(wire);
                 }
                 for (var p : overlap.probes()) actor(actors, p.actor()).addSupersededTransactionReceipts(ActorSupersededTransactionReceipt.newBuilder()
-                        .setActionOrdinal(p.ordinal()).addAllCodes(p.codes()));
+                        .setAction(ActionRefs.encode(p.action())).addAllCodes(p.codes()));
             } else if (claim instanceof studio.goodlabs.kafka.kestrel.domain.assertion.NativeProducerIdentityReport identities) {
                 for (var o : identities.observations()) actor(actors, o.actor()).addNativeProducerIdentities(NativeProducerIdentityObservation.newBuilder()
-                        .setActionOrdinal(o.actionOrdinal()).setProducerId(o.producerId()).setProducerEpoch(o.producerEpoch()));
+                        .setAction(ActionRefs.encode(o.action())).setProducerId(o.producerId()).setProducerEpoch(o.producerEpoch()));
             } else if (claim instanceof studio.goodlabs.kafka.kestrel.domain.assertion.TransactionResolutionReport resolution) {
                 for (var r : resolution.resolutions()) actor(actors, r.actor()).addTransactionResolutions(ActorTransactionResolutionObservation.newBuilder()
-                        .setActionOrdinal(r.ordinal()).setProduced(r.produced()).setProduceError(r.produceError()).setCommitAttempted(r.commitAttempted())
-                        .setCommitted(r.committed()).setCommitError(r.commitError()).setAbortAttempted(r.abortAttempted()).setAbortError(r.abortError())
-                        .setSettlementOrdinal(r.settlementOrdinal()));
-                for (var r : resolution.recoveries()) actor(actors, r.actor()).addTransactionRecoveries(ActorTransactionRecoveryObservation.newBuilder()
-                        .setActionOrdinal(r.ordinal()).setPriorOrdinal(r.priorOrdinal()).setSkipped(r.skipped()).setCommitted(r.committed()));
+                        .setAction(ActionRefs.encode(r.action())).setProduced(r.produced()).setProduceError(r.produceError()).setCommitAttempted(r.commitAttempted())
+                        .setCommitted(r.committed()).setCommitError(r.commitError()).setAbortAttempted(r.abortAttempted()).setAbortError(r.abortError()));
+                for (var r : resolution.recoveries()) {
+                    var recovery = ActorTransactionRecoveryObservation.newBuilder()
+                            .setAction(ActionRefs.encode(r.action())).setPrior(ActionRefs.encode(r.prior())).setSkipped(r.skipped()).setCommitted(r.committed());
+                    r.consumed().ifPresent(recovery::setConsumed);
+                    actor(actors, r.actor()).addTransactionRecoveries(recovery);
+                }
+            } else if (claim instanceof studio.goodlabs.kafka.kestrel.domain.assertion.PartitionedOffsetReport partitioned) {
+                for (var receipt : partitioned.receipts()) {
+                    var wire = ActorPartitionedOffsetObservation.newBuilder().setAction(ActionRefs.encode(receipt.action())).setTopic(receipt.topic());
+                    for (var r : receipt.results()) wire.addResults(studio.goodlabs.kafka.kestrel.definition.internal.ActorWorkloadCodec.partitionOffset(r));
+                    actor(actors, receipt.actor()).addPartitionedOffsets(wire);
+                }
             } else if (claim instanceof studio.goodlabs.kafka.kestrel.domain.assertion.BatchOffsetFetchReport batchOffsets) {
                 for (var receipt : batchOffsets.receipts()) {
-                    var wire = ActorBatchOffsetObservation.newBuilder().setActionOrdinal(receipt.ordinal());
+                    var wire = ActorBatchOffsetObservation.newBuilder().setAction(ActionRefs.encode(receipt.action()));
                     for (var g : receipt.groups()) {
                         var result = GroupOffsetResult.newBuilder().setGroup(g.group()).setErrorCode(g.error());
                         g.offset().ifPresent(result::setOffset);
@@ -237,22 +225,26 @@ final class ManagedCompletions {
                 }
             } else if (claim instanceof studio.goodlabs.kafka.kestrel.domain.assertion.BatchProduceReport batch) {
                 for (var receipt : batch.receipts()) {
-                    var wire = ActorBatchProduceObservation.newBuilder().setActionOrdinal(receipt.ordinal());
+                    var wire = ActorBatchProduceObservation.newBuilder().setAction(ActionRefs.encode(receipt.action()));
                     receipt.errors().forEach((tp, error) -> wire.addEntities(ProduceEntityObservation.newBuilder()
                             .setPartition(TopicPartitionRef.newBuilder().setTopic(tp.topic()).setPartition(tp.partition())).setErrorCode(error)));
                     actor(actors, receipt.actor()).addBatchProduces(wire);
                 }
-            } else if (claim instanceof NamedLogReadReport reads) {
-                for (var read : reads.reads()) report.addLogs(ActorLogObservation.newBuilder().setWitness(read.witness()).addAllValues(read.values()));
+            } else if (claim instanceof studio.goodlabs.kafka.kestrel.domain.assertion.ActorReadReport reads) {
+                for (var read : reads.reads()) report.addReads(ActorReadReports.encode(read));
+            } else if (claim instanceof studio.goodlabs.kafka.kestrel.domain.assertion.ClientOperationReport operations) {
+                for (var receipt : operations.receipts()) report.addOperationReceipts(ClientOperationReports.encode(receipt));
+            } else if (claim instanceof studio.goodlabs.kafka.kestrel.domain.assertion.ActorWireReport wires) {
+                for (var response : wires.responses()) report.addWireResponses(ActorWireReports.encode(response));
             } else if (claim instanceof CoordinatorDiscoveryReport coordinators) {
                 for (var init : coordinators.inits()) actor(actors, init.actor()).addCoordinatorInits(ActorCoordinatorInitObservation.newBuilder()
-                        .setActionOrdinal(init.ordinal()).setLookupOrdinal(init.lookupOrdinal()).setKey(init.key()).setNode(init.node())
+                        .setAction(ActionRefs.encode(init.action())).setLookup(ActionRefs.encode(init.lookup())).setKey(init.key()).setNode(init.node())
                         .setErrorCode(init.error()).setEndpoint(init.endpoint()));
                 for (var binding : coordinators.groupBindings()) actor(actors, binding.actor()).addGroupBindings(ActorGroupBindingObservation.newBuilder()
-                        .setActionOrdinal(binding.ordinal()).setLookupActor(binding.lookupActor()).setLookupOrdinal(binding.lookupOrdinal())
+                        .setAction(ActionRefs.encode(binding.action())).setLookupActor(binding.lookupActor()).setLookup(ActionRefs.encode(binding.lookup()))
                         .setGroup(binding.group()).setNode(binding.node()).setEndpoint(binding.endpoint()));
                 for (var lookup : coordinators.lookups()) {
-                    var wire = ActorCoordinatorLookupObservation.newBuilder().setActionOrdinal(lookup.ordinal())
+                    var wire = ActorCoordinatorLookupObservation.newBuilder().setAction(ActionRefs.encode(lookup.action()))
                             .setKind(lookup.kind() == studio.goodlabs.kafka.kestrel.domain.kafka.CoordinatorKind.GROUP
                                     ? CoordinatorKind.COORDINATOR_KIND_GROUP : CoordinatorKind.COORDINATOR_KIND_TRANSACTION)
                             .setVersion(lookup.version()).setAttempts(lookup.attempts()).addAllPrecedingErrors(lookup.precedingErrors());
@@ -262,10 +254,48 @@ final class ManagedCompletions {
                 }
             } else if (claim instanceof studio.goodlabs.kafka.kestrel.domain.assertion.ShareCoordinatorReport shares) {
                 for (var r : shares.receipts()) actor(actors, r.actor()).addShareCoordinatorReceipts(ActorShareCoordinatorReceipt.newBuilder()
-                        .setActionOrdinal(r.ordinal()).setKey(RemoteWitnesses.shareKey(r.key())).setTopicId(r.topicId())
+                        .setAction(ActionRefs.encode(r.action())).setKey(StateQueryCodec.shareKey(r.key())).setTopicId(r.topicId())
                         .setShare(coordinatorKey(r.share())).setGroup(coordinatorKey(r.group())));
             } else if (claim instanceof studio.goodlabs.kafka.kestrel.domain.assertion.ProtocolProbeReport probes) {
                 for (var r : probes.receipts()) actor(actors, r.actor()).addProtocolProbeReceipts(ProtocolProbeReports.encodeReceipt(r));
+            } else if (claim instanceof studio.goodlabs.kafka.kestrel.domain.assertion.ExternalNativeReport external) {
+                for (var r : external.receipts()) actor(actors, r.actor()).addExternalActions(ActorExternalObservation.newBuilder().setAction(ActionRefs.encode(r.action()))
+                        .setRuntime(r.runtime()).setCompleted(r.completed()).addAllValues(r.values()).addAllAcknowledgedValues(r.acknowledgedValues()));
+            } else if (claim instanceof studio.goodlabs.kafka.kestrel.domain.assertion.ApiVersionReport versions) {
+                for (var r : versions.probes()) {
+                    var wire = ActorApiVersionsObservation.newBuilder().setAction(ActionRefs.encode(r.action()));
+                    for (var range : r.ranges()) wire.addRanges(ApiVersionRangeObservation.newBuilder().setApi(range.api()).setMinimum(range.minimum()).setMaximum(range.maximum()));
+                    actor(actors, r.actor()).addApiVersions(wire);
+                }
+            } else if (claim instanceof studio.goodlabs.kafka.kestrel.domain.assertion.ControllerExchangeReport controller) {
+                for (var r : controller.receipts()) actor(actors, r.actor()).addControllerExchanges(ActorControllerObservation.newBuilder().setAction(ActionRefs.encode(r.action()))
+                        .setBroker(r.broker()).setCreatedTopic(r.createdTopic()).setAttempts(r.attempts()));
+            } else if (claim instanceof studio.goodlabs.kafka.kestrel.domain.assertion.OffsetDepartureReport departures) {
+                for (var r : departures.receipts()) {
+                    var wire = ActorOffsetReceipt.newBuilder().setAction(ActionRefs.encode(r.action())).setGroup(r.group());
+                    r.error().ifPresent(wire::setErrorCode);
+                    r.offset().ifPresent(wire::setOffset);
+                    r.departedStart().ifPresent(start -> wire.setDepartedStart(ActionRefs.encode(start)));
+                    actor(actors, r.actor()).addOffsetReceipts(wire);
+                }
+            } else if (claim instanceof studio.goodlabs.kafka.kestrel.domain.assertion.KeyedBatchReport keyed) {
+                for (var r : keyed.receipts()) {
+                    var wire = ActorKeyedBatchObservation.newBuilder().setAction(ActionRefs.encode(r.action())).setTopic(r.topic());
+                    for (var v : r.records()) wire.addRecords(KeyedRecordObservation.newBuilder().setPartition(v.partition()).setOffset(v.offset()).setKey(v.key()).setValue(v.value()));
+                    actor(actors, r.actor()).addKeyedBatches(wire);
+                }
+            } else if (claim instanceof studio.goodlabs.kafka.kestrel.domain.assertion.ScopedTopicReport scoped) {
+                for (var r : scoped.receipts()) actor(actors, r.actor()).addScopedTopicReceipts(ActorScopedTopicReceipt.newBuilder().setAction(ActionRefs.encode(r.action()))
+                        .addAllMetadata(ScopedTopicReports.wire(r.metadata())).addAllProduce(ScopedTopicReports.wire(r.produce())));
+            } else if (claim instanceof studio.goodlabs.kafka.kestrel.domain.assertion.TopicIdFetchReport fetches) {
+                for (var r : fetches.receipts()) {
+                    var wire = ActorWireFetchObservation.newBuilder().setAction(ActionRefs.encode(r.action())).setPartition(r.partition())
+                            .setTopicId(com.google.protobuf.ByteString.copyFrom(java.util.HexFormat.of().parseHex(r.topicId()))).setErrorCode(r.error());
+                    r.extent().ifPresent(e -> wire.setHighWatermark(e.highWatermark()).setRecordBytes(e.recordBytes()).addAllRecordValues(e.values()));
+                    actor(actors, r.actor()).addWireFetches(wire);
+                }
+            } else if (claim instanceof studio.goodlabs.kafka.kestrel.domain.assertion.IntervalReport) {
+                // The engine's own measurement of the plan's intervals: it is evidence the engine holds, not a receipt a consumer reports, so it has no wire form.
             } else throw unsupported(claim);
         }
         actors.values().forEach(report::addActors);
@@ -279,38 +309,32 @@ final class ManagedCompletions {
     }
 
     private static ActorControlReceipt.Builder control(ControlLaneReport.Receipt receipt) {
-        if (receipt instanceof ControlLaneReport.Acknowledged ack) {
-            var wire = ActorQueuedCallbacks.newBuilder().setActor(ack.actor());
-            for (var c : ack.callbacks()) wire.addCallbacks(ActorControlAck.newBuilder().setPartition(c.partition()).setOffset(c.offset())
-                    .setValue(c.value()).setError(c.error()));
-            return ActorControlReceipt.newBuilder().setActionOrdinal(ack.ordinal()).setAcknowledged(wire);
-        }
         if (receipt instanceof ControlLaneReport.Quiet quiet) {
-            return ActorControlReceipt.newBuilder().setActionOrdinal(quiet.ordinal()).setQuiet(ActorQuietCallbacks.newBuilder()
+            return ActorControlReceipt.newBuilder().setAction(ActionRefs.encode(quiet.action())).setQuiet(ActorQuietCallbacks.newBuilder()
                     .setActor(quiet.actor()).setElapsedNanos(quiet.elapsedNanos()).setCompletions(quiet.completions()));
         }
         if (receipt instanceof ControlLaneReport.Assignment assignment) {
             var wire = ActorAssignmentSnapshot.newBuilder();
             for (var m : assignment.members()) wire.addMembers(ActorAssignedMember.newBuilder().setActor(m.actor()).addAllPartitions(m.partitions()));
-            return ActorControlReceipt.newBuilder().setActionOrdinal(assignment.ordinal()).setAssignment(wire);
+            return ActorControlReceipt.newBuilder().setAction(ActionRefs.encode(assignment.action())).setAssignment(wire);
         }
         if (receipt instanceof ControlLaneReport.PartitionBinding binding) {
-            return ActorControlReceipt.newBuilder().setActionOrdinal(binding.ordinal()).setPartitionBinding(ActorPartitionBindingSnapshot.newBuilder()
+            return ActorControlReceipt.newBuilder().setAction(ActionRefs.encode(binding.action())).setPartitionBinding(ActorPartitionBindingSnapshot.newBuilder()
                     .setActor(binding.actor()).setName(binding.name()).addAllOwned(binding.owned()));
         }
         if (receipt instanceof ControlLaneReport.Values values) {
-            return ActorControlReceipt.newBuilder().setActionOrdinal(values.ordinal()).setValues(ActorValuesSnapshot.newBuilder()
+            return ActorControlReceipt.newBuilder().setAction(ActionRefs.encode(values.action())).setValues(ActorValuesSnapshot.newBuilder()
                     .setActor(values.actor()).addAllValues(values.values()).addAllErrors(values.errors()));
         }
         if (receipt instanceof ControlLaneReport.Processed p) {
-            return ActorControlReceipt.newBuilder().setActionOrdinal(p.ordinal()).setProcessed(ActorProcessedRecord.newBuilder()
+            return ActorControlReceipt.newBuilder().setAction(ActionRefs.encode(p.action())).setProcessed(ActorProcessedRecord.newBuilder()
                     .setActor(p.actor()).setInputTopic(p.inputTopic()).setInput(processedPosition(p.inputPartition(), p.inputOffset(), p.input()))
                     .setOutputTopic(p.outputTopic()).setOutput(processedPosition(p.outputPartition(), p.outputOffset(), p.output())));
         }
         if (receipt instanceof ControlLaneReport.Revocations revocations) {
             var wire = ActorRevocationSnapshot.newBuilder().setActor(revocations.actor());
             for (var event : revocations.events()) wire.addEvents(ActorRevocationObservation.newBuilder().addAllPartitions(event));
-            return ActorControlReceipt.newBuilder().setActionOrdinal(revocations.ordinal()).setRevocations(wire);
+            return ActorControlReceipt.newBuilder().setAction(ActionRefs.encode(revocations.action())).setRevocations(wire);
         }
         throw unsupported(receipt);
     }

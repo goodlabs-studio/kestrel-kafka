@@ -47,10 +47,11 @@ The application under test is an unmodified franz-go producer that retries:
 ```
 
 The test loads the definition (which also checks that it parses as a `kestrel.remote.v1` `ScenarioDefinition`),
-creates the run, runs the workload against the bootstrap servers the host publishes, signals the workload, and waits
-for the outcome:
+creates the run, follows the run's own event stream until the host announces the bootstrap servers
+(`endpoints_published`, which a client that relies on it requires with the feature `scenario.run-sync.v1`), runs the workload
+against them, signals the workload, and reads the terminal event that carries the outcome. Nothing polls `GetRun`:
 
-```go title="quickstart_test.go (excerpt): create the run, produce, signal, wait"
+```go title="quickstart_test.go (excerpt): create the run, await the endpoints event, produce, signal, await the terminal event"
 --8<-- "kestrel-tests/remote-go/quickstart/quickstart_test.go:quickstart-run"
 ```
 
@@ -59,7 +60,7 @@ for the outcome:
 ```
 
 The host lifecycle (start, credential, ready line, stop) is the first excerpt of the
-[quickstart](../getting-started/remote.md#run-the-complete-scenario), and the complete file is
+[quickstart](../getting-started/remote.md#advanced-run-a-scenario-with-an-external-workload), and the complete file is
 [`quickstart_test.go`](../../../kestrel-tests/remote-go/quickstart/quickstart_test.go). To run it:
 
 ```sh
@@ -105,14 +106,14 @@ is [Detect a producer that does not recover](producer-does-not-recover.md).
   against that simulation of a retriable error; it does not prove the same behaviour against a real cluster
   (real-Kafka conformance covers two fault-free baselines only).
 - The scenario uses an *external workload*: the host cannot run your client for you. Your test must start the client,
-  point it at the published bootstrap servers, and call `SignalWorkload`.
+  point it at the published bootstrap servers, and call `SignalRun`.
 - One retriable error is tested. This recipe does not cover timeouts, connection loss or transactions.
 - Only Go is verified by a conformance suite in this repository.
 
 ## Related APIs
 
 - [Remote consumer API schema reference](../../generated/proto/remote-v1/remote-v1.md): `Scenarios.CreateRun`,
-  `GetRun`, `SignalWorkload`, `CancelRun`, `ScenarioDefinition`, `Run`, `RunOutcome`, `RunOutcomeKind`.
+  `GetRun`, `SignalRun`, `CancelRun`, `ScenarioDefinition`, `Run`, `RunOutcome`, `RunOutcomeKind`.
 - [`remote.proto`](../../../kestrel-protocol/src/main/proto/kestrel/remote/v1/remote.proto)
 - [ADR-0017: the remote control API](../../adr/0017-remote-control-api.md)
 - [Quickstart: remote control](../getting-started/remote.md)

@@ -5,6 +5,7 @@
 
 package studio.goodlabs.kafka.kestrel.api;
 
+import studio.goodlabs.kafka.kestrel.application.port.Spi;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
@@ -19,6 +20,7 @@ import java.util.Objects;
  * no automatic selection and no fallback from one provider to another. A provider declaration is a claim about identity
  * and client profile, never proof of backend capability or of traffic.
  */
+@Spi
 public final class ManagedExecutorRegistry {
     private static final ManagedExecutorRegistry EMPTY = new ManagedExecutorRegistry(Map.of());
     private final Map<ActorExecutorProvider.Reference, Registered> providers;
@@ -60,7 +62,7 @@ public final class ManagedExecutorRegistry {
      * {@link NoSuchElementException}; an executor whose actual client profile differs from the registered declaration is
      * refused before any client or backend exists ({@link IllegalStateException}).
      */
-    public ActorExecutor create(ActorExecutorProvider.Reference reference) {
+    public OperationBinding create(ActorExecutorProvider.Reference reference) {
         var registered = registered(reference);
         var executor = Objects.requireNonNull(registered.provider().create(), "provider executor");
         if (!registered.descriptor().clientProfile().equals(executor.clientProfile()))

@@ -1,0 +1,413 @@
+AbandonTransaction.actor	INPUT	
+AbandonTransaction.attemptAbort	INPUT	
+AbandonTransaction.timeoutMillis	BOUND	
+Actor.compression	ACTOR_CONFIG	
+Actor.cooperative	ACTOR_CONFIG	
+Actor.group	ACTOR_CONFIG	
+Actor.heartbeatMillis	ACTOR_CONFIG	
+Actor.id	ACTOR_CONFIG	
+Actor.idempotentDeliveryMillis	ACTOR_CONFIG	
+Actor.inputTopic	ACTOR_CONFIG	
+Actor.instanceId	ACTOR_CONFIG	
+Actor.maxInflight	ACTOR_CONFIG	
+Actor.metadataMaxAgeMillis	ACTOR_CONFIG	
+Actor.metadataMinAgeMillis	ACTOR_CONFIG	
+Actor.producerProfile	ACTOR_CONFIG	
+Actor.retryFirstReadEof	ACTOR_CONFIG	
+Actor.role	ACTOR_CONFIG	
+Actor.sessionTimeoutMillis	ACTOR_CONFIG	
+Actor.transactionTimeoutMillis	ACTOR_CONFIG	
+Actor.transactionalId	ACTOR_CONFIG	
+ActorWorkload.actions	INPUT	
+ActorWorkload.actors	ACTOR_CONFIG	
+ActorWorkload.initiallyAbsentPartitions	INPUT	
+ActorWorkload.interventionCheckpoints	COORDINATION	where the control lane stops
+ActorWorkload.topic	INPUT	
+AwaitAcks.actor	INPUT	
+AwaitAcks.timeoutMillis	BOUND	
+AwaitAssignment.actors	COORDINATION	the members whose assignments the wait ends on: a stop condition
+AwaitAssignment.partitions	COORDINATION	the stop condition: the members hold disjoint, non-empty assignments covering this many partitions
+AwaitAssignment.timeoutMillis	BOUND	
+AwaitDirectFetch.actor	INPUT	
+AwaitDirectFetch.timeoutMillis	BOUND	
+AwaitDiscovery.actor	INPUT	
+AwaitDiscovery.requirePendingProduce	COORDINATION	waits while a queued Produce is outstanding
+AwaitDiscovery.timeoutMillis	BOUND	
+AwaitMemberRequest.actor	INPUT	
+AwaitMemberRequest.start	COORDINATION	the outstanding request awaited
+AwaitRawProduce.actor	INPUT	
+AwaitRawProduce.disconnectWitnessMillis	BOUND	budget
+AwaitRawProduce.start	COORDINATION	the outstanding Produce awaited
+AwaitTransactionInit.actor	INPUT	
+AwaitTransactionInit.start	COORDINATION	the outstanding init awaited
+AwaitValues.actor	INPUT	
+AwaitValues.timeoutMillis	BOUND	
+AwaitValues.values	COORDINATION	the stop condition: the wait ends once the consumer has received these values
+BatchOffsetFetch.actor	INPUT	
+BatchOffsetFetch.groups	INPUT	
+BatchOffsetFetch.partition	INPUT	
+BatchOffsetFetch.timeoutMillis	BOUND	
+BeginTransaction.actor	INPUT	
+BindGroupCoordinator.actor	INPUT	
+BindGroupCoordinator.lookup	COORDINATION	the earlier lookup bound
+BindGroupCoordinator.lookupActor	INPUT	
+BindGroupCoordinator.timeoutMillis	BOUND	
+BindPartition.actor	INPUT	
+BindPartition.name	INPUT	
+Bound.name	COORDINATION	names a partition bound by an earlier BindPartition
+CaptureLeaderEpoch.actor	INPUT	
+CaptureLeaderEpoch.increment	COORDINATION	waits for the epoch to advance by this much
+CaptureLeaderEpoch.partition	INPUT	
+CaptureLeaderEpoch.prior	COORDINATION	the earlier capture the delta is relative to
+CaptureLeaderEpoch.timeoutMillis	BOUND	
+CaptureLeaderEpoch.topic	INPUT	
+CheckConsumerErrors.actor	INPUT	
+CheckConsumerErrors.timeoutMillis	BOUND	
+CheckConsumerErrors.untilError	COORDINATION	the stop condition of the observation
+CheckConsumerErrors.untilNonRetriable	COORDINATION	the stop condition of the observation
+CheckRawConnection.actor	INPUT	
+CheckRawConnection.start	COORDINATION	the Produce checked
+CheckRevocations.actor	INPUT	
+Checkpoint.name	COORDINATION	where the control lane stops
+Close.actor	INPUT	
+CommitAttempt.actor	INPUT	
+CommitAttempt.timeoutMillis	BOUND	
+CommitConsumed.actor	INPUT	
+CommitConsumed.timeoutMillis	BOUND	
+CommitOffset.offset	INPUT	
+CommitOffset.partition	INPUT	
+CommitRecord.actor	INPUT	
+CommitRecord.offset	INPUT	
+CommitRecord.partition	INPUT	
+CommitRecord.timeoutMillis	BOUND	
+ControllerExchange.actor	INPUT	
+ControllerExchange.attempts	BOUND	retry bound
+ControllerExchange.broker	INPUT	
+ControllerExchange.create	INPUT	
+ControllerExchange.refresh	INPUT	
+ControllerExchange.timeoutMillis	BOUND	
+ControllerExchange.topicPrefix	INPUT	
+CreateTopics.actor	INPUT	
+CreateTopics.timeoutMillis	BOUND	
+CreateTopics.topics	INPUT	
+CreateTopics.validateOnly	INPUT	
+DirectPartition.offset	INPUT	
+DirectPartition.partition	INPUT	
+EndTransaction.actor	INPUT	
+EndTransaction.commit	INPUT	
+EndTransaction.retryMillis	BOUND	budget
+EndTransaction.timeoutMillis	BOUND	
+EpochEndOffset.actor	INPUT	
+EpochEndOffset.current	COORDINATION	the earlier capture
+EpochEndOffset.partition	INPUT	
+EpochEndOffset.requested	COORDINATION	the earlier capture
+EpochEndOffset.timeoutMillis	BOUND	
+EstablishRouting.actor	INPUT	
+EstablishRouting.group	INPUT	
+EstablishRouting.timeoutMillis	BOUND	
+EstablishRouting.transactionalId	INPUT	
+ExternalFinish.actor	INPUT	
+ExternalFinish.timeoutMillis	BOUND	
+ExternalOpen.actor	INPUT	
+ExternalOpen.readCount	INPUT	
+ExternalOpen.role	INPUT	
+ExternalOpen.runtime	INPUT	
+ExternalOpen.timeoutMillis	BOUND	
+ExternalSend.actor	INPUT	
+ExternalSend.requireAcknowledgments	COORDINATION	whether the send waits for the acknowledgments
+ExternalSend.timeoutMillis	BOUND	
+ExternalSend.values	INPUT	
+FinalizedFeature.feature	INPUT	
+FinalizedFeature.timeoutMillis	BOUND	
+Fixed.partition	INPUT	
+GroupExchange.actor	INPUT	
+GroupExchange.coordinatorWitness	COORDINATION	the topology witness discovery reads
+GroupExchange.memberless	INPUT	
+GroupExchange.offset	INPUT	
+GroupExchange.operation	INPUT	
+GroupExchange.timeoutMillis	BOUND	
+InitAtCoordinator.actor	INPUT	
+InitAtCoordinator.key	INPUT	
+InitAtCoordinator.lookup	COORDINATION	the earlier lookup used
+InitAtCoordinator.route	INPUT	
+InitAtCoordinator.timeoutMillis	BOUND	
+JoinPollWindow.actor	INPUT	
+KeyedRecord.key	INPUT	
+KeyedRecord.value	INPUT	
+LookupCoordinator.actor	INPUT	
+LookupCoordinator.keys	INPUT	
+LookupCoordinator.kind	INPUT	
+LookupCoordinator.retryRetriable	INPUT	
+LookupCoordinator.timeoutMillis	BOUND	
+LookupCoordinator.version	INPUT	
+MemberRequest.actor	INPUT	
+MemberRequest.generationActor	INPUT	
+MemberRequest.memberActor	INPUT	
+MemberRequest.operation	INPUT	
+MemberRequest.outstanding	COORDINATION	leaves the request outstanding until awaited
+MemberRequest.timeoutMillis	BOUND	
+Metadata.actor	INPUT	
+MetadataPipeline.actor	INPUT	
+MetadataPipeline.mode	INPUT	
+MetadataPipeline.timeoutMillis	BOUND	
+MetadataPipeline.topics	INPUT	
+NativeListOffset.actor	INPUT	
+NativeListOffset.partition	INPUT	
+NativeListOffset.timeoutMillis	BOUND	
+NativeListOffset.timestamp	INPUT	
+NativeListOffset.topic	INPUT	
+NativeTimedProduce.actor	INPUT	
+NativeTimedProduce.partition	INPUT	
+NativeTimedProduce.timeoutMillis	BOUND	
+NativeTimedProduce.value	INPUT	
+NoAcks.actor	INPUT	
+NoAcks.durationMillis	BOUND	observation duration
+NoCommittedRecords.durationMillis	BOUND	observation duration
+NoCommittedRecords.partition	INPUT	
+NoCommittedRecords.topic	INPUT	
+ObserveProducerIdentity.actor	INPUT	
+ObserveProducerIdentity.timeoutMillis	BOUND	
+OffsetRequest.actor	INPUT	
+OffsetRequest.group	INPUT	
+OffsetRequest.mode	INPUT	
+OffsetRequest.offset	INPUT	
+OffsetRequest.start	COORDINATION	the outstanding commit a departure joins
+OffsetRequest.timeoutMillis	BOUND	
+Open.actor	INPUT	
+OpenAbandonablePoll.actor	INPUT	
+OpenAbandonablePoll.fetchMaxWaitMillis	INPUT	
+OpenDirectConsumer.actor	INPUT	
+OpenDirectConsumer.maxPartitionBytes	INPUT	
+OpenDirectConsumer.metadataMaxAgeMillis	INPUT	
+OpenDirectConsumer.metadataMinAgeMillis	INPUT	
+OpenDirectConsumer.partitions	INPUT	
+OpenDirectConsumer.reset	INPUT	
+OpenDiscovery.actor	INPUT	
+OpenDiscovery.allowAutoCreation	INPUT	
+OpenDiscovery.deliveryMillis	INPUT	
+OpenDiscovery.metadataMaxAgeMillis	INPUT	
+OpenDiscovery.metadataMinAgeMillis	INPUT	
+OpenDiscovery.unknownTopicRetries	INPUT	
+OpenGroupConsumer.actor	INPUT	
+OpenGroupConsumer.metadataMaxAgeMillis	INPUT	
+OpenGroupConsumer.metadataMinAgeMillis	INPUT	
+OpenGroupConsumer.reset	INPUT	
+OpenKeyedProducer.actor	INPUT	
+OpenKeyedProducer.metadataMaxAgeMillis	INPUT	
+OpenKeyedProducer.metadataMinAgeMillis	INPUT	
+OpenRawProducer.actor	INPUT	
+OpenSubscription.actor	INPUT	
+OpenSubscription.fetchMaxWaitMillis	INPUT	
+OpenSubscription.metadataMaxAgeMillis	INPUT	
+OpenSubscription.metadataMinAgeMillis	INPUT	
+OpenSubscription.topics	INPUT	
+PartitionedOffsetCommit.actor	INPUT	
+PartitionedOffsetCommit.offsets	INPUT	
+PartitionedOffsetCommit.timeoutMillis	BOUND	
+PartitionedOffsetCommit.topic	INPUT	
+PartitionedOffsetFetch.actor	INPUT	
+PartitionedOffsetFetch.partitions	INPUT	
+PartitionedOffsetFetch.timeoutMillis	BOUND	
+PartitionedOffsetFetch.topic	INPUT	
+PollNative.actor	INPUT	
+PollNative.mode	COORDINATION	the stop condition: one poll call, a first record, or the stated value
+PollNative.timeoutMillis	BOUND	
+PollNative.tolerateErrors	INPUT	whether the consumer records the errors its polls raise and continues, or ends the action at the first
+PollNative.value	COORDINATION	the stop value of CONTAINS_VALUE
+PollProduced.actor	INPUT	
+PollProduced.produce	COORDINATION	the earlier keyed Produce read back
+PollProduced.producer	INPUT	
+PollProduced.timeoutMillis	BOUND	
+PollRecords.actor	INPUT	
+PollRecords.records	COORDINATION	the stop condition: the poll ends once this many records have been returned
+PollRecords.timeoutMillis	BOUND	
+PollRecords.tolerateErrors	INPUT	whether the consumer records the errors its polls raise and continues, or ends the action at the first
+PollRecords.untilError	COORDINATION	the stop condition: the poll ends at the first error
+PollTopicRecords.actor	INPUT	
+PollTopicRecords.records	COORDINATION	the stop condition: the poll ends once this many records have been returned
+PollTopicRecords.timeoutMillis	BOUND	
+PollTopicRecords.tolerateErrors	INPUT	whether the consumer records the errors its polls raise and continues, or ends the action at the first
+ProbeApiVersions.actor	INPUT	
+ProbeApiVersions.apis	INPUT	
+ProbeApiVersions.timeoutMillis	BOUND	
+ProbeSupersededTransaction.actor	INPUT	
+ProbeSupersededTransaction.peerActor	INPUT	
+ProbeSupersededTransaction.timeoutMillis	BOUND	
+ProbeSupersededTransaction.value	INPUT	
+ProcessOne.actor	INPUT	
+ProcessOne.output	INPUT	
+ProcessOne.timeoutMillis	BOUND	
+Produce.actor	INPUT	
+Produce.records	INPUT	
+Produce.timeoutMillis	BOUND	
+Produce.topic	INPUT	
+ProduceAttempt.actor	INPUT	
+ProduceAttempt.record	INPUT	
+ProduceAttempt.retryMillis	BOUND	budget
+ProduceAttempt.timeoutMillis	BOUND	
+ProduceAttempt.topic	INPUT	
+ProduceEntity.partition	INPUT	
+ProduceEntity.value	INPUT	
+ProduceKeyed.actor	INPUT	
+ProduceKeyed.batchSize	INPUT	
+ProduceKeyed.partitionLimit	INPUT	
+ProduceKeyed.records	INPUT	
+ProduceKeyed.timeoutMillis	BOUND	
+ProduceKeyed.topic	INPUT	
+ProduceKeyed.untilPartitions	COORDINATION	the stop condition: batches are sent until the records have reached these partitions
+ProducerProfile.deliveryMillis	ACTOR_CONFIG	
+ProducerProfile.overheadMillis	ACTOR_CONFIG	
+ProducerProfile.recordRetries	ACTOR_CONFIG	
+ProducerProfile.requestMillis	ACTOR_CONFIG	
+ProtocolProbePair.actor	INPUT	
+ProtocolProbePair.api	INPUT	
+ProtocolProbePair.plainTopic	INPUT	
+ProtocolProbePair.route	INPUT	
+ProtocolProbePair.tag	INPUT	
+ProtocolProbePair.taggedTopic	INPUT	
+ProtocolProbePair.timeoutMillis	BOUND	
+ProtocolProbePair.version	INPUT	
+QueueProduce.actor	INPUT	
+QueueProduce.records	INPUT	
+QueueProduce.topic	INPUT	
+ReadExtent.partition	INPUT	
+ReadExtent.records	INPUT	
+ReadTopics.isolation	INPUT	
+ReadTopics.timeoutMillis	BOUND	
+ReadTopics.topics	INPUT	
+ReadValuesWindow.durationMillis	BOUND	observation duration
+ReadValuesWindow.isolation	INPUT	
+ReadValuesWindow.logWitness	COORDINATION	names the independent log witness read beside it
+ReadValuesWindow.partition	INPUT	
+ReadValuesWindow.topic	INPUT	
+Readback.extent	INPUT	
+Readback.isolation	INPUT	
+Record.key	INPUT	
+Record.partition	INPUT	
+Record.value	INPUT	
+RecoverTransaction.actor	INPUT	
+RecoverTransaction.output	INPUT	
+RecoverTransaction.prior	COORDINATION	the resolution recovered
+RecoverTransaction.priorActor	INPUT	
+RecoverTransaction.record	INPUT	
+RecoverTransaction.timeoutMillis	BOUND	
+Reference.kind	COORDINATION	the kind it must be
+Reference.ref	COORDINATION	the earlier action referred to
+ResetAbandonablePoll.actor	INPUT	
+ResetAbandonablePoll.timeoutMillis	BOUND	
+ResolveTransaction.abortMillis	BOUND	budget
+ResolveTransaction.actor	INPUT	
+ResolveTransaction.commitMillis	BOUND	budget
+ResolveTransaction.lastRecord	INPUT	
+ResolveTransaction.produceMillis	BOUND	budget
+ResolveTransaction.produceRetryMillis	BOUND	budget
+ResolveTransaction.retryCommit	INPUT	
+ScopedTopicExchange.actor	INPUT	
+ScopedTopicExchange.metadataTimeoutMillis	BOUND	budget
+ScopedTopicExchange.timeoutMillis	BOUND	
+ScopedTopicExchange.values	INPUT	
+SeedRecord.partition	INPUT	
+SeedRecord.timeoutMillis	BOUND	
+SeedRecord.topic	INPUT	
+SeedRecord.value	INPUT	
+SetFetchPaused.actor	INPUT	
+SetFetchPaused.partitions	INPUT	
+SetFetchPaused.paused	INPUT	
+SettleTransaction.actor	INPUT	
+SettleTransaction.prior	COORDINATION	the resolution settled
+ShareCoordinatorLookup.actor	INPUT	
+ShareCoordinatorLookup.key	INPUT	
+ShareCoordinatorLookup.timeoutMillis	BOUND	
+StableOffsetFetch.actor	INPUT	
+StableOffsetFetch.retryUnstable	INPUT	
+StableOffsetFetch.timeoutMillis	BOUND	
+StageTransactionalOffset.groupActor	INPUT	
+StageTransactionalOffset.offset	INPUT	
+StageTransactionalOffset.timeoutMillis	BOUND	
+StageTransactionalOffset.transactionActor	INPUT	
+StartPollWindow.actor	INPUT	
+StartPollWindow.durationMillis	BOUND	observation duration
+StartRawProduce.actor	INPUT	
+StartRawProduce.partition	INPUT	
+StartRawProduce.requestMillis	BOUND	budget
+StartRawProduce.timeoutMillis	BOUND	
+StartRawProduce.value	INPUT	
+StartTransactionInit.actor	INPUT	
+StartTransactionInit.timeoutMillis	BOUND	
+TopicAdmin.actor	INPUT	
+TopicAdmin.kind	INPUT	
+TopicAdmin.resources	INPUT	
+TopicAdmin.route	INPUT	
+TopicAdmin.timeoutMillis	BOUND	
+TopicAdmin.validateOnly	INPUT	
+TopicAdmin.version	INPUT	
+TopicAdminResource.configKey	INPUT	
+TopicAdminResource.configValue	INPUT	
+TopicAdminResource.partitions	INPUT	
+TopicAdminResource.topic	INPUT	
+TopicCreation.partitions	INPUT	
+TopicCreation.topic	INPUT	
+TopicRead.extent	INPUT	
+TopicRead.topic	INPUT	
+TransactionExchange.actor	INPUT	
+TransactionExchange.commit	INPUT	
+TransactionExchange.epochDelta	INPUT	
+TransactionExchange.operation	INPUT	
+TransactionExchange.timeoutMillis	BOUND	
+TransactionExchange.transactionTimeoutMillis	BOUND	
+TransactionExchange.value	INPUT	
+TransactionExchange.version	INPUT	
+WaitInterval.durationMillis	BOUND	observation duration
+WireAcksProduce.acks	INPUT	
+WireAcksProduce.actor	INPUT	
+WireAcksProduce.freshConnection	INPUT	
+WireAcksProduce.partition	INPUT	
+WireAcksProduce.timeoutMillis	BOUND	
+WireAcksProduce.topic	INPUT	
+WireAcksProduce.value	INPUT	
+WireAcksProduce.version	INPUT	
+WireBatchProduce.acks	INPUT	
+WireBatchProduce.actor	INPUT	
+WireBatchProduce.entities	INPUT	
+WireBatchProduce.timeoutMillis	BOUND	
+WireBatchProduce.version	INPUT	
+WireConnect.actor	INPUT	
+WireConnect.partition	INPUT	
+WireConnect.routeTopic	INPUT	
+WireConnect.timeoutMillis	BOUND	
+WireInitProducerId.actor	INPUT	
+WireInitProducerId.timeoutMillis	BOUND	
+WireInitProducerId.version	INPUT	
+WireListOffset.actor	INPUT	
+WireListOffset.partition	INPUT	
+WireListOffset.timeoutMillis	BOUND	
+WireListOffset.timestamp	INPUT	
+WireListOffset.topic	INPUT	
+WireListOffset.version	INPUT	
+WireMetadata.actor	INPUT	
+WireMetadata.allowAutoCreation	INPUT	
+WireMetadata.retryFreshTransport	INPUT	
+WireMetadata.timeoutMillis	BOUND	
+WireMetadata.topic	INPUT	
+WireMetadata.version	INPUT	
+WirePartitionRead.actor	INPUT	
+WirePartitionRead.currentEpoch	INPUT	
+WirePartitionRead.fetchOffset	INPUT	
+WirePartitionRead.metadata	COORDINATION	the earlier Metadata whose topic identity is used
+WirePartitionRead.operation	INPUT	
+WirePartitionRead.partition	INPUT	
+WirePartitionRead.timeoutMillis	BOUND	
+WirePartitionRead.topic	INPUT	
+WirePartitionRead.version	INPUT	
+WireProduce.actor	INPUT	
+WireProduce.partition	INPUT	
+WireProduce.timeoutMillis	BOUND	budget
+WireProduce.topic	INPUT	
+WireProduce.value	INPUT	
+WireProduce.version	INPUT	
+WireThrottleProbe.actor	INPUT	
+WireThrottleProbe.api	INPUT	
+WireThrottleProbe.partition	INPUT	
+WireThrottleProbe.timeoutMillis	BOUND	
+WireThrottleProbe.value	INPUT	
+WireThrottleProbe.version	INPUT	

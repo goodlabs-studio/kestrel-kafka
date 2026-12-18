@@ -1,0 +1,9 @@
+experiment transaction.commit-attempt-succeeded authored
+derived hand-authored experiment held in tests
+digest sha-256:b6266d20a9c19e7dd83d7ad401821522c109121df95edd89d712f34764baf479
+outcome PASSED
+assertion required action answers true
+assertion required client operation outcomes true
+began begin completed=true
+sent send [0@0=a]
+abandoned abandon abortAttempted=false abortRefused=false

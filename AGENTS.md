@@ -30,11 +30,11 @@ Use targeted verification during development (a tier, a module or a `--tests` fi
 - All work follows clean architecture and ports and adapters: dependencies point inward, the core owns ports, adapters implement them.
 - Java owns orchestration and semantic contracts; backend-local execution stays local. Preserve backend independence; no consumer-product-specific logic in KESTREL.
 - Advertise only contract-verified capabilities. Unsupported operations must fail explicitly.
-- Never fabricate evidence, weaken assertions or convert non-passing outcomes into passes.
-- Assert on recorded evidence, not test-thread scheduling.
+- Never fabricate evidence, weaken assertions or convert non-passing outcomes into passes. Assert on recorded evidence, not test-thread scheduling.
 - **Deterministic tests:** Control time and asynchronous execution wherever feasible; synchronize on explicit state transitions, not elapsed time. Use real time and I/O only to verify intrinsic integration behaviour or bound test execution. See `docs/development/test-determinism.md`.
 - Inspect existing reference implementations before reinventing mechanisms or escalating backend limitations.
 - Deliver complete behavioural capabilities. Continue independent work; escalate material architectural, compatibility or product decisions.
+- **Pre-release:** Until KESTREL's first public release, prioritize optimal API and architecture over compatibility with unreleased code. Make breaking changes directly, remove legacy paths rather than adding shims, and update callers/tests/docs together; respect accepted ADR change control.
 - Evaluate API changes against `docs/policy/API_VISION.md`, not only issue criteria or milestones. Never modify the vision or governing policy documents without explicit owner approval, and never weaken the intended end state because implementation is difficult: resolve it or escalate a genuine blocker.
 
 ## Git and documentation

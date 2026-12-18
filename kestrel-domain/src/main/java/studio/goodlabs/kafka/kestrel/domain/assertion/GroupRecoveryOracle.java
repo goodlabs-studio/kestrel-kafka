@@ -132,4 +132,11 @@ public final class GroupRecoveryOracle implements EvidenceAssertion {
         }
         return (StateValue.GroupStateValue) present.value();
     }
+
+    /** Value equality: two oracles with the same parameters make the same judgement. */
+    @Override public boolean equals(Object other) {
+        return other instanceof GroupRecoveryOracle that && java.util.Objects.equals(after, that.after) && java.util.Objects.equals(before, that.before) && java.util.Objects.equals(assigned, that.assigned) && java.util.Objects.equals(minimumMembers, that.minimumMembers);
+    }
+
+    @Override public int hashCode() { return java.util.Objects.hash(after, before, assigned, minimumMembers); }
 }

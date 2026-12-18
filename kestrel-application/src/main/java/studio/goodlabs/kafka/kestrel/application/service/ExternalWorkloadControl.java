@@ -27,9 +27,16 @@ public final class ExternalWorkloadControl<C> implements WorkloadDriver.Cooperat
         Rejected(Refusal reason, String message) { super(message); this.reason = reason; }
         public Refusal reason() { return reason; }
     }
-    public sealed interface Change permits CheckpointChanged, BarrierSignalled {}
+    public sealed interface Change permits EndpointsPublished, CheckpointChanged, BarrierSignalled, CompletionAccepted {}
+    /** The workload was activated: its endpoints are published. Announced in the same critical section that publishes them, so a
+     * snapshot taken after the announcement already holds them. */
+    public record EndpointsPublished(List<String> addresses) implements Change {
+        public EndpointsPublished { addresses = List.copyOf(addresses); }
+    }
     public record CheckpointChanged(String name, boolean resumed) implements Change {}
     public record BarrierSignalled(String name) implements Change {}
+    /** The consumer's completion claim was admitted (an identical replay is not announced again). */
+    public record CompletionAccepted() implements Change {}
     public record Snapshot(List<String> addresses, List<String> checkpoints, List<String> arrived,
             List<String> resumed, List<String> barriers, boolean completed, boolean cancelled, boolean terminal) {}
     /** A bare completion is a claim only; it cannot supply typed evidence. */
@@ -38,6 +45,10 @@ public final class ExternalWorkloadControl<C> implements WorkloadDriver.Cooperat
     private final ClientProfile client;
     private final Set<String> allowedBarriers;
     private final Consumer<Change> changes;
+    /** The least time between activation and completion: the declared intervals of the plan, which the engine alone can measure. */
+    private final long minimumWorkloadNanos;
+    private WorkloadDriver.RunTime clock = WorkloadDriver.RunTime.SYSTEM;
+    private long activatedAtNanos;
     private List<String> addresses = List.of(), checkpoints = List.of();
     private final List<String> arrived = new ArrayList<>(), resumed = new ArrayList<>();
     private final Set<String> barriers = new TreeSet<>();
@@ -45,7 +56,15 @@ public final class ExternalWorkloadControl<C> implements WorkloadDriver.Cooperat
     private C claim;
     private WorkloadObservations observations;
 
-    public ExternalWorkloadControl(Object monitor, ClientProfile client, Set<String> allowedBarriers, Consumer<Change> changes) {
+    /**
+     * @param minimumWorkloadMillis the least time the workload can take between its activation and its completion: the elapsed-time
+     *        obligations of its plan (slice S16). A completion that arrives sooner on the run's own clock is refused: the consumer ran the
+     *        workload itself and the engine cannot measure each interval, but it can bound the whole below, and a consumer cannot report
+     *        time that did not pass.
+     */
+    public ExternalWorkloadControl(Object monitor, ClientProfile client, Set<String> allowedBarriers, long minimumWorkloadMillis, Consumer<Change> changes) {
+        if (minimumWorkloadMillis < 0) throw new IllegalArgumentException("negative minimum workload time");
+        this.minimumWorkloadNanos = TimeUnit.MILLISECONDS.toNanos(minimumWorkloadMillis);
         this.monitor = Objects.requireNonNull(monitor);
         this.client = Objects.requireNonNull(client);
         this.allowedBarriers = Set.copyOf(allowedBarriers);
@@ -93,7 +112,11 @@ public final class ExternalWorkloadControl<C> implements WorkloadDriver.Cooperat
         admit();
         if (!activated) throw invalid("the workload has not been activated; await bootstrap publication before signalling completion");
         if (resumed.size() != checkpoints.size()) throw invalid("workload completion requires all mandatory checkpoints to resume");
-        claim = given; observations = report; completed = true; monitor.notifyAll(); return true;
+        long elapsed = clock.nanoTime() - activatedAtNanos;
+        if (elapsed < minimumWorkloadNanos)
+            throw invalid("the workload completed " + TimeUnit.NANOSECONDS.toMillis(elapsed) + " ms after it was activated, before the "
+                    + TimeUnit.NANOSECONDS.toMillis(minimumWorkloadNanos) + " ms its declared intervals take: the engine measures elapsed time, a completion cannot report it");
+        claim = given; observations = report; completed = true; changes.accept(new CompletionAccepted()); monitor.notifyAll(); return true;
     }}
     @Override public boolean await(String name, Duration max) throws InterruptedException { synchronized (monitor) {
         long started = System.nanoTime(), budget = max.toNanos();
@@ -108,7 +131,9 @@ public final class ExternalWorkloadControl<C> implements WorkloadDriver.Cooperat
         synchronized (monitor) {
             live();
             if (activated) throw new IllegalStateException("workload activated twice");
-            addresses = endpoints.addresses(); checkpoints = List.copyOf(selected.names()); activated = true; monitor.notifyAll();
+            addresses = endpoints.addresses(); checkpoints = List.copyOf(selected.names()); activated = true;
+            clock = selected.time(); activatedAtNanos = clock.nanoTime();
+            changes.accept(new EndpointsPublished(addresses)); monitor.notifyAll();
         }
         for (String name : checkpoints) {
             synchronized (monitor) { while (!arrived.contains(name)) { live(); monitor.wait(); } live(); }

@@ -22,11 +22,11 @@ import studio.goodlabs.kafka.kestrel.application.service.ExternalWorkloadControl
 import studio.goodlabs.kafka.kestrel.domain.outcome.StepResult;
 import studio.goodlabs.kafka.kestrel.application.port.out.BackendError;
 import studio.goodlabs.kafka.kestrel.bootstrap.BackendRegistry;
-import studio.goodlabs.kafka.kestrel.bootstrap.KestrelBootstrap;
-import studio.goodlabs.kafka.kestrel.domain.assertion.KafkaWorkloadReport;
+import studio.goodlabs.kafka.kestrel.api.spi.KestrelBootstrap;
 import studio.goodlabs.kafka.kestrel.domain.assertion.WorkloadObservations;
 import studio.goodlabs.kafka.kestrel.domain.outcome.EvidenceExport;
 import studio.goodlabs.kafka.kestrel.domain.outcome.ScenarioOutcome;
+import studio.goodlabs.kafka.kestrel.domain.scenario.ElapsedIntervals;
 import studio.goodlabs.kafka.kestrel.domain.outcome.ScenarioResult;
 import studio.goodlabs.kafka.kestrel.host.RunLimits;
 import studio.goodlabs.kafka.kestrel.host.wire.RemoteProto;
@@ -243,53 +243,68 @@ final class HostRuns {
         streamer.start();
     }
 
+    /** The run after a signal, and whether the signal changed it: an exact replay of what already stands changes nothing. */
+    record Signalled(RemoteProto.Run run, boolean admitted, RemoteProto.ResumeWaitOutcome resumeWait) {}
+
     /**
-     * The external workload says it is done. A claim of the caller about its own traffic, never evidence about the backend.
-     * Idempotent by state; a terminal run is returned unchanged, and a run with no external workload refuses it.
+     * A claim of the external workload about its own traffic, never evidence about the backend. Idempotent by state: a signal that
+     * already stands is a replay, which changes nothing and is reported as one. A run with no external workload, and a managed run,
+     * refuse it. {@code awaitResumeMillis} (checkpoint arrival only, already validated against the limit) waits, after the arrival is
+     * admitted, until the engine grants resume for the checkpoint, the run ends or is cancelled, or the time is up, and answers with
+     * the run as it stands: state based, a timeout is an ordinary answer.
      */
-    RemoteProto.Run signal(String runId, String barrier, String checkpoint, RemoteProto.WorkloadReport report,
-            RemoteProto.ActorCompletionReport actorReport, RemoteProto.InterventionReceipt receipt) {
+    Signalled signal(String runId, String barrier, String checkpoint, RemoteProto.WorkloadReport report,
+            RemoteProto.ActorCompletionReport actorReport, RemoteProto.InterventionReceipt receipt, long awaitResumeMillis) {
         Run run = find(runId);
         if (run.launch.managed().isPresent()) {
             throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT,
                     "a managed run is executed by its provider and accepts no external signal, report or receipt");
+        }
+        if (run.bound != null) {
+            throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT,
+                    "a bound run is executed by its consumer's registered operations over the binding session and accepts no external signal, report or receipt");
         }
         if (!run.plan.externalWorkload()) {
             throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT,
                     "the run has no external workload, so there is nothing to signal");
         }
         if (checkpoint != null) {
-            if (checkpoint.isEmpty() || !barrier.isEmpty() || report != null || actorReport != null) {
-                throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT,
-                        "checkpoint arrival requires a nonempty name and cannot accompany a barrier or report");
-            }
-            run.arriveCheckpoint(checkpoint, receipt);
-            return run.snapshot();
+            // Whether this call changed the run is decided inside the one serialized admission that changes it, never by comparing run state.
+            boolean admitted = run.arriveCheckpoint(checkpoint, receipt);
+            var wait = awaitResumeMillis > 0 ? run.awaitResumed(checkpoint, awaitResumeMillis) : RemoteProto.ResumeWaitOutcome.RESUME_WAIT_OUTCOME_NOT_REQUESTED;
+            return new Signalled(run.snapshot(), admitted, wait);
         }
-        if (receipt != null || (actorReport != null && !barrier.isEmpty())) {
-            throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT, "actor report is final only; intervention receipt is checkpoint only");
-        }
-        KafkaWorkloadReport domainReport = null;
+        WorkloadObservations domainReport = null;
         if (report != null) {
-            if (!barrier.isEmpty()) {
-                throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT,
-                        "a workload report accompanies the final signal, not a barrier");
-            }
             if (!run.plan.readsReport()) {
                 throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT,
                         "no assertion of this run reads a workload report, so it is not accepted");
             }
             domainReport = RemoteScenarios.report(report);
         }
+        final boolean admitted;
         if (barrier.isEmpty()) {
-            run.signalFinal(report, domainReport, actorReport);
+            admitted = run.signalFinal(report, domainReport, actorReport);
         } else if (run.plan.barriers().contains(barrier)) {
-            run.signalBarrier(barrier);
+            admitted = run.signalBarrier(barrier);
         } else {
             throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT,
                     "the run's definition awaits no external barrier named '" + barrier + "' (it awaits " + run.plan.barriers() + ")");
         }
-        return run.snapshot();
+        return new Signalled(run.snapshot(), admitted, RemoteProto.ResumeWaitOutcome.RESUME_WAIT_OUTCOME_NOT_REQUESTED);
+    }
+
+    /**
+     * Why a wait for resume ends, from the three facts that can end it, or null while none has. The one resolution rule: a grant
+     * stands; otherwise an admitted cancellation outranks the run's end, because a cancelled run becomes terminal moments later and a
+     * waiter that wakes after both must not report the end as if nothing had asked for it; RUN_ENDED is only for a run that ended
+     * with no cancellation admitted. Pure, so the same facts always give the same answer whichever happened first.
+     */
+    static RemoteProto.ResumeWaitOutcome resumeWaitDecision(boolean granted, boolean cancellationAdmitted, boolean runEnded) {
+        if (granted) return RemoteProto.ResumeWaitOutcome.RESUME_WAIT_OUTCOME_RESUME_GRANTED;
+        if (cancellationAdmitted) return RemoteProto.ResumeWaitOutcome.RESUME_WAIT_OUTCOME_CANCELLED;
+        if (runEnded) return RemoteProto.ResumeWaitOutcome.RESUME_WAIT_OUTCOME_RUN_ENDED;
+        return null;
     }
 
     /**
@@ -305,6 +320,15 @@ final class HostRuns {
 
     RemoteProto.RunEvidencePage readEvidence(RemoteProto.ReadRunEvidenceRequest request) {
         return find(request.getRunId()).readEvidence(request);
+    }
+
+    /** The binding session of a bound run, for the stream a consumer opens: any other run, or one that is not this principal's, is the one NOT_FOUND. */
+    BoundSession boundSession(String runId) {
+        Run run = find(runId);
+        if (run.bound == null) {
+            throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_NOT_FOUND, "no such run, or not yours");
+        }
+        return run.bound;
     }
 
     private Run find(String runId) {
@@ -325,12 +349,14 @@ final class HostRuns {
         }
         ScenarioResult result;
         try {
-            if (run.launch.managed().isPresent()) {
+            if (run.bound != null) {
+                result = executeBound(run);
+            } else if (run.launch.managed().isPresent()) {
                 result = executeManaged(run);
             } else {
                 ExecuteScenario executing = run.plan.externalWorkload()
-                        ? KestrelBootstrap.executeScenarioOn(registry, run.launch.target().backend(), run.launch.target().options(), run.control, run.control)
-                        : KestrelBootstrap.executeScenarioOn(registry, run.launch.target().backend(), run.launch.target().options());
+                        ? KestrelBootstrap.executeScenarioOn(registry, run.launch.target().backend(), run.launch.target().options(), run.control, run.control, run::backendIdentified)
+                        : KestrelBootstrap.executeScenarioOn(registry, run.launch.target().backend(), run.launch.target().options(), run::backendIdentified);
                 result = executing.run(run.launch.scenario(), run.progress);
             }
         } catch (IllegalArgumentException refused) {
@@ -357,14 +383,47 @@ final class HostRuns {
     private ScenarioResult executeManaged(Run run) {
         var reference = run.launch.managed().orElseThrow().reference();
         var target = run.launch.target();
-        var options = new studio.goodlabs.kafka.kestrel.api.RunOptions(new studio.goodlabs.kafka.kestrel.api.ExecutionTarget(
-                target.backend(), target.options(), Optional.of(target.endpoints()), target.security()));
+        var options = new studio.goodlabs.kafka.kestrel.api.ExecutionTarget(
+                target.backend(), target.options(), Optional.of(target.endpoints()), target.security());
         var executor = managed.create(reference);
         var refusal = ManagedCompletions.admit(run.plan.definition(), options, executor);
         if (refusal.isPresent()) return new ScenarioResult(refusal.get(), Optional.empty());
         var plan = run.plan.actorWorkload().orElseThrow();
         var driver = studio.goodlabs.kafka.kestrel.api.ManagedActorExecution.driver(plan, executor, run::managedCompleted);
-        return KestrelBootstrap.executeScenarioOn(registry, target.backend(), target.options(), driver).run(run.launch.scenario(), run.progress);
+        return KestrelBootstrap.executeScenarioOn(registry, target.backend(), target.options(), driver, run::backendIdentified).run(run.launch.scenario(), run.progress);
+    }
+
+    /**
+     * The consumer is the client: the one admission and the one driver of the engine invoke its registered operations over the binding session, and the
+     * engine owns order, checkpoints, faults, independent witnesses and the verdict. A definition with no typed plan, or a plan the declaration cannot
+     * perform, ends the run UNSUPPORTED at PREFLIGHT before the consumer is awaited, and nothing is provisioned until the consumer has attached.
+     */
+    private ScenarioResult executeBound(Run run) {
+        var bound = run.bound;
+        var declaration = run.launch.bound().orElseThrow();
+        var target = run.launch.target();
+        var options = new studio.goodlabs.kafka.kestrel.api.ExecutionTarget(
+                target.backend(), target.options(), Optional.of(target.endpoints()), target.security());
+        var refusal = BindingDeclarations.admit(run.plan.definition(), options, declaration);
+        if (refusal.isPresent()) return new ScenarioResult(refusal.get(), Optional.empty());
+        bound.started();
+        try {
+            var attached = bound.lane().command(new BindingMachine.In.AwaitAttach());
+            var resolved = attached.get();
+            if (resolved instanceof BindingMachine.Resolved.Ended ended) return new ScenarioResult(BindingOutcomes.of(ended.ending()), Optional.empty());
+        } catch (java.util.concurrent.ExecutionException failed) {
+            return new ScenarioResult(new ScenarioOutcome.InfrastructureError("the binding session failed before it attached: " + failed.getCause()), Optional.empty());
+        } catch (InterruptedException interrupted) {
+            // Cancelled (or the host shutting down) before the consumer attached: nothing was provisioned and nothing is held.
+            bound.lane().submit(bound.cancelRequested() ? new BindingMachine.In.CancelRequested() : new BindingMachine.In.RunDeadline());
+            Thread.currentThread().interrupt();
+            return new ScenarioResult(new ScenarioOutcome.Cancelled("cancelled before the consumer attached"), Optional.empty());
+        }
+        var plan = run.plan.actorWorkload().orElseThrow();
+        var binding = new RemoteOperationBinding(bound, plan);
+        var driver = studio.goodlabs.kafka.kestrel.api.ManagedActorExecution.consumerDriver(plan, binding, declaration.interventions(), run.id,
+                run.plan.scenario().deadline(), run.lane(), run::managedCompleted);
+        return KestrelBootstrap.executeScenarioOn(registry, target.backend(), target.options(), driver, run::backendIdentified).run(run.launch.scenario(), run.progress);
     }
 
     private record FinalClaim(RemoteProto.WorkloadReport legacy, RemoteProto.ActorCompletionReport actors) {}
@@ -385,6 +444,8 @@ final class HostRuns {
         }
         for (Run run : all) {
             run.requestCancel();
+            // a consumer that does not answer must not hold the host's shutdown: it is told to stop and is not waited for
+            if (run.bound != null) run.bound.lane().submit(new BindingMachine.In.HostClosing());
         }
         // requestCancel has already interrupted active runners. shutdownNow would interrupt them a second
         // time, possibly while restoring. Queued runs are terminal and beginRunning will refuse them.
@@ -421,6 +482,8 @@ final class HostRuns {
         private RemoteProto.RunOutcome outcome;
         private boolean cancellationRequested;
         private final ExternalWorkloadControl<FinalClaim> control;
+        /** The binding session of a run whose operations a remote consumer performs; null for every other run. */
+        final BoundSession bound;
         /** Retained wire representations for export only; the shared control owns completion admission. */
         private RemoteProto.WorkloadReport report;
         private RemoteProto.ActorCompletionReport actorReport;
@@ -439,18 +502,42 @@ final class HostRuns {
         private List<StepResult> finalSteps = List.of();
         private int publishedStepChanges;
 
+        /**
+         * The implementation version of the backend this run created, once it has: told by the run's own thread as soon as the backend
+         * exists. Empty until then and when the backend states it does not know it; the host never invents one.
+         */
+        private volatile Optional<String> backendVersion = Optional.empty();
+
+        void backendIdentified(Optional<String> version) {
+            backendVersion = version;
+        }
+
+        /** What the run executed on: the backend the target named, and the version that backend reports once the run has created it. */
+        RemoteProto.ExecutionProvenance executionProvenance() {
+            var wire = launch.provenance().toBuilder();
+            backendVersion.ifPresent(wire::setImplementationVersion);
+            return wire.build();
+        }
+
         Run(String id, RemoteScenarios.Launch launch) {
             this.id = id;
             this.launch = launch;
             this.plan = launch.plan();
-            control = new ExternalWorkloadControl<>(this, plan.scenario().compatibility().client(), plan.barriers(), change -> {
-                if (change instanceof ExternalWorkloadControl.CheckpointChanged checkpoint) {
+            control = new ExternalWorkloadControl<>(this, plan.scenario().compatibility().client(), plan.barriers(), ElapsedIntervals.totalMillis(plan.actorWorkload()), change -> {
+                if (change instanceof ExternalWorkloadControl.EndpointsPublished published) {
+                    append(RemoteProto.RunEvent.newBuilder().setEndpointsPublished(
+                            RemoteProto.EndpointsPublished.newBuilder().addAllBootstrapServers(published.addresses())));
+                } else if (change instanceof ExternalWorkloadControl.CompletionAccepted) {
+                    append(RemoteProto.RunEvent.newBuilder().setCompletionAccepted(RemoteProto.CompletionAccepted.getDefaultInstance()));
+                } else if (change instanceof ExternalWorkloadControl.CheckpointChanged checkpoint) {
                     append(RemoteProto.RunEvent.newBuilder().setWorkloadCheckpointChanged(
                             RemoteProto.WorkloadCheckpointChanged.newBuilder().setName(checkpoint.name()).setResumed(checkpoint.resumed())));
                 } else if (change instanceof ExternalWorkloadControl.BarrierSignalled barrier) {
                     append(RemoteProto.RunEvent.newBuilder().setBarrierSignalled(RemoteProto.BarrierSignalled.newBuilder().setName(barrier.name())));
                 }
             });
+            this.bound = launch.bound().isEmpty() ? null : new BoundSession(id, plan.actorWorkload().orElse(null), launch.actorWorkload(), launch.bound().get(),
+                    limits.binding(), plan.scenario().deadline().toMillis(), this::bindingEvent, this::snapshot);
             progress.onChange(step -> publishStepChanges());
             if (launch.retainEvidence()) progress.onJudgedEvidence(e -> capture(e));
             append(RemoteProto.RunEvent.newBuilder()
@@ -466,6 +553,36 @@ final class HostRuns {
             synchronized (this) { actorReport = wire; }
         }
 
+        /** What the engine's lane did (a checkpoint reached or resumed, an intervention recorded), as the events an external run records. */
+        studio.goodlabs.kafka.kestrel.api.ManagedActorExecution.Lane lane() {
+            return new studio.goodlabs.kafka.kestrel.api.ManagedActorExecution.Lane() {
+                @Override public void arrived(String checkpoint) {
+                    append(RemoteProto.RunEvent.newBuilder().setWorkloadCheckpointChanged(RemoteProto.WorkloadCheckpointChanged.newBuilder().setName(checkpoint)));
+                }
+                @Override public void resumed(String checkpoint) {
+                    append(RemoteProto.RunEvent.newBuilder().setWorkloadCheckpointChanged(RemoteProto.WorkloadCheckpointChanged.newBuilder().setName(checkpoint).setResumed(true)));
+                }
+                @Override public void interventionRecorded(String checkpoint) {
+                    append(RemoteProto.RunEvent.newBuilder().setInterventionRecorded(RemoteProto.InterventionRecorded.newBuilder().setCheckpoint(checkpoint)));
+                }
+            };
+        }
+
+        /** What the binding session did, recorded in the order the session's lane decided it. */
+        private void bindingEvent(BindingMachine.Ev event) {
+            var wire = RemoteProto.RunEvent.newBuilder();
+            if (event instanceof BindingMachine.Ev.Attached e) wire.setBindingAttached(RemoteProto.SessionAttached.newBuilder().setEpoch(e.epoch()).setConsumerInstanceId(e.consumer()));
+            else if (event instanceof BindingMachine.Ev.Lost e) wire.setBindingLost(RemoteProto.SessionLost.newBuilder().setEpoch(e.epoch()).setState(e.phase().name()).setCause(e.cause()));
+            else if (event instanceof BindingMachine.Ev.Reattached e) wire.setBindingReattached(RemoteProto.SessionReattached.newBuilder().setEpoch(e.epoch()).setConsumerInstanceId(e.consumer()));
+            else if (event instanceof BindingMachine.Ev.Sent e) wire.setInvocationSent(RemoteProto.InvocationSent.newBuilder().setSubjectId(e.subject()).setDelivery(e.delivery()).setEpoch(e.epoch()));
+            else if (event instanceof BindingMachine.Ev.Admitted e) wire.setReceiptAdmitted(RemoteProto.ReceiptAdmitted.newBuilder().setSubjectId(e.subject()).setEpoch(e.epoch()));
+            else if (event instanceof BindingMachine.Ev.Acked e) wire.setDeliveryAcked(RemoteProto.DeliveryAcked.newBuilder().setSubjectId(e.subject()).setDelivery(e.delivery()).setEpoch(e.epoch()));
+            else if (event instanceof BindingMachine.Ev.Late e) wire.setReceiptLate(RemoteProto.ReceiptLate.newBuilder().setSubjectId(e.subject()).setEpoch(e.epoch()).setReason(e.reason()));
+            else if (event instanceof BindingMachine.Ev.Unknown e) wire.setInvocationUnknown(RemoteProto.InvocationUnknown.newBuilder().setSubjectId(e.subject()).setReason(e.reason()));
+            else return;
+            append(wire);
+        }
+
         private void capture(studio.goodlabs.kafka.kestrel.domain.assertion.Evidence evidence) {
             RunEvidenceArchive captured = RunEvidenceArchive.capture(evidence, report);
             synchronized (this) {
@@ -475,7 +592,7 @@ final class HostRuns {
 
         private RemoteProto.Run snapshotForEvidence() {
             var builder = RemoteProto.Run.newBuilder().setRunId(id).setProvenance(plan.provenance())
-                    .setExecution(launch.provenance()).setOutcome(outcome);
+                    .setExecution(executionProvenance()).setOutcome(outcome);
             if (finalEvidence != null) builder.setEvidence(finalEvidence);
             return builder.build();
         }
@@ -582,7 +699,7 @@ final class HostRuns {
         synchronized RemoteProto.Run snapshot() {
             var lane = control.snapshot();
             RemoteProto.Run.Builder run = RemoteProto.Run.newBuilder().setRunId(id).setState(state).setWorkloadSignalled(lane.completed())
-                    .setProvenance(plan.provenance()).setExecution(launch.provenance())
+                    .setProvenance(plan.provenance()).setExecution(executionProvenance())
                     .addAllSignalledBarriers(lane.barriers())
                     .addAllWorkloadCheckpoints(lane.checkpoints())
                     .addAllArrivedWorkloadCheckpoints(lane.arrived())
@@ -628,24 +745,50 @@ final class HostRuns {
             return RemoteErrors.refusal(kind, bad.getMessage());
         }
 
-        synchronized void arriveCheckpoint(String name, RemoteProto.InterventionReceipt receipt) {
+        /** True when this call newly admitted the arrival; false for an exact replay. Decided by the lane's own admission, under the run's monitor. */
+        synchronized boolean arriveCheckpoint(String name, RemoteProto.InterventionReceipt receipt) {
             ActorReports.receipt(launch.actorBinding(), name, receipt);
             try {
-                if (control.arrive(name) && receipt != null) interventionReceipts.put(name, receipt);
+                boolean admitted = control.arrive(name);
+                if (admitted && receipt != null) {
+                    interventionReceipts.put(name, receipt);
+                    append(RemoteProto.RunEvent.newBuilder().setInterventionRecorded(RemoteProto.InterventionRecorded.newBuilder().setCheckpoint(name)));
+                }
+                return admitted;
             } catch (ExternalWorkloadControl.Rejected bad) {
                 // Preserve the existing checkpoint-arrival refusal category on cancellation.
                 throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT, bad.getMessage());
             }
         }
 
-        synchronized void signalBarrier(String name) {
-            // A legacy late barrier is a no-op; it cannot alter retained evidence.
-            if (state == RemoteProto.RunState.RUN_STATE_TERMINAL) return;
-            try { control.signalBarrier(name); }
+        /** Waits, bounded, for the engine to grant resume for {@code name}; the lane and the events notify this monitor, so nothing is polled.
+         * The answer says why the wait ended, and only a grant is a grant: it is decided here, in the same critical section as the check. */
+        synchronized RemoteProto.ResumeWaitOutcome awaitResumed(String name, long millis) {
+            long limit = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(millis);
+            try {
+                while (true) {
+                    var decided = resumeWaitDecision(control.snapshot().resumed().contains(name), cancellationRequested,
+                            state == RemoteProto.RunState.RUN_STATE_TERMINAL);
+                    if (decided != null) return decided;
+                    long remaining = limit - System.nanoTime();
+                    if (remaining <= 0) return RemoteProto.ResumeWaitOutcome.RESUME_WAIT_OUTCOME_WAIT_EXPIRED;
+                    TimeUnit.NANOSECONDS.timedWait(this, remaining);
+                }
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return RemoteProto.ResumeWaitOutcome.RESUME_WAIT_OUTCOME_WAIT_INTERRUPTED;
+            }
+        }
+
+        /** True when newly given; a late barrier on an ended run is a replay that cannot alter retained evidence. */
+        synchronized boolean signalBarrier(String name) {
+            if (state == RemoteProto.RunState.RUN_STATE_TERMINAL) return false;
+            try { return control.signalBarrier(name); }
             catch (ExternalWorkloadControl.Rejected bad) { throw refusal(bad); }
         }
 
-        synchronized void signalFinal(RemoteProto.WorkloadReport given, KafkaWorkloadReport domain, RemoteProto.ActorCompletionReport actors) {
+        /** True when this call newly admitted the completion; false for an identical replay. */
+        synchronized boolean signalFinal(RemoteProto.WorkloadReport given, WorkloadObservations domain, RemoteProto.ActorCompletionReport actors) {
             if (launch.actorBinding() != null) {
                 ActorReports.report(launch.actorWorkload(), actors);
                 if (given != null) throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT, "actor and legacy reports cannot be combined");
@@ -653,7 +796,7 @@ final class HostRuns {
                 throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT, "actor report requires bound run");
             } else if (given == null && (control.snapshot().completed() || state == RemoteProto.RunState.RUN_STATE_TERMINAL)) {
                 // An unbound legacy signal without a report is also used as an acknowledgement.
-                return;
+                return false;
             }
             // Decode and validate the entire claim before committing completion. No failed projection can mark a run complete.
             WorkloadObservations projected;
@@ -662,14 +805,16 @@ final class HostRuns {
                 throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT, "invalid workload report projection");
             }
             try {
-                if (control.complete(new FinalClaim(given, actors), projected)) {
+                boolean admitted = control.complete(new FinalClaim(given, actors), projected);
+                if (admitted) {
                     report = given;
                     actorReport = actors;
                 }
+                return admitted;
             } catch (ExternalWorkloadControl.Rejected bad) { throw refusal(bad); }
         }
 
-        private WorkloadObservations projectReport(KafkaWorkloadReport workloadReport, RemoteProto.ActorCompletionReport actorReport) {
+        private WorkloadObservations projectReport(WorkloadObservations workloadReport, RemoteProto.ActorCompletionReport actorReport) {
             if(actorReport!=null) {
                 var claims=new java.util.ArrayList<WorkloadObservations>();
                 if(workloadReport!=null)claims.add(workloadReport);
@@ -683,7 +828,9 @@ final class HostRuns {
                 CoordinatorReports.domain(actorReport).ifPresent(claims::add);
                 WireAcksReports.domain(actorReport).ifPresent(claims::add);
                 TransactionResolutionReports.domain(actorReport).ifPresent(claims::add);
-                NamedLogReadReports.domain(launch.actorWorkload(),actorReport).ifPresent(claims::add);
+                ActorReadReports.domain(launch.actorWorkload(),actorReport).ifPresent(claims::add);
+                ClientOperationReports.decode(actorReport).ifPresent(claims::add);
+                ActorWireReports.domain(launch.actorWorkload(),actorReport).ifPresent(claims::add);
                 ControlLaneReports.domain(actorReport).ifPresent(claims::add);
                 BatchProduceReports.domain(actorReport).ifPresent(claims::add);
                 KeyedReports.domain(actorReport).ifPresent(claims::add);
@@ -696,6 +843,7 @@ final class HostRuns {
                 OverlappingInitReports.domain(actorReport).ifPresent(claims::add);
                 OffsetDepartureReports.domain(actorReport).ifPresent(claims::add);
                 BatchOffsetReports.domain(actorReport).ifPresent(claims::add);
+                PartitionedOffsetReports.domain(actorReport).ifPresent(claims::add);
                 if(claims.size()==1)return claims.get(0);
                 if(!claims.isEmpty())return new studio.goodlabs.kafka.kestrel.domain.assertion.WorkloadObservationBundle(claims);
             }
@@ -714,6 +862,8 @@ final class HostRuns {
                     }
                 }
             }
+            // The session is told after the monitors are released: its lane writes the run's events and must never wait for a monitor held here.
+            if (bound != null) bound.lane().submit(new BindingMachine.In.RunEnded());
         }
 
         private boolean finishLocked(ScenarioResult result) {
@@ -743,9 +893,9 @@ final class HostRuns {
             exportDocument = EvidenceExport.toJson(new ScenarioResult(result.outcome(), result.selection(), finalSteps, progress.evidence()),
                             new EvidenceExport.Provenance(plan.provenance().getDigest(), plan.provenance().getSchemaVersion(),
                                     plan.provenance().getName(), plan.provenance().getRevision(), plan.provenance().getParametersMap(),
-                                    plan.provenance().getRequiredCapabilityIdsList(), launch.provenance().getBackend(),
-                                    launch.provenance().hasImplementationVersion()
-                                            ? Optional.of(launch.provenance().getImplementationVersion()) : Optional.empty()))
+                                    plan.provenance().getRequiredCapabilityIdsList(), executionProvenance().getBackend(),
+                                    executionProvenance().hasImplementationVersion()
+                                            ? Optional.of(executionProvenance().getImplementationVersion()) : Optional.empty()))
                     .getBytes(java.nio.charset.StandardCharsets.UTF_8);
             RemoteProto.RunTerminal.Builder terminal = RemoteProto.RunTerminal.newBuilder().setOutcome(wire);
             if (finalEvidence != null) {
@@ -764,6 +914,20 @@ final class HostRuns {
 
         /** Cancels the run if it is not over: before it starts it ends at once, while it runs its thread is interrupted. */
         void requestCancel() {
+            // The session learns of the cancel before the engine's thread is interrupted, so the interrupt is read as the cancel it is.
+            if (bound != null) bound.markCancelled();
+            requestCancelLocked();
+            if (bound != null) {
+                bound.lane().submit(new BindingMachine.In.CancelRequested());
+                if (isTerminal()) bound.lane().submit(new BindingMachine.In.RunEnded());
+            }
+        }
+
+        private synchronized boolean isTerminal() {
+            return state == RemoteProto.RunState.RUN_STATE_TERMINAL;
+        }
+
+        private void requestCancelLocked() {
             // Host lock first, then the run's monitor (see finish): a run cancelled before it started releases its slot as it
             // becomes terminal.
             synchronized (lock) {

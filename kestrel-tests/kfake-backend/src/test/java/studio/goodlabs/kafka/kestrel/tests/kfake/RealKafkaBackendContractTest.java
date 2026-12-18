@@ -85,6 +85,9 @@ class RealKafkaBackendContractTest
         ClusterBackend backend = new RealKafkaBackendProvider().create(Map.of("provisioner", "managed", "event-retention", String.valueOf(RETENTION)));
         // Every session the contracts start is remembered, so the traffic can ask it for the last event it recorded.
         return new ClusterBackend() {
+        /** A test double or stub states no implementation version: unknown, explicitly. */
+        @Override public java.util.Optional<String> implementationVersion() { return java.util.Optional.empty(); }
+
             @Override
             public studio.goodlabs.kafka.kestrel.domain.capability.BackendCapabilities capabilities() {
                 return backend.capabilities();

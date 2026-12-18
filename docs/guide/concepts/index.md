@@ -29,7 +29,7 @@ An experiment is described by five choices. They are independent, but not every 
 |---|---|
 | **Consumer objective** | Reuse a catalogue experiment, test your own implementation, compose an experiment with your own checks, or author a new one. |
 | **Orchestration ownership** | KESTREL-managed (scenario execution) or consumer-managed ([imperative cluster control](../using/imperative.md), for a harness that already owns orchestration). |
-| **Workload execution** | A managed executor that performs a declared plan (the Java actor API), or a workload you provide and bind: an external workload, or a supplied native workload for a Java-authored scenario. |
+| **Workload execution** | Managed (installed executor), consumer-bound (your implementation invoked by the engine), external (you drive the workload), or a supplied native Java workload for a Java-authored scenario. |
 | **Control interface** | The Java `Kestrel` facade, or the versioned remote API (`kestrel.remote.v1`). |
 | **Execution target** | kfake (the packaged simulator) or real Apache Kafka. |
 
@@ -38,7 +38,7 @@ Orchestration ownership is not workload execution: KESTREL can orchestrate a run
 ## The life of an experiment
 
 1. **Select or author** a behavioral specification: a catalogue revision, or one you compose or write.
-2. **Bind** its parameters, the execution target and the workload.
+2. **Bind** its parameters, execution target, workload binding and policy in an execution request. The definition and request own no live resources; a run owns execution and a result records its terminal outcome.
 3. **Establish eligibility.** Admission checks the definition, the target's advertised capabilities and the workload requirements. A refusal is reported as `Unsupported`, `Inapplicable` or `Invalid`, never as a pass and never by silently weakening the experiment.
 4. **Execute.** KESTREL coordinates the workload and interventions: faults, mutations, checkpoints.
 5. **Evaluate** the outcome against the recorded evidence.
@@ -75,8 +75,9 @@ For example, a Given/When/Then test of a lost acknowledgement needs more than a 
 The [catalogue](../using/catalogue.md) is a source of versioned scenario definitions, not a third execution engine. You may also author portable definitions yourself. The control transport does not dictate the orchestration model: both Java and the remote API support imperative and scenario workflows.
 
 For runner-owned execution, choose the workload binding independently of the backend. The Java managed actor API
-executes a declared plan with an `ActorExecutor`; the Java external API and remote workload signals let a caller
-perform native operations and interventions at explicit boundaries. A supplied native workload is also supported
+executes a declared plan with an `OperationBinding`, either the managed executor that ships with KESTREL or your own implementation, which
+performs the operations KESTREL invokes and the product interventions you bind; the Java external API and remote workload signals let a caller
+own the control lane instead, at explicit boundaries. A supplied native workload is also supported
 for Java-authored scenarios. These are access modes over one runner, not separate engines.
 See [managed actor execution](../using/managed-actors.md) and [scenario execution](../using/scenarios.md).
 
@@ -88,9 +89,9 @@ Create an environment with `Kestrel.builder()`, set a default `ExecutionTarget` 
 |---|---|
 | `clusters()` | Open and control an isolated cluster directly. |
 | `catalogue()` | Discover descriptors, describe a revision and instantiate a definition with parameters. |
-| `scenarios()` | Inspect requirements, compose definitions, validate bindings and start runs. |
+| `scenarios()` | Inspect requirements, compose definitions, preflight an `ExecutionRequest` and start runs. |
 
-Use `RunOptions` to select a target and evidence retention for a run. Close owned handles and await their outcomes; use `ScenarioBuilder` for new definitions. See the [Java API map](../../reference/java-api.md) for exact signatures and the [four workflows](../using/consumer-workflows.md) for executable examples.
+An execution is one value, an `ExecutionRequest`: definition, target, binding and a `RunPolicy` (evidence retention and cleanup bound). Build it with `ExecutionRequest.of(...)`, `on(target)` and a binding (`unbound`, `managed`, `operations`, `external` or a native `workload`); `scenarios().preflight(request)` reports, without provisioning anything, which part of it is refused. Close owned handles and await their outcomes; use `ScenarioBuilder` for new definitions. See the [Java API map](../../reference/java-api.md) for exact signatures and the [four workflows](../using/consumer-workflows.md) for executable examples.
 
 ## Learn the abstractions
 

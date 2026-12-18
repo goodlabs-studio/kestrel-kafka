@@ -1,13 +1,14 @@
 ---
-description: Run Kafka resilience scenarios from Go or another language using KESTREL’s versioned gRPC control API and native Kafka clients.
+description: Run Kafka resilience scenarios from Go or another language using KESTREL’s versioned gRPC control API, then bind your own Kafka client to them.
 ---
 
 # Quickstart: remote control from any language
 
-Run a KESTREL scenario from a test that is not written in Java. Your test talks gRPC to a KESTREL host process, uses its
-own Kafka client against the cluster the host opens, and reads the outcome of the scenario from the host. The worked
-example here is written in Go with [franz-go](https://github.com/twmb/franz-go); the Java quickstart is
-[Quickstart: Java and JUnit](java.md).
+Run a KESTREL scenario from a test that is not written in Java. Your test talks gRPC to a KESTREL host process and reads the
+outcome of the scenario from the host. You can run a catalogue scenario with the host's managed executor, bind your own
+implementation so that the host drives it operation by operation, or, as the advanced mode, drive your own Kafka client against the
+cluster the host opens and tell the host when it is done. The worked examples are written in Go with
+[franz-go](https://github.com/twmb/franz-go); the Java quickstart is [Quickstart: Java and JUnit](java.md).
 
 !!! warning "Status: experimental, accepted contract"
     The remote consumer API `kestrel.remote.v1` is **Accepted as an experimental, pre-1.0 API** in
@@ -20,11 +21,14 @@ example here is written in Go with [franz-go](https://github.com/twmb/franz-go);
 
 ## Which remote workflow?
 
+Take the first row that fits.
+
 | You want to... | Use | Start here |
 |---|---|---|
-| Test your own client against a fault and get a verdict | A **scenario run** with an *external workload*: `CreateRun`, drive your client, `SignalWorkload` | this page |
+| Run a standard experiment and read its verdict, with no client code of yours | **Managed catalogue execution**: `Catalogue`, then `Scenarios.PreflightRun` and `CreateManagedRun`, with the host's managed executor installed | [Run a catalogue scenario](#run-a-catalogue-scenario-with-the-managed-executor), [catalogue](../using/catalogue.md) and [managed actors](../using/managed-actors.md) |
+| Test **your own** client or application against a standard experiment | **Bind your implementation** (feature `scenario.binding-session.v1`): register the operations you perform, `CreateBoundRun`, serve `OpenBindingSession`; the host sequences, injects and judges | [Bind your own implementation](#bind-your-own-implementation) below |
+| Own the sequence of a scenario yourself (advanced) | A **scenario run** with an *external workload*: `CreateRun`, drive your client, `SignalRun` | [the external workload quickstart](#advanced-run-a-scenario-with-an-external-workload) below |
 | Control a cluster step by step from your own harness | An **imperative session**: `Sessions`, `Faults`, `State`, `Events` | [external harness](../using/external-harness.md) |
-| Reuse a standard experiment | The **catalogue**: `Catalogue`, then `CreateRun` | [catalogue](../using/catalogue.md) |
 
 ## How the remote model works
 
@@ -37,15 +41,20 @@ example here is written in Go with [franz-go](https://github.com/twmb/franz-go);
 ```
 
 - Your test **launches the host** as a child process and owns its lifetime.
-- Your test **dials the host** with plain generated gRPC bindings for `kestrel.remote.v1`. There is no KESTREL client
-  library to install in your language.
-- For a scenario run (`Scenarios.CreateRun`), the host opens a Kafka cluster, applies the faults the scenario declares,
-  and waits for **your own, unmodified Kafka client** to do its work against the bootstrap servers it publishes
-  (an *external workload*). You tell the host when the workload is done (`SignalWorkload`).
-- The host judges the scenario's assertions on what it recorded, and the run ends with an immutable outcome. **Only
+- Your test **dials the host** with plain generated gRPC bindings for `kestrel.remote.v1`. No comprehensive KESTREL client SDK is required. Go consumers can use the version-aligned generated bindings and reusable `bindingsession` module in the pin.
+- For every scenario run the host opens a Kafka cluster, applies the faults the scenario declares, witnesses what happens on
+  the wire and judges the scenario's assertions on what it recorded. The run ends with an immutable outcome. **Only
   `PASSED` is a pass.**
+- What differs is who performs the client's operations. With a **managed run** (`Scenarios.CreateManagedRun`) the host's
+  executor does. With a **bound run** (`Scenarios.CreateBoundRun`) your implementation does, one operation at a time as the host
+  invokes it. With an **external workload** (`Scenarios.CreateRun`, the advanced mode) your own, unmodified Kafka client does its work
+  against the bootstrap servers the host publishes, and you tell the host when it is done (`SignalRun`, with a `bare_completion`: a
+  signal is exactly one typed variant, and none is never read as "done").
 
-This quickstart uses an external workload: the host orchestrates and judges; your test drives the client and reads the verdict. For reusable plans, discover exact revisions via `Catalogue.ListScenarioDescriptors`, bind with `InstantiateScenario`, and create a run. For supported host-side managed workloads, use `Scenarios.ListManagedExecutors`, `ValidateManagedRun` and `CreateManagedRun`. See [catalogue usage](../using/catalogue.md) and the [service map](../../reference/remote-api.md).
+For reusable plans, discover exact revisions via `Catalogue.ListScenarioDescriptors` and bind with `InstantiateScenario`. For
+host-side managed workloads, use `Scenarios.ListManagedExecutors`, `PreflightRun` (which asks the host, part by part, before
+anything is created) and `CreateManagedRun`. See [catalogue usage](../using/catalogue.md) and the
+[service map](../../reference/remote-api.md).
 
 ## Prerequisites
 
@@ -69,7 +78,7 @@ Follow [Install KESTREL](install.md) to pin and verify a distribution. Match thi
 
 The host is a child process with a small, fixed protocol. The test owns it:
 
-1. **Start**: `java -cp <host jar and its modules> studio.goodlabs.kafka.kestrel.host.HostMain`. From a pin the classpath
+1. **Start**: `bin/kestrel-host` from the `kestrel-host-<v>.zip` of your pin (see [the host distribution](../../development/pinned-consumption.md#the-host-distribution-and-its-launcher); set `KESTREL_JAVA`), or `java -cp <host jar and its modules> studio.goodlabs.kafka.kestrel.host.HostMain`. From a pin the classpath
    is the self-contained `kestrel-host-<v>-all.jar` plus the core, the kfake backend and the sidecar jar of your
    platform (the exact command is in [pinned consumption](../../development/pinned-consumption.md#starting-the-remote-host)). On Windows, `java` is a native program: give it Windows-form paths (`D:/...`, or `cygpath -m` from Git Bash) separated by `;`. Git Bash paths such as `/d/...` fail with `Could not find or load main class`.
 2. **Credential**: write one line, `sha-256:<hex of sha-256 of a secret you generate>`, to the host's standard input.
@@ -102,7 +111,7 @@ and no code generation. After a schema change, regenerate them and commit the re
 `./gradlew :kestrel-tests:remote-go:checkRemoteBindings` fails the build if the committed stubs differ from what the
 schema generates (it is part of `check`).
 
-**As a consumer of a pinned distribution**, generate bindings from the schema of **your** release. The schema is served beside the reference in the built site (`generated/proto/remote-v1/remote.proto`), and the host jar carries the same file as `kestrel/remote/v1/remote.proto`. Its `go_package` option names the maintainers' module, so override it with your own. For Go with [buf](https://buf.build):
+**As a consumer of a pinned distribution**, take the Go module from the pin: it is the generated stubs of your release, at `repo/studio/goodlabs/kafka/kestrel/kestrel-remote-go-bindings/<version>/remotev1` (a `replace` to that directory resolves it; the remote consumer acceptance does exactly this). For another language, or to generate them yourself, use the schema of **your** release. The schema is served beside the reference in the built site (`generated/proto/remote-v1/remote.proto`), and the host jar carries the same file as `kestrel/remote/v1/remote.proto`. Its `go_package` option names the maintainers' module, so override it with your own. For Go with [buf](https://buf.build):
 
 ```text
 # buf.yaml
@@ -136,7 +145,67 @@ buf generate
 
 In another language, generate bindings from the same `remote.proto` with that language's protobuf and gRPC plugins. The Go consumer contracts and Java gRPC clients are exercised by this repository; other language bindings are not individually qualified.
 
-## Run the complete scenario
+## Run a catalogue scenario with the managed executor
+
+Select an exact revision with `Catalogue.ListScenarioDescriptors` and `InstantiateScenario`, ask the host whether it can execute
+the complete plan with `Scenarios.PreflightRun`, and run it with `CreateManagedRun`. You write no client code: the host's executor
+performs the operations. A plan the executor cannot perform is `UNSUPPORTED` at preflight, before anything is provisioned. The
+executor is optional and is installed on the host, not discovered: put `kestrel-kafka-actors` and the Kafka client with its
+dependencies on `KESTREL_HOST_CLASSPATH` of the pin's `bin/kestrel-host` launcher and start it with `--managed-executor
+studio.goodlabs.kafka.kestrel.adapters.kafkaactors.KafkaActorExecutorProvider` (see
+[managed actors](../using/managed-actors.md#the-optional-kafka-java-client-adapter) and
+[the host launcher](../../development/pinned-consumption.md#the-host-distribution-and-its-launcher)). The calls and the discovery
+step are in [the catalogue guide](../using/catalogue.md).
+
+The whole workflow is one preflight, one creation and one wait on the run's events (`s.instantiate`, `s.features`, `s.scenarios`, `s.finish` and `target`
+are the test's own helpers over the RPCs of that name; the experiment is selected by id and revision and the consumer holds no knowledge of its steps):
+
+```go title="workflow_managed_test.go (excerpt)"
+--8<-- "kestrel-tests/remote-go/workflows/workflow_managed_test.go:managed-remote"
+```
+
+This is the first thing to run: it needs no client code of yours and shows the verdict, the evidence and the provenance of a real experiment.
+To run the same definition against your own implementation, [bind it](#bind-your-own-implementation) when the binding supports its operations: only who performs them changes. This managed excerpt uses repository test helpers, not a standalone consumer SDK. For an independent module and installation paths see [pinned consumption](../../development/pinned-consumption.md).
+The test is opt-in (it needs the executor on the host's classpath): `./gradlew :kestrel-tests:remote-go:goTestManaged`, and against the pin
+`:kestrel-dist:acceptPinnedRemoteManaged`.
+
+## Bind your own implementation
+
+To test your own client or application, register the operations it performs and let the host run the experiment. You create the run
+with `CreateBoundRun` and serve one bidirectional stream, `OpenBindingSession`. The host owns the sequence, the pauses, the faults,
+the witnesses and the verdict; it invokes you one operation at a time with that operation's inputs only (never what the experiment
+expects, never the recipe) and you answer with what you actually observed, as a typed receipt. You send no completion signal and write
+no assertion about Kafka: the verdict is `Run.outcome`. This needs the host feature `scenario.binding-session.v1`; negotiate it before creating the run.
+
+The registration is the part that is yours. Here it is for a small order publisher on an unmodified Kafka client (it names the
+operations it can perform and the product actions it can take at a pause, and nothing about any experiment):
+
+```go title="orderpublisher.go (excerpt)"
+--8<-- "kestrel-tests/remote-go/reference-binding/orderpublisher.go:binding-registration"
+```
+
+Running an experiment the host selects is a declaration, a preflight, a creation and serving the session. The same registration runs
+every experiment whose operations it declares (`s.instantiate`, `s.preflightBound`, `s.createBound`, `s.serve` and `s.finish` are the
+test's own helpers over the RPCs of that name):
+
+```go title="workflow_bind_test.go (excerpt)"
+--8<-- "kestrel-tests/remote-go/workflows/workflow_bind_test.go:bind-remote"
+```
+
+An operation you did not register is `UNSUPPORTED` at `PreflightRun`, naming the actions, and a definition with no typed actor plan
+(an untyped external workload) has no remote binding at all: run that one on the external lane below. The session machinery you do
+not want to write (the stream, the journal, reconnecting at a higher epoch, cancellation and cleanup) is the Go module
+`bindingsession`, carried by the pin beside the generated bindings (`repo/studio/goodlabs/kafka/kestrel/kestrel-remote-go-binding-session/<version>/bindingsession`).
+It is unpublished, version-aligned with the host, and not a Go SDK: resolve it with a `replace`, as you do the bindings
+([pinned consumption](../../development/pinned-consumption.md)). The session semantics, what each failure of a binding becomes and
+what an effect of unknown outcome means are in [consumer workflows](../using/consumer-workflows.md#test-your-own-implementation-from-another-language).
+
+## Advanced: run a scenario with an external workload
+
+Use this when your code must own the sequence: your own, unmodified Kafka client does its work against the bootstrap servers the
+host publishes, you tell the host when it is done and you read the verdict. The host still applies the faults and judges the
+recorded evidence, but you write the orchestration, the completion signal and the check of the verdict yourself. To have the host
+drive your implementation instead, [bind it](#bind-your-own-implementation).
 
 The scenario is a single **definition** that is data, not code. It arms one fault (the first Produce to topic `t`
 partition 0 is answered with `NOT_LEADER_OR_FOLLOWER`, a retriable error) and states three assertions about what the
@@ -169,7 +238,7 @@ The parts of it, as excerpts:
 --8<-- "kestrel-tests/remote-go/quickstart/quickstart_test.go:quickstart-workload"
 ```
 
-```go title="quickstart_test.go (excerpt): create the run, produce, signal the workload, wait for the outcome"
+```go title="quickstart_test.go (excerpt): create the run, wait for its endpoints event, produce, signal the workload, read the terminal event"
 --8<-- "kestrel-tests/remote-go/quickstart/quickstart_test.go:quickstart-run"
 ```
 
@@ -207,11 +276,7 @@ As a **stranger to this repository** would run it, from a Go module of its own o
 ./gradlew :kestrel-dist:acceptPinnedRemoteConsumer
 ```
 
-This task (part of `verifyDistribution` and run in CI) builds the module `example.com/remoteconsumer` in
-`build/remote-consumer/module`: a copy of the committed bindings under the module's own path, the scenario definition
-and `quickstart_test.go` as they are (the one edit is the import path of the bindings, the same edit you make when you
-import your own), a `go.mod` and `go.sum`, and the host from the pin. It then runs `go test -run TestQuickstart` there,
-so nothing resolves through the KESTREL Go module, and it fails unless the sidecar was extracted from the pinned artifact.
+This task (part of `verifyDistribution` and run in CI) builds an independent consumer module using copies of the generated bindings and reusable session module from the verified pin, with rewritten module paths and matching `replace` directives. It exercises the external, portable and bound quickstarts against the host and sidecar from the pin. The product implementation is copied from the reference consumer; its session machinery comes only from the pin. See [pinned consumption](../../development/pinned-consumption.md) for the acceptance boundaries.
 
 From a pin, without Gradle, lay out your module like this (the test reads the definition from `../contracts/`), with the bindings you generated above in `remotev1/` and the import path of the bindings changed to yours:
 
@@ -248,9 +313,9 @@ three assertions the definition states, each once and each passed: a Produce was
 clean response after the fault, within 30 seconds. A pass with fewer, more or other assertions fails the test, because it
 would not be the evidence the scenario asked for.
 
-## What to assert
+## What to assert (external workload)
 
-Injecting a fault is not a test. A remote test checks the verdict the host recorded **and** the application's own result:
+Injecting a fault is not a test. A remote test of an external workload checks the verdict the host recorded **and** the application's own result:
 
 - The run's `outcome.kind` is `RUN_OUTCOME_KIND_PASSED`, `outcome.assertions` holds exactly the assertions your
   definition states, and every one has `passed` true. A pass with a missing, repeated or unexpected assertion is not
@@ -282,6 +347,7 @@ The remote API is experimental and pre-1.0 ([ADR-0017](../../adr/0017-remote-con
 
 ## Next
 
+- [Consumer workflows](../using/consumer-workflows.md): reuse, bind your implementation, product interventions, compose and derive
 - [Recipe: a complete remote-control scenario](../recipes/remote-scenario.md)
 - [Remote consumer API reference](../../reference/remote-api.md) and the
   [generated schema reference](../../generated/proto/remote-v1/remote-v1.md)

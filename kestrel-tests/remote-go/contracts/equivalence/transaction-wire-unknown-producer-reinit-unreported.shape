@@ -1,0 +1,3 @@
+experiment transaction.wire-unknown-producer-reinit 5
+digest sha-256:5dfb550900d8fc654346ff1ccfca0eff6e482b2440195706ab7f1e9a9a3fb28d
+outcome INVALID

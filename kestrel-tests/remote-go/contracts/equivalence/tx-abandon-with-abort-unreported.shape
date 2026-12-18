@@ -1,0 +1,4 @@
+experiment transaction.abandon-with-abort authored
+derived hand-authored experiment held in tests
+digest sha-256:df14811ce862f1eae27a8436ec44103536411f17d8146be5d64c3525eff6126a
+outcome INVALID

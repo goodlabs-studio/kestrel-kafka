@@ -20,13 +20,13 @@ public record GroupResponseOracle(String group,String before,String after,String
     @Override public List<WitnessRequirement> witnesses(){return java.util.stream.Stream.of(before,after,route).distinct().map(n->new WitnessRequirement(n,"topology",ConsistencyGuarantee.AT_LEAST_FRONTIER)).toList();}
     @Override public Set<CapabilityRequirement> requires(){var r=new HashSet<>(EvidenceAssertion.super.requires());for(var c:List.of(ObservationCapabilities.REQUEST_OBSERVED,ObservationCapabilities.RESPONSE_WRITTEN,ObservationCapabilities.RESPONSE_ERRORS,ObservationCapabilities.GROUP_MEMBER,ObservationCapabilities.GROUPS,ObservationCapabilities.COORDINATOR_KEYS))r.add(new CapabilityRequirement(c));return Set.copyOf(r);}
     @Override public AssertionResult evaluate(Evidence e){
-        long lo=GroupTrafficOracle.frontier(e,before),hi=GroupTrafficOracle.frontier(e,after);
+        long lo=WitnessReading.frontier(e,before),hi=WitnessReading.frontier(e,after);
         if(lo>hi || hi>e.trace().size())throw new AssertionEvidenceException("invalid group response frontier");
-        int broker=GroupTrafficOracle.coordinator(e,route,group);
+        int broker=WitnessReading.coordinator(e,route,group);
         var requests=new HashMap<RequestId,ScenarioEvent.RequestObserved>();var answered=new HashSet<RequestId>();long first=Long.MAX_VALUE;
         for(var event:e.trace()){
             if(event.sequence()>hi)break;
-            if(event instanceof ScenarioEvent.RequestObserved r && r.sequence()>lo && r.broker()==broker && apis.contains((int)r.api().value()) && GroupTrafficOracle.names(r,group))requests.put(r.requestId(),r);
+            if(event instanceof ScenarioEvent.RequestObserved r && r.sequence()>lo && r.broker()==broker && apis.contains((int)r.api().value()) && WitnessReading.names(r,group))requests.put(r.requestId(),r);
             if(event instanceof ScenarioEvent.ResponseWritten r && requests.containsKey(r.requestId())){
                 var req=requests.get(r.requestId());if(req.responseAttributionUnknown() || !answered.add(r.requestId()) || req.sequence()>=r.sequence())throw new AssertionEvidenceException("ambiguous group response");
                 var errors=r.errors().orElseThrow(()->new AssertionEvidenceException("missing group response codes"));
@@ -37,7 +37,7 @@ public record GroupResponseOracle(String group,String before,String after,String
             }
         }
         if(first==Long.MAX_VALUE)return AssertionResult.fail(name(),"no attributable required response");
-        for(var event:e.trace())if(event instanceof ScenarioEvent.RequestObserved r && r.sequence()>first && r.sequence()<=hi && forbiddenAfter.contains((int)r.api().value()) && GroupTrafficOracle.names(r,group))return AssertionResult.fail(name(),"forbidden API after observed response: "+r.api());
+        for(var event:e.trace())if(event instanceof ScenarioEvent.RequestObserved r && r.sequence()>first && r.sequence()<=hi && forbiddenAfter.contains((int)r.api().value()) && WitnessReading.names(r,group))return AssertionResult.fail(name(),"forbidden API after observed response: "+r.api());
         return AssertionResult.pass(name());
     }
 }

@@ -1,0 +1,12 @@
+experiment metadata.late-topic-isolation 3
+digest sha-256:6107d796927887bbdc1e0b1b1f357ea2f622cd371c2ff143a14424af85a4cdf7
+outcome PASSED
+assertion request-observed:api-3>=1 true
+assertion required action answers true
+lane arrived:ready
+lane resumed:ready
+lane arrived:early
+lane resumed:early
+metadata wire-metadata-1 t error=0 partitions=[0:0] brokers=2
+metadata wire-metadata-2 late-topic error=0 partitions=[0:0] brokers=2
+metadata wire-metadata-3 t error=0 partitions=[0:0] brokers=2

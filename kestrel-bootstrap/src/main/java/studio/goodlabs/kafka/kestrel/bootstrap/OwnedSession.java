@@ -57,6 +57,11 @@ final class OwnedSession implements ClusterSession {
     }
 
     @Override
+    public java.util.Optional<BootstrapEndpoints> controllerEndpoints() {
+        return session.controllerEndpoints();
+    }
+
+    @Override
     public BackendCapabilities runtimeCapabilities() {
         return session.runtimeCapabilities();
     }

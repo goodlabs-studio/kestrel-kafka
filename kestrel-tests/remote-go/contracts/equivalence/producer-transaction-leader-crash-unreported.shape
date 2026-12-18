@@ -1,0 +1,3 @@
+experiment transaction.leader-crash-atomicity 9
+digest sha-256:05bdf4159803a469119e107b91f673968e563f1385d54033aebda19949e1776f
+outcome INVALID

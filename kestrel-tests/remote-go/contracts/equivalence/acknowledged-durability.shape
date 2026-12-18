@@ -1,0 +1,10 @@
+experiment produce.acknowledged-durability 3
+digest sha-256:feb28b0e2ce2c4e6aedf0f4bdfc3fea6bf687c88ce3dc611ce1bf6dfd9fc8671
+outcome PASSED
+assertion acknowledgements equal durable appends true
+assertion exact-log:records true
+assertion request-observed:api-0>=1 true
+assertion required client operation outcomes true
+lane arrived:ready
+lane resumed:ready
+sent produce-1 [0@0=idem-0 0@1=idem-1 0@2=idem-2 0@3=idem-3]

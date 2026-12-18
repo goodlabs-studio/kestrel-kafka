@@ -56,14 +56,14 @@ func runPortableRecipe(t *testing.T, target *remotev1.ExecutionTarget, value str
 	features := []string{"scenario.v1", "scenario.composition.v1", "scenario.assert.exact-log.v1", "scenario.evidence.v1", "scenario.workload-checkpoint.v1", "scenario.explicit-workload.v1", "scenario.witness.v2"}
 	ctx, cancel := context.WithTimeout(metadata.AppendToOutgoingContext(context.Background(), "authorization", "Bearer "+secret), 4*time.Minute)
 	defer cancel()
-	v, err := scenarios.ValidateScenario(ctx, &remotev1.ValidateScenarioRequest{Definition: d, RequiredFeatures: features})
+	v, err := scenarios.ValidateScenario(ctx, &remotev1.ValidateScenarioRequest{Definition: d, RequiredFeatures: withContract(features)})
 	if err != nil || v.GetDefinitionDigest() == "" {
 		t.Fatalf("validating external recipe: %v %v", v, err)
 	}
 	if !slices.Contains(v.GetRequiredCapabilityIds(), "state.read.log") || !slices.Contains(v.GetRequiredCapabilityIds(), "fault.before-apply.disconnect.api-0") {
 		t.Fatalf("definition did not derive the exact required capabilities: %v", v)
 	}
-	op, err := scenarios.CreateRun(ctx, &remotev1.CreateRunRequest{IdempotencyKey: "portable-recipe", Definition: d, Target: target, RequiredFeatures: features, EvidencePolicy: remotev1.RunEvidencePolicy_RUN_EVIDENCE_POLICY_RETAIN_TERMINAL})
+	op, err := scenarios.CreateRun(ctx, &remotev1.CreateRunRequest{IdempotencyKey: "portable-recipe", Definition: d, Target: target, RequiredFeatures: withContract(features), EvidencePolicy: remotev1.RunEvidencePolicy_RUN_EVIDENCE_POLICY_RETAIN_TERMINAL})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -71,32 +71,29 @@ func runPortableRecipe(t *testing.T, target *remotev1.ExecutionTarget, value str
 		t.Fatalf("creating run: %v", op)
 	}
 	id := op.GetCreateRun().GetRunId()
-	await := func(done func(*remotev1.Run) bool) *remotev1.Run {
-		ticker := time.NewTicker(20 * time.Millisecond)
-		defer ticker.Stop()
+	// The run's events are what to wait on: the endpoints announcement, then (below) the terminal event; no GetRun poll.
+	syncFeatures := append(slices.Clone(features), "scenario.run-sync.v1", "scenario.signals.v1")
+	events, err := scenarios.StreamRunEvents(ctx, &remotev1.StreamRunEventsRequest{RunId: id, RequiredFeatures: syncFeatures})
+	if err != nil {
+		t.Fatalf("streaming events: %v", err)
+	}
+	awaitEvent := func(wanted func(*remotev1.RunEvent) bool) *remotev1.RunEvent {
 		for {
-			r, e := scenarios.GetRun(ctx, &remotev1.GetRunRequest{RunId: id, RequiredFeatures: features})
-			if e != nil {
-				t.Fatalf("reading run: %v", e)
+			event, err := events.Recv()
+			if err != nil {
+				t.Fatalf("events ended before the awaited one: %v", err)
 			}
-			if done(r) {
-				return r
+			if wanted(event) {
+				return event
 			}
-			if r.GetState() == remotev1.RunState_RUN_STATE_TERMINAL {
-				t.Fatalf("run ended before awaited boundary: %v", r)
-			}
-			select {
-			case <-ctx.Done():
-				t.Fatal(ctx.Err())
-			case <-ticker.C:
+			if event.GetTerminal() != nil {
+				t.Fatalf("run ended before awaited boundary: %v", event.GetTerminal())
 			}
 		}
 	}
 	// The exclusive host owns cleanup even on assertion failure. The run is
 	// never recreated on a missing acknowledgement or a failed assertion.
-	published := await(func(r *remotev1.Run) bool {
-		return r.GetState() == remotev1.RunState_RUN_STATE_RUNNING && len(r.GetBootstrapServers()) > 0
-	})
+	published := awaitEvent(func(e *remotev1.RunEvent) bool { return e.GetEndpointsPublished() != nil }).GetEndpointsPublished()
 	cl, err := kgo.NewClient(kgo.SeedBrokers(published.GetBootstrapServers()...), kgo.DefaultProduceTopic("t"), kgo.RecordPartitioner(kgo.ManualPartitioner()), kgo.ProducerBatchCompression(kgo.NoCompression()), kgo.RecordRetries(5), kgo.ProduceRequestTimeout(5*time.Second), kgo.RecordDeliveryTimeout(30*time.Second))
 	if err != nil {
 		t.Fatal(err)
@@ -106,21 +103,29 @@ func runPortableRecipe(t *testing.T, target *remotev1.ExecutionTarget, value str
 		t.Fatal(err)
 	}
 	ready := "ready"
-	if _, err := scenarios.SignalWorkload(ctx, &remotev1.SignalWorkloadRequest{RunId: id, Checkpoint: &ready, RequiredFeatures: features}); err != nil {
+	// Arrive and ask to be answered once the engine has granted resume: one call, no poll.
+	answer, err := scenarios.SignalRun(ctx, &remotev1.SignalRunRequest{RunId: id, RequiredFeatures: syncFeatures,
+		Signal: &remotev1.SignalRunRequest_CheckpointArrival{CheckpointArrival: &remotev1.CheckpointArrival{Name: ready, AwaitResumeMillis: 60000}}})
+	if err != nil {
 		t.Fatal(err)
 	}
-	resumed := await(func(r *remotev1.Run) bool { return slices.Contains(r.GetResumedWorkloadCheckpoints(), ready) })
-	if resumed.GetState() == remotev1.RunState_RUN_STATE_TERMINAL {
+	resumed := answer.GetRun()
+	if resumed.GetState() == remotev1.RunState_RUN_STATE_TERMINAL || !slices.Contains(resumed.GetResumedWorkloadCheckpoints(), ready) {
 		t.Fatalf("ended before ready resumed: %v", resumed)
 	}
 	if err := cl.ProduceSync(ctx, &kgo.Record{Partition: 0, Value: []byte(value)}).FirstErr(); err != nil {
 		t.Fatalf("native client did not recover: %v", err)
 	}
 	cl.Close()
-	if _, err := scenarios.SignalWorkload(ctx, &remotev1.SignalWorkloadRequest{RunId: id, RequiredFeatures: features}); err != nil {
+	if _, err := scenarios.SignalRun(ctx, &remotev1.SignalRunRequest{RunId: id, RequiredFeatures: syncFeatures,
+		Signal: &remotev1.SignalRunRequest_BareCompletion{BareCompletion: &remotev1.BareCompletion{}}}); err != nil {
 		t.Fatal(err)
 	}
-	run := await(func(r *remotev1.Run) bool { return r.GetState() == remotev1.RunState_RUN_STATE_TERMINAL })
+	awaitEvent(func(e *remotev1.RunEvent) bool { return e.GetTerminal() != nil })
+	run, err := scenarios.GetRun(ctx, &remotev1.GetRunRequest{RunId: id, RequiredFeatures: features})
+	if err != nil {
+		t.Fatal(err)
+	}
 	want := remotev1.RunOutcomeKind_RUN_OUTCOME_KIND_PASSED
 	if !pass {
 		want = remotev1.RunOutcomeKind_RUN_OUTCOME_KIND_FAILED
