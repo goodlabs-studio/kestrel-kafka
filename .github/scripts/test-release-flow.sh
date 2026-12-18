@@ -295,6 +295,18 @@ out="$(run_books please)"; code=$?
 if [ "$code" -ne 0 ] && grep -qi 'recovery' <<<"$out"; then ok "12 Release Please is refused while recovery is pending"
 else bad "12 please pending" "exit $code" "$out"; fi
 
+# 12 a just-merged release commit may create the initial draft, but may not propose the next version
+git -C "$rec" checkout -q "$reserved_sha"
+books
+out="$(run_books)"; code=$?
+if [ "$code" -eq 0 ] && grep -q '^state=awaiting-draft$' <<<"$out" && grep -q '^version=0.1.0-alpha.7$' <<<"$out"; then
+  ok "12 a just-merged release commit is awaiting the initial draft"
+else bad "12 awaiting draft" "exit $code" "$out"; fi
+out="$(run_books please)"; code=$?
+if [ "$code" -eq 0 ]; then ok "12 Release Please may create the initial draft after the release PR merge"
+else bad "12 please awaiting draft" "exit $code" "$out"; fi
+git -C "$rec" checkout -q main
+
 # 13 inconsistent bookkeeping
 git -C "$rec" checkout -q main
 books
@@ -331,6 +343,14 @@ echo "$fixed_sha" > "$STATE/tags/v0.1.0-alpha.7"
 out="$(run_pr "chore: release 0.1.0-alpha.7")"; code=$?
 if [ "$code" -ne 0 ] && grep -qi 'tag' <<<"$out"; then ok "14 a release PR whose tag already exists is refused"
 else bad "14 existing tag" "exit $code" "$out"; fi
+git -C "$rec" checkout -q main
+books
+write_version "$rec" 0.1.0-alpha.5
+write_changelog "$rec" 0.1.0-alpha.5 0.1.0-alpha.6 "regressed proposal"
+out="$(run_pr "chore: release 0.1.0-alpha.5")"; code=$?
+if [ "$code" -ne 0 ] && grep -qi 'after\|published\|regress' <<<"$out"; then ok "14 a release PR that does not advance the published version is refused"
+else bad "14 version regression" "exit $code" "$out"; fi
+git -C "$rec" checkout -q -- version.txt .release-please-manifest.json CHANGELOG.md
 
 draft_field() { jq -r --arg t "$1" --arg f "$2" '.[] | select(.tag_name == $t) | .[$f]' "$STATE/releases.json"; }
 
@@ -383,4 +403,11 @@ books
 out="$(run_recover v0.1.0-alpha.8 "$fixed_sha")"; code=$?
 if [ "$code" -ne 0 ]; then ok "17 recovery of a version that is not version.txt is refused"
 else bad "17 version mismatch" "exit $code" "$out"; fi
+books
+before="$(cat "$STATE/releases.json")"
+out="$(run_recover v0.1.0-alpha.7 main)"; code=$?
+if [ "$code" -ne 0 ] && grep -qi 'SHA\|commit' <<<"$out" && [ "$(cat "$STATE/releases.json")" = "$before" ] \
+   && { [ ! -f "$STATE/calls.log" ] || ! grep -q 'release create\|release edit' "$STATE/calls.log"; }; then
+  ok "17 recovery refuses a moving branch reference"
+else bad "17 moving ref" "exit $code" "$out"; fi
 exit "$fail"

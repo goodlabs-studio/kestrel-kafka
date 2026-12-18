@@ -29,7 +29,7 @@ A consumer fetches the archive by tag and verifies it by its SHA-256, as [obtain
    A pull request's **title** must be such a subject too (the `pr-title` check). Squash merge uses the pull request title and body, which become the commit Release Please reads.
 2. **Release Please** keeps one release PR open (`chore: release <version>`), which changes `version.txt`, `.release-please-manifest.json` and `CHANGELOG.md`. The `jvm` and `dist` jobs of that PR build with `-Pkestrel.release`, and `dist` verifies the proposed version, that its tag does not exist, and that the changelog names the last published release, before it packages the distribution. Nothing else is declared or approved per release.
 3. **Merging the release PR is the authorization of the first candidate commit.** On that push, Release Please creates the **draft** GitHub Release (no tag, nothing public) and `release.yml` continues:
-   - `release-please` first refuses to run past a waiting draft, then refuses inconsistent bookkeeping. If `version.txt` names an unpublished version after the last published release, that is pending recovery, not a first release, and Release Please does not run. Only a published-ok state runs the action twice: first only the release (`skip-github-pull-request`), then, only if that created no release, only the PR (`skip-github-release`). One invocation does both and would propose the next PR before the draft it just made has a tag;
+   - `release-please` first refuses to run past a waiting draft, then refuses inconsistent bookkeeping. If the release PR has just reserved an unpublished version, Release Please may create the initial draft only. If that unpublished version is still reserved after a later commit, that is pending recovery and Release Please does not run. Only a published-ok state may propose the next version: first only the release (`skip-github-pull-request`), then, only if that created no release, only the PR (`skip-github-release`). One invocation does both and would propose the next PR before the draft it just made has a tag;
    - `resolve` reads the draft and its target commit (the merge commit, or the recovered commit);
    - `build` checks out exactly that commit and checks that the draft's tag is `v<version.txt>` and that the version is not a snapshot (a shell step, before anything is compiled), then runs `./gradlew build` and `:kestrel-dist:releaseAssets` (which runs `verifyDistribution` first) with `-Pkestrel.release`: the build and tests, the version coherence, the distribution, the pinned archive, the executables and `SHA256SUMS`. Ordinary pull requests package `releaseAssets` at the development version; a Release Please pull request packages it at the reserved release version. The release workflow rebuilds the exact commit rather than trusting an earlier run of a different version, and is read-only and holds no secret;
    - `publish` builds nothing: `release-publish.sh` checks that the draft targets the commit that was built and that the commit is on `main`, checks that the tag does not exist yet (GitHub ignores a draft's target when it does; only a genuine *not found* counts as absent), uploads the assets (a retry uploads over them) and checks that the draft holds exactly those assets, accepting GitHub's successful upload as the transfer of each file (consumers verify the archive by `SHA256SUMS` and its pinned SHA-256), checks the tag again, and **only then publishes the draft**, which creates the tag at that commit. It reads the tag back to confirm the commit.
@@ -76,7 +76,7 @@ The checks are the same for a pre-release and a stable version:
 | The draft's tag is `v<version.txt>` at the commit it targets, and the version is not a snapshot | a shell step of the release `build` job |
 | The release files are packaged: five executables, the pinned archive, a `SHA256SUMS` that matches them | `:kestrel-dist:releaseAssets`, run by the `dist` job on every pull request and by the release `build` job |
 | A Release Please pull request proposes the reserved version, that tag is absent, and the changelog names the last published release | `release-pr-check.sh`, run by the `dist` job of that pull request |
-| Release Please runs only when `version.txt`, the manifest, the last published release and its tag agree | `release-bookkeeping.sh`, run by the release workflow before Release Please |
+| Release Please creates the initial draft after a release PR merge, and proposes the next version only when publication is complete | `release-bookkeeping.sh`, run by the release workflow before Release Please |
 | The draft targets the built commit, which is on `main`; the draft holds exactly the assets built; the tag is absent before and is the release commit after | `release-publish.sh`, `release-state.sh` |
 | Credentials isolated from pull requests, the build read-only, the draft published only after verification, the inputs verified before the build | `WorkflowSecurityTest` (part of `build`) reads the workflow files |
 
@@ -114,12 +114,12 @@ Each is a test; the table names it.
 | 9 | While a draft waits, or just after one was made, Release Please does not open a PR | `test-release-flow.sh`, `WorkflowSecurityTest` |
 | 10 | A draft whose tag already exists is never published; a failed tag lookup is not taken for absence | `test-release-flow.sh` |
 | 11 | Published bookkeeping lets Release Please propose the next version | `test-release-flow.sh` |
-| 12 | An unpublished manifest after the last published release is pending recovery, not a first release; Release Please does not run | `test-release-flow.sh`, `WorkflowSecurityTest` |
+| 12 | An unpublished manifest after a later commit is pending recovery; the release PR merge commit may still create the initial draft | `test-release-flow.sh`, `WorkflowSecurityTest` |
 | 13 | Inconsistent bookkeeping refuses Release Please | `test-release-flow.sh` |
 | 14 | A Release Please pull request is checked against the reserved version, the absent tag and the last published predecessor | `test-release-flow.sh`, `WorkflowSecurityTest` |
 | 15 | A missing unpublished draft is recreated at an authorized commit on `main`, with no tag | `test-release-flow.sh` |
 | 16 | An existing unpublished draft is retargeted after a source correction | `test-release-flow.sh` |
-| 17 | Recovery refuses a published release, a missing predecessor, a commit off `main`, and a version that is not `version.txt` | `test-release-flow.sh` |
+| 17 | Recovery refuses a published release, a missing predecessor, a moving branch reference, a commit off `main`, and a version that is not `version.txt` | `test-release-flow.sh` |
 
 ## Failure handling and retry
 
@@ -140,7 +140,7 @@ A failed release leaves a **draft** and **no tag**. Nothing public changes until
 
 **Retry by hand:** *Actions* → *release* → *Run workflow* from `main` with the tag (`v0.1.0-alpha.1`). Leave recover unset. Release Please does not run; the workflow builds the draft's own commit again.
 
-**Recover an unpublished candidate:** merge the correction on `main`, then *Run workflow* from `main` with the tag, the exact commit SHA, and recover. Recovery retargets an existing draft or recreates a missing one, writes the changelog section as the notes, and then runs the same verify-and-publish jobs. It refuses a published release, a commit off `main`, and a version that does not match `version.txt`.
+**Recover an unpublished candidate:** merge the correction on `main`, then *Run workflow* from `main` with the tag, the exact 40-character commit SHA, and recover. Recovery retargets an existing draft or recreates a missing one, writes the changelog section as the notes, and then runs the same verify-and-publish jobs. It refuses a published release, a moving branch reference, a commit off `main`, and a version that does not match `version.txt`.
 
 ## Setup the repository cannot do for itself
 

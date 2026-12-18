@@ -23,6 +23,7 @@ manifest="$(trim "$(manifest_version "$(cat .release-please-manifest.json)")")"
 published="$(last_published)"
 [ -n "$published" ] || fail "there is no published release to name as the changelog predecessor"
 tag_present "v$published" || fail "the last published tag v$published is missing"
+version_gt "$version" "$published" || fail "$version is not after the last published release $published"
 tag_absent "v$version"
 
 heading="$(changelog_heading "$(cat CHANGELOG.md)" "$version")"

@@ -88,7 +88,7 @@ jobs:
       # tag yet, so the PR would be proposed from a state that does not know the release just made. The action is therefore run
       # twice: the release first, and the PR only when no release was just created.
       - uses: googleapis/release-please-action@5c625bfb5d1ff62eadeeb3772007f7f66fdcf071 # v4.4.1
-        if: ${{ steps.draft.outputs.outstanding == '' && steps.books.outputs.state == 'published-ok' }}
+        if: ${{ steps.draft.outputs.outstanding == '' && (steps.books.outputs.state == 'published-ok' || steps.books.outputs.state == 'awaiting-draft') }}
         id: release
         with:
           # A dedicated fine-grained token, so that the release PR is checked like any other PR (a PR opened with the default

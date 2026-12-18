@@ -240,15 +240,22 @@ class WorkflowSecurityTest {
         assertThat(books).as("bookkeeping is checked after a waiting draft and before Release Please").isGreaterThan(guard);
         assertThat(action).as("the draft is looked for before Release Please runs").isGreaterThan(books);
         assertThat(text).contains("steps.draft.outputs.outstanding == ''").contains("REQUIRE_DRAFT")
-                .contains("steps.books.outputs.state == 'published-ok'");
+                .contains("steps.books.outputs.state == 'published-ok'")
+                .contains("steps.books.outputs.state == 'awaiting-draft'");
         // Release Please makes the release and then the PR in one invocation; the PR would be proposed past a release that has no
         // tag yet. So the release is made first, and the PR only when none was just made.
         int releaseOnly = text.indexOf("skip-github-pull-request: true");
         int prOnly = text.indexOf("skip-github-release: true");
         assertThat(releaseOnly).isGreaterThan(action);
         assertThat(prOnly).as("the PR is maintained by a second invocation, after the release one").isGreaterThan(releaseOnly);
-        assertThat(text.substring(text.lastIndexOf("googleapis/release-please-action", prOnly), prOnly))
-                .contains("steps.release.outputs.release_created != 'true'");
+        String releaseStep = text.substring(text.lastIndexOf("googleapis/release-please-action", releaseOnly), releaseOnly);
+        String prStep = text.substring(text.lastIndexOf("googleapis/release-please-action", prOnly), prOnly);
+        assertThat(releaseStep).as("the initial draft may be created after the release PR merge")
+                .contains("awaiting-draft");
+        assertThat(prStep).as("the next version is proposed only after publication")
+                .contains("steps.books.outputs.state == 'published-ok'")
+                .contains("steps.release.outputs.release_created != 'true'")
+                .doesNotContain("awaiting-draft");
         assertThat(text).as("the tag is never looked up with an unauthenticated git call").doesNotContain("ls-remote");
         assertThat(text).as("recovery recreates or retargets the draft before resolve reads it")
                 .contains("release-recover.sh");

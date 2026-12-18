@@ -17,6 +17,9 @@ source "$here/release-lib.sh"
 : "${GITHUB_REPOSITORY:?GITHUB_REPOSITORY is not set}"
 MAIN_REF="${MAIN_REF:-origin/main}"
 version="${TAG#v}"
+[[ "$SHA" =~ ^[0-9a-f]{40}$ ]] || fail "recovery needs a full commit SHA, not a moving reference"
+resolved="$(git rev-parse --verify "${SHA}^{commit}")" || fail "recovery needs a full commit SHA, not a moving reference"
+[ "$resolved" = "$SHA" ] || fail "recovery needs a full commit SHA, not a moving reference"
 
 releases="$(gh api "repos/${GITHUB_REPOSITORY}/releases" --paginate \
   --jq ".[] | select(.tag_name == \"$TAG\") | [.draft, .target_commitish] | @tsv")"
