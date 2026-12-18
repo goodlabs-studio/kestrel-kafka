@@ -46,7 +46,12 @@ jobs:
       # sidecar), the architecture rules, the Go vet and race tests of the sidecar (its whole module, the feasibility spike
       # included) and the Go consumer suite against a real host. CI is the authority on whether a change is verified: it asks for
       # fresh verification, so no result recorded or cached by an earlier run stands in for this run's evidence.
-      - run: bash .github/scripts/gradle-retry.sh build -Pkestrel.verify.fresh
+      - name: Build
+        if: ${{ github.event.pull_request.head.ref != 'release-please--branches--main--components--kestrel' }}
+        run: bash .github/scripts/gradle-retry.sh build -Pkestrel.verify.fresh
+      - name: Build the release candidate
+        if: ${{ github.event.pull_request.head.ref == 'release-please--branches--main--components--kestrel' }}
+        run: bash .github/scripts/gradle-retry.sh build -Pkestrel.verify.fresh -Pkestrel.release
       # The report of the managed qualification inventory run from source (#344): generated evidence, one record per registered catalogue
       # revision. It is compared by the qualification-gate job and is never committed.
       - name: Preserve the managed qualification report (source lane)
@@ -99,8 +104,9 @@ jobs:
   # published here. verifyDistribution also runs the pinned-artifacts acceptance (G4, docs/design/kestrel-roadmap.md section 6):
   # acceptPinnedRemote, the Go consumer-contract suite against the host started from the pinned artifacts only, and
   # acceptPinnedRemoteConsumer, the documented remote quickstart from an isolated Go module (#267). releaseAssets then packages
-  # the executables, the pinned archive and SHA256SUMS exactly as a release does (at the development version), so the packaging
-  # path is exercised from a clean checkout on every pull request, the release PR included; nothing is uploaded.
+  # the executables, the pinned archive and SHA256SUMS exactly as a release does (at the development version, or at the reserved
+  # release version on a Release Please pull request), so the packaging path is exercised from a clean checkout on every pull
+  # request; nothing is uploaded.
   dist:
     runs-on: ubuntu-latest
     steps:
@@ -117,7 +123,18 @@ jobs:
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version-file: kestrel-backends/kfake/go.mod
-      - run: bash .github/scripts/gradle-retry.sh :kestrel-dist:releaseAssets
+      - name: Check the release pull request
+        if: ${{ github.event.pull_request.head.ref == 'release-please--branches--main--components--kestrel' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TITLE: ${{ github.event.pull_request.title }}
+        run: bash .github/scripts/release-pr-check.sh
+      - name: Package the development distribution
+        if: ${{ github.event.pull_request.head.ref != 'release-please--branches--main--components--kestrel' }}
+        run: bash .github/scripts/gradle-retry.sh :kestrel-dist:releaseAssets
+      - name: Package the release candidate
+        if: ${{ github.event.pull_request.head.ref == 'release-please--branches--main--components--kestrel' }}
+        run: bash .github/scripts/gradle-retry.sh :kestrel-dist:releaseAssets -Pkestrel.release
       # What a release would upload, as one directory: the asset names are those the publication expects.
       - name: The release assets
         run: |

@@ -43,7 +43,7 @@ Use targeted verification during development (a tier, a module or a `--tests` fi
 - Commits: Conventional Commits (`feat:`, `fix:`, `chore:`) with `Refs #<n>` or `Closes #<n>` as a footer; Release Please reads them.
 - PR titles are Conventional Commit subjects (`feat: ...`); the title becomes the squash commit and CI checks it.
 - Preserve accepted ADRs; update affected decisions, implementation statuses, contracts and developer documentation (`docs/`, published by `kestrel-docs`) together.
-- Never merge into target branches, tag or publish without authorization. A release is made only by a person merging the Release Please PR.
+- Never merge, tag or publish without authorization. A release is authorized by merging the Release Please PR, or by recovering an unpublished candidate at a named commit on `main`.
 - Derive scenario availability and execution support from executable contracts, runtime admission and capability negotiation, derive version-specific Kafka conformance claims from actual qualification runs, and track unfinished work in issues; never maintain redundant support matrices, implementation inventories or progress counts in the repository.
 
 ## Read when relevant

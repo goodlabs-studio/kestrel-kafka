@@ -5,7 +5,8 @@
 # -- END LICENSE HEADER ---------------------------------------
 
 # Acceptance scenarios of the release flow (docs/RELEASING.md), run against a fake gh that keeps a draft release, its assets and
-# its tags in a directory. They prove release-state.sh and release-publish.sh decide as the scenarios say, not GitHub's behaviour.
+# its tags in a directory. They prove release-state.sh, release-publish.sh, release-bookkeeping.sh, release-pr-check.sh and
+# release-recover.sh decide as the scenarios say, not GitHub's behaviour.
 #
 #   1  a stable release is published from its draft: assets verified, tag at the release commit, Release Please's notes untouched
 #   2  alpha, beta and rc releases are published as pre-releases, a stable one is not
@@ -59,9 +60,30 @@ case "$1 $2" in
           echo "$sha" > "$STATE/tags/$tag"
           set_rel "$tag" 'map(if .tag_name == $t then .draft = false else . end)' ;;
         --prerelease=*) set_rel "$tag" "map(if .tag_name == \$t then .prerelease = ${1#--prerelease=} else . end)" ;;
+        --target) shift; set_rel "$tag" "map(if .tag_name == \$t then .target_commitish = \"$1\" else . end)" ;;
+        --notes-file) shift; cat "$1" > "$STATE/body" ;;
+        --notes) shift; printf '%s\n' "$1" > "$STATE/body" ;;
       esac
       shift
     done ;;
+  "release create")
+    tag="$3"; shift 3
+    draft=false; target=""; notes=""
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        --draft) draft=true ;;
+        --target) shift; target="$1" ;;
+        --notes-file) shift; notes="$1"; cat "$1" > "$STATE/body" ;;
+        --title) shift ;;
+        --prerelease) ;;
+      esac
+      shift
+    done
+    [ "$draft" = true ] || { echo "fake gh: create without --draft" >&2; exit 2; }
+    jq --arg tag "$tag" --arg sha "$target" \
+      '. + [{id: 2, tag_name: $tag, draft: true, prerelease: false, target_commitish: $sha}]' \
+      "$STATE/releases.json" > "$STATE/releases.tmp" && mv "$STATE/releases.tmp" "$STATE/releases.json"
+    ;;
   *) echo "fake gh: unexpected: $*" >&2; exit 2 ;;
 esac
 SH
@@ -193,4 +215,172 @@ if [ "$code" -ne 0 ] && [ "$(state_of)" = true ] && ! tag_exists v1.4.1 && ! gre
 else bad "10 failing lookup" "exit $code" "$out"; fi
 out="$(PATH="$tmp/bin:$PATH" TAG=v1.4.1 GITHUB_REPOSITORY=o/r bash "$here/release-state.sh" tag-absent 2>&1)"; code=$?
 if [ "$code" -eq 0 ]; then ok "10 a not-found answer is absence"; else bad "10 not found" "exit $code" "$out"; fi
+
+# Bookkeeping, release-PR checks and unpublished recovery use a repository whose main carries version files and a later fix.
+rec="$tmp/recover-repo"
+git init -q -b main "$rec"
+mkdir -p "$rec"
+write_version() { # dir version
+  printf '%s\n' "$2" > "$1/version.txt"
+  jq -n --arg v "$2" '{ ".": $v }' > "$1/.release-please-manifest.json"
+}
+write_changelog() { # dir version predecessor body
+  cat > "$1/CHANGELOG.md" <<EOF
+# Changelog
+
+## [$2](https://github.com/o/r/compare/v$3...v$2) (2026-12-18)
+
+### Bug Fixes
+
+* $4
+EOF
+}
+commit_rec() { git -C "$rec" add -A && git -C "$rec" -c user.name=t -c user.email=t@t commit -q -m "$1"; }
+
+write_version "$rec" 0.1.0-alpha.6
+write_changelog "$rec" 0.1.0-alpha.6 0.1.0-alpha.5 "published predecessor"
+commit_rec "fix: published predecessor"
+published_sha="$(git -C "$rec" rev-parse HEAD)"
+write_version "$rec" 0.1.0-alpha.7
+write_changelog "$rec" 0.1.0-alpha.7 0.1.0-alpha.6 "reserve unpublished candidate (#625)"
+commit_rec "chore: release 0.1.0-alpha.7"
+reserved_sha="$(git -C "$rec" rev-parse HEAD)"
+write_changelog "$rec" 0.1.0-alpha.7 0.1.0-alpha.6 "reserve unpublished candidate (#625)
+
+* make failed unpublished releases recoverable (#631)"
+commit_rec "fix: make failed unpublished releases recoverable"
+fixed_sha="$(git -C "$rec" rev-parse HEAD)"
+git -C "$rec" checkout -q -b stray "$reserved_sha"
+git -C "$rec" -c user.name=t -c user.email=t@t commit -q --allow-empty -m "fix: off main"
+off_sha="$(git -C "$rec" rev-parse HEAD)"
+git -C "$rec" checkout -q main
+
+books() { # sets STATE with a published alpha.6 and the given version files already in $rec
+  STATE="$tmp/books-$RANDOM"; export STATE
+  mkdir -p "$STATE/assets" "$STATE/tags"
+  jq -n --arg sha "$published_sha" \
+    '[{id: 1, tag_name: "v0.1.0-alpha.6", draft: false, prerelease: true, target_commitish: $sha}]' > "$STATE/releases.json"
+  echo "$published_sha" > "$STATE/tags/v0.1.0-alpha.6"
+  printf 'published\n' > "$STATE/body"
+}
+run_books() {
+  (cd "$rec" && PATH="$tmp/bin:$PATH" GITHUB_REPOSITORY=o/r bash "$here/release-bookkeeping.sh" "$@") 2>&1
+}
+run_pr() { # title
+  (cd "$rec" && PATH="$tmp/bin:$PATH" GITHUB_REPOSITORY=o/r TITLE="$1" bash "$here/release-pr-check.sh") 2>&1
+}
+run_recover() { # tag sha
+  (cd "$rec" && PATH="$tmp/bin:$PATH" TAG="$1" SHA="$2" GITHUB_REPOSITORY=o/r MAIN_REF=main bash "$here/release-recover.sh") 2>&1
+}
+
+# 11 published-ok: version, manifest, last published release and tag agree
+git -C "$rec" checkout -q "$published_sha"
+books
+out="$(run_books)"; code=$?
+if [ "$code" -eq 0 ] && grep -q '^state=published-ok$' <<<"$out" && grep -q '^published=0.1.0-alpha.6$' <<<"$out"; then
+  ok "11 published-ok bookkeeping allows the next proposal"
+else bad "11 published-ok" "exit $code" "$out"; fi
+out="$(run_books please)"; code=$?
+if [ "$code" -eq 0 ]; then ok "11 Release Please may run from published-ok"; else bad "11 please published-ok" "exit $code" "$out"; fi
+
+# 12 pending recovery: unpublished alpha.7 after published alpha.6 is not a first release
+git -C "$rec" checkout -q main
+books
+out="$(run_books)"; code=$?
+if [ "$code" -eq 0 ] && grep -q '^state=pending-recovery$' <<<"$out" && grep -q '^version=0.1.0-alpha.7$' <<<"$out" \
+   && grep -q '^published=0.1.0-alpha.6$' <<<"$out"; then
+  ok "12 unpublished manifest with last published predecessor is pending recovery"
+else bad "12 pending recovery" "exit $code" "$out"; fi
+out="$(run_books please)"; code=$?
+if [ "$code" -ne 0 ] && grep -qi 'recovery' <<<"$out"; then ok "12 Release Please is refused while recovery is pending"
+else bad "12 please pending" "exit $code" "$out"; fi
+
+# 13 inconsistent bookkeeping
+git -C "$rec" checkout -q main
+books
+printf '0.1.0-alpha.6\n' > "$rec/version.txt"
+out="$(run_books)"; code=$?
+if grep -q '^state=inconsistent$' <<<"$out"; then ok "13 version and manifest disagreement is inconsistent"
+else bad "13 disagree" "exit $code" "$out"; fi
+out="$(run_books please)"; code=$?
+if [ "$code" -ne 0 ]; then ok "13 Release Please is refused for inconsistent bookkeeping"
+else bad "13 please inconsistent" "exit $code" "$out"; fi
+git -C "$rec" checkout -q -- version.txt
+books
+rm -f "$STATE/tags/v0.1.0-alpha.6"
+out="$(run_books please)"; code=$?
+if [ "$code" -ne 0 ] && grep -q '^state=inconsistent$' <<<"$out"; then ok "13 a missing published predecessor tag is inconsistent"
+else bad "13 missing predecessor tag" "exit $code" "$out"; fi
+
+# 14 a release PR names the reserved version, an absent tag, and the last published predecessor
+git -C "$rec" checkout -q main
+books
+out="$(run_pr "chore: release 0.1.0-alpha.7")"; code=$?
+if [ "$code" -eq 0 ]; then ok "14 a release PR against the published predecessor is accepted"
+else bad "14 release PR ok" "exit $code" "$out"; fi
+out="$(run_pr "chore: release 0.1.0-alpha.1")"; code=$?
+if [ "$code" -ne 0 ]; then ok "14 a release PR whose title is not the reserved version is refused"
+else bad "14 wrong title" "exit $code" "$out"; fi
+write_changelog "$rec" 0.1.0-alpha.7 0.1.0-alpha.7 "wrong predecessor"
+out="$(run_pr "chore: release 0.1.0-alpha.7")"; code=$?
+if [ "$code" -ne 0 ] && grep -qi 'predecessor\|published' <<<"$out"; then ok "14 a changelog that does not name the last published release is refused"
+else bad "14 wrong predecessor" "exit $code" "$out"; fi
+git -C "$rec" checkout -q -- CHANGELOG.md
+books
+echo "$fixed_sha" > "$STATE/tags/v0.1.0-alpha.7"
+out="$(run_pr "chore: release 0.1.0-alpha.7")"; code=$?
+if [ "$code" -ne 0 ] && grep -qi 'tag' <<<"$out"; then ok "14 a release PR whose tag already exists is refused"
+else bad "14 existing tag" "exit $code" "$out"; fi
+
+draft_field() { jq -r --arg t "$1" --arg f "$2" '.[] | select(.tag_name == $t) | .[$f]' "$STATE/releases.json"; }
+
+# 15 recreate a missing unpublished draft at an authorized main commit
+git -C "$rec" checkout -q main
+books
+out="$(run_recover v0.1.0-alpha.7 "$fixed_sha")"; code=$?
+if [ "$code" -eq 0 ] && [ "$(draft_field v0.1.0-alpha.7 draft)" = true ] \
+   && [ "$(draft_field v0.1.0-alpha.7 target_commitish)" = "$fixed_sha" ] \
+   && ! tag_exists v0.1.0-alpha.7 && grep -q '#631' "$STATE/body" \
+   && ! grep -q 'draft=false' "$STATE/calls.log"; then
+  ok "15 a missing unpublished draft is recreated at the authorized commit, with no tag"
+else bad "15 recreate draft" "exit $code" "$out" "$(cat "$STATE/releases.json")" "$(cat "$STATE/body")"; fi
+
+# 16 retarget an existing unpublished draft after a source correction
+git -C "$rec" checkout -q main
+books
+jq --arg sha "$reserved_sha" \
+  '. + [{id: 2, tag_name: "v0.1.0-alpha.7", draft: true, prerelease: false, target_commitish: $sha}]' \
+  "$STATE/releases.json" > "$STATE/r.tmp" && mv "$STATE/r.tmp" "$STATE/releases.json"
+printf 'old notes\n' > "$STATE/body"
+out="$(run_recover v0.1.0-alpha.7 "$fixed_sha")"; code=$?
+if [ "$code" -eq 0 ] && [ "$(draft_field v0.1.0-alpha.7 draft)" = true ] \
+   && [ "$(draft_field v0.1.0-alpha.7 target_commitish)" = "$fixed_sha" ] \
+   && ! tag_exists v0.1.0-alpha.7 && grep -q '#631' "$STATE/body"; then
+  ok "16 an existing unpublished draft is retargeted to the corrected commit"
+else bad "16 retarget draft" "exit $code" "$out"; fi
+
+# 17 recovery refusals
+git -C "$rec" checkout -q main
+books
+jq -n --arg sha "$published_sha" \
+  '[{id: 1, tag_name: "v0.1.0-alpha.6", draft: false, prerelease: true, target_commitish: $sha}]' > "$STATE/releases.json"
+echo "$published_sha" > "$STATE/tags/v0.1.0-alpha.6"
+before="$(cat "$STATE/releases.json")"
+out="$(run_recover v0.1.0-alpha.6 "$fixed_sha")"; code=$?
+if [ "$code" -ne 0 ] && grep -qi 'published' <<<"$out" && [ "$(cat "$STATE/releases.json")" = "$before" ]; then
+  ok "17 recovery of a published release is refused"
+else bad "17 published" "exit $code" "$out"; fi
+books
+rm -f "$STATE/tags/v0.1.0-alpha.6"
+out="$(run_recover v0.1.0-alpha.7 "$fixed_sha")"; code=$?
+if [ "$code" -ne 0 ]; then ok "17 recovery without the published predecessor is refused"
+else bad "17 missing predecessor" "exit $code" "$out"; fi
+books
+out="$(run_recover v0.1.0-alpha.7 "$off_sha")"; code=$?
+if [ "$code" -ne 0 ] && grep -q 'main' <<<"$out"; then ok "17 recovery of a commit off main is refused"
+else bad "17 off main" "exit $code" "$out"; fi
+books
+out="$(run_recover v0.1.0-alpha.8 "$fixed_sha")"; code=$?
+if [ "$code" -ne 0 ]; then ok "17 recovery of a version that is not version.txt is refused"
+else bad "17 version mismatch" "exit $code" "$out"; fi
 exit "$fail"

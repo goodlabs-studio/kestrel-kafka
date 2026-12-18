@@ -13,8 +13,9 @@ plugins {
 val javaRelease = providers.gradleProperty("kestrel.javaRelease").get().toInt()
 val catalog = extensions.getByType<VersionCatalogsExtension>().named("libs")
 
-// The one place the version is decided (ADR-0008). version.txt holds the last released version and only Release Please edits it, so a
-// development build is <that version>-SNAPSHOT with no bump or reset commit. -Pkestrel.release (or =true; =false is a development build) builds exactly that version (the release
+// The one place the version is decided (ADR-0008). version.txt holds the reserved candidate after a release PR merge, and the last
+// published version once that candidate is published; only Release Please edits it, so a development build is <that version>-SNAPSHOT
+// with no bump or reset commit. -Pkestrel.release (or =true; =false is a development build) builds exactly that version (the release
 // workflow, at the release commit); -Pkestrel.version=<version> overrides both (a pin, or a consumer build given the staged version).
 // Every Java artifact, the scenario catalog and the Go sidecar (stamped into the executable) take it from here, so they cannot disagree.
 val releasedVersion = file("version.txt").readText().trim()
