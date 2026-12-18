@@ -92,7 +92,7 @@ jobs:
       # This job runs in the default branch's context and publishes what it builds, so it neither reads nor writes a build cache:
       # nothing it builds can poison what the ordinary builds of main restore.
       - if: ${{ steps.pinned.outputs.publish == 'true' }}
-        uses: gradle/actions/setup-gradle@48b5f213c81028ace310571dc5ec0fbbca0b2947 # v4
+        uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4
         with:
           cache-disabled: true
       - if: ${{ steps.pinned.outputs.publish == 'true' }}
