@@ -158,6 +158,7 @@ jobs:
   build:
     name: build and verify ${{ needs.resolve.outputs.tag }}
     needs: resolve
+    if: ${{ !cancelled() && needs.resolve.result == 'success' }}
     runs-on: ubuntu-latest
     # No secret is referenced in this job, and it can only read the repository.
     permissions:
@@ -202,6 +203,7 @@ jobs:
   publish:
     name: publish ${{ needs.resolve.outputs.tag }}
     needs: [resolve, build]
+    if: ${{ !cancelled() && needs.resolve.result == 'success' && needs.build.result == 'success' }}
     runs-on: ubuntu-latest
     permissions:
       contents: write # the assets and the tag, by publishing the draft
