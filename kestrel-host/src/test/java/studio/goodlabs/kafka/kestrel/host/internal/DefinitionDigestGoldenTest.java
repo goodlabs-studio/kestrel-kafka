@@ -18,21 +18,18 @@ import org.junit.jupiter.api.Test;
 import studio.goodlabs.kafka.kestrel.definition.internal.DefinitionEncoder;
 import studio.goodlabs.kafka.kestrel.domain.scenario.Catalogue;
 import studio.goodlabs.kafka.kestrel.host.wire.RemoteProto;
-import org.junit.jupiter.api.Tag;
 
 /**
- * The fixed regression baseline of definition digests (consolidation design 5.4, constraint C4): the digest of the ENTIRE
- * definition of every registered catalogue revision and of a set of fixed hand-built definitions, as the encoder that existed
- * on the base commit serialised and hashed it, checked in as {@code golden/definition-digests.golden}.
+ * The regression baseline of definition digests: the digest of the ENTIRE
+ * definition of every registered catalogue revision and of a set of fixed hand-built definitions, checked in as {@code golden/definition-digests.golden}.
  *
  * <p>A digest is a published identity (a run's provenance names it). This test compares what the code computes now with that file and fails
  * on ANY difference: a changed digest, a registered revision with no line, or a line with no registration. It never writes the file, and no code
  * path of the build regenerates it. It is a regression control: an unexpected difference is a defect. A difference that is an intentional,
- * documented change of a definition within the approved API redesign (owner approval of 2026-12-12) is recorded by a targeted edit of exactly the
+ * documented change consistent with the compatibility policy is recorded by a targeted edit of exactly the
  * affected lines, with a deterministic canonical encoding, the intended obligations preserved and the Java and remote forms verified to agree;
  * a new revision or fixture APPENDS the line this test prints. See docs/development/runbook.md, "Definition digest baseline".
  */
-@Tag("slice:S2")
 class DefinitionDigestGoldenTest {
 
     private static final String RESOURCE = "/golden/definition-digests.golden";

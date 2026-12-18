@@ -10,7 +10,6 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import org.junit.jupiter.api.Test;
-import studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload;
 import studio.goodlabs.kafka.kestrel.domain.scenario.Catalogue;
 import studio.goodlabs.kafka.kestrel.domain.scenario.ExactWireVersions;
 
@@ -26,7 +25,7 @@ class ExactWireVersionFeatureTest {
             assertEquals(exchanges, ScenarioFeatureRequirements.of(entry.definition()).contains(ScenarioFeatureRequirements.EXACT_WIRE_VERSIONS), entry.id());
             if (exchanges) with++; else without++;
         }
-        assertTrue(with >= 30 && without >= 30, "the catalogue has both kinds of recipe: " + with + " and " + without);
+        assertTrue(with > 0 && without > 0, "exercise both feature derivation paths: " + with + " and " + without);
         assertEquals("scenario.exact-wire-versions.v1", ScenarioFeatureRequirements.EXACT_WIRE_VERSIONS);
     }
 

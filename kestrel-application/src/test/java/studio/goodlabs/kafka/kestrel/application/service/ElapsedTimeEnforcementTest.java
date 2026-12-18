@@ -32,14 +32,12 @@ import studio.goodlabs.kafka.kestrel.domain.event.ScenarioEvent;
 import studio.goodlabs.kafka.kestrel.domain.outcome.ScenarioOutcome;
 import studio.goodlabs.kafka.kestrel.domain.scenario.Scenario;
 import studio.goodlabs.kafka.kestrel.domain.scenario.Step;
-import org.junit.jupiter.api.Tag;
 
 /**
  * The run's own time is the engine's (algebra F7, slice S16): a wait the engine performs passes on the clock the run's deadline is measured on,
  * and a completion the engine does not drive is bounded below by the time its plan's intervals take, measured on that clock. Every test controls
  * time; none sleeps.
  */
-@Tag("slice:S16")
 class ElapsedTimeEnforcementTest {
     private static final Duration BOUND = Duration.ofMinutes(10);
 

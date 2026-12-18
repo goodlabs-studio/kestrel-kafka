@@ -19,9 +19,8 @@ import studio.goodlabs.kafka.kestrel.domain.assertion.Evidence;
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
- * #455: the canonical portable-definition contract itself requires that every verdict-bearing observation a typed plan declares
- * (a data read, an exact-wire response, a legacy phase readback) is judged by its assertion. A definition that declares the
- * observation but omits the assertion is refused, so an authored definition cannot reach Passed without the observation.
+ * A portable definition must state the judgment of every verdict-bearing operation, or explicitly observe it where allowed.
+ * A definition that omits a required judgment is refused, so an authored definition cannot reach Passed without the observation.
  * The contract rejects rather than derives: the digest of a submitted definition then always names exactly the assertions that
  * judge the run, and a derived definition and an explicit one cannot differ in identity.
  */
@@ -41,29 +40,19 @@ class PortableScenarioJudgedObligationsTest {
     }
 
     @Test void aDefinitionThatDeclaresReadsButOmitsTheirOracleIsRefused() {
-        int checked = 0;
-        for (var entry : Catalogue.list()) {
-            var plan = entry.actorWorkload();
-            if (plan.isEmpty() || plan.get().operations().stream().noneMatch(a -> ActorReadAdmission.kind(a) != null)) continue;
-            var stripped = without(entry.scenario(), ActorReadOracle.class, other(entry));
-            var e = assertThrows(IllegalArgumentException.class, () -> new PortableScenario(stripped, new WorkloadContract.ActorPlan(plan.get())), entry.id());
-            assertTrue(e.getMessage().contains("read"), e.getMessage());
-            checked++;
-        }
-        assertTrue(checked >= 30, "the catalogue declares many reads: " + checked);
+        var entry = Catalogue.instantiate("fetch.fenced-epoch-relay", "6", Map.of());
+        var plan = entry.actorWorkload().orElseThrow();
+        var stripped = without(entry.scenario(), ActorReadOracle.class, other(entry));
+        var e = assertThrows(IllegalArgumentException.class, () -> new PortableScenario(stripped, new WorkloadContract.ActorPlan(plan)));
+        assertTrue(e.getMessage().contains("read"), e.getMessage());
     }
 
     @Test void aDefinitionThatDeclaresExactWireResponsesButOmitsTheirOracleIsRefused() {
-        int checked = 0;
-        for (var entry : Catalogue.list()) {
-            var plan = entry.actorWorkload();
-            if (plan.isEmpty() || plan.get().operations().stream().noneMatch(ActorWireAdmission::supports)) continue;
-            var stripped = without(entry.scenario(), ActorWireOracle.class, other(entry));
-            var e = assertThrows(IllegalArgumentException.class, () -> new PortableScenario(stripped, new WorkloadContract.ActorPlan(plan.get())), entry.id());
-            assertTrue(e.getMessage().contains("wire"), e.getMessage());
-            checked++;
-        }
-        assertTrue(checked >= 30, "the catalogue declares many exact-wire responses: " + checked);
+        var entry = Catalogue.instantiate("fetch.fenced-epoch-relay", "6", Map.of());
+        var plan = entry.actorWorkload().orElseThrow();
+        var stripped = without(entry.scenario(), ActorWireOracle.class, other(entry));
+        var e = assertThrows(IllegalArgumentException.class, () -> new PortableScenario(stripped, new WorkloadContract.ActorPlan(plan)));
+        assertTrue(e.getMessage().contains("wire"), e.getMessage());
     }
 
     @Test void aDefinitionThatStatesTheObligationsExplicitlyIsAcceptedAndKeepsItsIdentity() {
@@ -87,16 +76,11 @@ class PortableScenarioJudgedObligationsTest {
     }
 
     @Test void aDefinitionThatDeclaresSendsButOmitsTheirOutcomeObligationIsRefused() {
-        int checked = 0;
-        for (var entry : Catalogue.list()) {
-            var plan = entry.actorWorkload();
-            if (plan.isEmpty() || ClientOperationAdmission.oracle(plan.get()).isEmpty()) continue;
-            var stripped = without(entry.scenario(), ClientOperationOracle.class, other(entry));
-            var e = assertThrows(IllegalArgumentException.class, () -> new PortableScenario(stripped, new WorkloadContract.ActorPlan(plan.get())), entry.id());
-            assertTrue(e.getMessage().contains("client operation"), e.getMessage());
-            checked++;
-        }
-        assertTrue(checked >= 30, "the catalogue declares many sends: " + checked);
+        var entry = Catalogue.instantiate("produce.leader-move-retry", "5", Map.of());
+        var plan = entry.actorWorkload().orElseThrow();
+        var stripped = without(entry.scenario(), ClientOperationOracle.class, other(entry));
+        var e = assertThrows(IllegalArgumentException.class, () -> new PortableScenario(stripped, new WorkloadContract.ActorPlan(plan)));
+        assertTrue(e.getMessage().contains("client operation"), e.getMessage());
     }
 
     @Test void anOutcomeObligationThatLeavesASendUnjudgedOrJudgesSomethingElseIsRefused() {

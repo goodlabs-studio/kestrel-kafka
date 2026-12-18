@@ -38,7 +38,6 @@ import studio.goodlabs.kafka.kestrel.domain.scenario.PortableScenario;
 import studio.goodlabs.kafka.kestrel.domain.scenario.Step;
 import studio.goodlabs.kafka.kestrel.domain.state.ReadIsolation;
 import studio.goodlabs.kafka.kestrel.domain.state.StateQuery;
-import org.junit.jupiter.api.Tag;
 
 /**
  * The extensibility fixture "change a Kafka-version-specific exact-wire operation" of the operation and evidence algebra, executable
@@ -47,7 +46,6 @@ import org.junit.jupiter.api.Tag;
  * experiments. No type of the core and no field of the wire is specific to it: the version the target must support is derived from the
  * action and judged at preflight against what the target presents, and a target without it ends the run inapplicable, never at another version.
  */
-@Tag("slice:S20")
 class ManagedExactWireVersionTest {
     private static final TopicPartition ORDERS = new TopicPartition("orders", 0);
     private static SidecarProcess sidecar;

@@ -25,7 +25,6 @@ import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
-import org.junit.jupiter.api.Tag;
 
 /**
  * Pinned consumption (#122): KESTREL is obtained by a version and a SHA-256 from an archive of the staged
@@ -40,7 +39,6 @@ import org.junit.jupiter.api.Tag;
  * fails when the pinned run was asked for and the verified repository was not the one used.
  */
 @Timeout(300)
-@Tag("slice:S11")
 class PinnedConsumptionTest {
 
     /** The PATH the build had, before the Go directories were taken off it for the rest of the acceptance. */
@@ -88,6 +86,9 @@ class PinnedConsumptionTest {
     }
 
     private static void requirePin() {
+        if (Boolean.getBoolean("kestrel.pin.verified")) {
+            assertThat(ARCHIVE).as("a verified pin run must supply the archive").isNotNull();
+        }
         assumeTrue(ARCHIVE != null, "no pin was handed to this run (kestrel.pin.archive): run :kestrel-dist:acceptPinnedConsumption");
     }
 
@@ -154,6 +155,14 @@ class PinnedConsumptionTest {
         return work.resolve(name);
     }
 
+    private static Properties readManifest(Path content) throws IOException {
+        Properties manifest = new Properties();
+        try (var in = Files.newInputStream(content.resolve("PIN-MANIFEST.properties"))) {
+            manifest.load(in);
+        }
+        return manifest;
+    }
+
     private static List<Path> files(Path directory) throws IOException {
         try (Stream<Path> walk = Files.walk(directory)) {
             return walk.filter(Files::isRegularFile).sorted().collect(Collectors.toList());
@@ -178,17 +187,18 @@ class PinnedConsumptionTest {
 
         assertThat(run.exit()).as(run.all()).isZero();
         assertThat(run.out()).contains("repo=" + into.resolve("repo").toString().replace('\\', '/'));
-        Properties manifest = new Properties();
-        try (var in = Files.newInputStream(into.resolve("PIN-MANIFEST.properties"))) {
-            manifest.load(in);
-        }
+        Properties manifest = readManifest(into);
         assertThat(manifest.getProperty("version")).isEqualTo(VERSION);
         assertThat(manifest.getProperty("source.revision")).as("the commit the artifacts were built from").matches("[0-9a-f]{40}");
         assertThat(manifest.getProperty("java.minimum")).isEqualTo("17");
-        assertThat(manifest.getProperty("platforms.packaged")).contains("linux-amd64", "windows-amd64");
-        assertThat(manifest.getProperty("platforms.exercised-by-ci")).isEqualTo("linux-amd64");
+        List<String> packaged = List.of(manifest.getProperty("platforms.packaged").split(","));
+        assertThat(packaged).contains(PLATFORM).doesNotHaveDuplicates();
+        assertThat(List.of(manifest.getProperty("platforms.exercised-by-ci").split(",")))
+                .isNotEmpty().allMatch(packaged::contains);
         assertThat(into.resolve("repo/studio/goodlabs/kafka/kestrel/kestrel-core")).isDirectory();
-        assertThat(sidecarJarOf(into, PLATFORM)).exists();
+        for (String platform : packaged) {
+            assertThat(sidecarJarOf(into, platform)).exists();
+        }
     }
 
     @Test
@@ -328,7 +338,7 @@ class PinnedConsumptionTest {
         Run run = consumeGenuine(into, Map.of("KESTREL_PIN_PLATFORM", "plan9-amd64"), allowSnapshot());
 
         assertThat(run.exit()).isNotZero();
-        assertThat(run.err()).contains("no sidecar for platform plan9-amd64").contains("covers").contains("linux-amd64");
+        assertThat(run.err()).contains("no sidecar for platform plan9-amd64").contains("covers").contains(PLATFORM);
         assertThat(into).doesNotExist();
     }
 
@@ -337,24 +347,29 @@ class PinnedConsumptionTest {
         requirePin();
         Path into = work.resolve("kestrel");
 
-        Run run = consume(Paths.get(ARCHIVE), SHA256, "9.9.9", into, Map.of(), allowSnapshot());
+        String otherVersion = VERSION + "-different";
+        Run run = consume(Paths.get(ARCHIVE), SHA256, otherVersion, into, Map.of(), allowSnapshot());
 
         assertThat(run.exit()).isNotZero();
-        assertThat(run.err()).contains("9.9.9").contains(VERSION);
+        assertThat(run.err()).contains(otherVersion).contains(VERSION);
         assertThat(into).doesNotExist();
     }
 
     @Test
-    void aSnapshotIsNotAPinUnlessItIsAllowedExplicitly(@TempDir Path work) throws Exception {
+    void aPinRequiresExplicitOptInOnlyForSnapshots(@TempDir Path work) throws Exception {
         requirePin();
-        assumeTrue(VERSION.endsWith("-SNAPSHOT"), "this pin is not a snapshot");
         Path into = work.resolve("kestrel");
 
         Run run = consumeGenuine(into, Map.of());
 
-        assertThat(run.exit()).isNotZero();
-        assertThat(run.err()).contains("SNAPSHOT").contains("--allow-snapshot");
-        assertThat(into).doesNotExist();
+        if (VERSION.endsWith("-SNAPSHOT")) {
+            assertThat(run.exit()).isNotZero();
+            assertThat(run.err()).contains("is a SNAPSHOT").contains("--allow-snapshot");
+            assertThat(into).doesNotExist();
+        } else {
+            assertThat(run.exit()).as(run.all()).isZero();
+            assertThat(into.resolve("repo")).isDirectory();
+        }
     }
 
     @Test
@@ -372,16 +387,18 @@ class PinnedConsumptionTest {
     @Test
     void aJavaOlderThanTheDeclaredMinimumIsRefusedSayingBoth(@TempDir Path work) throws Exception {
         requirePin();
-        Path home = Files.createDirectories(work.resolve("jre11/bin"));
+        int minimum = Integer.parseInt(readManifest(unpacked(work)).getProperty("java.minimum"));
+        int older = minimum - 1;
+        Path home = Files.createDirectories(work.resolve("old-jre/bin"));
         Path fake = home.resolve("java");
-        Files.writeString(fake, "#!/bin/sh\necho 'openjdk version \"11.0.2\" 2019-01-15' >&2\n");
+        Files.writeString(fake, "#!/bin/sh\necho 'openjdk version \"" + older + ".0.2\"' >&2\n");
         fake.toFile().setExecutable(true);
         Path into = work.resolve("kestrel");
 
-        Run run = consumeGenuine(into, Map.of("JAVA_HOME", work.resolve("jre11").toString()), allowSnapshot());
+        Run run = consumeGenuine(into, Map.of("JAVA_HOME", work.resolve("old-jre").toString()), allowSnapshot());
 
         assertThat(run.exit()).as(run.all()).isNotZero();
-        assertThat(run.err()).contains("Java 17 or newer").contains("11");
+        assertThat(run.err()).contains("Java " + minimum + " or newer").contains("found Java " + older);
         assertThat(into).doesNotExist();
     }
 

@@ -40,7 +40,6 @@ import studio.goodlabs.kafka.kestrel.domain.compatibility.ClientProfile;
 import studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload;
 import studio.goodlabs.kafka.kestrel.domain.scenario.Catalogue;
 import studio.goodlabs.kafka.kestrel.domain.scenario.PortableScenario;
-import org.junit.jupiter.api.Tag;
 
 /**
  * Source-verified qualification of the distributed managed provider (#344): every registered catalogue revision the actual
@@ -49,7 +48,6 @@ import org.junit.jupiter.api.Tag;
  * this class, and the tests below prove the inventory itself fails when a revision is neither run-and-Passed nor refused with a blocker.
  * The same inventory is run again from the pinned consumer against the staged artifacts (kestrel-consumer-acceptance).
  */
-@Tag("slice:S15")
 class ManagedQualificationTest {
     private static SidecarProcess sidecar;
     private static final Duration RUN = Duration.ofMinutes(5);

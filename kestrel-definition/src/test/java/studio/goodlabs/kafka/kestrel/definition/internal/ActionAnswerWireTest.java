@@ -20,7 +20,7 @@ import studio.goodlabs.kafka.kestrel.host.wire.RemoteProto;
 class ActionAnswerWireTest {
     private static final ActionRef A = ActionRef.generated(1);
 
-    @Test void everyAnswerOfTheFourthTrancheRoundTripsOverTheWire() {
+    @Test void typedActionAnswersRoundTripOverTheWire() {
         var answers = new ActionAnswerOracle(List.of(
                 new ActionAnswerOracle.NoCompletion(ActionRef.generated(2)),
                 new ActionAnswerOracle.OffsetStaged(ActionRef.generated(3)),

@@ -39,7 +39,6 @@ import studio.goodlabs.kafka.kestrel.domain.scenario.PortableScenario;
 import studio.goodlabs.kafka.kestrel.domain.scenario.Step;
 import studio.goodlabs.kafka.kestrel.domain.state.ReadIsolation;
 import studio.goodlabs.kafka.kestrel.domain.state.StateQuery;
-import org.junit.jupiter.api.Tag;
 
 /**
  * The extensibility fixture "add a second topic and an independent consumer" of the operation and evidence algebra, executable (#525, S17, algebra
@@ -48,7 +47,6 @@ import org.junit.jupiter.api.Tag;
  * producer) reads each topic, and every piece of evidence is per topic: the receipt of each send, the log of each topic read by KESTREL's
  * own witness, and each independent reader's readback of its topic. No type of the core and no field of the wire is specific to it.
  */
-@Tag("slice:S17")
 class ManagedMultiTopicTest {
     private static final TopicPartition ORDERS = new TopicPartition("orders", 0);
     private static final TopicPartition AUDIT = new TopicPartition("audit", 0);

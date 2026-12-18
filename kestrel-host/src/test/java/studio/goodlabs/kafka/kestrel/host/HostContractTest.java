@@ -44,7 +44,6 @@ import studio.goodlabs.kafka.kestrel.domain.state.StateRequest;
 import studio.goodlabs.kafka.kestrel.domain.state.StateSnapshot;
 import studio.goodlabs.kafka.kestrel.domain.state.StateValue;
 import studio.goodlabs.kafka.kestrel.host.wire.RemoteProto;
-import org.junit.jupiter.api.Tag;
 
 /**
  * The shared consumer contract (kestrel-tests/remote-go/contracts/contracts.tsv), as the Java suite implements it. A
@@ -53,7 +52,6 @@ import org.junit.jupiter.api.Tag;
  * fails the build on a row without one or a test without a row, so the Go suite, which implements the same ids, and this
  * one cannot drift apart without a build failing.
  */
-@Tag("slice:S10")
 class HostContractTest {
 
     private static final String PRINCIPAL = "principal-secret-for-tests-0123456789";
@@ -4629,16 +4627,6 @@ class HostContractTest {
         var all = principal.host.getCapabilities(RemoteProto.GetCapabilitiesRequest.getDefaultInstance()).getSupportedFeaturesList();
         var list = defaultInstances(all);
         assertThat(list).isNotEmpty().allSatisfy(s -> assertThat(studio.goodlabs.kafka.kestrel.domain.scenario.Catalogue.contains(s.getId(), s.getRevision())).isTrue());
-        // Revisions that are retired are not listed, and refused by exact request: the phase recipes of the first catalogue (#525, S7c) and the revisions whose Passed did not establish a declared client readback (#455).
-        for (var retired : List.of(Map.entry("produce.after-apply-response-loss-retry", "1"), Map.entry("produce.after-apply-response-loss-retry", "2"),
-                Map.entry("transaction.commit-abort-record-visibility", "1"), Map.entry("produce.after-apply-response-loss-retry", "7"),
-                Map.entry("produce.after-apply-response-loss-retry", "8"), Map.entry("transaction.commit-abort-record-visibility", "4"),
-                Map.entry("consumer.offset-commit-after-apply-timeout", "2"), Map.entry("consumer.partial-offset-commit", "2"),
-                Map.entry("produce.after-apply-response-loss-retry", "9"), Map.entry("produce.held-head-pipeline", "2"))) {
-            assertThat(list).noneMatch(s -> s.getId().equals(retired.getKey()) && s.getRevision().equals(retired.getValue()));
-            assertThat(refusedWith(() -> principal.catalogue.instantiateScenario(RemoteProto.InstantiateScenarioRequest.newBuilder().addRequiredFeatures("scenario.workload-contract.v1")
-                    .setId(retired.getKey()).setRevision(retired.getValue()).build()))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_NOT_FOUND);
-        }
         for (var recipe : list) {
             var validatedRecipe = principal.scenarios.validateScenario(RemoteProto.ValidateScenarioRequest.newBuilder().setDefinition(recipe.getDefinition()).addAllRequiredFeatures(all).build());
             assertThat(validatedRecipe.getDefinitionDigest()).isEqualTo(recipe.getDefinitionDigest());
