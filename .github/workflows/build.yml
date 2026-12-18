@@ -32,7 +32,7 @@ jobs:
         with:
           distribution: temurin
           java-version: "17"
-      - uses: gradle/actions/setup-gradle@48b5f213c81028ace310571dc5ec0fbbca0b2947 # v4
+      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4
         with:
           # Pull request and feature-branch runs write the dependency cache too (the action's default is read-only off the default
           # branch), so a rerun or the next push of the same branch does not download every dependency again.
@@ -87,7 +87,7 @@ jobs:
         with:
           distribution: temurin
           java-version: "17"
-      - uses: gradle/actions/setup-gradle@48b5f213c81028ace310571dc5ec0fbbca0b2947 # v4
+      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4
         with:
           # Pull request and feature-branch runs write the dependency cache too (the action's default is read-only off the default
           # branch), so a rerun or the next push of the same branch does not download every dependency again.
@@ -115,7 +115,7 @@ jobs:
         with:
           distribution: temurin
           java-version: "17"
-      - uses: gradle/actions/setup-gradle@48b5f213c81028ace310571dc5ec0fbbca0b2947 # v4
+      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4
         with:
           # Pull request and feature-branch runs write the dependency cache too (the action's default is read-only off the default
           # branch), so a rerun or the next push of the same branch does not download every dependency again.
@@ -170,7 +170,7 @@ jobs:
         with:
           distribution: temurin
           java-version: "17"
-      - uses: gradle/actions/setup-gradle@48b5f213c81028ace310571dc5ec0fbbca0b2947 # v4
+      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4
         with:
           # Pull request and feature-branch runs write the dependency cache too (the action's default is read-only off the default
           # branch), so a rerun or the next push of the same branch does not download every dependency again.
@@ -212,7 +212,7 @@ jobs:
         with:
           distribution: temurin
           java-version: "17"
-      - uses: gradle/actions/setup-gradle@48b5f213c81028ace310571dc5ec0fbbca0b2947 # v4
+      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4
         with:
           # Pull request and feature-branch runs write the dependency cache too (the action's default is read-only off the default
           # branch), so a rerun or the next push of the same branch does not download every dependency again.
@@ -236,7 +236,7 @@ jobs:
         with:
           distribution: temurin
           java-version: "17"
-      - uses: gradle/actions/setup-gradle@48b5f213c81028ace310571dc5ec0fbbca0b2947 # v4
+      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4
         with:
           # Pull request and feature-branch runs write the dependency cache too (the action's default is read-only off the default
           # branch), so a rerun or the next push of the same branch does not download every dependency again.
