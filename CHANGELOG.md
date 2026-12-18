@@ -11,6 +11,11 @@
 
 * consolidate the Java and remote consumer APIs (Gate 3) ([#620](https://github.com/goodlabs-studio/kestrel-kafka/issues/620)) ([c43acb6](https://github.com/goodlabs-studio/kestrel-kafka/commit/c43acb6a47afe8d34ea85fec610ebd6262fe8321))
 
+### Bug Fixes
+
+* remove obsolete verification gates blocking releases ([#629](https://github.com/goodlabs-studio/kestrel-kafka/issues/629))
+* make failed unpublished releases recoverable ([#631](https://github.com/goodlabs-studio/kestrel-kafka/issues/631))
+
 ## [0.1.0-alpha.6](https://github.com/goodlabs-studio/kestrel-kafka/compare/v0.1.0-alpha.5...v0.1.0-alpha.6) (2026-12-10)
 
 

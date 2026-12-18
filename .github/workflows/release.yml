@@ -5,15 +5,17 @@
 
 name: release
 
-# Merging the release PR that Release Please maintains is the one human authorization of a release. Everything after it is
+# Merging the release PR that Release Please maintains authorizes the first candidate commit. Everything after it is
 # automatic: Release Please creates a DRAFT release (no tag, nothing public), this workflow builds and verifies the distribution
 # at the exact release commit, uploads it to the draft, checks what the draft holds, and only then publishes the draft, which
 # creates the tag at that commit. A failure leaves the draft unpublished and no tag, and it is retried by re-running the failed
-# jobs or by starting this workflow by hand with the tag (workflow_dispatch). A published release is never changed.
+# jobs or by starting this workflow by hand with the tag (workflow_dispatch). If the source must change, the owner authorizes a
+# later commit on main and recovery retargets or recreates the unpublished draft. A published release is never changed.
 # See docs/RELEASING.md.
 #
 # The jobs are split by what they may do:
-#   release-please  holds the RELEASE_PLEASE_TOKEN and runs nothing from the repository but the draft check
+#   release-please  holds the RELEASE_PLEASE_TOKEN and runs the draft and bookkeeping checks, then Release Please
+#   recover         retargets or recreates an unpublished draft; it builds nothing and never publishes
 #   resolve         reads the draft (drafts are visible to a writer only) and says which commit the release is
 #   build           builds, tests and verifies that commit: read-only, no secret
 #   publish         uploads and publishes: it builds nothing and runs only the scripts of .github/scripts
@@ -25,9 +27,18 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Retry the draft release of this tag (v<version>); Release Please does not run"
+        description: "The draft release of this tag (v<version>); Release Please does not run"
         required: true
         type: string
+      sha:
+        description: "Commit on main to recover an unpublished candidate; required when recover is true"
+        required: false
+        type: string
+      recover:
+        description: "Retarget or recreate the unpublished draft of tag at sha, then verify and publish"
+        required: false
+        type: boolean
+        default: false
 
 # No job gets more than it declares.
 permissions: {}
@@ -51,9 +62,8 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
-          sparse-checkout: .github/scripts
       # A draft has no tag, so a later run could not tell which release came before it. While one is waiting, Release Please
-      # does not run: retry or delete the draft first.
+      # does not run: retry, recover or delete the draft first.
       - name: Look for a draft release that is waiting
         id: draft
         env:
@@ -64,13 +74,21 @@ jobs:
         env:
           OUTSTANDING: ${{ steps.draft.outputs.outstanding }}
         run: |
-          echo "::warning::the draft release $OUTSTANDING is waiting: Release Please did not run. Re-run the failed release jobs, start this workflow with the tag, or delete the draft"
+          echo "::warning::the draft release $OUTSTANDING is waiting: Release Please did not run. Re-run the failed release jobs, start this workflow with the tag, recover the unpublished candidate, or delete the draft"
           echo "The draft release \`$OUTSTANDING\` is waiting. Release Please did not run." >> "$GITHUB_STEP_SUMMARY"
+      # The manifest advances when the release PR merges, before publication. If that version was never published, Release Please
+      # would look up a missing tag and propose a first release. Refuse that, and any other inconsistent bookkeeping, first.
+      - name: Check release bookkeeping
+        id: books
+        if: ${{ steps.draft.outputs.outstanding == '' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash .github/scripts/release-bookkeeping.sh please
       # Release Please creates the release and then the PR in one invocation, reloading the manifest in between, and a draft has no
       # tag yet, so the PR would be proposed from a state that does not know the release just made. The action is therefore run
       # twice: the release first, and the PR only when no release was just created.
       - uses: googleapis/release-please-action@5c625bfb5d1ff62eadeeb3772007f7f66fdcf071 # v4.4.1
-        if: ${{ steps.draft.outputs.outstanding == '' }}
+        if: ${{ steps.draft.outputs.outstanding == '' && (steps.books.outputs.state == 'published-ok' || steps.books.outputs.state == 'awaiting-draft') }}
         id: release
         with:
           # A dedicated fine-grained token, so that the release PR is checked like any other PR (a PR opened with the default
@@ -80,17 +98,40 @@ jobs:
           manifest-file: .release-please-manifest.json
           skip-github-pull-request: true
       - uses: googleapis/release-please-action@5c625bfb5d1ff62eadeeb3772007f7f66fdcf071 # v4.4.1
-        if: ${{ steps.draft.outputs.outstanding == '' && steps.release.outputs.release_created != 'true' }}
+        if: ${{ steps.draft.outputs.outstanding == '' && steps.books.outputs.state == 'published-ok' && steps.release.outputs.release_created != 'true' }}
         with:
           token: ${{ secrets.RELEASE_PLEASE_TOKEN }}
           config-file: release-please-config.json
           manifest-file: .release-please-manifest.json
           skip-github-release: true
 
+  recover:
+    name: recover unpublished draft
+    if: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.recover }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # the unpublished draft
+    outputs:
+      tag: ${{ inputs.tag }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Recover the unpublished draft
+        env:
+          TAG: ${{ inputs.tag }}
+          SHA: ${{ inputs.sha }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [ -n "$SHA" ] || { echo "::error::recovery needs the commit on main"; exit 1; }
+          git fetch origin main
+          bash .github/scripts/release-recover.sh
+
   resolve:
     name: resolve the release
-    needs: release-please
-    if: ${{ !cancelled() && (needs.release-please.outputs.tag != '' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')) }}
+    needs: [release-please, recover]
+    if: ${{ !cancelled() && (needs.recover.result == 'success' || needs.recover.result == 'skipped') && (needs.release-please.outputs.tag != '' || needs.recover.result == 'success' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.recover != true)) }}
     runs-on: ubuntu-latest
     permissions:
       contents: write # a draft release is visible to a writer only

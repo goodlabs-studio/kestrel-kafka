@@ -131,8 +131,14 @@ class WorkflowSecurityTest {
         assertThat(triggers.keySet()).as("never a pull request, a tag or a schedule").containsExactlyInAnyOrder("push", "workflow_dispatch");
         assertThat(triggers.get("push")).as("a push to main only").isEqualTo(Map.of("branches", List.of("main")));
         assertThat(workflow.get("permissions")).as("the default token has no permission").isEqualTo(Map.of());
-        assertThat(jobs(workflow).values()).as("no protected environment: merging the release PR is the authorization")
+        assertThat(jobs(workflow).values()).as("no protected environment: merging the release PR, or recovering an unpublished candidate, is the authorization")
                 .allSatisfy(job -> assertThat(job.get("environment")).isNull());
+        @SuppressWarnings("unchecked")
+        Map<String, Object> dispatch = (Map<String, Object>) triggers.get("workflow_dispatch");
+        @SuppressWarnings("unchecked")
+        Map<String, Object> inputs = (Map<String, Object>) dispatch.get("inputs");
+        assertThat(inputs.keySet()).as("a retry names the tag; recovery also names the commit and the recover flag")
+                .contains("tag", "sha", "recover");
     }
 
     @Test
@@ -152,9 +158,13 @@ class WorkflowSecurityTest {
         });
         assertThat(jobs(workflow).get("build").get("permissions")).as("the build reads the repository and nothing else")
                 .isEqualTo(Map.of("contents", "read"));
+        assertThat(jobs(workflow).get("recover").get("permissions")).as("recovery writes the draft and nothing else")
+                .isEqualTo(Map.of("contents", "write"));
         assertThat(jobs(workflow).get("publish").get("permissions")).as("the publication writes the contents and nothing else")
                 .isEqualTo(Map.of("contents", "write"));
         assertThat(jobs(workflow).get("publish").get("needs")).as("and only after the build").isEqualTo(List.of("resolve", "build"));
+        assertThat(String.valueOf(jobs(workflow).get("recover").get("if"))).as("recovery runs only by hand")
+                .contains("workflow_dispatch").contains("recover");
     }
 
     /** The publication reads the assets from where the build's artifact is downloaded: the upload's root is the assets directory itself. */
@@ -201,7 +211,11 @@ class WorkflowSecurityTest {
 
         assertThat(config).as("Release Please creates a draft and leaves the tag to the publication")
                 .contains("\"draft\": true").doesNotContain("force-tag-creation");
-        assertThat(workflow).doesNotContain("gh release create").doesNotContain("draft=false");
+        String recover = Files.readString(repositoryRoot().resolve(".github/scripts/release-recover.sh"));
+        assertThat(workflow).as("the workflow file never creates or publishes a release")
+                .doesNotContain("gh release create").doesNotContain("draft=false");
+        assertThat(recover).as("only recovery may create a draft, and it never publishes or tags")
+                .contains("gh release create").contains("--draft").doesNotContain("draft=false");
         assertThat(script.lines().filter(line -> line.contains("draft=false")).count()).isEqualTo(1);
         int validated = script.indexOf("merge-base --is-ancestor");
         int upload = script.indexOf("gh release upload");
@@ -220,19 +234,50 @@ class WorkflowSecurityTest {
         String text = Files.readString(workflows().resolve(RELEASE_WORKFLOW));
 
         int guard = text.indexOf("release-state.sh outstanding");
+        int books = text.indexOf("release-bookkeeping.sh");
         int action = text.indexOf("googleapis/release-please-action");
         assertThat(guard).isPositive();
-        assertThat(action).as("the draft is looked for before Release Please runs").isGreaterThan(guard);
-        assertThat(text).contains("steps.draft.outputs.outstanding == ''").contains("REQUIRE_DRAFT");
+        assertThat(books).as("bookkeeping is checked after a waiting draft and before Release Please").isGreaterThan(guard);
+        assertThat(action).as("the draft is looked for before Release Please runs").isGreaterThan(books);
+        assertThat(text).contains("steps.draft.outputs.outstanding == ''").contains("REQUIRE_DRAFT")
+                .contains("steps.books.outputs.state == 'published-ok'")
+                .contains("steps.books.outputs.state == 'awaiting-draft'");
         // Release Please makes the release and then the PR in one invocation; the PR would be proposed past a release that has no
         // tag yet. So the release is made first, and the PR only when none was just made.
         int releaseOnly = text.indexOf("skip-github-pull-request: true");
         int prOnly = text.indexOf("skip-github-release: true");
         assertThat(releaseOnly).isGreaterThan(action);
         assertThat(prOnly).as("the PR is maintained by a second invocation, after the release one").isGreaterThan(releaseOnly);
-        assertThat(text.substring(text.lastIndexOf("googleapis/release-please-action", prOnly), prOnly))
-                .contains("steps.release.outputs.release_created != 'true'");
+        String releaseStep = text.substring(text.lastIndexOf("googleapis/release-please-action", releaseOnly), releaseOnly);
+        String prStep = text.substring(text.lastIndexOf("googleapis/release-please-action", prOnly), prOnly);
+        assertThat(releaseStep).as("the initial draft may be created after the release PR merge")
+                .contains("awaiting-draft");
+        assertThat(prStep).as("the next version is proposed only after publication")
+                .contains("steps.books.outputs.state == 'published-ok'")
+                .contains("steps.release.outputs.release_created != 'true'")
+                .doesNotContain("awaiting-draft");
         assertThat(text).as("the tag is never looked up with an unauthenticated git call").doesNotContain("ls-remote");
+        assertThat(text).as("recovery recreates or retargets the draft before resolve reads it")
+                .contains("release-recover.sh");
+        int recover = text.indexOf("release-recover.sh");
+        int resolve = text.indexOf("release-state.sh");
+        assertThat(recover).isPositive();
+        assertThat(text.indexOf("REQUIRE_DRAFT")).as("resolve still requires the draft").isGreaterThan(recover);
+        assertThat(resolve).isPositive();
+    }
+
+    /** A Release Please PR is verified at the reserved release version, not as a SNAPSHOT (#631). */
+    @Test
+    void aReleasePullRequestIsVerifiedAtTheReleaseVersion() throws IOException {
+        String build = Files.readString(workflows().resolve("build.yml"));
+        assertThat(build).contains("release-please--branches--main--components--kestrel");
+        assertThat(build).contains("-Pkestrel.release");
+        assertThat(build).contains("release-pr-check.sh");
+        int check = build.indexOf("release-pr-check.sh");
+        int assets = build.indexOf(":kestrel-dist:releaseAssets");
+        assertThat(check).as("the proposed version, tag and changelog are checked before packaging").isPositive().isLessThan(assets);
+        String release = Files.readString(workflows().resolve(RELEASE_WORKFLOW));
+        assertThat(release).as("the release build still uses the release version").contains("build -Pkestrel.release");
     }
 
     /** The site is published after a verified push build of main, or by hand from main; never for a pull request or a fork (#503). */
