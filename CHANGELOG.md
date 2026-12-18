@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.1.0-alpha.7](https://github.com/goodlabs-studio/kestrel-kafka/compare/v0.1.0-alpha.6...v0.1.0-alpha.7) (2026-12-18)
+
+
+### ⚠ BREAKING CHANGES
+
+* the catalogue revisions that declared a readback without judging it are retired and replaced by new immutable revisions with the same workload: produce.after-apply-response-loss-retry 1-4 are now 5-8, transaction.commit-abort-record-visibility 1-2 are now 3-4, produce.leader-move-retry 1 is now 2, metadata.produce-fetch-roundtrip 1 is now 2 and produce.after-apply-timeout-retry 1 is now 2. A request for a retired revision fails as an unknown revision. ExternalRun.Legacy gains a readback component, and WorkloadReport semantics may be unspecified when only readbacks are reported.
+
+### Features
+
+* consolidate the Java and remote consumer APIs (Gate 3) ([#620](https://github.com/goodlabs-studio/kestrel-kafka/issues/620)) ([c43acb6](https://github.com/goodlabs-studio/kestrel-kafka/commit/c43acb6a47afe8d34ea85fec610ebd6262fe8321))
+
 ## [0.1.0-alpha.6](https://github.com/goodlabs-studio/kestrel-kafka/compare/v0.1.0-alpha.5...v0.1.0-alpha.6) (2026-12-10)
 
 
