@@ -52,7 +52,6 @@ import studio.goodlabs.kafka.kestrel.domain.scenario.Catalogue;
  */
 @Tag("packaged-qualification")
 @Timeout(1800)
-@Tag("slice:S15")
 class PackagedManagedQualificationTest {
     private static final Duration RUN = Duration.ofMinutes(4);
 

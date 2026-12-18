@@ -41,7 +41,6 @@ import studio.goodlabs.kafka.kestrel.domain.fault.RequestSelector;
 import studio.goodlabs.kafka.kestrel.domain.fault.RuleAction;
 import studio.goodlabs.kafka.kestrel.domain.fault.RuleId;
 import studio.goodlabs.kafka.kestrel.domain.kafka.KnownKafkaIds;
-import org.junit.jupiter.api.Tag;
 
 /**
  * The tracked lifecycle as the one ordinary path of fault control (#525 S8): both rule families live in one ledger and one rule-id
@@ -49,7 +48,6 @@ import org.junit.jupiter.api.Tag;
  * hold is a handle of its own with an explicit outcome. Time is the test's: nothing sleeps.
  */
 @Timeout(value = 60, unit = java.util.concurrent.TimeUnit.SECONDS)
-@Tag("slice:S8")
 class TrackedFaultFamiliesTest {
 
     private static final ClusterSpecification SPEC =

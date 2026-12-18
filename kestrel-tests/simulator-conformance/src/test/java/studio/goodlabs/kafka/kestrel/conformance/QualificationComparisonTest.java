@@ -16,10 +16,8 @@ import studio.goodlabs.kafka.kestrel.conformance.QualificationReport.Admission;
 import studio.goodlabs.kafka.kestrel.conformance.QualificationReport.Result;
 import studio.goodlabs.kafka.kestrel.conformance.QualificationReport.Row;
 import studio.goodlabs.kafka.kestrel.conformance.QualificationReport.SourceVerification;
-import org.junit.jupiter.api.Tag;
 
 /** The qualification gate over fixture reports: regression, justified regression, improvement, lane disagreement, and the report format. */
-@Tag("slice:S15")
 class QualificationComparisonTest {
     /** The pinned lane sees only artifacts, so it assesses no source verification; the source lane has verified every revision here. */
     private static SourceVerification assessed(String lane) { return lane.equals("pinned") ? SourceVerification.NOT_ASSESSED : SourceVerification.VERIFIED; }

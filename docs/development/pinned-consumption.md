@@ -59,7 +59,7 @@ The sidecar is then verified a second time by the launcher against the checksum 
 How consumption is verified:
 
 - **A consumer** verifies by consuming: the script above is the verification, and a changed archive fails before anything is used. A consumer that wants a second opinion compares `source.revision` in `PIN-MANIFEST.properties` with the commit it expects.
-- **KESTREL** verifies with `:kestrel-dist:acceptPinnedConsumption` (part of `verifyDistribution`, so of CI's `dist` job): it consumes the freshly built archive with the script, runs `PackagedScenarioTest` from the verified repository only, runs every consumer workflow of the plan (the `workflows` package of the acceptance project: reuse, bind, external lane, author, intervene, compose, async, cancel, preflight refusal, missing observations, imperative control and JUnit; a workflow that did not run, ran no test or was skipped fails the task), with no Go on the `PATH`, runs `PackagedManagedQualificationTest` (only here: the plain `acceptConsumer` run excludes it by its `packaged-qualification` tag and keeps the representative `PackagedManagedCatalogueTest`), a generated inventory of every registered catalogue revision that declares an actor plan, run with the distributed managed provider and the packaged sidecar (an admitted revision must `Pass`; a refused one must be refused at preflight with its blocker named; the inventory lists no revisions and counts nothing, see [managed actors](../guide/using/managed-actors.md)), and runs `PinnedConsumptionTest`, which feeds the script a corrupted archive, a truncated one, the wrong pin, a missing archive, a substituted artifact inside an archive that matches its own pin, an extra file, a missing platform jar, a platform the archive does not cover, a wrong version, a SNAPSHOT, a `JAVA_HOME` with no Java, a Java older than the minimum and a Java whose version cannot be read. Each must fail with its reason and leave nothing unpacked.
+- **KESTREL** verifies with `:kestrel-dist:acceptPinnedConsumption` (part of `verifyDistribution`, so of CI's `dist` job): it consumes the freshly built archive with the script, runs `PackagedScenarioTest` from the verified repository only, runs the consumer workflow tests (the `workflows` package of the acceptance project), with no Go on the `PATH`, runs `PackagedManagedQualificationTest` (only here: the plain `acceptConsumer` run excludes it by its `packaged-qualification` tag and keeps the representative `PackagedManagedCatalogueTest`), a generated inventory of every registered catalogue revision that declares an actor plan, run with the distributed managed provider and the packaged sidecar (an admitted revision must `Pass`; a refused one must be refused at preflight with its blocker named; the inventory lists no revisions and counts nothing, see [managed actors](../guide/using/managed-actors.md)), and runs `PinnedConsumptionTest`, which feeds the script a corrupted archive, a truncated one, the wrong pin, a missing archive, a substituted artifact inside an archive that matches its own pin, an extra file, a missing platform jar, a platform the archive does not cover, a wrong version, a SNAPSHOT without explicit opt-in (on a SNAPSHOT run), a `JAVA_HOME` with no Java, a Java older than the minimum and a Java whose version cannot be read. Each must fail with its reason and leave nothing unpacked. For fixed releases the same version-policy test verifies consumption without opt-in; for SNAPSHOT builds it verifies refusal without opt-in, and the genuine-pin test verifies consumption with opt-in.
 
 ## Managed qualification report and regression gate
 
@@ -96,24 +96,7 @@ or after the artifact expired, it compares the lanes only and says so) and reads
 justified reduction is a reviewed line in the pull request that makes it. To compare against a build of your own, download its
 `managed-qualification-source` artifact and pass it as the baseline.
 
-The S22 final acceptance comparison uses the **pre-consolidation historical baseline** preserved from [#525](https://github.com/goodlabs-studio/kestrel-kafka/issues/525#issuecomment-7625051059): the original eight-field TSV (no `source` column) is kept under `kestrel-tests/simulator-conformance/src/test/resources/qualification/pre-consolidation-source.8field.tsv` and converted by `HistoricalQualificationBaseline` to the current nine-field form with `source=not-assessed` (never inferred from admission or from a pass). The converted file is committed at `.github/qualification/pre-consolidation-baseline.tsv`. `:kestrel-tests:simulator-conformance:compareQualification` defaults to that baseline and to `.github/qualification-justifications.txt` when the Gradle properties are omitted; for S22 both the source and the pinned reports of the final tip must be supplied so the regression gate covers artifact qualification, not only the source inventory.
-
-## The final integration gate
-
-`:kestrel-tests:simulator-conformance:verifySliceGate` (part of `verifyDistribution`) is the executable gate of the final integration slice (S22 of the
-[consolidation design](../design/consumer-api-consolidation.md#15-ordered-implementation-plan-cohesive-bdd-slices)). It lists nothing: the **required slices** are
-the rows of the plan table of that design (without the gate's own row and the documentation row that is carried alongside every slice, which it names in a
-note); the **evidence** of a slice is the test classes that declare it with a JUnit tag, `@Tag("slice:S13")`, one tag to a line on the class; and **green** is
-read from the JUnit results the build produced. The gate fails, by slice name, when
-
-- a slice of the plan has no test that declares it (the negative control: remove the evidence of a slice and the gate names that slice);
-- a declared test class has no result (it did not run) or is not green (no test, a failure, an error or a skipped test);
-- a tag names a slice the plan does not hold, so a mark can neither outlive its slice nor be misspelt into silence.
-
-It depends on the `test` tasks of the modules that own tagged tests, found from their sources, and on `acceptPinnedConsumption` for the tests that run from
-the pin, so running it runs those tests (or reuses their recorded results). It establishes that the declared evidence exists and passed; that the declared
-tests are enough for a slice's done-criteria remains a review judgement. A new test that is the evidence of a slice carries the tag of the slice in the same
-change, and a slice added to the plan is required with no edit to the gate. `SliceGateTest` holds the controls, including one over the real plan.
+Without a supplied baseline the comparison verifies the lanes only. The default justifications file is `.github/qualification-justifications.txt`.
 
 ## Starting the remote host
 

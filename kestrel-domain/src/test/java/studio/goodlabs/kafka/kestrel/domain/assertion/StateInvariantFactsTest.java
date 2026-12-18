@@ -32,16 +32,11 @@ import studio.goodlabs.kafka.kestrel.domain.state.StateAnswer;
 import studio.goodlabs.kafka.kestrel.domain.state.StateQuery;
 import studio.goodlabs.kafka.kestrel.domain.state.StateSnapshot;
 import studio.goodlabs.kafka.kestrel.domain.state.StateValue;
-import org.junit.jupiter.api.Tag;
 
 /**
- * The generic state invariants that state a coordinator placement, a coordinator movement, a resolved transaction and the members of a group (#525,
- * S18, S19; algebra F8). In S18 each was proved to give the verdict of the specialised oracle it generalises on the same evidence (passed, failed, and
- * undecidable, which ends the run {@code Invalid}) and to need the same witnesses and backend capabilities; S19 retired those oracles, so the
- * verdicts the oracles gave are the expectations here, and the witnesses and capabilities every catalogue revision declared are held equal to the
- * recorded ones by {@code OracleConsolidationTest}.
+ * State invariants judge coordinator placement and movement, resolved transactions and group membership.
+ * The same evidence must produce the established pass, fail and undecidable verdicts.
  */
-@Tag("slice:S18")
 class StateInvariantFactsTest {
 
     private static final String PASSED = "PASSED";

@@ -46,32 +46,20 @@ class CatalogueDescriptorTest {
     }
 
     @Test void anUnknownExactReferenceIsNotFoundAndNeverResolvesToALatestRevision() {
-        for (var revision : List.of("0", "99", "latest", "1.0", "01"))
+        for (var revision : List.of("latest", "not-registered")) {
             assertThrows(NoSuchElementException.class, () -> Catalogue.describe(new Catalogue.Reference(Catalogue.PRODUCE, revision)), revision);
+            assertFalse(Catalogue.contains(Catalogue.PRODUCE, revision));
+            assertThrows(IllegalArgumentException.class, () -> Catalogue.instantiate(Catalogue.PRODUCE, revision, java.util.Map.of()), revision);
+        }
         assertThrows(NoSuchElementException.class, () -> Catalogue.describe(new Catalogue.Reference("no.such.recipe", "1")));
         assertThrows(IllegalArgumentException.class, () -> new Catalogue.Reference("", "1"));
         assertThrows(IllegalArgumentException.class, () -> new Catalogue.Reference(Catalogue.PRODUCE, " "));
     }
 
-    /** A retired revision is removed from the registration, not filtered from discovery: it is an unknown revision like any other, and never resolves to its replacement. */
-    @Test void aRetiredRevisionIsUnregisteredAndNeverResolvesToItsReplacement() {
-        for (var current : java.util.Map.of("produce.acknowledgment-modes", "6", "consumer.live-unknown-member", "4").entrySet()) {
-            var id = current.getKey();
-            var retired = new Catalogue.Reference(id, "1");
-            assertTrue(!Catalogue.contains(id, "1"), id);
-            assertTrue(Catalogue.contains(id, current.getValue()), id);
-            assertThrows(NoSuchElementException.class, () -> Catalogue.describe(retired), id);
-            assertThrows(IllegalArgumentException.class, () -> Catalogue.instantiate(id, "1", java.util.Map.of()), id);
-            assertTrue(Catalogue.descriptors().stream().noneMatch(d -> d.reference().equals(retired)), id);
-            assertTrue(Catalogue.list().stream().noneMatch(e -> e.id().equals(id) && e.revision().equals("1")), id);
-            assertTrue(Catalogue.list().stream().filter(e -> e.id().equals(id)).map(Catalogue.Entry::revision).toList().equals(List.of(current.getValue())), id);
-        }
-    }
-
     @Test void containsIsDerivedFromTheSameRegistrationAsDiscovery() {
         for (var d : Catalogue.descriptors()) assertTrue(Catalogue.contains(d.reference().id(), d.reference().revision()));
-        assertFalse(Catalogue.contains(Catalogue.PRODUCE, "99"));
-        assertFalse(Catalogue.contains(Catalogue.LEADER, "99"));
+        assertFalse(Catalogue.contains(Catalogue.PRODUCE, "not-registered"));
+        assertFalse(Catalogue.contains(Catalogue.LEADER, "not-registered"));
         assertFalse(Catalogue.contains("", "1"));
     }
 

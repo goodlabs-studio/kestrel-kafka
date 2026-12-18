@@ -100,7 +100,7 @@ class ConsumerBindingWorkflowTest {
      * application refuses it by name; the Java application qualifies it alone (see {@link #theUnknownProducerRecoveryIsPerformedByTheJavaApplicationWithTheVerdictOfTheManagedExecutor}).
      */
     static final List<Catalogue.Reference> PRODUCER_TRANSACTIONS = List.of(LEADER_CRASH, COORDINATOR_RESTART, COORDINATOR_RESTART_ABORT);
-    /** Exactly the recipes the Java consumer application performs in this suite, and so the ones whose qualification {@link SuccessorQualificationTest} holds to recorded runs. */
+    /** Recipes exercised by the Java consumer application and compared with the managed executor. */
     static final List<Catalogue.Reference> RECIPES = java.util.stream.Stream.concat(
             List.of(RETENTION, LIFECYCLE, SHORTFALL, DUPLICATE, FENCED_EPOCH, FUTURE_EPOCH, DELETE_TOPICS, EXPAND_TOPIC, COOPERATIVE_CHURN, MEMBER_LEAVE, GROUP_TRANSACTION).stream(),
             java.util.stream.Stream.concat(TRANSACTION_RECIPES.stream(), PRODUCER_TRANSACTIONS.stream())).toList();

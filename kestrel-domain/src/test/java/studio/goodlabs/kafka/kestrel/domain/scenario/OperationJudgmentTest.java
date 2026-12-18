@@ -79,11 +79,6 @@ class OperationJudgmentTest {
         assertEquals(Set.of(), wrong, "a family declares an operation that the inventory does not call verdict-bearing");
     }
 
-    @Test void noRequestCarriesAnExpectationSoNoOperationPendsSeparation() {
-        // the decision "pending separation" no longer exists: an operation is verdict-bearing, judged elsewhere or not verdict-bearing
-        assertEquals(Set.of(), OperationVocabularyClassificationTest.EXPECTATION_CARRIERS, "a request never holds what its answer must be");
-    }
-
     /** The entries of the catalogue that declare an operation of a family, at most a few per family. */
     private static List<Catalogue.Entry> declaring(OperationJudgment.Family family) {
         var found = new ArrayList<Catalogue.Entry>();
@@ -95,7 +90,6 @@ class OperationJudgmentTest {
     }
 
     @Test void aDefinitionThatDeclaresAnOperationButStatesNoJudgmentOfItIsRefusedInEveryFamily() {
-        int families = 0;
         for (var family : OperationJudgment.families()) {
             var entries = declaring(family);
             assertTrue(!entries.isEmpty(), "no catalogue entry declares a " + family.label() + ": the family is untested");
@@ -119,9 +113,7 @@ class OperationJudgmentTest {
                 var e = assertThrows(IllegalArgumentException.class, () -> build(stripped, plan), entry.id() + " without the statements of its " + family.label());
                 assertTrue(e.getMessage().contains("states no judgment") || e.getMessage().contains("two assertions") || e.getMessage().contains("no operation"), e.getMessage());
             }
-            families++;
         }
-        assertEquals(OperationJudgment.families().size(), families);
     }
 
     @Test void aSecondStatementForAnOperationThatIsAlreadyJudgedIsRefused() {

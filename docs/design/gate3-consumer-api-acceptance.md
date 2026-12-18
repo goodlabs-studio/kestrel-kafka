@@ -1,5 +1,7 @@
 # Gate 3 — Consumer API consolidation acceptance
 
+> Historical implementation/acceptance record. Slice identifiers, one-time qualification baselines and completion gates below describe the consolidation work, not ongoing release requirements. See [pinned consumption](../development/pinned-consumption.md) for current verification.
+
 **Status:** Ready for owner review. Stopped without merge to `main`, tag or publish.
 
 **Product tip for Gate 3 contract correction (preflight admission + terminal provenance):** `8aad2605`. Earlier tips remain: S22 `4d64f345`, #615 Go qualification `ae34bc01`. Historical qualification comparison still uses the converted pre-consolidation baseline.

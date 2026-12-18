@@ -21,7 +21,6 @@ import org.junit.jupiter.api.Test;
 import studio.goodlabs.kafka.kestrel.domain.capability.ObservationCapabilities;
 import studio.goodlabs.kafka.kestrel.domain.kafka.KafkaApiKey;
 import studio.goodlabs.kafka.kestrel.domain.kafka.KafkaErrorCode;
-import org.junit.jupiter.api.Tag;
 
 /**
  * The count generalisation (#525, S19b): the never-observed oracle is a count of responses reporting an error, {@code exactly 0}, and the partition request
@@ -29,7 +28,6 @@ import org.junit.jupiter.api.Tag;
  * replaced; the verdicts recorded then ({@code count-generalisation/verdicts-before.tsv}: passed, failed, or undecided, which is {@code Invalid}) are what the
  * generalised count gives, except for the cases below that the predecessors decided where they should not have, and which are now stricter.
  */
-@Tag("slice:S19")
 class CountGeneralisationEquivalenceTest {
 
     /**

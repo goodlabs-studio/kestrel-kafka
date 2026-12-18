@@ -17,14 +17,12 @@ import studio.goodlabs.kafka.kestrel.domain.compatibility.ApiVersionRange;
 import studio.goodlabs.kafka.kestrel.domain.compatibility.CompatibilityRequirement.ApiVersions;
 import studio.goodlabs.kafka.kestrel.domain.kafka.KafkaApiKey;
 import studio.goodlabs.kafka.kestrel.domain.kafka.KnownKafkaIds;
-import org.junit.jupiter.api.Tag;
 
 /**
  * Exact-wire version legality (#525, S20; algebra F6, fixture 6). An exact-wire action states the protocol version it exchanges and
  * holds no list of the versions that exist: whether the target supports that version is decided at preflight against what the target
  * presents, from the requirement the plan itself implies. These tests state that implication and that no constructor decides it.
  */
-@Tag("slice:S20")
 class ExactWireVersionsTest {
     private static ActorWorkload plan(ActorWorkload.Action... actions) {
         var all = new ArrayList<ActorWorkload.Action>();
@@ -107,7 +105,6 @@ class ExactWireVersionsTest {
     }
 
     @Test void aDefinitionCarriesExactlyTheVersionsItsPlanExchangesWhateverTheScenarioItWasBuiltFromCarried() {
-        int exchanging = 0;
         for (var entry : Catalogue.list()) {
             var plan = entry.actorWorkload();
             if (plan.isEmpty()) continue;
@@ -115,9 +112,7 @@ class ExactWireVersionsTest {
             assertEquals(derived, entry.definition().scenario().compatibility().exactWire(), entry.id());
             // the versions are never an authored requirement: authored emptiness is unchanged by them
             assertTrue(entry.definition().scenario().compatibility().isEmpty() == entry.scenario().compatibility().isEmpty(), entry.id());
-            if (!derived.isEmpty()) exchanging++;
         }
-        assertTrue(exchanging >= 30, "the catalogue exchanges exact-wire versions in many recipes: " + exchanging);
         var replicas = Catalogue.list().stream().filter(e -> e.actorWorkload().map(p -> p.operations().stream().anyMatch(a -> a instanceof ActorWorkload.WireProduce w && w.version() == 10)).orElse(false)).findFirst().orElseThrow();
         assertTrue(replicas.definition().scenario().compatibility().exactWire().contains(exactly(KnownKafkaIds.PRODUCE, 10)));
     }

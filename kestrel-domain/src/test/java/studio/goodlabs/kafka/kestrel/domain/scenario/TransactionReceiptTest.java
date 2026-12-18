@@ -24,14 +24,12 @@ import studio.goodlabs.kafka.kestrel.domain.assertion.ClientOperationReport.Prod
 import studio.goodlabs.kafka.kestrel.domain.assertion.WorkloadObservations;
 import studio.goodlabs.kafka.kestrel.domain.identity.ActionId;
 import studio.goodlabs.kafka.kestrel.domain.identity.ActionRef;
-import org.junit.jupiter.api.Tag;
 
 /**
  * Operation and evidence algebra F1, slice S14: {@code BeginTransaction}, {@code EndTransaction} and {@code AbandonTransaction} are no longer
  * ordinal-only. Each reports the transition the client actually made (its identity, the resolution it performed, the error it saw) and a plan
  * whose transaction operation has no receipt, or whose receipts contradict the order of the plan, is refused: invalid, never a pass.
  */
-@Tag("slice:S14")
 class TransactionReceiptTest {
     private static final ActionId OPEN = ActionId.generated(1), BEGIN1 = ActionId.generated(2), SEND1 = ActionId.generated(3), COMMIT = ActionId.generated(4),
             BEGIN2 = ActionId.generated(5), SEND2 = ActionId.generated(6), ABANDON = ActionId.generated(7);

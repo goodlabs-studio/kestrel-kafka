@@ -14,7 +14,6 @@ import java.util.LinkedHashSet;
 import java.util.Set;
 import java.util.TreeSet;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.Tag;
 
 /**
  * Source verification, the second of three separate statuses of an operation kind (the others: preflight admitted, and artifact
@@ -23,7 +22,6 @@ import org.junit.jupiter.api.Tag;
  * lists either set. An admitted kind that no contract test claims fails by name, so a new kind cannot be admitted without one; a claim
  * for a kind that is not admitted fails too, so a mark cannot outlive the admission it verified.
  */
-@Tag("slice:S15")
 class SourceVerificationTest {
     /** The kinds that some test in this package claims to verify, read from the marks on the test classes. */
     static Set<Class<?>> claimed() throws Exception {

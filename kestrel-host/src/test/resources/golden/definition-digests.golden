@@ -1,29 +1,10 @@
-# Golden baseline of definition digests (consolidation design 5.4, constraint C4; issue #525, slice S2).
+# Golden baseline of definition digests.
 #
-# One line per definition: "<kind> <id> <revision>" or "hand-built <name>", a space, then the lowercase hex SHA-256 that
-# Fingerprint.ofDefinition (the canonical definition/v1 digest over the ENTIRE remote-path definition) produced.
-#
-# Produced by the encoder and digest of base commit c9526974 (branch 344-managed-qualification), before any S2 code.
-# It is never regenerated: the build has no task that writes it, and DefinitionDigestGoldenTest only reads it.
-#
-# A new catalogue revision, or a new fixture, APPENDS its line at the end (DefinitionDigestGoldenTest prints the exact line). A line changes or
-# is removed only for an intentional, documented change of the definition within the approved API redesign (#525, S13 to S22; owner approval of
-# 2026-12-12), by a targeted edit of exactly the affected lines, never a regeneration: the encoding stays deterministic and canonical, the intended
-# obligations are preserved or strengthened, and the Java and the remote form of the definition are verified to agree. See docs/development/runbook.md,
-# "Definition digest baseline", for the rule and the history of the changes.
-#
-# S13 (receipt judgment): the lines of every revision that sends records (Produce, SeedRecord) were replaced, in place, by the lines of the revision
-# one on, which states what each send must have done in a client operation assertion (the assertion is the only change of those definitions).
-# S14 (transaction lifecycle receipts): the lines of every revision that begins, ends or abandons a transaction (BeginTransaction, EndTransaction,
-# AbandonTransaction) were replaced, in place, by the lines of the revision one on, whose client operation assertion also states what each of those
-# operations must have done (the widened assertion is the only change of those definitions; owner approval of 2026-12-12).
-#
-# S22 (one canonical encoding): the legacy digest projection was removed, so every definition is hashed through the one canonical encoding (the
-# canonical message text, with an action reference printed as the id it names). Every digest that hashes a message therefore changed (175 of the
-# 178 lines, the three that hash no message text kept theirs) while no definition did: the set of registered revisions is exactly the one before, and
-# the partition of every registered, derived and single-field-perturbed definition by digest is exactly the one before (what was equal still is, what
-# differed still differs). Owner approved on 2026-12-12: LegacyDigestText/legacy_ordinal removal; digest changes for S13-S22 as targeted documented
-# edits. See docs/development/runbook.md, "Definition digest baseline".
+# One line per definition: "catalogue <id> <revision>" or "hand-built <name>", followed by the lowercase hex SHA-256
+# that Fingerprint.ofDefinition produced over the entire remote-path definition.
+# The build never regenerates this file. Append new revisions and fixtures using the exact lines printed by DefinitionDigestGoldenTest.
+# Apply the compatibility policy and make only documented, targeted changes to affected lines (see docs/development/runbook.md,
+# "Definition digest baseline"). Git history retains the previous values and the rationale for each change.
 catalogue consumer.cooperative-member-churn 4 a2df29fbe47de70eb5d6552b3562d1f2a35f355decd1f04a1a4359fe5fa5d5d1
 catalogue consumer.explicit-member-leave 3 6837ecc78a0d889a6586eefccb7e706bc20f421a55ec5cb8b144eeb123ade6cb
 catalogue produce.held-head-pipeline 7 9dcb8acb07665d427b926df434b8cf006a843580e41a77e90ea3675c5ec5b58f

@@ -20,14 +20,12 @@ import studio.goodlabs.kafka.kestrel.domain.outcome.ScenarioOutcome;
 import studio.goodlabs.kafka.kestrel.domain.outcome.ScenarioResult;
 import studio.goodlabs.kafka.kestrel.domain.outcome.StepStatus;
 import studio.goodlabs.kafka.kestrel.domain.scenario.ActorBinding;
-import org.junit.jupiter.api.Tag;
 
 /**
  * Run synchronization (#525, S3, workflows W6 and W7): a consumer waits for endpoints, checkpoints and the end of a run
  * through the run's own bounded waits and events, never with a loop of its own. Waits synchronize on recorded events; the
  * only real time is the bound a wait is given.
  */
-@Tag("slice:S3")
 class RunSynchronizationTest {
     private static final Duration BOUND = ExternalRunCases.BOUND;
     private static final Duration SHORT = Duration.ofMillis(20);

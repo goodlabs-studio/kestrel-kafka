@@ -12,7 +12,6 @@ import com.tngtech.archunit.core.importer.ClassFileImporter;
 import com.tngtech.archunit.core.importer.ImportOption;
 import java.util.List;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.Tag;
 
 /**
  * The API levels (consolidation design 4, #525 S9): a consumer or authoring type never exposes an spi type, so an
@@ -20,7 +19,6 @@ import org.junit.jupiter.api.Tag;
  * type (or the type that encloses it) carries {@code @Spi} or {@code @Consumer}, which is how a mixed package is split.
  * The fixtures carry one deliberate violation per kind and the legitimate uses of the same types.
  */
-@Tag("slice:S9")
 class PublicApiLevelsTest {
 
     private static final String LEVELS = "studio.goodlabs.kafka.kestrel.architecture.fixtures.levels";
