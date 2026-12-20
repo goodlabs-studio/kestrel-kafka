@@ -63,7 +63,9 @@ final class NativeActorSupportCases {
         expectRefusal("admin.validate-only", "exact controller", target);
         expectRefusal("admin.multi-resource-create-topics", "CreateTopics against kfake", target);
         expectRefusal("consumer.coordinator-outage-expiry", "45 s session timeout", target);
-        expectRefusal("consumer.group-retention-disconnected", "GROUP_ID_NOT_FOUND", target);
+        var retention = Catalogue.list().stream().filter(e -> e.id().equals("consumer.group-retention-disconnected")).findFirst().orElseThrow();
+        var retentionReasons = NativeActorSupport.blockers(OperationRequest.of(retention.definition()), target);
+        if (!retentionReasons.isEmpty()) throw new AssertionError("consumer.group-retention-disconnected must be admitted on kfake after OffsetFetch of a never-committed group matches Kafka: " + retentionReasons);
         expectRefusal("produce.first-init-loss-unknown-id", "first read that ends in EOF", target);
         expectRefusal("metadata.auto-create-transient", "unknown-topic retries", target);
         expectRefusal("metadata.broker-directory-omission", "produce overhead", target);
@@ -118,7 +120,7 @@ final class NativeActorSupportCases {
         var kfake = ExecutionTarget.of("kfake");
         var other = ExecutionTarget.of("kafka");
         for (var id : java.util.List.of("fetch.live-fenced-epoch", "fetch.live-unknown-topic-id", "consumer.isolated-coordinator-move",
-                "fetch.truncation-reset-policy", "fetch.successor-fresh-session", "consumer.group-retention-disconnected")) {
+                "fetch.truncation-reset-policy", "fetch.successor-fresh-session")) {
             var entry = Catalogue.list().stream().filter(e -> e.id().equals(id)).findFirst().orElseThrow();
             if (NativeActorSupport.blockers(OperationRequest.of(entry.definition()), kfake).stream().noneMatch(r -> r.startsWith("[kfake qualification]")))
                 throw new AssertionError(id + " must be refused on kfake as a kfake qualification restriction");

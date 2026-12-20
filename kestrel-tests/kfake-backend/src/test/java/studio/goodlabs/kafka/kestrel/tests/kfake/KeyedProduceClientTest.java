@@ -81,7 +81,7 @@ class KeyedProduceClientTest {
                 var kestrel = Kestrel.builder().sharedRegistry(registry).build()) {
             var entry = kestrel.catalogue().instantiate(new studio.goodlabs.kafka.kestrel.domain.scenario.Catalogue.Reference("metadata.partition-growth-live-clients", "3"), studio.goodlabs.kafka.kestrel.domain.scenario.Arguments.of());
             var refusal = kestrel.scenarios().preflight(ExecutionRequest.of(entry).on(target(sidecar)).policy(JUDGED).operations(new ConsumerClientBinding(ConsumerClientBinding.Defect.NONE))).refusalOutcome();
-            assertThat(refusal).as("the recipe needs a minimum metadata age, a manual group reader and the exact controller route").isPresent();
+            assertThat(refusal).as("the recipe needs a minimum metadata age, PollProduced and the exact controller route").isPresent();
             assertThat(refusal.get()).isInstanceOf(ScenarioOutcome.Unsupported.class);
         }
     }

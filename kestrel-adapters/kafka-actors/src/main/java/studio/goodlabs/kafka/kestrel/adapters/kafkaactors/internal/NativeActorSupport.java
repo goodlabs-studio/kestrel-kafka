@@ -123,7 +123,6 @@ public final class NativeActorSupport {
         reasons.addAll(unproducibleReads(plan, PRODUCIBLE_READS));
         reasons.addAll(unproducibleResponses(plan, PRODUCIBLE_WIRE));
         reasons.addAll(KafkaActorSession.deferredInitializationProblems(plan.operations()));
-        if (kfake) manualGroupFirstFetch(plan.actors(), plan.operations(), reasons);
         metadataReadiness(plan.operations(), roles, reasons);
         if (kfake) topicIdFetchFaults(request, reasons);
         undeliverableDuringOutage(request, reasons);
@@ -133,39 +132,6 @@ public final class NativeActorSupport {
         if (kfake) heartbeatRefusalWindow(request, plan.actors(), reasons);
         if (kfake) epochFetchFaultsOnNativeConsumer(request, roles, reasons);
         return List.copyOf(reasons);
-    }
-
-    /**
-     * A manual group consumer's first OffsetFetch for a group that has never committed is answered GROUP_ID_NOT_FOUND by kfake, which the pinned
-     * Java client treats as fatal (reproduced; Apache Kafka answers with no committed offset, not yet verified differentially). The
-     * restriction is scoped to that situation: it applies only when no earlier action of the plan commits offsets for the member's group
-     * before the member first uses it. A commit by any actor of the same group counts; an action that is not recognised as a commit does not.
-     */
-    static void manualGroupFirstFetch(List<Actor> actors, List<Action> actions, Set<String> reasons) {
-        var byId = new java.util.HashMap<String, Actor>();
-        for (var a : actors) byId.put(a.id(), a);
-        for (var member : actors) {
-            if (member.role() != Role.MANUAL_GROUP_CONSUMER) continue;
-            boolean committed = false;
-            for (var action : actions) {
-                var owner = actorOf(action, byId);
-                if (owner != null && owner.id().equals(member.id()) && (action instanceof Open || action instanceof OpenGroupConsumer || action instanceof PollRecords)) break;
-                if (owner != null && member.group().equals(owner.group()) && isOffsetCommit(action)) committed = true;
-            }
-            if (!committed) {
-                reasons.add("[kfake qualification] a manual group consumer's first OffsetFetch for a group that has never committed is answered GROUP_ID_NOT_FOUND by kfake, which the pinned Java client treats as fatal; no earlier action of the plan commits offsets for group " + member.group() + " (#410)");
-                return;
-            }
-        }
-    }
-    /** A commit the plan asks for: the request names the operation, not whether it succeeds (what it must answer is the definition's). */
-    private static boolean isOffsetCommit(Action a) {
-        return a instanceof CommitRecord || a instanceof CommitConsumed || a instanceof GroupExchange g && g.operation() == GroupOperation.COMMIT;
-    }
-    private static Actor actorOf(Action a, Map<String, Actor> byId) {
-        String id = a instanceof Open o ? o.actor() : a instanceof OpenGroupConsumer o ? o.actor() : a instanceof PollRecords p ? p.actor()
-                : a instanceof CommitRecord c ? c.actor() : a instanceof CommitConsumed c ? c.actor() : a instanceof GroupExchange g ? g.actor() : null;
-        return id == null ? null : byId.get(id);
     }
 
     /** The kind and reason for an action this executor does not execute: what is missing is stated by what it is, not as unfinished work. */

@@ -149,6 +149,16 @@ leave no goroutine; bounded admission under a stall).
 
 **Upstream.** A natural small proposal (an `admin` that selects on the cluster's own `die`); not offered, nobody has been asked.
 
+## Patch 9: OffsetFetch of a group that has never committed (`groups.go`)
+
+**Why.** kfake answered OffsetFetch for a group it has no state for with `GROUP_ID_NOT_FOUND`. Apache Kafka 3.9.2 answers that request with no error and a committed offset of -1 on each requested partition (an all-offsets fetch returns no topics). kafka-clients 3.9.2 treats `GROUP_ID_NOT_FOUND` on OffsetFetch as fatal, so a manual group consumer's first fetch of a group that has never committed could not run on kfake (#410). Rewriting the answer in the wrapper would keep two sources of truth for what OffsetFetch answered.
+
+**What.** `handleOffsetFetch` no longer answers a missing group with `GROUP_ID_NOT_FOUND`. Coordinator (`NOT_COORDINATOR`) and authorisation (`GROUP_AUTHORIZATION_FAILED`) errors are still decided first. For a group with no state, requested partitions are filled with offset -1, leader epoch -1 and no error; an all-offsets fetch returns no topics. The fetch does not create group state and does not seed a committed offset. Versions 0–1 still have no top-level error, 2–7 keep one for the request, and 8+ keep one per group. Heartbeat, OffsetDelete and the other group APIs still answer `GROUP_ID_NOT_FOUND` for a missing group.
+
+**Used by.** The native OffsetFetch handler. Regression tests `adapter/cluster/offsetfetch_unknown_group_test.go` (unknown-group versions 1, 2, 7, 8 and 9; all-offsets; v9 with a member id; batched v8; a committed offset still returned; `NOT_COORDINATOR` and `GROUP_AUTHORIZATION_FAILED` still genuine; the fetch does not create the group).
+
+**Upstream.** Kafka's OffsetFetch behaviour is what kfake should have answered; not offered, nobody has been asked.
+
 ## Provenance, licence and maintenance
 
 **Provenance.** The source is `github.com/twmb/franz-go/pkg/kfake`, pseudo-version `v0.0.0-20261109062748-d6ea02a174bc` (franz-go v1.22.3),
@@ -177,5 +187,5 @@ the regression test of the patch in the same change. Never edit an unmarked line
 **What proves each patch** (a patch without its test is not merged): patch 1, `adapter/cluster/scram_test.go` and the backend's own-request
 tests (a socket connection is never trusted); patch 2, `adapter/cluster/controller_test.go` and `ControllerContract`; patch 3,
 `adapter/control/transport_test.go` (`TestSimultaneousIdenticalRequestsOfSeparateConnectionsAreAllAttributedExactly`, with its negative control)
-and `adapter/cluster/connection_identity_test.go`; patch 5, `adapter/control/pending_fetch_test.go` and `PendingRequestContract`; patch 6, `adapter/cluster/delegation_auth_test.go`; patch 7, `adapter/cluster/group_protocol_native_test.go`; patch 8, `adapter/cluster/state_read_lifecycle_test.go`.
+and `adapter/cluster/connection_identity_test.go`; patch 5, `adapter/control/pending_fetch_test.go` and `PendingRequestContract`; patch 6, `adapter/cluster/delegation_auth_test.go`; patch 7, `adapter/cluster/group_protocol_native_test.go`; patch 8, `adapter/cluster/state_read_lifecycle_test.go`; patch 9, `adapter/cluster/offsetfetch_unknown_group_test.go`.
 
