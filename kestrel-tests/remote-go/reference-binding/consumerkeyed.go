@@ -19,7 +19,7 @@ import (
 
 // The keyed producer (operation-family qualification, #525 S24g): a native producer that leaves the partition to the client's default key partitioner and sends keyed records in
 // declared batches, reporting the partition and offset each acknowledgement named. Only the actions the application performs are registered: the reader of a keyed batch
-// (PollProduced) is a manual group consumer of a group nothing has committed for, which is not an operation of this application.
+// (PollProduced) is not an operation of this application.
 
 // openKeyedProducer opens a franz-go producer with the default partitioner, which hashes the key exactly as the Kafka Java client does.
 func (c *ConsumerClient) openKeyedProducer(_ context.Context, call *bs.Call) (*remotev1.ActorCompletionReport, error) {

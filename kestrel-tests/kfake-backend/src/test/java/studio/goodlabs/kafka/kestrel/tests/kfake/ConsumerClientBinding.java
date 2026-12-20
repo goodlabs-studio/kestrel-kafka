@@ -234,9 +234,8 @@ final class ConsumerClientBinding implements OperationBinding {
         for (var operation : request.plan().operations()) {
             if (operation instanceof ActorWorkload.OpenKeyedProducer keyed && keyed.metadataMinAgeMillis() != 0)
                 return java.util.Optional.of("the consumer client cannot state a minimum metadata refresh age (actor " + keyed.actor() + "): the Java producer has no such setting");
-            // the reader of a keyed batch is a manual group consumer of a group nothing has committed for: kfake answers its first OffsetFetch GROUP_ID_NOT_FOUND and the Java client treats that as fatal
             if (operation instanceof ActorWorkload.PollProduced poll)
-                return java.util.Optional.of("the consumer client does not perform PollProduced (actor " + poll.actor() + "): its reader is a manual group consumer whose first OffsetFetch, for a group that has never committed, kfake answers GROUP_ID_NOT_FOUND and the Java client treats as fatal (#410)");
+                return java.util.Optional.of("the consumer client does not perform PollProduced (actor " + poll.actor() + ")");
         }
         for (var operation : request.plan().operations())
             // the exact route over the controller the Metadata advertises is not an operation of this application (it administers topics through the Kafka Admin client only); the exact route

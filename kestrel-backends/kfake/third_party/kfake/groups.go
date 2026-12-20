@@ -178,7 +178,9 @@ func (c *Cluster) coordinator(id string) *broker { return c.coordinatorOf(coordK
 
 // txnCoordinator is the coordinator of a transactional id: its own namespace, as __transaction_state is not __consumer_offsets. A group
 // and a transactional id of the same name hash alike, and are moved apart. KESTREL patch 4.
-func (c *Cluster) txnCoordinator(id string) *broker { return c.coordinatorOf(coordKey{txn: true, id: id}) }
+func (c *Cluster) txnCoordinator(id string) *broker {
+	return c.coordinatorOf(coordKey{txn: true, id: id})
+}
 
 // isTxnCoordinator is isCoordinator for a transactional id.
 func (c *Cluster) isTxnCoordinator(creq *clientReq, id string) bool {
@@ -639,13 +641,52 @@ func (gs *groups) handleOffsetFetch(creq *clientReq) *kmsg.OffsetFetchResponse {
 		unstable := req.RequireStable && gs.c.pids.hasUnstableOffsets(rg.Group)
 		g, ok := gs.gs[rg.Group]
 		if !ok {
-			sg.ErrorCode = kerr.GroupIDNotFound.Code
+			// KESTREL patch 9 start: Kafka returns offsets blindly for a
+			// group that has never committed; that is not an error (#410).
+			gs.fillUnknownGroupOffsetFetch(creq, rg, sg, unstable)
 			continue
 		}
 		g.fillOffsetFetch(creq, rg, sg, unstable)
 	}
 	return resp
 }
+
+// fillUnknownGroupOffsetFetch answers OffsetFetch for a group the coordinator
+// has no state for. Requested partitions get offset -1 and no error; an
+// all-offsets fetch returns no topics. Creating group state here would change
+// the experiment. Coordinator and authorisation errors are already decided
+// before this is called.
+// KESTREL patch 9 start
+func (gs *groups) fillUnknownGroupOffsetFetch(creq *clientReq, rg kmsg.OffsetFetchRequestGroup, sg *kmsg.OffsetFetchResponseGroup, unstable bool) {
+	if rg.Topics == nil {
+		return
+	}
+	for _, t := range rg.Topics {
+		st := kmsg.NewOffsetFetchResponseGroupTopic()
+		st.Topic = t.Topic
+		st.TopicID = t.TopicID
+		for _, p := range t.Partitions {
+			sp := kmsg.NewOffsetFetchResponseGroupTopicPartition()
+			sp.Partition = p
+			if e := creq.faults.check(faultKey{group: rg.Group, topic: t.Topic, topicID: t.TopicID}.part(p)); e != nil {
+				sp.ErrorCode = e.Code
+				sp.Offset = -1
+				sp.LeaderEpoch = -1
+				st.Partitions = append(st.Partitions, sp)
+				continue
+			}
+			if unstable {
+				sp.ErrorCode = kerr.UnstableOffsetCommit.Code
+			}
+			sp.Offset = -1
+			sp.LeaderEpoch = -1
+			st.Partitions = append(st.Partitions, sp)
+		}
+		sg.Topics = append(sg.Topics, st)
+	}
+}
+
+// KESTREL patch 9 end
 
 // fillOffsetFetch fills one group's portion of an OffsetFetch response.
 func (g *group) fillOffsetFetch(creq *clientReq, rg kmsg.OffsetFetchRequestGroup, sg *kmsg.OffsetFetchResponseGroup, unstable bool) {

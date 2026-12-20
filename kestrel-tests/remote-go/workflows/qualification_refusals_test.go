@@ -37,7 +37,7 @@ var unperformable = []struct {
 	{reference{"authorization.scoped-topic-batch", "1"}, "intervention checkpoints"},
 	// the recipes whose operations the application does not perform at all, refused with the operation it lacks (the exact reason is the operation's)
 	{reference{"fetch.triggered-leader-move", "4"}, "PollNative"},
-	// the reader of a keyed batch is a manual group consumer of a group nothing has committed for (#410), which is not an operation of the application (the keyed Produce itself is)
+	// the reader of a keyed batch (PollProduced) is not an operation of the application (the keyed Produce itself is)
 	{reference{"metadata.partition-growth-live-clients", "3"}, "PollProduced"},
 }
 

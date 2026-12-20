@@ -1081,9 +1081,8 @@ final class KafkaTraffic
             KafkaConsumer<byte[], byte[]> created = new KafkaConsumer<>(config);
             org.apache.kafka.common.TopicPartition partition = new org.apache.kafka.common.TopicPartition("contract-topic", 0);
             created.assign(List.of(partition));
-            // kfake answers an OffsetFetch for a group it has no record of with GROUP_ID_NOT_FOUND, which an Apache
-            // Kafka client treats as an unexpected error (a difference to check against real Kafka, #26), so the
-            // group is made to exist first. This commit is an OffsetCommit, not counted by a rule on OffsetFetch.
+            // The group is made to exist first so the contract's fetch is of a group that has committed, not of a
+            // group that has never committed. This commit is an OffsetCommit, not counted by a rule on OffsetFetch.
             created.commitSync(Map.of(partition, new org.apache.kafka.clients.consumer.OffsetAndMetadata(0)));
             return created;
         });

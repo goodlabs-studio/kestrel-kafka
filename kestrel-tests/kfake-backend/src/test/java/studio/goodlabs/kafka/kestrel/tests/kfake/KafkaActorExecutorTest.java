@@ -73,6 +73,8 @@ class KafkaActorExecutorTest {
     @Test void nativeIdentityIsEstablishedWhileItsResponseIsHeld() { assertAdmitted("transaction.init-response-loss"); }
     /** The same exchange with and without an unknown body tag produces the same ordered errors: the probe judges what the broker did, not what the client sent. */
     @Test void anUnknownBodyTagDoesNotChangeTheOrderedErrorsOfTheProbedExchanges() { assertAdmitted("protocol.unknown-tag-equivalence"); }
+    /** A manual group consumer's first OffsetFetch of a group that has never committed is Kafka's no-offset answer, so the retention plan is admitted. */
+    @Test void aManualGroupConsumerOfAGroupThatNeverCommittedIsAdmitted() { assertAdmitted("consumer.group-retention-disconnected"); }
 
     /**
      * An authored plan, not a catalogue one: the held-InitProducerId shape (begin, queue, checkpoint while the identity response is

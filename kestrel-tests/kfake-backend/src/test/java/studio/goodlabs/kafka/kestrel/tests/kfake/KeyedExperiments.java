@@ -28,7 +28,7 @@ import studio.goodlabs.kafka.kestrel.domain.state.StateRequest;
 
 /**
  * The hand-authored experiments of the keyed Produce (#525, S24g), held in tests and not registered in the catalogue: the family is qualified by what ran, and nothing is claimed for
- * the recipe that also uses it ({@code metadata.partition-growth-live-clients}, which needs the exact controller route and a reader of a group that has never committed). A native producer
+ * the recipe that also uses it ({@code metadata.partition-growth-live-clients}, which needs the exact controller route and PollProduced). A native producer
  * sends keyed records and the broker's own logs, read independently, say which partition each key reached and at which offset.
  */
 final class KeyedExperiments {
