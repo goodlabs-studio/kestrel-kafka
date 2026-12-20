@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.0-alpha.8](https://github.com/goodlabs-studio/kestrel-kafka/compare/v0.1.0-alpha.7...v0.1.0-alpha.8) (2026-12-20)
+
+
+### Bug Fixes
+
+* match Kafka OffsetFetch for a group that never committed ([#634](https://github.com/goodlabs-studio/kestrel-kafka/issues/634)) ([8a373fc](https://github.com/goodlabs-studio/kestrel-kafka/commit/8a373fc78ed2b187feb2788d99b90495136e2fff))
+
 ## [0.1.0-alpha.7](https://github.com/goodlabs-studio/kestrel-kafka/compare/v0.1.0-alpha.6...v0.1.0-alpha.7) (2026-12-18)
 
 
