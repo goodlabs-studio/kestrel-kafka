@@ -32,6 +32,8 @@ A deliberate, owner-approved break of an Experimental, pre-1.0 message is record
 
 The [system verification guide](../docs/development/system-verification.md) distinguishes ordinary verification, distribution, real-Kafka conformance and repeated-run acceptance. The consolidated campaign includes `docs`, not just the ordinary build, and must retain strict snippet, link, Javadoc and schema checks. Review any deliberate pre-1.0 compatibility break against the actual baseline; do not waive unrelated schema checks or commit generated site output.
 
+Documentation must distinguish KESTREL verification, scoped real-Kafka conformance, and consumers testing a real SUT. Explain fast scenario execution as a [durable product objective](../docs/policy/PROJECT_VISION.md); report measured performance and current practices in the [efficiency guide](../docs/guide/using/efficient-hosts.md), and label candidate virtual-time or client modifications as design work, not available API features. Never advertise acceleration or fidelity without qualification.
+
 ## Code samples in the guide
 
 No code is written in a guide page. A sample is a named region of a canonical source file that CI compiles and runs,

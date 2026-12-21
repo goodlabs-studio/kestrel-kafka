@@ -1,5 +1,5 @@
 ---
-description: Test Kafka producer retries, consumer recovery, transactions and protocol faults with KESTREL, a programmable Kafka testing framework by GoodLabs Studio.
+description: Test Kafka producer retries, consumer recovery, transactions and protocol faults in fast CI with KESTREL, a programmable Kafka testing framework by GoodLabs Studio.
 ---
 
 # Kafka resilience testing with KESTREL
@@ -8,7 +8,7 @@ description: Test Kafka producer retries, consumer recovery, transactions and pr
 
 ![KESTREL logo](assets/kestrel-logo.svg)
 
-KESTREL helps you test how Kafka clients, proxies and applications behave under normal conditions and failures. Run reusable experiments or create your own with programmable Kafka clusters, controlled protocol faults and evidence-based assertions.
+KESTREL helps you test how Kafka clients, proxies and applications behave under normal conditions and failures. Run reusable experiments or create your own with programmable Kafka clusters, controlled protocol faults and evidence-based assertions. KESTREL aims to make extensive testing of real implementations practical in routine CI, not just a few expensive real-cluster scenarios.
 
 </div>
 
@@ -85,7 +85,7 @@ When KESTREL runs a scenario, only `Passed` is success. Your harness still owns 
 - **kfake:** packaged Kafka protocol simulator; no Docker or full Kafka deployment needed for the quickstarts.
 - **Apache Kafka:** [real single-broker backend](guide/real-kafka-backend.md) behind a protocol-aware interposer, with a restricted capability set.
 
-KESTREL complements real-Kafka integration, compatibility and performance testing. A supported fault or listed scenario is not proof of real-Kafka conformance.
+KESTREL owns simulator conformance against real Kafka; your test owns its real implementation and product-specific assertions. Qualify fidelity for the configuration under test, not from scenario availability. [Run many scenarios efficiently](guide/using/efficient-hosts.md) explains current performance techniques and limits. Virtual-time execution is a future product direction, not current support. Real Kafka remains necessary for deployment, compatibility and performance risks outside the qualified simulation.
 
 !!! note "Experimental, pre-1.0"
     This site describes the source revision it was built from; use a verified [pinned distribution](development/pinned-consumption.md) and matching docs for your release. KESTREL is not published to Maven Central; the remote API is experimental and may change. The distribution built from this source includes the optional managed executor, runnable host and version-aligned Go binding modules. KESTREL judges required client readback as part of the definition, independently of backend witnesses. A listed definition or a preflight admission is not qualification; see the [catalogue guide](guide/using/catalogue.md#what-discovery-does-and-does-not-tell-you).

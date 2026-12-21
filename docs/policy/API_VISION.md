@@ -30,6 +30,8 @@ Separate four concepts:
 - **Run:** a live execution with explicit identity, state, ownership, progress, cancellation and cleanup.
 - **Result:** canonical terminal outcome, diagnostic information, judged evidence and provenance.
 
+Where supported, qualified timing and acceleration choices belong to the execution policy, orthogonal to managed, consumer-bound or external workload ownership. A change that alters the behavioral obligation instead requires an explicit definition/variant change. Expose the requested and effective timing configuration, client and execution provenance; reject unsupported combinations without silently falling back. Preserve unmodified native-client/SUT workflows. This is a desired contract boundary, not an existing acceleration API.
+
 Definitions and execution requests own no live resources. Invalid combinations are rejected explicitly; typed representations should prevent them where practical. Keep compatibility/variant selection, backend selection, workload execution and runtime policy distinct.
 
 The core must not depend on remote schema types, native client adapters, sidecar mechanics or consumer products. Kafka clients connect directly to advertised Kafka endpoints. Backend-local atomicity stays local; remote workload invocation is not a synchronous callback on the broker request path.
@@ -119,6 +121,7 @@ Use executable BDD workflows through the actual public APIs and pinned artifacts
 - Both can bind their actual implementation and product interventions while KESTREL owns the generic experiment sequence and judgment.
 - Both can author and compose representative portable experiments without unnecessary framework or schema changes; additive extensions preserve original guarantees.
 - Both expose coherent preflight, precise fault control, asynchronous execution, cancellation, evidence retrieval, cleanup and diagnosable refusal.
+- Consumers can run substantial scenario suites efficiently on realistic SUTs, reuse qualified acceleration where applicable and keep the original obligations and evidence across Java and remote execution. See the [product vision](PROJECT_VISION.md).
 - Invalid definitions, unsupported bindings, missing required receipts, ambiguous effects and incomplete evidence cannot falsely pass.
 - Equivalent portable definitions retain equivalent semantics and deterministic identity across interfaces; native-only differences are intentional and documented.
 - Distributed consumers can reproduce documented workflows; qualification claims are supported by actual behavioral evidence.

@@ -30,7 +30,7 @@ Browse the [generated scenario catalogue](../generated/inventory/catalogue.md) f
 - For managed and consumer-bound execution, preflight the bound definition, executor or binding, and target before provisioning. See [managed actors](using/managed-actors.md).
 - For Apache Kafka fidelity claims, consult the [recorded conformance results](../conformance/fidelity-catalogue.tsv) for the exact variant, broker and client versions. See [real Kafka testing](real-kafka-backend.md).
 
-Discovery and admission do not establish a successful execution or real-Kafka conformance. Only `Passed` is a passing experiment; see [outcomes](concepts/outcomes.md).
+Discovery and admission do not establish a successful execution or real-Kafka conformance. For broad suites against your actual application, see [run many scenarios efficiently](using/efficient-hosts.md); retain real-Kafka tests where the simulation does not establish the needed fidelity. Only `Passed` is a passing experiment; see [outcomes](concepts/outcomes.md).
 
 ## Next
 

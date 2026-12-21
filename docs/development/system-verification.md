@@ -14,6 +14,10 @@ The following describes the implemented contracts, including the refinements acc
 | Lifecycle | Restoration requires termination of owned work actors; late host creations cannot publish after shutdown seal, failed releases retain ownership; uncooperative calls cannot be forcibly stopped. |
 | Conformance | The [fidelity catalogue](../conformance/fidelity-catalogue.tsv) bounds real-Kafka claims by scenario, variant, versions and configuration; rerun conformance for the revision under review. |
 
+## Distinct qualification responsibilities
+
+The campaign verifies KESTREL itself, including a separate real-Kafka reference stage. Consumer tests exercise the actual downstream implementation and its product-specific obligations. Neither a passing downstream suite nor a fast ordinary build qualifies Kafka fidelity. See [development method](../policy/DEVELOPMENT_METHOD.md#performance-and-verification-obligations). When an acceleration mechanism is proposed, qualify its semantic equivalence and effective timing configuration separately under the [design direction](../design/accelerated-scenario-execution.md); the current campaign does not demonstrate product-level virtual time.
+
 ## Acceptance campaign
 
 Review the candidate diff, stage it (including any newly generated source), run `git diff --cached --check`, and create a **local** candidate commit. A pin describes a committed revision, not a dirty tree. Have Java 17, pinned Go, Docker, Python, Git and the documentation toolchain prerequisites available. Fetch `origin/main` for the documentation schema comparison. See [runbook](runbook.md) for platform-specific options.

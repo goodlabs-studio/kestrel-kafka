@@ -25,6 +25,8 @@ Use targeted verification while you work (a tier, a module or a `--tests` filter
 
 KESTREL follows behavior-driven development ([development method](../policy/DEVELOPMENT_METHOD.md)): write the observable acceptance criteria, then failing tests, then the implementation, then refactor. Assert on recorded evidence, not on test-thread scheduling, and control time and asynchronous execution instead of sleeping ([deterministic tests](test-determinism.md)). Never weaken an assertion or turn a non-passing outcome into a pass to make a test green.
 
+Fast tests of consumers' real implementations are a product requirement, not merely an internal build optimization. When contributing or changing a scenario, justify each wait, preserve semantic timing and required evidence, and record comparable performance measurements for performance-sensitive work. Follow the [performance and verification obligations](../policy/DEVELOPMENT_METHOD.md#performance-and-verification-obligations) rather than replicating generic Kafka conformance in consumer suites.
+
 ## Decisions are authoritative
 
 Accepted [architecture decisions](../adr/README.md) are binding. A change that conflicts with one needs a new or amended decision, reviewed by the owners, not a quiet code change. Ownership and dependency rules are in the [architecture policy](../policy/ARCHITECTURE.md), and public API changes follow the [API design policy](../policy/API_DESIGN.md).

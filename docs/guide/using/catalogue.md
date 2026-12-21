@@ -11,6 +11,8 @@ In Java, use the public `Kestrel` facade: `kestrel.catalogue()` discovers descri
 !!! note "Execution with a matching pin"
     Discover and instantiate exact catalogue revisions on either surface. With the optional `kestrel-kafka-actors` artifact installed, KESTREL can perform supported operations in a **managed** run. To test your own implementation, use a **consumer-bound** run ([Java](consumer-workflows.md#test-your-own-implementation) or [remote](../getting-started/remote.md#bind-your-own-implementation)). The **external** lane remains available when you must own the workload sequence. Every registered recipe uses a typed actor plan; superseded phase revisions are retired, not translated. The [generated catalogue](../../generated/inventory/catalogue.md) lists available definitions and their requirements, not a support matrix. Preflight the complete execution request to determine eligibility; only actual passing execution qualifies the relevant configuration. Use a pin of this source revision, not an older release that lacks these capabilities.
 
+Use the catalogue broadly to test your implementation, rather than selecting only a few cases because of broker startup or timer costs. Share infrastructure, preserve the selected definition's timing and evidence obligations, and record effective client configuration; see [running many scenarios efficiently](efficient-hosts.md). A successful catalogue run establishes the declared obligations for that run, not general Kafka conformance or your product's additional requirements.
+
 ## Select, bind, run, verify
 
 | Stage | Java | Remote |

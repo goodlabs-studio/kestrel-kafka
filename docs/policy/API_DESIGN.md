@@ -21,6 +21,7 @@ Before stabilizing signatures or protobuf messages, specify the complete consume
 | Topology and endpoints | What broker/topic configuration is supported? What is mutable, and when? |
 | Faults and triggers | How are rules armed, matched, applied, counted, released, and rejected when unsupported? |
 | Capabilities and compatibility | How is support advertised, negotiated, and constrained by Kafka API/phase/action and variant? |
+| Timing and execution policy | Which durations are semantic, which may vary, how is supported acceleration selected and admitted, and how are effective timing, client provenance, causality and real-time watchdogs represented without changing the definition? |
 | Observations and evidence | How are events queried or streamed, ordered, correlated, attributed, and marked unknown or lost? |
 | Results and errors | What constitutes Passed, Failed, Invalid, Unsupported, Inapplicable, InfrastructureError, or Cancelled? |
 | Identity and concurrency | What are the identities, ownership boundaries, ordering guarantees, retries, and idempotency rules? |

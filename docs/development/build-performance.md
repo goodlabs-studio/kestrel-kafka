@@ -9,6 +9,8 @@ The aim is that **the cost of verification scales with the scope of the change**
 removed, no assertion weakened, no timeout shortened, the race detector is on everywhere it was, and every real integration still
 runs against the real process.
 
+These measurements concern **tests of KESTREL**, not the execution cost of tests using KESTREL. Track both independently: see the [consumer efficiency measurements](../guide/using/efficient-hosts.md) and [performance obligations](../policy/DEVELOPMENT_METHOD.md#performance-and-verification-obligations). Further optimization must preserve real-integration obligations and cannot substitute caching or parallelism for eliminating avoidable behavioral waits.
+
 ## Results
 
 Reference machine: Intel Core i9-14900HX (32 logical processors), 64 GB, Windows 11, JDK 17.0.6, Go 1.26.4, warm Gradle and Go

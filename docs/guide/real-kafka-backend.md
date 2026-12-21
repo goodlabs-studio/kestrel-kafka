@@ -4,6 +4,8 @@ The backend `kafka` drives a real Apache Kafka cluster through KESTREL's ordinar
 assertions run against it and against kfake. It is selected by name and options, by the Java API or by the remote API
 (`CreateSession.backend` and `backend_options`). Its design is [ADR-0021](../adr/0021-real-kafka-backend.md).
 
+Use real Kafka as the reference for KESTREL's simulator fidelity and for consumer integration claims outside qualified simulation behavior. The objective is to pay the cost of generic fidelity comparisons in KESTREL, then reuse the qualified simulation for broad, fast tests of actual downstream implementations. Consult the [fidelity catalogue](../conformance/fidelity-catalogue.tsv) for precisely what was compared; a passing simulator run alone is not a conformance result.
+
 ## What it offers
 
 A workload connects to an **interposer** in front of the broker. The interposer records each request and response, and

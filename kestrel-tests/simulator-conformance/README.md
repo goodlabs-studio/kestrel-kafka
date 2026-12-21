@@ -1,5 +1,7 @@
 # simulator-conformance
 
+This is a KESTREL-owned fidelity suite, not the test suite of a downstream application. Its reference runs establish scoped Kafka equivalence so consumers can run extensive, fast simulated experiments with their own implementations. Support contracts, ordinary simulated passes, and existing real-time results do not automatically qualify changed client/configuration or accelerated execution. See the [product vision](../../docs/policy/PROJECT_VISION.md) and [acceleration design direction](../../docs/design/accelerated-scenario-execution.md).
+
 The comparison contract of [ADR-0009](../../docs/adr/0009-conformance-contract.md) as code, and the real-Kafka reference (#26):
 
 - `Comparison` is the pure verdict function: a valid reference run and a subject run are compared on the invariants a scenario names, and everything that is not a comparable pair (a failed or void reference, a fault that was not established, missing provenance, an invariant nobody observed, a subject gap) is `Inconclusive`, never a pass. A divergence is a failed verification.

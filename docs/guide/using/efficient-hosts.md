@@ -1,6 +1,6 @@
 # Run many scenarios efficiently
 
-A suite of hundreds of scenarios is cheap or expensive depending on what it starts per scenario. The simulator is not the cost: a cluster of a running host takes milliseconds. The cost is the process around it, and every part of a run that waits for time instead of for an event. This page says what each piece costs, what a consumer may share and what it must account for when it does, how to run scenarios concurrently, and which numbers a consumer can hold itself to.
+KESTREL aims to make suites of hundreds of meaningful experiments against real systems under test practical in routine CI. For the measured workloads below, a warm simulated cluster takes milliseconds to create; process startup and waiting for events or durations can dominate the scenario cost. The cost of KESTREL’s own verification and its real-Kafka conformance is distinct from the cost of your downstream suite. This page says what each piece costs, what a consumer may share and what it must account for when it does, how to run scenarios concurrently, and which numbers a consumer can hold itself to.
 
 ## What costs what
 
@@ -50,8 +50,12 @@ Scenarios are isolated by construction, so they may run at the same time on one 
 An observation window that runs for its whole length costs its whole length, however early its answer was known. A scenario catalogue is the place to be careful about this: a window of thirty seconds in a recipe is thirty seconds in every consumer's suite, for every run, and concurrency hides it without removing it. Prefer, in order:
 
 1. **A wait for the event** (the value is visible, the hold is released, the checkpoint is reached), bounded by a timeout that a broken run reaches and a healthy one never does.
-2. **An independent witness for an absence.** "Nothing else was written" is proven by the backend's own view of the log (a state witness read after the workload), not by a client that kept reading until a timer ran out: a quiet window can only show that nothing arrived *yet*.
-3. **A window only where the window is the observation**, for example how long a record stays invisible to a read-committed reader behind an open transaction, and say so in the recipe.
+2. **Complete scoped evidence for an absence.** An independent log witness can establish bounded state after the relevant requests, retries, transactions and other effects are causally complete. A current end offset, a workload returning, or a witness taken early cannot prove absence of a later write. Retain required client-visible readback and negative checks.
+3. **A window where the interval is the observation**, for example how long a record stays invisible to a read-committed reader behind an open transaction. A sustained temporal assertion must run to its required boundary or fail earlier on a violation. Do not shorten that interval just for speed.
+
+Client and broker timing configuration can also affect run time. Tune incidental retry, reconnect, heartbeat and session settings together only where the definition permits it; record the actual client/broker configuration and preserve the specified timing relationships. Do not silently change an immutable catalogue definition or assume default real-Kafka conformance applies to changed settings.
+
+Distributed virtual time and modified time-aware client integrations are not currently consumer capabilities. The goal and candidate mechanisms are in the [product vision](../../policy/PROJECT_VISION.md) and [design direction](../../design/accelerated-scenario-execution.md). Use unmodified native clients and the current supported timing contracts today; real-time integration remains appropriate when real timing is part of the claim.
 
 ## Hold yourself to these
 
@@ -63,7 +67,7 @@ These are the numbers a consumer of a managed cluster can reasonably be held to.
 | A warm session costs at most one tenth of a cold host (it costs about a hundred and sixtieth here, open and finish together against a whole cold host: 7.9 ms against 1,288 ms), and does not grow with the scenarios that ran before it | `BenchmarkLifecycleWarmSession` against `BenchmarkLifecycleColdHost`, and the same benchmark at a larger `-benchtime` |
 | A managed cluster's workload is within 10 % of a direct cluster's | `BenchmarkLifecycleWorkload` (`produce-ms/op`, `consume-ms/op`) against `BenchmarkDirectWorkload` |
 | Every run a test created is terminal, and every session closed, when the test ends | the release step above, as a failure of that test |
-| No scenario waits for time that an event, or a witness, would have settled | the time a scenario spends in its windows, against the time the run needed |
+| No scenario waits for time that an event or causally complete evidence would have settled | the time a scenario spends in its windows, against the time the run needed |
 
 ## Measure it yourself
 
@@ -72,5 +76,7 @@ These are the numbers a consumer of a managed cluster can reasonably be held to.
 ./gradlew :kestrel-tests:remote-go:goBench -Pkestrel.goBench=Workload -Pkestrel.goBenchtime=10x
 cd kestrel-backends/kfake && go test ./adapter/cluster -run '^$' -bench Direct -benchtime 10x   # the direct baselines
 ```
+
+For end-to-end suites, also measure per-action times, elapsed time (including setup/cleanup), throughput and failures at fixed concurrency with the same SUT, definitions, assertions and timing configuration. Retain the measured version/profile and machine; do not count refused or skipped scenarios as successful throughput.
 
 The benchmarks print what they measured and assert no time. Run them on a quiet machine, compare like with like (same machine, same Java, nothing else running), and read the cold host in repetitions of a few: it is seconds.

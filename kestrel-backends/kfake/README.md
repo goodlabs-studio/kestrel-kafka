@@ -4,6 +4,8 @@ The production KESTREL simulator backend: a Go sidecar built on [kfake](https://
 
 It advertises only what a contract test proves, and refuses anything else with the exact missing capability ids, never ignoring it. The authoritative list is `Advertised()` in [`adapter/capability/capability.go`](adapter/capability/capability.go); the contracts that prove it are named in [ADR-0011](../../docs/adr/0011-kfake-backend.md). The transport view that records responses and closes and loses acknowledgments is a wrapper over the kfake listener in `adapter/cluster` ([ADR-0013](../../docs/adr/0013-kfake-transport-view.md)), and the sidecar builds on a patched copy of kfake ([ADR-0018](../../docs/adr/0018-kfake-extension-strategy.md), `third_party/kfake/PATCHES.md`).
 
+The backend is intended to make extensive tests of real applications fast, while retaining native Kafka behavior and independent evidence. Its controlled Go tests can use `testing/synctest` and a virtual network; production sessions still use real time and TCP. Follow [deterministic tests](../../docs/development/test-determinism.md), [conformance](../../docs/adr/0009-conformance-contract.md) and the [acceleration design direction](../../docs/design/accelerated-scenario-execution.md). Do not change broker timer semantics or advertise new acceleration mechanisms without qualification and the ADR-0018 change process.
+
 ## Running it
 
 ```text

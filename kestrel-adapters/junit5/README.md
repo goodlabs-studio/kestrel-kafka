@@ -2,6 +2,8 @@
 
 Driving adapter: the optional JUnit 5 integration for running scenarios from Java test suites (ADR-0008, A; #99). JUnit is never a dependency of the core, and this module holds no scenario engine, outcome logic or backend knowledge: it is a layer over the `Kestrel` facade (consolidation design 9, #525 S9). It injects the facade and turns the terminal outcome of a run into a JUnit result.
 
+This adapter serves tests **using KESTREL**: the real client/application and its product-specific checks stay in the consuming test. Reuse isolated scenarios on a shared registry and follow [efficient CI execution](../../docs/guide/using/efficient-hosts.md); the adapter must not reinterpret timing or verdicts for speed.
+
 ```java
 @KestrelTest(backend = "kfake")
 class RecoveryTest {
