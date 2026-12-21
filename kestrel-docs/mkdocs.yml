@@ -7,7 +7,7 @@
 # docs_dir is the staged tree (the repository's docs/, the pages of kestrel-docs/site and the generated references),
 # so nothing generated is checked in and no authoritative document is copied.
 site_name: KESTREL | Kafka testing
-site_description: Test Kafka clients, proxies and applications with controlled protocol faults, reusable scenarios and evidence-based assertions.
+site_description: Make extensive Kafka resilience testing practical in CI with programmable clusters, reusable scenarios and evidence-based assertions.
 site_url: !ENV [KESTREL_DOCS_SITE_URL, ""]
 site_author: GoodLabs Studio
 copyright: Copyright &copy; 2026 GoodLabs Studio
@@ -177,5 +177,6 @@ nav:
       - Deterministic tests: development/test-determinism.md
       - System verification: development/system-verification.md
       - Runbook: development/runbook.md
+      - Accelerated scenario execution (design direction): design/accelerated-scenario-execution.md
       - Build performance: development/build-performance.md
       - Releasing: RELEASING.md

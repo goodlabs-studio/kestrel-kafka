@@ -26,10 +26,14 @@ The public Java and future external APIs are **consumer boundaries**. The Java-t
 6. **Lifecycle is explicit.** Model session and broker ownership, endpoint reachability, closure/cleanup, and concurrent activity consistently. Maintain existing close-before-drain semantics until an accepted ADR changes them.
 7. **No product leakage.** Consumer-product-specific assertions and fixtures remain in the consumer's own test repositories; KESTREL exposes reusable generic constructs.
 
+## Time and acceleration boundaries
+
+Behavioral time is execution-owner scoped, distinct from real infrastructure/watchdog time. Preserve one scenario engine and the native Kafka data plane when adding an acceleration mechanism; backend timers and client internals belong behind their respective ports/adapters. No global clock or assumption that a blocked native participant or an empty socket is quiescent; preserve causality, pending work, independent evidence, cancellation, isolation and cleanup. These are design constraints, not an assertion of distributed clock support. See the [accelerated execution design direction](../design/accelerated-scenario-execution.md).
+
 ## Contract and change control
 
 Consult the [ADR index](../adr/README.md), especially ADRs covering observations (0006), compatibility/variant selection (0007), consumer API/distribution (0008), endpoints/topics (0010/0011), step execution (0012), and response attribution (0013). The index and the ADR texts, not this abbreviated list, determine their current authority and implementation state.
 
-Do **not** promote unresolved proposals into architectural facts, and do not treat implementation as acceptance: a Proposed amendment (for example, a remote API addition or a kfake patch beyond the eight of ADR-0018 that no owner has accepted) stays Proposed however much of it exists. Amend the authoritative ADR and obtain acceptance before changing a contract.
+Do **not** promote unresolved proposals into architectural facts, and do not treat implementation as acceptance: a Proposed amendment (for example, a remote API addition or a kfake patch not authorised under ADR-0018) stays Proposed however much of it exists. Amend the authoritative ADR and obtain acceptance before changing a contract.
 
 For a new design, describe which boundary owns each operation and which accepted contract authorizes its behavior. If these cannot be answered, resolve the architecture before implementation.

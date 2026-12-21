@@ -10,9 +10,11 @@
 
 **Kafka Edge-case Simulation, Testing & Resilience Evaluation Lab**
 
-KESTREL runs repeatable Kafka failure-and-recovery experiments against your own Kafka client, proxy or application, and judges the result from recorded evidence rather than from what the client says about itself.
+KESTREL runs repeatable Kafka failure-and-recovery experiments against your own Kafka client, proxy or application, and judges the result from recorded evidence rather than from what the client says about itself. Its goal is to make extensive Kafka behavioral testing practical in routine CI, rather than forcing teams to select a handful of scenarios because real-cluster integration tests take too long.
 
 Mocks replace the Kafka protocol, while conventional integration tests against a real cluster rarely provide deterministic control over the exact protocol phase of a failure. KESTREL sits between them: your unmodified client talks native Kafka to a programmable test cluster, KESTREL injects a precise protocol fault at a defined phase, and independent witnesses establish what actually happened.
+
+KESTREL owns simulator conformance against real Kafka; you own your system under test and its product-specific assertions. Fidelity is qualified for specific configurations, not implied by simulation support. The lightweight backend avoids a full broker deployment; [run many scenarios efficiently](docs/guide/using/efficient-hosts.md) describes measured costs, current limits and guidance. Further timing acceleration, including virtual time, is a [product objective](docs/policy/PROJECT_VISION.md), not an available virtual-time consumer API.
 
 > **Experimental (pre-1.0).** This README describes the source revision. Obtain a checksummed released distribution or a development pin, and match the documentation to that exact version. A development pin is not a release. The [documentation](https://goodlabs-studio.github.io/kestrel-kafka/) states what each guide verifies and where the limits are.
 
@@ -37,6 +39,7 @@ KESTREL coordinates the workload and fault, judges retry identity, checks requir
 ## What KESTREL gives you
 
 - **Reusable experiments:** discover exact catalogue revisions, bind their parameters and run them with a managed executor or your own implementation, subject to preflight admission.
+- **Efficient CI:** share infrastructure across independent experiments, avoid unnecessary elapsed-time waits and retain explicit causal evidence.
 - **Composition and authoring:** extend experiments at declared insertion slots, derive new definitions when the execution contract changes, or author portable operations, expectations, faults and independent witnesses.
 - **Evidence-based verdicts:** protocol events, typed client observations and independent cluster-state witnesses remain distinct. Required readback is judged by KESTREL; missing or inadmissible evidence cannot pass, and honest observations that contradict declared expectations fail.
 - **Precise faults:** match protocol requests and act at defined phases, instead of relying on wall-clock timing.

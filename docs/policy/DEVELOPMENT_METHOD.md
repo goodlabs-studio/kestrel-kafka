@@ -34,6 +34,14 @@ A fault or capability claim is verified at the level it is made, and a failure a
 1. **Capability correctness** determines whether a capability is advertised. Verify its complete behavioural contract independently of client interpretation. For protocol faults this includes encoded responses, attribution, application semantics, and required state and lifecycle guarantees. Other capabilities (topology mutations, witnesses, lifecycle operations, transport faults) need other forms of evidence. Say what each piece of evidence is: a field of a response (an error answer that names producer id and epoch -1) is evidence of the response, not of the state behind it, and state is claimed only where a witness reads it.
 2. **Client behaviour** is specific to one client and version. What an unmodified client does with a correct answer (retry, re-initialise, surface or absorb it) is proven in a client scenario that fixes the preconditions the outcome depends on and states the outcome for each. A client's own race is never accepted as either outcome, and it is not grounds to withdraw a protocol-correct cell.
 3. **Application correctness** is established by an oracle that does not depend on the client's interpretation: state read back from the backend, the log, or a differential reference.
+
+## Performance and verification obligations
+
+- **Tests of KESTREL:** choose the fastest verification that establishes the claim. Cover deadline boundaries, ordering, cancellation and negative controls on the actual controllable implementation; retain real client, socket, process and artifact tests for integration guarantees. Follow [test determinism](../development/test-determinism.md) and [build performance](../development/build-performance.md).
+- **Kafka conformance:** compare the same semantic obligations and fault evidence against real Kafka under [ADR-0009](../adr/0009-conformance-contract.md). Acceleration additionally requires equivalence evidence for its effective configuration and client implementation; an ordinary passing test or existing real-time fidelity result does not qualify it.
+- **Tests using KESTREL:** define and verify the actual consumer behavior, not the behavior of a mock replacement. Design recipes to complete on their earliest justified causal boundary, state which remaining durations are semantic, and preserve every required client observation and independent witness.
+- For changed performance-sensitive behavior, record representative before/after per-action and end-to-end timings (including setup and teardown), configuration, workload, concurrency and machine. Compare equivalent assertions and successful as well as failing paths; do not claim a speedup from skipped work, weaker checks or hidden evidence loss. Establish a repeatable regression budget or justify why one is not yet reliable. Do not introduce arbitrary wall-clock assertions into deterministic tests.
+
 ## AI-assisted implementation workflow
 
 1. **Read before changing:** consult these project policies, the architecture and API guidance, relevant accepted ADRs, and existing tests. Treat Proposed ADRs as proposals.
@@ -47,6 +55,6 @@ A complete behaviorally specified task is preferable to mechanical issue fragmen
 
 ## Definition of done
 
-A behavior change is done when its scenarios are executable, required positive and negative cases pass, relevant architecture/contract checks pass, observability supports the claimed result, documentation/ADR references are updated (the source comments of a changed public API or schema are true: the generated references are built from them), and implementation status is accurately reported. **Only `Passed` is success**; other outcomes must be classified and handled according to their defined contract, never silently treated as success.
+A behavior change is done when its scenarios are executable, required positive and negative cases pass, relevant architecture/contract checks pass, observability supports the claimed result, documentation/ADR references are updated (the source comments of a changed public API or schema are true: the generated references are built from them), implementation status is accurately reported, and performance-sensitive changes meet the measurement and regression obligations above (or identify an unresolved blocker). **Only `Passed` is success**; other outcomes must be classified and handled according to their defined contract, never silently treated as success.
 
 See the [ADR index](../adr/README.md) for the authoritative status of individual decisions.

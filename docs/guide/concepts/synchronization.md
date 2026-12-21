@@ -8,6 +8,8 @@ KESTREL controls the ordering of its own scenario operations and of the protocol
 
 An explicit workload start, a declared completion and cooperative checkpoints establish **traffic boundaries**: points at which KESTREL and the workload agree that a phase has begun or ended. A checkpoint is a claim made by the workload, not a silence that KESTREL enforces. A harness that needs **quiescence** (no application traffic between two phases, so that a cluster change or a witness read is unambiguous) must establish it itself, typically by pausing its own clients at a checkpoint and waiting for the resume grant. The [system verification guide](../../development/system-verification.md) describes the guarantees, limits and verification procedures.
 
+For efficient execution, distinguish an eventual observation, complete evidence for a scoped state, and a sustained temporal assertion. Complete at the earliest justified boundary; do not mistake a checkpoint or idle connection for proof of global quiescence. See [waiting for time](../using/efficient-hosts.md#waiting-for-time-is-the-other-cost). Product-level virtual time is a goal, not a current API.
+
 ## Choose the synchronization mechanism
 
 | Need | Use | What it does not establish |

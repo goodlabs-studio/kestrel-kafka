@@ -2,6 +2,8 @@
 
 Status: **direction reviewed, public contracts not decided.** It concerns how the portable workload vocabulary expresses observation (and one field of the versioned `kestrel.remote.v1` surface, ADR-0017, Experimental), so any new action, field or backend evidence is the owners' decision, not an implementation detail. Nothing public is implemented. Tracked by #494.
 
+This investigation supports the [fast-execution product requirement](../policy/PROJECT_VISION.md) and [acceleration design direction](accelerated-scenario-execution.md). Keep these semantic corrections separate from any future clock or client changes: eliminating an unnecessary wait does not authorize shortening a sustained observation or moving a witness before its causal boundary.
+
 ## The problem
 
 `ReadValuesWindow(partition, isolation, values, durationMillis, optionalValues, logWitness, topic)` is declared by about two dozen recipe steps of the catalogue (26 windows across the 119 definitions the consumer's suite instantiates). Its implementations read the partition **until the window's full duration has passed**: after every poll they check that nothing unexpected or duplicated has arrived, and compare the complete list with `values` when the window closes. They never return earlier, even when every expected value was read in the first second. That is now an obligation the engine enforces rather than a habit of the executors: it measures the window around the invocation on the run's clock and a window that returned earlier is `Invalid` (slice S16). The Java native executor (`KafkaActorSession.window`) does the same, and the action's own documentation says so.

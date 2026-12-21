@@ -59,7 +59,9 @@ The test fails with a message that names the stage (`unsupported at PREFLIGHT`) 
 | Backend advertisement | [Generated capability matrix](../../generated/inventory/capabilities.md) and session capabilities |
 | Applicability | Target Kafka release and compatibility requirements |
 | Acceptance | Contract implementation status in the ADR index |
-| Real-Kafka fidelity | Fidelity catalogue, including variant, release and client |
+| Real-Kafka fidelity | Fidelity catalogue, including variant, release, client and recorded configuration |
 | Example coverage | [Testing recipes](../recipes/index.md) |
+
+KESTREL owns generic fidelity qualification to enable fast downstream tests, not the product-specific verdict. A changed timing profile or modified client is not automatically qualified by results from an ordinary real-time configuration.
 
 Static advertisements are upper bounds: a configured session may expose fewer capabilities. A matching capability set is not enough to establish that a target version or runtime configuration is applicable. Remote host features are also negotiated separately. Never infer one dimension from another.

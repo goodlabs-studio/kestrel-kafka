@@ -13,6 +13,8 @@ When a change moves an implementation forward or contradicts an ADR, update its 
 
 An ADR describes the **current decision and its rationale**, not a development journal. When an amendment is accepted, fold it into the normative sections, keep its provenance and any materially important rejected alternative, keep the anchors that other documents cite, and leave Proposed amendments clearly isolated. Decision status is independent of implementation status: implementing a Proposed decision does not accept it. Earlier revisions are in version control history.
 
+Accelerated scenario execution is a [product objective](../policy/PROJECT_VISION.md); its [design direction](../design/accelerated-scenario-execution.md) remains unaccepted as a concrete architecture. ADR-0009 (fidelity), ADR-0012 (runner), ADR-0017 (remote) and ADR-0018 (backend changes) continue to govern; no implementation status or claim of support changes by adopting the objective.
+
 | ADR | Decision | Implementation | Main modules | Verified by |
 |---|---|---|---|---|
 | [0001](0001-clean-architecture-dependency-rule.md) Clean Architecture and the dependency rule | Accepted | Verified | all | `ArchitectureRulesTest`, `CoreDependenciesTest` |

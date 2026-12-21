@@ -1,6 +1,6 @@
 # Deterministic tests
 
-How KESTREL's own tests control time and asynchronous execution. The mandatory rule is in `AGENTS.md`; the development process is in [ai-workflow.md](ai-workflow.md); this file is the detail. It governs tests of KESTREL itself. It does not change what a *scenario* may do against a real client: scenarios may legitimately need real time, sockets, scheduling and processes.
+How KESTREL's own tests control time and asynchronous execution. The mandatory rule is in `AGENTS.md`; the development process is in [ai-workflow.md](ai-workflow.md); this file is the detail. Sections 1–9 govern tests of KESTREL itself; sections 9a–10 address efficient execution of scenarios that consumers use. Neither controlled internal tests nor deterministic fault placement establish native-client or real-Kafka fidelity. See the [development method](../policy/DEVELOPMENT_METHOD.md#performance-and-verification-obligations) for the separate verification responsibilities.
 
 KESTREL's product is repeatable failure scenarios, so its own behavioural tests are held to the same standard: a test that passes or fails depending on how long a thread slept tells nobody anything.
 
@@ -169,7 +169,7 @@ No automated scanner rejects `Thread.sleep` or `time.Sleep` wholesale: virtual s
 
 ## 9a. Efficient scenario execution
 
-A catalogue scenario is executed by KESTREL's own qualification and by every consumer of the catalogue, so its elapsed time is a quality attribute alongside correctness, determinism, portability and evidence integrity. A scenario must not wait where explicit synchronization or sufficient evidence can establish completion; extended execution time needs a behavioural or technical justification.
+A catalogue scenario is executed by KESTREL's own qualification and by every consumer of the catalogue, so its elapsed time is a product quality attribute alongside correctness, determinism, portability and evidence integrity. A scenario must not wait where explicit synchronization or sufficient evidence can establish completion; extended execution time needs a behavioural or technical justification.
 
 State which of three obligations a wait serves, because each ends differently and none may stand in for another:
 
@@ -179,13 +179,13 @@ State which of three obligations a wait serves, because each ends differently an
 | Complete observation of bounded state | the specified state has been completely observed | treat the current end offset or last stable offset as proof that effects **within the assertion's scope** have finished: outstanding requests, retries and transactions of that scope can still land (activity outside the scope may legitimately continue) |
 | Sustained temporal observation: no forbidden effect throughout an interval | the interval expires, or at once on a violation | succeed early because nothing has appeared yet |
 
-An observed rejection or explicit error verdict is a positive observation, not an absence: wait for it, and end when it arrives. Choose the earliest completion the assertion justifies, without weakening a behavioural obligation, exact cardinality, duplicate detection, an independent witness or a negative observation. Separately, configure incidental client timeout, retry, backoff, session and heartbeat intervals for a lightweight simulation, as one coherent set (they constrain one another), unless the absolute duration is part of the behaviour under test (a delivery-timeout, expiry or session-expiry scenario).
+An observed rejection or explicit error verdict is a positive observation, not an absence: wait for it, and end when it arrives. Choose the earliest completion the assertion justifies, without weakening a behavioural obligation, exact cardinality, duplicate detection, an independent witness or a negative observation. Separately, configure incidental client timeout, retry, backoff, session and heartbeat intervals for a lightweight simulation as one coherent set (they constrain one another). Record the effective configuration; preserve relative timing constraints and absolute semantic durations (a delivery-timeout, expiry or session-expiry scenario). Real infrastructure watchdogs are a separate domain, never scaled to manufacture a result.
 
-Today `ReadValuesWindow` always reads for its whole declared interval (see `docs/design/observation-window-semantics.md`), so a long window must state which obligation it serves; do not use one as a visibility wait. Where the records are a predictable prefix, `Readback` already completes when they are read. Measure before and after: per-action elapsed time, not whole-test time, shows which wait is responsible.
+Today `ReadValuesWindow` always reads for its whole declared interval (see `docs/design/observation-window-semantics.md`), so a long window must state which obligation it serves; do not use one as a visibility wait. Where the records are a predictable prefix, `Readback` already completes when they are read. Measure before and after: per-action elapsed time shows which wait is responsible; report whole-suite elapsed time, throughput and setup/teardown as well. Follow the [development method](../policy/DEVELOPMENT_METHOD.md#performance-and-verification-obligations).
 
 ## 10. Future extension (accelerated scenario execution, #296)
 
-Issue #296 records accelerated consumer scenario execution as a **candidate, not an accepted design**; nothing here implements it, declares a capability for it or commits to it. What this work leaves in place, and what it does not:
+Fast scenario execution is a product requirement. Issue #296 tracks an [accelerated execution design direction](../design/accelerated-scenario-execution.md) whose mechanisms are **candidates, not accepted contracts**; nothing here implements or advertises distributed virtual time. What this work leaves in place, and what it does not:
 
 | Mechanism | Status for a possible #296 |
 |---|---|
@@ -195,4 +195,4 @@ Issue #296 records accelerated consumer scenario execution as a **candidate, not
 | Go synctest bubbles and `Spec.Network` | Test-only: a bubble cannot contain a real process or socket, and says nothing about a real client's timers |
 | Explicit completion events | Reusable: acceleration also needs "this participant is quiescent", not silence |
 
-Black-box testing of unmodified systems under test through their existing Kafka protocol boundary remains a first-class objective; any acceleration mechanism is judged against it, and conventional real-time execution stays a first-class mode.
+Black-box testing of unmodified systems under test through their existing Kafka protocol boundary remains a first-class objective; any acceleration mechanism is judged against it, and conventional real-time execution stays a first-class mode. A mechanism may be rejected after investigation; the speed objective remains.

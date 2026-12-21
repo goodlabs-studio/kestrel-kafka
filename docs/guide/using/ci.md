@@ -14,7 +14,7 @@ KESTREL experiments are ordinary tests with an extra process behind them. The pr
 
 ## Cache the archive, not the verdict
 
-Cache `kestrel-pinned-<version>.tar.gz` under a key that includes its SHA-256 so that jobs do not download it every time. Run the verification step on every job anyway: it is cheap, and it is what makes a cache safe. Do not cache or reuse a test result across versions of KESTREL or of the scenario.
+Cache `kestrel-pinned-<version>.tar.gz` under a key that includes its SHA-256 so that jobs do not download it every time. Run the verification step on every job anyway: it is cheap, and it is what makes a cache safe. Do not cache or reuse a test result across versions of KESTREL, scenario, SUT, client or effective execution configuration.
 
 On Windows runners name Git Bash for the pin script (`-Pkestrel.pin.bash=<path to bash.exe>` in KESTREL's own build) because a WSL `bash` can come first on the `PATH`. Only `linux-amd64` is exercised by KESTREL's CI.
 
@@ -35,14 +35,18 @@ The host advertises its limits through `GetCapabilities`: a bounded number of ru
 ## Timeouts
 
 * Give every scenario a deadline. A run that reaches it is `Failed` and never passes.
-* Wait on events, not elapsed time: a checkpoint, a release, a witness. Put a timeout on the wait that only a broken run reaches.
+* Wait for the earliest event or causally complete evidence that establishes the obligation: a checkpoint, a release, a witness. Do not shorten an actual temporal obligation or treat a timeout as evidence of absence. See [efficient execution](efficient-hosts.md#waiting-for-time-is-the-other-cost).
 * Set the job's own timeout above the sum of your scenario deadlines, so that the scenario reports its failure instead of the job being killed with no evidence.
+
+## Conformance is not your application verdict
+
+KESTREL's own reference comparisons establish simulator fidelity for recorded configurations; consult [capabilities and fidelity](../concepts/capabilities.md#separate-support-from-fidelity) rather than repeating generic Kafka experiments just to qualify the simulator. Your CI must still run the real implementation under test and its product-specific checks. Keep real-Kafka tests where the simulation is unqualified or the claim depends on actual deployment, storage, replication, performance or wall-clock behavior. Do not treat an unqualified configuration as reproduced.
 
 ## Keep the evidence of a failure
 
 When a run fails you need to explain it afterwards. Retain, as CI artifacts:
 
-* the distribution version and SHA-256, the scenario identifier and revision, its parameters, and the backend and Kafka client versions;
+* the distribution version and SHA-256, the scenario identifier and revision, its parameters, and the backend and Kafka client versions, SUT version and effective timing configuration;
 * the failing result: in Java the `ScenarioFailedError` message and `result()`, which carry every assertion with its detail and an evidence summary; remotely the run's terminal outcome and its assertions (see [terminal run evidence](../../design/terminal-run-evidence.md) for what a remote run retains);
 * your workload's own logs and reports, kept apart from the evidence.
 
